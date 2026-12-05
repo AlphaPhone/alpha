@@ -1,12 +1,10 @@
 import type { Page, Route } from "playwright";
 import type { Scene } from "../../fakes/scene.ts";
+import { tap } from "../steps.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
 
 const friend = "0x8617E340B3D01FA5F11F306F4090FD50E238070D";
 const payee = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
-
-/** The button named `name` on the topmost layer that draws one. */
-const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).last().click();
 
 /** Wallet opened from Apps, as it has no tile on Home, once it has read the agent's wallet. */
 async function openWallet({ open, page }: Capture) {

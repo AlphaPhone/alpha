@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { onCall, report, respond } from "./phone.ts";
+import { button, keepSecrets, launch } from "../steps.ts";
 
 const see = 'spec/app/messages/index.md, "Story: See my conversations"' as const;
 const access = 'spec/app/messages/index.md, "Story: Give Alpha my messages and contacts"' as const;
@@ -12,12 +13,6 @@ const suggest = 'spec/app/messages/composer.md, "Story: Let Alpha suggest a draf
 const send = 'spec/app/messages/composer.md, "Story: Send a message"' as const;
 const once = 'spec/app/messages/sending.md, "Story: Send a message once"' as const;
 const arrived = 'spec/app/messages/sending.md, "Story: Know whether it arrived"' as const;
-
-/** The app `view` opened from its tile on Home, whatever its badge adds to the tile's name. */
-const launch = (page: Page, view: string) => page.locator(`[data-alpha-home-layer]:not([inert]) [data-home-tile="view:${view}"]`).first().click();
-
-/** A button of the page by its whole name. */
-const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
 
 /** Messages opened from Home, its conversations listed. */
 async function messagesList({ page }: Capture) {
@@ -64,6 +59,36 @@ function twoSims(world: PhoneWorld) {
   const [first] = world.telephony.subscriptions;
   world.telephony.subscriptions = [first, { id: 2, slot: 1, displayName: "Travel", carrierName: "Travel", defaultSms: false, defaultVoice: false }];
 }
+
+async function writeTo(capture: Capture, name: string, first: string, text: string) {
+  await messagesList(capture);
+  await conversation(capture, name);
+  await write(capture.page, first, text);
+}
+
+async function deleteStillOn(page: Page) {
+  await deleteStillOn(page);
+}
+
+async function reopened(capture: Capture, name: string) {
+  const { page } = capture;
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 180_000 });
+  const skip = page.getByRole("button", { name: "Skip", exact: true });
+  await page.getByRole("log", { name: "Messages" }).or(page.getByRole("list", { name: "Conversations" })).or(page.locator("[data-alpha-home-layer]:not([inert])")).or(skip).first().waitFor({ timeout: 120_000 });
+  if (await skip.isVisible()) await capture.home();
+  if (!(await page.getByRole("log", { name: "Messages" }).isVisible())) {
+    if (!(await page.getByRole("list", { name: "Conversations" }).isVisible())) await messagesList(capture);
+    await conversation(capture, name);
+  }
+}
+
+const holdSend = (world: PhoneWorld) => {
+  world.telephony.hold = new Promise<void>((release) => { (world as unknown as { release: () => void }).release = release; });
+};
+
+const holdSubmission = (world: PhoneWorld) => {
+  world.telephony.holdSmsSubmission = true;
+};
 
 export const messages: AreaFlows = {
   area: "messages",
@@ -342,17 +367,13 @@ export const messages: AreaFlows = {
         await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
         await shot("Cancel closed the question");
         await onPhone((world) => { world.telephony.holdMessageDeletion = true; });
-        await actions(page, "Still on for 3");
-        await page.getByRole("menuitem", { name: "Delete" }).click();
-        await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+        await deleteStillOn(page);
         await button(page, "Undo").waitFor();
         await shot("deleted, Undo offered");
         await button(page, "Undo").click();
         await shot("Undo kept the message");
         await onPhone((world) => { world.telephony.holdMessageDeletion = false; });
-        await actions(page, "Still on for 3");
-        await page.getByRole("menuitem", { name: "Delete" }).click();
-        await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+        await deleteStillOn(page);
         await page.getByRole("log", { name: "Messages" }).getByText("Still on for 3? I can bring the prototype.").waitFor({ state: "detached" });
         await shot("the message deleted");
         await button(page, "Call Maya Chen").click();
@@ -455,9 +476,7 @@ export const messages: AreaFlows = {
         await bubble("The new flows").waitFor();
         await shot("back in the conversation: the message's actions still closed");
         await onPhone((world) => { world.telephony.holdMessageDeletion = true; });
-        await actions(page, "Still on for 3");
-        await page.getByRole("menuitem", { name: "Delete" }).click();
-        await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+        await deleteStillOn(page);
         await button(page, "Undo").waitFor();
         await bubble("Design review is at 3").click();
         await menu.waitFor();
@@ -623,25 +642,10 @@ export const messages: AreaFlows = {
       id: "draft",
       title: "Keeping my draft, through a failed save and a restart",
       stories: [keep],
-      phone: (world) => {
-        const kept = sessionStorage.getItem("alpha-capture-secrets");
-        for (const [key, value] of kept === null ? [] : (JSON.parse(kept) as [string, string][])) world.secrets.set(key, value);
-        const set = world.secrets.set.bind(world.secrets);
-        const forget = world.secrets.delete.bind(world.secrets);
-        const save = () => sessionStorage.setItem("alpha-capture-secrets", JSON.stringify([...world.secrets]));
-        world.secrets.set = (key, value) => {
-          if ((world as unknown as { full?: boolean }).full === true && key.startsWith("sms-draft")) throw new Error("storage full");
-          set(key, value);
-          save();
-          return world.secrets;
-        };
-        world.secrets.delete = (key) => { const gone = forget(key); save(); return gone; };
-      },
+      phone: keepSecrets,
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await write(page, "Maya", "Running ten minutes late");
+        await writeTo(capture, "Maya Chen", "Maya", "Running ten minutes late");
         await shot("a draft typed");
         await button(page, "Back").click();
         await page.getByRole("list", { name: "Conversations" }).waitFor();
@@ -657,14 +661,7 @@ export const messages: AreaFlows = {
         await button(page, "Retry save").waitFor({ state: "detached" });
         await shot("Retry saved it");
         await page.waitForTimeout(800);
-        await page.reload({ waitUntil: "domcontentloaded", timeout: 180_000 });
-        const skip = page.getByRole("button", { name: "Skip", exact: true });
-        await page.getByRole("log", { name: "Messages" }).or(page.getByRole("list", { name: "Conversations" })).or(page.locator("[data-alpha-home-layer]:not([inert])")).or(skip).first().waitFor({ timeout: 120_000 });
-        if (await skip.isVisible()) await capture.home();
-        if (!(await page.getByRole("log", { name: "Messages" }).isVisible())) {
-          if (!(await page.getByRole("list", { name: "Conversations" }).isVisible())) await messagesList(capture);
-          await conversation(capture, "Maya Chen");
-        }
+        await reopened(capture, "Maya Chen");
         await page.getByRole("textbox", { name: "Text Maya" }).waitFor();
         await shot("after a restart, the draft is still there");
       },
@@ -675,9 +672,7 @@ export const messages: AreaFlows = {
       stories: [keep],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await write(page, "Maya", "First thought");
+        await writeTo(capture, "Maya Chen", "Maya", "First thought");
         await page.waitForTimeout(1500);
         await onPhone((world) => {
           const key = [...world.secrets.keys()].find((one) => one.startsWith("sms-draft") && !one.endsWith(":new"));
@@ -744,9 +739,7 @@ export const messages: AreaFlows = {
       phone: twoSims,
       async run(capture) {
         const { page, shot } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await write(page, "Maya", "Here are the screens");
+        await writeTo(capture, "Maya Chen", "Maya", "Here are the screens");
         await page.getByRole("group", { name: "SIM" }).waitFor();
         await shot("two SIMs to choose from");
         await button(page, "Travel").click();
@@ -785,9 +778,7 @@ export const messages: AreaFlows = {
           if (typeof options.access === "string" && options.access in held) held[options.access] = "granted";
           return fake();
         });
-        await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await write(page, "Maya", "Landing at 6");
+        await writeTo(capture, "Maya Chen", "Maya", "Landing at 6");
         await page.getByRole("button", { name: "Allow SMS send access" }).waitFor();
         await shot("Allow SMS send access and Allow SIM access offered");
         await page.getByRole("button", { name: "Allow SMS send access" }).click();
@@ -805,9 +796,7 @@ export const messages: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await respond(capture, "ElizaTelephony.status", (_options, fake) => fake().then((status) => ({ ...(status as object), sendMode: "handoff", mmsSend: false })));
-        await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await write(page, "Maya", "See you at 3");
+        await writeTo(capture, "Maya Chen", "Maya", "See you at 3");
         await page.getByRole("button", { name: "Review in messaging app" }).waitFor();
         await shot("Review in messaging app offered, no Send");
         await page.getByRole("button", { name: "Review in messaging app" }).click();
@@ -836,9 +825,7 @@ export const messages: AreaFlows = {
       stories: [send, act],
       async run(capture) {
         const { page, shot } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await write(page, "Maya", "Call you back soon");
+        await writeTo(capture, "Maya Chen", "Maya", "Call you back soon");
         await report(capture, [onCall], null);
         await page.getByRole("button", { name: /^Return to call/ }).waitFor();
         await page.waitForTimeout(800);
@@ -861,14 +848,10 @@ export const messages: AreaFlows = {
       id: "send-radio-failed",
       title: "A text the radio failed to send: submitted, then the sent callback says failed (SmsTelephony.java:152, 294-305)",
       stories: [once],
-      phone: (world) => {
-        world.telephony.holdSmsSubmission = true;
-      },
+      phone: holdSubmission,
       async run(capture) {
         const { page, shot } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Sam Okafor");
-        await write(page, "Sam", "Be there in five");
+        await writeTo(capture, "Sam Okafor", "Sam", "Be there in five");
         await button(page, "Send").click();
         await page.waitForTimeout(1500);
         await shot("submitted: the text in the conversation, Sending");
@@ -885,9 +868,7 @@ export const messages: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await respond(capture, "ElizaTelephony.sendSms", () => Promise.reject(Object.assign(new Error("Reply lost before dispatch"), { code: "reply-lost" })));
-        await messagesList(capture);
-        await conversation(capture, "Dad");
-        await write(page, "Dad", "Coming up Saturday");
+        await writeTo(capture, "Dad", "Dad", "Coming up Saturday");
         await button(page, "Send").click();
         await status(page, "Alpha is still waiting for the send result");
         await shot("the answer was lost: Check send status");
@@ -906,9 +887,7 @@ export const messages: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Dad");
-        await write(page, "Dad", "Coming up Saturday");
+        await writeTo(capture, "Dad", "Dad", "Coming up Saturday");
         await button(page, "Send").click();
         await status(page, "Alpha is still waiting for the send result");
         await shot("the answer was lost: Check send status");
@@ -931,9 +910,7 @@ export const messages: AreaFlows = {
       id: "send-part-failed",
       title: "A long text of two parts: submitted, then the radio sent one part and failed the other (SmsTelephony.java:152, 294-305)",
       stories: [once],
-      phone: (world) => {
-        world.telephony.holdSmsSubmission = true;
-      },
+      phone: holdSubmission,
       async run(capture) {
         const { page, shot, onPhone } = capture;
         await messagesList(capture);
@@ -993,12 +970,8 @@ export const messages: AreaFlows = {
       stories: [once],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Dad");
-        await write(page, "Dad", "On the train now");
-        await onPhone((world) => {
-          world.telephony.hold = new Promise<void>((release) => { (world as unknown as { release: () => void }).release = release; });
-        });
+        await writeTo(capture, "Dad", "Dad", "On the train now");
+        await onPhone(holdSend);
         await button(page, "Send").click();
         await page.waitForTimeout(800);
         await button(page, "Back").click();
@@ -1033,23 +1006,14 @@ export const messages: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Dad");
-        await write(page, "Dad", "Leaving the office now");
+        await writeTo(capture, "Dad", "Dad", "Leaving the office now");
         await button(page, "Send").click();
         await page.waitForTimeout(1500);
         await shot("submitted: Sending, Alpha waiting for the carrier");
         await onPhone((world) => {
           sessionStorage.setItem("alpha-capture-send", JSON.stringify({ journal: [...world.telephony.journal], texts: world.telephony.texts, secrets: [...world.secrets] }));
         });
-        await page.reload({ waitUntil: "domcontentloaded", timeout: 180_000 });
-        const skip = page.getByRole("button", { name: "Skip", exact: true });
-        await page.getByRole("log", { name: "Messages" }).or(page.getByRole("list", { name: "Conversations" })).or(page.locator("[data-alpha-home-layer]:not([inert])")).or(skip).first().waitFor({ timeout: 120_000 });
-        if (await skip.isVisible()) await capture.home();
-        if (!(await page.getByRole("log", { name: "Messages" }).isVisible())) {
-          if (!(await page.getByRole("list", { name: "Conversations" }).isVisible())) await messagesList(capture);
-          await conversation(capture, "Dad");
-        }
+        await reopened(capture, "Dad");
         await status(page, "Alpha is still waiting for the send result");
         await page.waitForTimeout(800);
         await shot("after a restart: the outcome unknown, only Check send status");
@@ -1112,9 +1076,7 @@ export const messages: AreaFlows = {
       phone: twoSims,
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Jordan Park");
-        await write(page, "Jordan", "4:30 works");
+        await writeTo(capture, "Jordan Park", "Jordan", "4:30 works");
         await button(page, "Travel").click();
         await onPhone((world) => {
           const [first, second] = world.telephony.subscriptions;
@@ -1138,9 +1100,7 @@ export const messages: AreaFlows = {
         for (const method of ["sendSms", "smsSendResult"]) {
           await respond(capture, `ElizaTelephony.${method}`, () => Promise.reject(Object.assign(new Error("The send record could not be read. Nothing was sent."), { code: "unavailable" })));
         }
-        await messagesList(capture);
-        await conversation(capture, "Jordan Park");
-        await write(page, "Jordan", "4:30 works");
+        await writeTo(capture, "Jordan Park", "Jordan", "4:30 works");
         await button(page, "Send").click();
         await page.waitForTimeout(3000);
         await shot("the journal cannot be read: what the send ends in");
@@ -1161,13 +1121,9 @@ export const messages: AreaFlows = {
       stories: [once, arrived, send],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await write(page, "Maya", "On my way");
+        await writeTo(capture, "Maya Chen", "Maya", "On my way");
         await shot("ready to send");
-        await onPhone((world) => {
-          world.telephony.hold = new Promise<void>((release) => { (world as unknown as { release: () => void }).release = release; });
-        });
+        await onPhone(holdSend);
         await button(page, "Send").click();
         await page.waitForTimeout(600);
         await shot("sending");
@@ -1189,14 +1145,10 @@ export const messages: AreaFlows = {
       id: "send-submitted",
       title: "A text Android submitted and has not confirmed",
       stories: [arrived, once],
-      phone: (world) => {
-        world.telephony.holdSmsSubmission = true;
-      },
+      phone: holdSubmission,
       async run(capture) {
         const { page, shot } = capture;
-        await messagesList(capture);
-        await conversation(capture, "Sam Okafor");
-        await write(page, "Sam", "See you at standup");
+        await writeTo(capture, "Sam Okafor", "Sam", "See you at standup");
         await button(page, "Send").click();
         await page.waitForTimeout(2500);
         await shot("submitted, waiting for the carrier");

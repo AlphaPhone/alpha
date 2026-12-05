@@ -21,9 +21,7 @@ export async function said(capture: Capture, text: string) {
 /** Talk carried onto the phone's own recognizer and voice: Cloud speech failed on the network, so the conversation goes on on the phone. */
 async function talkOnPhone(capture: Capture) {
   const { page } = capture;
-  await control(page, "Talk").click();
-  await control(page, "Stop voice conversation").waitFor();
-  await page.waitForTimeout(800);
+  await talking(capture, 800);
   await heard(capture, { type: "error", code: "network_timeout" });
   await page.waitForTimeout(2000);
 }
@@ -66,11 +64,31 @@ const calls = (capture: Capture, live: boolean) => capture.onPhone((phone, one) 
   telephony.report();
 }, live);
 
+async function stoppedOnPhone(capture: Capture) {
+  const { page } = capture;
+  await talkOnPhone(capture);
+  await control(page, "Stop voice conversation").click();
+  await control(page, "Talk").waitFor();
+  await control(page, "Minimize chat").click().catch(() => capture.press("back"));
+  await page.waitForTimeout(1500);
+}
+
+const noSpeechOnPhone = (world: PhoneWorld) => {
+  world.voice.localReady = false;
+  world.voice.recognitionReady = false;
+  world.voice.liveCaptureAvailable = false;
+};
+
 /** Talk started from where Ask Alpha stands, listening. */
-export async function talking({ page }: Capture) {
+export async function talking({ page }: Capture, settle = 1500) {
   await control(page, "Talk").click();
   await control(page, "Stop voice conversation").waitFor();
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(settle);
+}
+
+async function talkFromChat(capture: Capture, settle = 1500) {
+  await openChat(capture.page);
+  await talking(capture, settle);
 }
 
 /** Speech held on the phone for ten minutes, Cloud having refused the account: Talk from the bar stays on it. */
@@ -84,6 +102,11 @@ export async function onThePhone(capture: Capture) {
   await page.waitForTimeout(800);
   await control(page, "Minimize chat").click();
   await page.waitForTimeout(1500);
+}
+
+export async function talkingInChat(capture: Capture) {
+  await onThePhone(capture);
+  await talkFromChat(capture);
 }
 
 /** All the reply says of steps kept for review: eliza's own copy (agent-host `device-actions/proposal/action.vibe`), once, with no prose of the model's. */
@@ -161,6 +184,13 @@ async function privacy(capture: Capture) {
 }
 
 /** The Alpha image's listener on this phone, listening. */
+async function readMessage(page: Capture["page"], text: string) {
+  await send(page, text);
+  await shows(page, `You said: ${text}`);
+  await actionsOf(page, `You said: ${text}`);
+  await control(page, "Read aloud", "menuitem").click();
+}
+
 const listens = (world: PhoneWorld) => {
   world.settings.listener = {
     status: { available: true, state: "LISTENING", label: "Listening", consented: true, listening: true, microphoneOpen: true },
@@ -181,9 +211,7 @@ export const voice: AreaFlows = {
       ],
       async run(capture) {
         const { page, world } = capture;
-        await control(page, "Talk").click();
-        await control(page, "Stop voice conversation").waitFor();
-        await page.waitForTimeout(1000);
+        await talking(capture, 1000);
         await capture.shot("Talk opened the sheet, listening");
         await heard(capture, { type: "speech-start" });
         await heard(capture, { type: "transcript", text: "What's on my calendar", final: false });
@@ -235,8 +263,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Mute, interrupt and stop"'],
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await talking(capture);
+        await talkFromChat(capture);
         await control(page, "Mute speaker").waitFor();
         await capture.shot("listening over Cloud, Mute speaker offered");
         await native(capture, "ElizaCloudSpeech", "setCloudSpeechOutputMuted", "Speaker could not change state");
@@ -309,10 +336,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Hold a spoken conversation"', 'spec/app/voice/route.md, "Story: Choose where speech is processed"'],
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await control(page, "Talk").click();
-        await control(page, "Stop voice conversation").waitFor();
-        await page.waitForTimeout(800);
+        await talkFromChat(capture, 800);
         await heard(capture, { type: "error", code: "insufficient_credits" });
         await page.waitForTimeout(2500);
         await capture.shot("Talk ended quietly: one funds line offering Manage plan");
@@ -372,10 +396,7 @@ export const voice: AreaFlows = {
       ],
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await control(page, "Talk").click();
-        await control(page, "Stop voice conversation").waitFor();
-        await page.waitForTimeout(800);
+        await talkFromChat(capture, 800);
         await capture.shot("talking over Cloud speech");
         await heard(capture, { type: "error", code: "network_timeout" });
         await page.waitForTimeout(2500);
@@ -389,15 +410,10 @@ export const voice: AreaFlows = {
       id: "refusals",
       title: "Cloud speech refused briefly with no speech on the phone: retried quietly twice, then voice ends",
       stories: ['spec/app/voice/index.md, "Story: Keep talking when speech fails"', 'spec/app/voice/route.md, "Story: Keep talking when the network fails"'],
-      phone: (world) => {
-        world.voice.localReady = false;
-        world.voice.recognitionReady = false;
-        world.voice.liveCaptureAvailable = false;
-      },
+      phone: noSpeechOnPhone,
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await talking(capture);
+        await talkFromChat(capture);
         for (const refusal of [1, 2]) {
           await heard(capture, { type: "error", code: "rate_limited" });
           await capture.shot(`Cloud speech refused ${refusal === 1 ? "once" : "twice"}: connecting again quietly`);
@@ -413,15 +429,10 @@ export const voice: AreaFlows = {
       id: "speech-gone",
       title: "Cloud speech refused with no speech on the phone to carry on with, or asking for a long wait: voice ends",
       stories: ['spec/app/voice/index.md, "Story: Keep talking when speech fails"', 'spec/app/voice/route.md, "Story: Keep talking when the network fails"'],
-      phone: (world) => {
-        world.voice.localReady = false;
-        world.voice.recognitionReady = false;
-        world.voice.liveCaptureAvailable = false;
-      },
+      phone: noSpeechOnPhone,
       async run(capture) {
         const { page } = capture;
-        await openChat(page);
-        await talking(capture);
+        await talkFromChat(capture);
         await heard(capture, { type: "error", code: "forbidden" });
         await page.waitForTimeout(2500);
         await capture.shot("the account refused and no speech on the phone: voice ended, Talk offered again");
@@ -439,11 +450,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/route.md, "Story: Keep talking when the network fails"', 'spec/app/voice/route.md, "Story: Choose where speech is processed"'],
       async run(capture) {
         const { page } = capture;
-        await talkOnPhone(capture);
-        await control(page, "Stop voice conversation").click();
-        await control(page, "Talk").waitFor();
-        await control(page, "Minimize chat").click().catch(() => capture.press("back"));
-        await page.waitForTimeout(1500);
+        await stoppedOnPhone(capture);
         await talking(capture);
         await capture.shot("while the hold lasts Talk stays on the bar, on the phone's own speech");
         await control(page, "Stop voice conversation").click();
@@ -466,11 +473,7 @@ export const voice: AreaFlows = {
           scene.credentialId = id;
           scene.signedInHere?.();
         }, credential);
-        await talkOnPhone(capture);
-        await control(page, "Stop voice conversation").click();
-        await control(page, "Talk").waitFor();
-        await control(page, "Minimize chat").click().catch(() => capture.press("back"));
-        await page.waitForTimeout(1500);
+        await stoppedOnPhone(capture);
         await signsIn("cred-2");
         await page.waitForTimeout(1500);
         await talking(capture);
@@ -548,9 +551,7 @@ export const voice: AreaFlows = {
         await capture.shot("after a restart: Privacy still names my own key");
         await capture.press("home");
         await page.waitForTimeout(1500);
-        await control(page, "Talk").click();
-        await control(page, "Stop voice conversation").waitFor();
-        await page.waitForTimeout(1500);
+        await talking(capture);
         await capture.shot("after a restart: Talk listens over my own key, not asked again");
       },
     },
@@ -617,9 +618,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Hold a spoken conversation"'],
       async run(capture) {
         const { page } = capture;
-        await onThePhone(capture);
-        await openChat(page);
-        await talking(capture);
+        await talkingInChat(capture);
         await capture.onPhone((phone) => {
           phone.voice.stopRefused = true;
         });
@@ -637,9 +636,7 @@ export const voice: AreaFlows = {
       },
       async run(capture) {
         const { page, world } = capture;
-        await onThePhone(capture);
-        await openChat(page);
-        await talking(capture);
+        await talkingInChat(capture);
         world.ask.nextReplyChunks = [reviewCopy];
         world.ask.nextActions = proposes("away-text", false);
         await said(capture, "Text +1 415 555 0132: meet upstairs.");
@@ -653,9 +650,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Mute, interrupt and stop"'],
       async run(capture) {
         const { page } = capture;
-        await onThePhone(capture);
-        await openChat(page);
-        await talking(capture);
+        await talkingInChat(capture);
         await holdSpeech(capture, true);
         await turn(capture, "Read me the plan for Sunday", "Here is the plan for Sunday. A late breakfast, then the museum at noon.");
         await capture.shot("Alpha speaking, the speaker control there");
@@ -673,9 +668,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Mute, interrupt and stop"'],
       async run(capture) {
         const { page } = capture;
-        await onThePhone(capture);
-        await openChat(page);
-        await talking(capture);
+        await talkingInChat(capture);
         await capture.shot("talking before the stop");
         await capture.onPhone((phone) => { phone.voice.stopRefused = true; });
         await control(page, "Stop voice conversation").click();
@@ -694,9 +687,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Mute, interrupt and stop"'],
       async run(capture) {
         const { page } = capture;
-        await onThePhone(capture);
-        await openChat(page);
-        await talking(capture);
+        await talkingInChat(capture);
         await native(capture, "AlphaVoiceCloud", "stopLiveCapture");
         await control(page, "Stop voice conversation").click();
         await page.waitForTimeout(2000);
@@ -709,9 +700,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Hold a spoken conversation"'],
       async run(capture) {
         const { page, world } = capture;
-        await onThePhone(capture);
-        await openChat(page);
-        await talking(capture);
+        await talkingInChat(capture);
         await page.route("**/messages/stream", async (route) => {
           await page.waitForTimeout(3000);
           await route.fulfill({ status: 503, json: { error: "INFERENCE_UNAVAILABLE" } });
@@ -785,8 +774,7 @@ export const voice: AreaFlows = {
       stories: ['spec/app/voice/index.md, "Story: Keep talking when speech fails"'],
       async run(capture) {
         const { page, world } = capture;
-        await openChat(page);
-        await talking(capture);
+        await talkFromChat(capture);
         await capture.onPhone((phone) => {
           const scene = phone.voice as unknown as { activeMicSession?: string; emitCloud?: (event: unknown) => void };
           const bridge = (globalThis as unknown as { Capacitor: { nativePromise: (plugin: string, method: string, input: unknown) => Promise<unknown> } }).Capacitor;
@@ -842,13 +830,10 @@ export const voice: AreaFlows = {
       id: "permission-refused",
       title: "Talk the first time, the microphone refused at Android's prompt",
       stories: ['spec/app/voice/index.md, "Story: Hold a spoken conversation"'],
-      phone: (world) => {
-        world.voice.permission = "prompt";
-        world.voice.grantOnRequest = false;
-        world.voice.permissionGate = () => new Promise<void>((resolve) => { (globalThis as { promptAnswered?: () => void }).promptAnswered = resolve; });
-      },
+      phone: promptHeld,
       async run(capture) {
         const { page } = capture;
+        await capture.onPhone((phone) => { phone.voice.grantOnRequest = false; });
         await openChat(page);
         await control(page, "Talk").click();
         await page.waitForTimeout(1500);
@@ -1029,16 +1014,15 @@ export const voice: AreaFlows = {
         'spec/app/voice/index.md, "Story: Dictate into a field"',
         'spec/app/voice/output.md, "Story: Listen to a message, a note or a page"',
       ],
-      phone: (world) => {
-        world.voice.permission = "prompt";
-        const held = globalThis as { promptAnswered?: () => void; probed?: () => void; started?: () => void; transcribed?: () => void };
-        world.voice.permissionGate = () => new Promise<void>((resolve) => { held.promptAnswered = resolve; });
-        world.voice.recognitionProbeGate = () => new Promise<void>((resolve) => { held.probed = resolve; });
-        world.voice.recordingStartGate = () => new Promise<void>((resolve) => { held.started = resolve; });
-        world.voice.transcriptionGate = () => new Promise<void>((resolve) => { held.transcribed = resolve; });
-      },
+      phone: promptHeld,
       async run(capture) {
         const { page } = capture;
+        await capture.onPhone((phone) => {
+          const held = globalThis as { probed?: () => void; started?: () => void; transcribed?: () => void };
+          phone.voice.recognitionProbeGate = () => new Promise<void>((resolve) => { held.probed = resolve; });
+          phone.voice.recordingStartGate = () => new Promise<void>((resolve) => { held.started = resolve; });
+          phone.voice.transcriptionGate = () => new Promise<void>((resolve) => { held.transcribed = resolve; });
+        });
         await composerRecorder(capture);
         await capture.shot("the recorder open: preparing on-device speech");
         await letGo(capture, "probed");
@@ -1076,13 +1060,10 @@ export const voice: AreaFlows = {
       id: "composer-dictation-failed",
       title: "Ask Alpha's recorder when recognition fails or hears no speech: kept, retried, typed, discarded",
       stories: ['spec/app/voice/dictation.md, "Story: Dictate instead of typing"', 'spec/app/voice/index.md, "Story: Dictate into a field"'],
-      phone: (world) => {
-        world.voice.permission = "prompt";
-        world.voice.transcriptionFailures = 1;
-        world.voice.permissionGate = () => new Promise<void>((resolve) => { (globalThis as { promptAnswered?: () => void }).promptAnswered = resolve; });
-      },
+      phone: promptHeld,
       async run(capture) {
         const { page } = capture;
+        await capture.onPhone((phone) => { phone.voice.transcriptionFailures = 1; });
         await composerRecorder(capture);
         await recorded(capture);
         await capture.shot("recognition failed: the clip kept, Type and Transcribe offered");
@@ -1105,13 +1086,10 @@ export const voice: AreaFlows = {
       id: "composer-dictation-unavailable",
       title: "Ask Alpha's recorder with no recognition on the phone, and back to the keyboard",
       stories: ['spec/app/voice/dictation.md, "Story: Dictate instead of typing"', 'spec/app/voice/index.md, "Story: Dictate into a field"'],
-      phone: (world) => {
-        world.voice.permission = "prompt";
-        world.voice.recognitionReady = false;
-        world.voice.permissionGate = () => new Promise<void>((resolve) => { (globalThis as { promptAnswered?: () => void }).promptAnswered = resolve; });
-      },
+      phone: promptHeld,
       async run(capture) {
         const { page } = capture;
+        await capture.onPhone((phone) => { phone.voice.recognitionReady = false; });
         await composerRecorder(capture);
         await capture.shot("on-device speech unavailable: recording cannot start");
         await control(page, "Switch to keyboard").click();
@@ -1123,14 +1101,12 @@ export const voice: AreaFlows = {
       id: "composer-dictation-keyboard",
       title: "Ask Alpha's recorder: Switch to keyboard while recording waits for the recording to be cancelled",
       stories: ['spec/app/voice/dictation.md, "Story: Dictate instead of typing"', 'spec/app/voice/index.md, "Story: Dictate into a field"'],
-      phone: (world) => {
-        world.voice.permission = "prompt";
-        const held = globalThis as { promptAnswered?: () => void; cancelled?: () => void };
-        world.voice.permissionGate = () => new Promise<void>((resolve) => { held.promptAnswered = resolve; });
-        world.voice.recordingCancelGate = () => new Promise<void>((resolve) => { held.cancelled = resolve; });
-      },
+      phone: promptHeld,
       async run(capture) {
         const { page } = capture;
+        await capture.onPhone((phone) => {
+          phone.voice.recordingCancelGate = () => new Promise<void>((resolve) => { (globalThis as { cancelled?: () => void }).cancelled = resolve; });
+        });
         await composerRecorder(capture);
         await control(page, "Start recording").click();
         await control(page, "Stop recording").waitFor();
@@ -1147,13 +1123,10 @@ export const voice: AreaFlows = {
       id: "composer-dictation-denied",
       title: "Ask Alpha's recorder with the microphone refused, and one Android cannot start",
       stories: ['spec/app/voice/dictation.md, "Story: Dictate instead of typing"', 'spec/app/voice/index.md, "Story: Dictate into a field"'],
-      phone: (world) => {
-        world.voice.permission = "prompt";
-        world.voice.grantOnRequest = false;
-        world.voice.permissionGate = () => new Promise<void>((resolve) => { (globalThis as { promptAnswered?: () => void }).promptAnswered = resolve; });
-      },
+      phone: promptHeld,
       async run(capture) {
         const { page } = capture;
+        await capture.onPhone((phone) => { phone.voice.grantOnRequest = false; });
         await composerRecorder(capture);
         await capture.shot("the recorder open, the microphone refused at the prompt");
         await control(page, "Start recording").click();
@@ -1165,14 +1138,12 @@ export const voice: AreaFlows = {
       id: "dictation-late",
       title: "Dictation in Messages: transcribing, leaving before it arrives, and a new message",
       stories: ['spec/app/voice/index.md, "Story: Dictate into a field"', 'spec/app/voice/dictation.md, "Story: Dictate instead of typing"'],
-      phone: (world) => {
-        world.voice.permission = "prompt";
-        const held = globalThis as { promptAnswered?: () => void; transcribed?: () => void };
-        world.voice.permissionGate = () => new Promise<void>((resolve) => { held.promptAnswered = resolve; });
-        world.voice.transcriptionGate = () => new Promise<void>((resolve) => { held.transcribed = resolve; });
-      },
+      phone: promptHeld,
       async run(capture) {
         const { page } = capture;
+        await capture.onPhone((phone) => {
+          phone.voice.transcriptionGate = () => new Promise<void>((resolve) => { (globalThis as { transcribed?: () => void }).transcribed = resolve; });
+        });
         await mayasTexts(capture);
         await control(page, /^Dictate a text to/).click();
         await page.waitForTimeout(800);
@@ -1393,18 +1364,13 @@ export const voice: AreaFlows = {
       id: "listener",
       title: "See and control the always-on listener: listening, its settings, pausing",
       stories: ['spec/app/voice/listener.md, "Story: See and control the listener"'],
-      phone: (world) => {
-        world.settings.listener = {
-          status: { available: true, state: "LISTENING", label: "Listening", consented: true, listening: true, microphoneOpen: true },
-          pauseReply: new Promise<never>(() => undefined),
-          openSettings: false,
-        } as unknown as typeof world.settings.listener;
-      },
+      phone: listens,
       async run(capture) {
         const { page } = capture;
-        await capture.open("Settings");
-        await control(page, "Privacy").click();
-        await page.waitForTimeout(1500);
+        await capture.onPhone((phone) => {
+          Object.assign(phone.settings.listener as object, { pauseReply: new Promise<never>(() => undefined), openSettings: false });
+        });
+        await privacy(capture);
         await capture.shot("Privacy shows the listener listening");
         await control(page, "Listening settings").click();
         await page.waitForTimeout(1500);
@@ -1524,21 +1490,13 @@ export const voice: AreaFlows = {
       id: `listener-${id}`,
       title: `The listener ${label.toLowerCase()}`,
       stories: ['spec/app/voice/listener.md, "Story: See and control the listener"'],
-      phone: (world) => {
-        world.settings.listener = {
-          status: { available: true, state: "LISTENING", label: "Listening", consented: true, listening: true, microphoneOpen: true },
-          pauseReply: Promise.resolve({}),
-          openSettings: true,
-        } as unknown as typeof world.settings.listener;
-      },
+      phone: listens,
       async run(capture) {
         const { page } = capture;
         await capture.onPhone((world, status) => {
           (world.settings.listener as unknown as { status: unknown }).status = status;
         }, { available: !gone, state, label, consented: state !== "OFF", listening: false, microphoneOpen: false });
-        await capture.open("Settings");
-        await control(page, "Privacy").click();
-        await page.waitForTimeout(1500);
+        await privacy(capture);
         await capture.shot(`Privacy shows the listener ${label.toLowerCase()}`);
         const dismiss = control(page, "Dismiss indicator warning");
         if (await dismiss.isVisible()) {
@@ -1558,16 +1516,10 @@ export const voice: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         await openChat(page);
-        await send(page, "Read me something short");
-        await shows(page, "You said: Read me something short");
-        await actionsOf(page, "You said: Read me something short");
-        await control(page, "Read aloud", "menuitem").click();
+        await readMessage(page, "Read me something short");
         await page.waitForTimeout(1500);
         await capture.shot("the message being read aloud");
-        await send(page, "And another one");
-        await shows(page, "You said: And another one");
-        await actionsOf(page, "You said: And another one");
-        await control(page, "Read aloud", "menuitem").click();
+        await readMessage(page, "And another one");
         await page.waitForTimeout(1500);
         await capture.shot("another message read aloud in its place");
         await control(page, "Stop reading", "menuitem").click();
@@ -1585,10 +1537,7 @@ export const voice: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         await openChat(page);
-        await send(page, "Read me something short");
-        await shows(page, "You said: Read me something short");
-        await actionsOf(page, "You said: Read me something short");
-        await control(page, "Read aloud", "menuitem").click();
+        await readMessage(page, "Read me something short");
         await page.waitForTimeout(2500);
         await capture.shot("the reading failed: nothing plays and nothing says so");
       },

@@ -2,20 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
 import type { AreaFlows, Capture, Flow, Json } from "../flow.ts";
-import { textReview } from "../../fakes/text-review.ts";
+import { drawPage } from "../steps.ts";
+import type { textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
+import { pending, reviewed } from "./notes.ts";
+import { button, menu, onTop, tap } from "./photos.ts";
 
 const photo = fs.readFileSync(path.resolve(import.meta.dirname, "../../fakes/img/news.webp")).toString("base64");
 
-const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
-const tap = (page: Page, name: string | RegExp) => button(page, name).click();
 const row = (page: Page, name: string) => page.getByLabel("Listed").getByRole("button", { name, exact: true }).first();
-const onTop = (page: Page, name: string) => page.getByRole("dialog").or(page.getByRole("alertdialog")).last().getByRole("button", { name, exact: true }).first().click();
-
-async function menu(page: Page, trigger: string, item: string) {
-  await tap(page, trigger);
-  await page.getByRole("menuitem", { name: item, exact: true }).first().click();
-}
 
 const options = (page: Page, item: string) => menu(page, "Files options", item);
 const filter = (page: Page) => page.locator('input[aria-label="Filter"]');
@@ -29,6 +24,112 @@ async function filesAt({ page, open }: Capture, ...steps: string[]) {
   }
 }
 
+async function filesTop({ page, open }: Capture) {
+  await open("Files");
+  await button(page, "Internal storage").waitFor();
+}
+
+async function scanning(capture: Capture) {
+  await filesTop(capture);
+  await menu(capture.page, "Files tools", "Scan document");
+}
+
+async function renamed(page: Page, name: string) {
+  await menu(page, "File actions", "Rename");
+  await page.getByRole("dialog").last().getByLabel("Name").fill(name);
+  await onTop(page, "Rename");
+}
+
+async function picked({ page, onPhone }: Capture) {
+  await onPhone((world) => {
+    world.files.stored.push({ volume: "primary", path: "Download/picked.txt", directory: false, mimeType: "text/plain", size: 12, modified: world.files.now });
+    world.files.selectedByPicker = "Download/picked.txt";
+  });
+  await menu(page, "Files tools", "Open and remember a file");
+  await page.getByRole("dialog", { name: "Preview" }).waitFor();
+}
+
+async function previewFromVolume(page: Page, volume: string, name: string) {
+  await options(page, "Browse storage");
+  await tap(page, volume);
+  await row(page, name).click();
+  await page.getByRole("dialog", { name: "Preview" }).waitFor();
+}
+
+const scannerDialog = (page: Page) => page.getByRole("dialog", { name: "Scan document" });
+
+async function openScanWithPage(
+  capture: Capture,
+  file: { name: string; mimeType: string; buffer: Buffer },
+  inputLabel: "Add page" | "Capture new page" = "Add page",
+) {
+  const { page } = capture;
+  const scanner = scannerDialog(page);
+  await scanning(capture);
+  await page.locator(`input[aria-label="${inputLabel}"]`).setInputFiles(file);
+  await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
+  return scanner;
+}
+
+async function openCorrectPage(capture: Capture, file: { name: string; mimeType: string; buffer: Buffer }) {
+  const { page } = capture;
+  const scanner = await openScanWithPage(capture, file);
+  await tap(page, "Correct page 1");
+  await page.getByRole("button", { name: "Apply" }).waitFor();
+  await page.waitForTimeout(1200);
+  return scanner;
+}
+
+function mutateScanDraft(page: Page, change: "bump" | "another" | "damaged" | "large") {
+  return page.evaluate(async (how) => {
+    let largePages: unknown[] | undefined;
+    if (how === "large") {
+      const size = 2000;
+      const canvas = new OffscreenCanvas(size, size);
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("no canvas to draw on");
+      const image = context.createImageData(size, size);
+      const grain = new Uint32Array(image.data.buffer);
+      for (let at = 0; at < grain.length; at += 1) grain[at] = (Math.random() * 0xffffff) | 0xff000000;
+      context.putImageData(image, 0, 0);
+      const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 });
+      largePages = [1, 2, 3, 4, 5].map((id) => ({ page: { image: id, camera: false, text: id, blank: true, edits: 0, links: 0 }, blob, width: size, height: size, words: { text: "", lines: [], links: [] } }));
+    }
+    await new Promise<void>((resolve, reject) => {
+      const opened = indexedDB.open("alpha-scan-pages", 1);
+      opened.onerror = () => reject(new Error(opened.error?.message));
+      opened.onsuccess = () => {
+        const store = opened.result.transaction("scan", "readwrite").objectStore("scan");
+        const write = (value: unknown) => {
+          store.put(value, "current");
+          store.transaction.oncomplete = () => { opened.result.close(); resolve(); };
+        };
+        if (largePages !== undefined) {
+          write({ revision: 1, pages: largePages });
+          return;
+        }
+        const read = store.get("current");
+        read.onsuccess = () => {
+          const kept = read.result as { revision: number; pages: unknown[] };
+          write(how === "damaged"
+            ? { revision: "torn", pages: [] }
+            : { revision: kept.revision + 1, pages: how === "another" ? kept.pages.slice(0, 1) : kept.pages });
+        };
+      };
+    });
+  }, change);
+}
+
+const durableFiles: NonNullable<Flow["phone"]> = (world) => {
+  const kept = sessionStorage.getItem("capture-files");
+  if (kept !== null) {
+    const { stored, trash } = JSON.parse(kept) as Pick<typeof world.files, "stored" | "trash">;
+    world.files.stored.splice(0, Infinity, ...stored);
+    world.files.trash.splice(0, Infinity, ...trash);
+  }
+  addEventListener("pagehide", () => { sessionStorage.setItem("capture-files", JSON.stringify({ stored: world.files.stored, trash: world.files.trash })); });
+};
+
 async function unchoose(page: Page) {
   if (await button(page, "Cancel").isVisible()) await tap(page, "Cancel");
 }
@@ -40,15 +141,7 @@ async function choose(page: Page, ...names: string[]) {
 
 
 /** A document photographed for the scanner: `lines` of text on white paper, as a PNG. */
-async function paper(page: Page, lines: readonly string[]): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
-  const browser = page.context().browser();
-  if (browser === null) throw new Error("the capture has no browser to draw a page in");
-  const drawing = await browser.newPage({ viewport: { width: 600, height: 780 } });
-  await drawing.setContent(`<body style="margin:0;background:#ddd;display:grid;place-items:center;height:100vh"><div style="background:#fff;width:520px;height:700px;padding:48px;box-sizing:border-box;font:24px Georgia,serif;line-height:1.6;color:#111">${lines.map((line) => `<p style="margin:0 0 18px">${line}</p>`).join("")}</div></body>`);
-  const buffer = await drawing.screenshot();
-  await drawing.close();
-  return { name: `${lines[0]?.slice(0, 12) ?? "page"}.png`, mimeType: "image/png", buffer };
-}
+const paper = (page: Page, lines: readonly string[]) => drawPage(page, lines, `${lines[0]?.slice(0, 12) ?? "page"}.png`);
 
 /** A picture of nothing: no edge to find and no text to read. */
 async function whitePage(page: Page): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
@@ -60,21 +153,13 @@ async function whitePage(page: Page): Promise<{ name: string; mimeType: string; 
   return { name: "white.png", mimeType: "image/png", buffer };
 }
 
-/** What eliza's agent says of a request the owner reviews on the phone (agent-host `device-actions/proposal/action.vibe`, `reviewText`). */
-const reviewed = "Review this request on your phone before it can run.";
-
 /**
  * The agent's next turn: a Files request `id` of `operation` proposed as eliza grounds it. A filter or an open asked on a turn
  * that may act on Files runs at once, under the agent's own `words`; anything else waits for the owner's review, under
  * eliza's fixed sentence, and names the owner's message only where the turn carried it.
  */
 function proposes(world: Scene, id: string, operation: Parameters<typeof textReview>[2], words: string, direct: boolean) {
-  const review = world.telephony.textReview ?? textReview(world.notes.owner, id, operation);
-  world.telephony.textReview = review;
-  review.proposal.id = id;
-  review.proposal.state = "pending";
-  review.proposal.expiresAt = new Date(Date.now() + 300_000).toISOString();
-  review.proposal.payload.operation = operation;
+  const review = pending(world, id, operation, 5);
   world.ask.nextReplyChunks = [direct ? words : reviewed];
   world.ask.nextActions = (metadata) => {
     const carried = (metadata as { voiceUi?: { agentActionMode?: string } } | undefined)?.voiceUi?.agentActionMode === "direct-files-v1";
@@ -96,6 +181,16 @@ async function askFirst({ page, open, press }: Capture) {
 async function converse(page: Page) {
   if (await button(page, "Open conversation").isVisible()) await tap(page, "Open conversation");
   await page.getByLabel("Message Alpha").waitFor();
+}
+
+function asking({ page, world }: Capture, words: string, settle = 0) {
+  return async (id: string, operation: Parameters<typeof textReview>[2], said: string) => {
+    await converse(page);
+    proposes(world, id, operation, words, false);
+    await say(page, said);
+    await button(page, "Approve").waitFor({ timeout: 30_000 });
+    if (settle > 0) await page.waitForTimeout(settle);
+  };
 }
 
 async function say(page: Page, text: string) {
@@ -188,6 +283,12 @@ const withoutAccess: NonNullable<Flow["phone"]> = (world) => {
 };
 
 /** A second of a 440 Hz tone, as a WAV file's bytes. */
+const threeTrashed: NonNullable<Flow["phone"]> = (world) => {
+  for (const [at, name] of ["old receipt.txt", "draft.txt", "notes copy.txt"].entries()) {
+    world.files.trash.push({ id: String(100 + at), was: { volume: "primary", path: `Download/${name}`, directory: false, mimeType: "text/plain", size: 120, modified: world.files.now }, deletedAt: world.files.now - at * 86_400_000 });
+  }
+};
+
 function tone(): string {
   const rate = 8000;
   const samples = rate;
@@ -261,8 +362,7 @@ export const files: AreaFlows = {
       stories: ['spec/app/files/index.md, "Story: Browse my storage"'],
       async run(capture) {
         const { page, shot } = capture;
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
+        await filesTop(capture);
         await shot("Files at the top: volumes, categories, Trash");
         await tap(page, "Internal storage");
         await row(page, "Documents").waitFor();
@@ -360,10 +460,7 @@ export const files: AreaFlows = {
         await page.getByRole("dialog", { name: "Preview" }).waitFor();
         await shot("a picture");
         await tap(page, "Close");
-        await options(page, "Browse storage");
-        await tap(page, "SD card");
-        await row(page, "song.mp3").click();
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
+        await previewFromVolume(page, "SD card", "song.mp3");
         await shot("a song");
         await tap(page, "Close");
         await capture.press("back");
@@ -460,18 +557,11 @@ export const files: AreaFlows = {
         await page.getByRole("dialog", { name: "Preview" }).waitFor();
         await shot("selected again with the system picker");
         await onPhone((world) => { world.files.pickerRenameNeedsReselection = true; });
-        await menu(page, "File actions", "Rename");
-        await page.getByRole("dialog").last().getByLabel("Name").fill("reselect.txt");
-        await onTop(page, "Rename");
+        await renamed(page, "reselect.txt");
         await button(page, "Select again").waitFor();
         await shot("renamed by its provider: select it again");
         await tap(page, "Close");
-        await onPhone((world) => {
-          world.files.stored.push({ volume: "primary", path: "Download/picked.txt", directory: false, mimeType: "text/plain", size: 12, modified: world.files.now });
-          world.files.selectedByPicker = "Download/picked.txt";
-        });
-        await menu(page, "Files tools", "Open and remember a file");
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
+        await picked(capture);
         await shot("a file opened with the system picker");
         await tap(page, "Close");
         await shot("Recent after picking");
@@ -715,9 +805,7 @@ export const files: AreaFlows = {
         const { page, shot } = capture;
         const first = await paper(page, ["Dinner at Nopa", "Friday, December 4, 2026 at 7:00 PM", "560 Divisadero St, San Francisco", "Book at https://tables.example/nopa"]);
         const second = await paper(page, ["Lease renewal", "The tenant agrees to renew for twelve months.", "Signed on November 20, 2026."]);
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         const scanner = page.getByRole("dialog", { name: "Scan document" });
         await scanner.waitFor();
         await shot("the scanner with no pages");
@@ -774,9 +862,7 @@ export const files: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         const sheet = await paper(page, ["Receipt", "Coffee 4.50", "Bagel 3.25", "Total 7.75"]);
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         const scanner = page.getByRole("dialog", { name: "Scan document" });
         await page.locator('input[aria-label="Add page"]').setInputFiles(sheet);
         await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
@@ -1075,15 +1161,10 @@ export const files: AreaFlows = {
         'spec/app/files/trash.md, "Story: Bring something back"',
         'spec/app/files/trash.md, "Story: Erase for good"',
       ],
-      phone: (world) => {
-        for (const [at, name] of ["old receipt.txt", "draft.txt", "notes copy.txt"].entries()) {
-          world.files.trash.push({ id: String(100 + at), was: { volume: "primary", path: `Download/${name}`, directory: false, mimeType: "text/plain", size: 120, modified: world.files.now }, deletedAt: world.files.now - at * 86_400_000 });
-        }
-      },
+      phone: threeTrashed,
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
+        await filesTop(capture);
         await hold(capture);
         await tap(page, "Trash");
         await page.getByText("Loading…").first().waitFor();
@@ -1212,10 +1293,7 @@ export const files: AreaFlows = {
         await page.waitForTimeout(800);
         await shot("a picture");
         await tap(page, "Close");
-        await options(page, "Browse storage");
-        await tap(page, "SD card");
-        await row(page, "song.mp3").click();
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
+        await previewFromVolume(page, "SD card", "song.mp3");
         await page.waitForTimeout(800);
         await shot("a song, ready to play");
         await tap(page, "Play");
@@ -1305,18 +1383,17 @@ export const files: AreaFlows = {
         await page.getByRole("menuitem", { name: "Use in email" }).click();
         await page.waitForTimeout(1500);
         await shot("offered to Inbox for review");
-        await capture.press("home");
-        await capture.open("Files");
-        await row(page, "poster.png").click();
-        await page.getByRole("img", { name: "poster.png" }).waitFor();
-        await menu(page, "File actions", "Use in Messages");
+        const reopenAction = async (item: string) => {
+          await capture.press("home");
+          await capture.open("Files");
+          await row(page, "poster.png").click();
+          await page.getByRole("img", { name: "poster.png" }).waitFor();
+          await menu(page, "File actions", item);
+        };
+        await reopenAction("Use in Messages");
         await page.waitForTimeout(1500);
         await shot("offered to Messages: choose who gets it");
-        await capture.press("home");
-        await capture.open("Files");
-        await row(page, "poster.png").click();
-        await page.getByRole("img", { name: "poster.png" }).waitFor();
-        await menu(page, "File actions", "Open in Android");
+        await reopenAction("Open in Android");
         await page.waitForTimeout(800);
         await shot("opened in Android's app for it: Files stays as it was");
       },
@@ -1397,8 +1474,7 @@ export const files: AreaFlows = {
         await page.getByText("Open Files to review this action.").waitFor({ timeout: 30_000 });
         await shot("a change asked away from Files: open Files to review it");
         await tap(page, "Minimize chat");
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
+        await filesTop(capture);
         await tap(page, "Open conversation");
         await button(page, "Approve").waitFor({ timeout: 30_000 });
         await shot("in Files, the move's card to approve");
@@ -1454,9 +1530,7 @@ export const files: AreaFlows = {
           Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (now ? "hidden" : "visible") });
           document.dispatchEvent(new Event("visibilitychange"));
         }, hidden);
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         await scanner.waitFor();
         for (const [at, control] of ["Capture new page", "Add page"].entries()) {
           const picked = page.waitForEvent("filechooser");
@@ -1487,11 +1561,7 @@ export const files: AreaFlows = {
         page.on("request", (request) => {
           if (request.method() === "POST" && request.url().includes("/api/notes/interact")) asked += 1;
         });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Add page"]').setInputFiles(await paper(page, ["Book club", "Read chapters 4 to 6"]));
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
+        await openScanWithPage(capture, await paper(page, ["Book club", "Read chapters 4 to 6"]));
         await scanner.getByRole("button", { name: "Read text" }).first().click();
         await scanner.getByRole("button", { name: "Copy text" }).waitFor({ timeout: 60_000 });
         await tap(page, "Make note");
@@ -1525,9 +1595,7 @@ export const files: AreaFlows = {
         const first = await paper(page, ["Book club", "Read chapters 4 to 6", "See https://club.example/notes"]);
         const second = await paper(page, ["Book club, again", "Bring the second volume."]);
         const blank = await paper(page, []);
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         const scanner = page.getByRole("dialog", { name: "Scan document" });
         await page.locator('input[aria-label="Capture new page"]').setInputFiles(first);
         await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
@@ -1581,9 +1649,7 @@ export const files: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         const sheet = await paper(page, ["One page of twenty"]);
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         const scanner = page.getByRole("dialog", { name: "Scan document" });
         for (let at = 1; at <= 20; at += 1) {
           await page.locator('input[aria-label="Add page"]').setInputFiles(sheet);
@@ -1603,12 +1669,7 @@ export const files: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, world, onPhone } = capture;
-        const asked = async (id: string, operation: Parameters<typeof textReview>[2], said: string) => {
-          await converse(page);
-          proposes(world, id, operation, "", false);
-          await say(page, said);
-          await button(page, "Approve").waitFor({ timeout: 30_000 });
-        };
+        const asked = asking(capture, "");
         const approve = async () => {
           await tap(page, "Approve");
           await button(page, "Approve").waitFor({ state: "detached", timeout: 20_000 });
@@ -1733,13 +1794,7 @@ export const files: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, world, onPhone } = capture;
-        const asked = async (id: string, operation: Parameters<typeof textReview>[2], said: string) => {
-          await converse(page);
-          proposes(world, id, operation, reviewed, false);
-          await say(page, said);
-          await button(page, "Approve").waitFor({ timeout: 30_000 });
-          await page.waitForTimeout(800);
-        };
+        const asked = asking(capture, reviewed, 800);
         const approve = async () => {
           await tap(page, "Approve");
           await button(page, "Approve").waitFor({ state: "detached", timeout: 30_000 });
@@ -2073,8 +2128,7 @@ export const files: AreaFlows = {
       stories: ['spec/app/files/index.md, "Story: Change my files"', 'spec/app/files/change.md, "Story: Change my files"'],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
+        await filesTop(capture);
         await menu(page, "Files tools", "New folder");
         await shot("New folder at the top: the main storage opens under the name");
         await page.getByRole("dialog").last().getByLabel("Name").fill("Taxes 2026");
@@ -2273,24 +2327,15 @@ export const files: AreaFlows = {
         await shot("a rename Files could not confirm");
         await tap(page, "Close");
         await options(page, "Browse storage");
-        await onPhone((world) => {
-          world.files.stored.push({ volume: "primary", path: "Download/picked.txt", directory: false, mimeType: "text/plain", size: 12, modified: world.files.now });
-          world.files.selectedByPicker = "Download/picked.txt";
-        });
-        await menu(page, "Files tools", "Open and remember a file");
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
+        await picked(capture);
         await page.waitForTimeout(800);
         await shot("a picked document: its name and type only");
-        await menu(page, "File actions", "Rename");
-        await page.getByRole("dialog").last().getByLabel("Name").fill("chosen.txt");
-        await onTop(page, "Rename");
+        await renamed(page, "chosen.txt");
         await page.getByRole("dialog", { name: "Preview" }).getByText("chosen.txt").first().waitFor();
         await page.waitForTimeout(600);
         await shot("renamed through its provider, its access kept");
         await onPhone((world) => { world.files.selections.clear(); });
-        await menu(page, "File actions", "Rename");
-        await page.getByRole("dialog").last().getByLabel("Name").fill("again.txt");
-        await onTop(page, "Rename");
+        await renamed(page, "again.txt");
         await page.getByText(/could not confirm the rename/).waitFor();
         await shot("the provider could not confirm the rename");
         await tap(page, "Close");
@@ -2388,18 +2433,12 @@ export const files: AreaFlows = {
         'spec/app/files/trash.md, "Story: See what is in the Trash"',
         'spec/app/files/trash.md, "Story: Come back to the Trash after a restart"',
       ],
-      phone: (world) => {
-        for (const name of ["a.txt", "b.txt", "c.txt"]) world.files.stored.push({ volume: "primary", path: `Download/${name}`, directory: false, mimeType: "text/plain", size: 40, modified: 1_790_000_000_000 });
-        const kept = sessionStorage.getItem("capture-files");
-        if (kept !== null) {
-          const { stored, trash } = JSON.parse(kept) as Pick<typeof world.files, "stored" | "trash">;
-          world.files.stored.splice(0, Infinity, ...stored);
-          world.files.trash.splice(0, Infinity, ...trash);
-        }
-        addEventListener("pagehide", () => { sessionStorage.setItem("capture-files", JSON.stringify({ stored: world.files.stored, trash: world.files.trash })); });
-      },
+      phone: durableFiles,
       async run(capture) {
         const { page, shot, onPhone } = capture;
+        await onPhone((world) => {
+          for (const name of ["a.txt", "b.txt", "c.txt"]) world.files.stored.push({ volume: "primary", path: `Download/${name}`, directory: false, mimeType: "text/plain", size: 40, modified: 1_790_000_000_000 });
+        });
         const toTrash = async () => {
           await unchoose(page);
           await options(page, "Browse storage");
@@ -2497,24 +2536,10 @@ export const files: AreaFlows = {
           await page.mouse.wheel(0, -5000);
           await page.waitForTimeout(600);
         };
-        const draft = (change: "another" | "damaged") => page.evaluate((how) => new Promise<void>((resolve, reject) => {
-          const opened = indexedDB.open("alpha-scan-pages", 1);
-          opened.onerror = () => reject(new Error(opened.error?.message));
-          opened.onsuccess = () => {
-            const store = opened.result.transaction("scan", "readwrite").objectStore("scan");
-            const read = store.get("current");
-            read.onsuccess = () => {
-              const kept = read.result as { revision: number; pages: unknown[] };
-              store.put(how === "damaged" ? { revision: "torn", pages: [] } : { revision: kept.revision + 1, pages: kept.pages.slice(0, 1) }, "current");
-              store.transaction.oncomplete = () => { opened.result.close(); resolve(); };
-            };
-          };
-        }), change);
+        const draft = (change: "another" | "damaged") => mutateScanDraft(page, change);
         const first = await paper(page, ["Meeting notes", "Agenda and actions"]);
         const second = await paper(page, ["Second sheet", "Budget and dates"]);
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         await scanner.waitFor();
         await page.locator('input[aria-label="Add page"]').setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not a picture") });
         await page.getByText(/Choose a JPEG, PNG or WebP/).waitFor();
@@ -2610,9 +2635,7 @@ export const files: AreaFlows = {
         const sheet = await paper(page, ["Meeting notes", "Agenda and actions"]);
         const heavy = { ...sheet, buffer: Buffer.concat([sheet.buffer, Buffer.alloc(15_500_000)]) };
         await capture.onPhone((phone) => { phone.settings.timeoutScalePercent = 500; });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         await scanner.waitFor();
         for (let at = 1; at <= 4; at += 1) {
           await page.locator('input[aria-label="Add page"]').setInputFiles(heavy);
@@ -2631,7 +2654,6 @@ export const files: AreaFlows = {
       stories: ['spec/app/files/correction.md, "Story: Correct a page\'s edges"'],
       async run(capture) {
         const { page, shot } = capture;
-        const scanner = page.getByRole("dialog", { name: "Scan document" });
         const drag = async (corner: string, dx: number, dy: number) => {
           const box = await page.getByRole("button", { name: `${corner} corner` }).boundingBox();
           if (box === null) throw new Error(`${corner} is not drawn`);
@@ -2639,14 +2661,7 @@ export const files: AreaFlows = {
           await page.mouse.down();
           await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 6 });
         };
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Add page"]').setInputFiles(await paper(page, ["Corner to corner", "A page to straighten"]));
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
-        await tap(page, "Correct page 1");
-        await page.getByRole("button", { name: "Apply" }).waitFor();
-        await page.waitForTimeout(1200);
+        await openCorrectPage(capture, await paper(page, ["Corner to corner", "A page to straighten"]));
         await shot("the page's edges found");
         await drag("Top left", 60, 70);
         await shot("a corner being dragged: Apply withheld");
@@ -2720,9 +2735,7 @@ export const files: AreaFlows = {
           await reading;
           await route.continue();
         });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         await page.locator('input[aria-label="Add page"]').setInputFiles(letter);
         await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
         failing = true;
@@ -2834,12 +2847,7 @@ export const files: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        const scanner = page.getByRole("dialog", { name: "Scan document" });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Capture new page"]').setInputFiles(await paper(page, ["Book club", "Read chapters 4 to 6"]));
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
+        const scanner = await openScanWithPage(capture, await paper(page, ["Book club", "Read chapters 4 to 6"]), "Capture new page");
         await scanner.getByRole("button", { name: "Read text" }).first().click();
         await scanner.getByRole("button", { name: "Copy text" }).waitFor({ timeout: 90_000 });
         await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error("denied")); });
@@ -2882,8 +2890,7 @@ export const files: AreaFlows = {
           await scanner.getByText(words).waitFor({ timeout: 60_000 });
           await scanner.getByText(words).scrollIntoViewIfNeeded();
         };
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
+        await filesTop(capture);
         await scan();
         await page.locator('input[aria-label="Capture new page"]').setInputFiles(await paper(page, ["Invoice 12", "Due in thirty days"]));
         await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
@@ -2952,7 +2959,6 @@ export const files: AreaFlows = {
       phone: (world) => { world.files.scanSaves = "refused"; },
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        const scanner = page.getByRole("dialog", { name: "Scan document" });
         const review = page.getByRole("dialog", { name: /Review (searchable PDF|text)/ });
         let failing = true;
         await page.context().route(/\/ocr\//, async (route) => {
@@ -2960,11 +2966,7 @@ export const files: AreaFlows = {
           await page.waitForTimeout(4000);
           await route.abort();
         });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Add page"]').setInputFiles(await paper(page, ["Minutes", "Approved by all"]));
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
+        await openScanWithPage(capture, await paper(page, ["Minutes", "Approved by all"]));
         await tap(page, "Searchable PDF");
         await review.waitFor();
         await shot("reading page 1 of 1");
@@ -3010,33 +3012,11 @@ export const files: AreaFlows = {
         const { page, shot } = capture;
         const scanner = page.getByRole("dialog", { name: "Scan document" });
         const review = page.getByRole("dialog", { name: /Review (searchable PDF|text)/ });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
+        await scanning(capture);
         await scanner.waitFor();
         await page.waitForTimeout(1000);
         await tap(page, "Close document");
-        await page.evaluate(async () => {
-          const size = 2000;
-          const canvas = new OffscreenCanvas(size, size);
-          const context = canvas.getContext("2d");
-          if (context === null) throw new Error("no canvas to draw on");
-          const image = context.createImageData(size, size);
-          const grain = new Uint32Array(image.data.buffer);
-          for (let at = 0; at < grain.length; at += 1) grain[at] = (Math.random() * 0xffffff) | 0xff000000;
-          context.putImageData(image, 0, 0);
-          const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 });
-          const pages = [1, 2, 3, 4, 5].map((id) => ({ page: { image: id, camera: false, text: id, blank: true, edits: 0, links: 0 }, blob, width: size, height: size, words: { text: "", lines: [], links: [] } }));
-          await new Promise<void>((resolve, reject) => {
-            const opened = indexedDB.open("alpha-scan-pages", 1);
-            opened.onerror = () => reject(new Error(opened.error?.message));
-            opened.onsuccess = () => {
-              const store = opened.result.transaction("scan", "readwrite").objectStore("scan");
-              store.put({ revision: 1, pages }, "current");
-              store.transaction.oncomplete = () => { opened.result.close(); resolve(); };
-            };
-          });
-        });
+        await mutateScanDraft(page, "large");
         await menu(page, "Files tools", "Scan document");
         await scanner.getByRole("button", { name: "Resume draft" }).first().click();
         await scanner.getByRole("img", { name: "Document page 5" }).waitFor({ timeout: 60_000 });
@@ -3059,12 +3039,7 @@ export const files: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        const scanner = page.getByRole("dialog", { name: "Scan document" });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Capture new page"]').setInputFiles(await paper(page, ["Permit", "Valid until June"]));
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
+        const scanner = await openScanWithPage(capture, await paper(page, ["Permit", "Valid until June"]), "Capture new page");
         await page.waitForTimeout(800);
         await scanner.getByRole("button", { name: "Keep photo" }).click();
         await page.waitForTimeout(800);
@@ -3096,13 +3071,8 @@ export const files: AreaFlows = {
       title: "Ask before Alpha acts: a filter or an open asked from Files waits on its card, and a file slow to load",
       stories: ['spec/app/files/index.md, "Story: Let the agent read my files"'],
       async run(capture) {
-        const { page, shot, world } = capture;
-        const asked = async (id: string, operation: Parameters<typeof textReview>[2], said: string) => {
-          await converse(page);
-          proposes(world, id, operation, "", false);
-          await say(page, said);
-          await button(page, "Approve").waitFor({ timeout: 30_000 });
-        };
+        const { page, shot } = capture;
+        const asked = asking(capture, "");
         await askFirst(capture);
         await filesAt(capture, "Documents");
         await asked("ask-filter", { type: "files_filter", kind: "pdf", folder: "Download" }, "only the pdfs from my downloads");
@@ -3200,11 +3170,7 @@ export const files: AreaFlows = {
       id: "trash-folder",
       title: "A deleted folder in the Trash; items held while an erase works; an erase the phone did in part, or not at all",
       stories: ['spec/app/files/trash.md, "Story: See what is in the Trash"', 'spec/app/files/trash.md, "Story: Erase for good"'],
-      phone: (world) => {
-        for (const [at, name] of ["old receipt.txt", "draft.txt", "notes copy.txt"].entries()) {
-          world.files.trash.push({ id: String(100 + at), was: { volume: "primary", path: `Download/${name}`, directory: false, mimeType: "text/plain", size: 120, modified: world.files.now }, deletedAt: world.files.now - at * 86_400_000 });
-        }
-      },
+      phone: threeTrashed,
       async run(capture) {
         const { page, shot, onPhone } = capture;
         await filesAt(capture, "Documents");
@@ -3253,15 +3219,7 @@ export const files: AreaFlows = {
       id: "trash-undo",
       title: "Undo pressed, and refused by the phone or cut off by a restart",
       stories: ['spec/app/files/trash.md, "Story: Delete into the Trash"', 'spec/app/files/trash.md, "Story: Come back to the Trash after a restart"'],
-      phone: (world) => {
-        const kept = sessionStorage.getItem("capture-files");
-        if (kept !== null) {
-          const { stored, trash } = JSON.parse(kept) as Pick<typeof world.files, "stored" | "trash">;
-          world.files.stored.splice(0, Infinity, ...stored);
-          world.files.trash.splice(0, Infinity, ...trash);
-        }
-        addEventListener("pagehide", () => { sessionStorage.setItem("capture-files", JSON.stringify({ stored: world.files.stored, trash: world.files.trash })); });
-      },
+      phone: durableFiles,
       async run(capture) {
         const { page, shot } = capture;
         const deletes = async (name: string) => {
@@ -3310,14 +3268,7 @@ export const files: AreaFlows = {
         const scanner = page.getByRole("dialog", { name: "Scan document" });
         const sheet = await paper(page, ["Corner to corner", "A page to straighten"]);
         const white = await whitePage(page);
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Add page"]').setInputFiles(white);
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
-        await tap(page, "Correct page 1");
-        await page.getByRole("button", { name: "Apply" }).waitFor();
-        await page.waitForTimeout(1200);
+        await openCorrectPage(capture, white);
         await shot("no edges found on the picture: the whole page is outlined");
         await tap(page, "Cancel correction");
         await page.locator('input[aria-label="Add page"]').setInputFiles(sheet);
@@ -3349,25 +3300,9 @@ export const files: AreaFlows = {
           await page.waitForTimeout(1500);
           await scanner.getByText("Draft options").scrollIntoViewIfNeeded();
         };
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Add page"]').setInputFiles(await paper(page, ["Meeting notes", "Agenda and actions"]));
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
+        await openScanWithPage(capture, await paper(page, ["Meeting notes", "Agenda and actions"]));
         await page.waitForTimeout(1200);
-        await page.evaluate(() => new Promise<void>((resolve, reject) => {
-          const opened = indexedDB.open("alpha-scan-pages", 1);
-          opened.onerror = () => reject(new Error(opened.error?.message));
-          opened.onsuccess = () => {
-            const store = opened.result.transaction("scan", "readwrite").objectStore("scan");
-            const read = store.get("current");
-            read.onsuccess = () => {
-              const kept = read.result as { revision: number; pages: unknown[] };
-              store.put({ revision: kept.revision + 1, pages: kept.pages }, "current");
-              store.transaction.oncomplete = () => { opened.result.close(); resolve(); };
-            };
-          };
-        }));
+        await mutateScanDraft(page, "bump");
         await erase();
         await shot("deleting found another draft stored: that draft remains, the pages are gone, and nothing is said");
         await scanner.getByRole("button", { name: "Resume draft" }).first().click();
@@ -3389,13 +3324,8 @@ export const files: AreaFlows = {
       phone: (world) => { world.files.scanSaves = "confirmed"; },
       async run(capture) {
         const { page, shot } = capture;
-        const scanner = page.getByRole("dialog", { name: "Scan document" });
         const review = page.getByRole("dialog", { name: /Review (searchable PDF|text)/ });
-        await capture.open("Files");
-        await button(page, "Internal storage").waitFor();
-        await menu(page, "Files tools", "Scan document");
-        await page.locator('input[aria-label="Add page"]').setInputFiles(await whitePage(page));
-        await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
+        const scanner = await openScanWithPage(capture, await whitePage(page));
         await page.locator('input[aria-label="Add page"]').setInputFiles(await paper(page, ["Minutes of the meeting", ...Array.from({ length: 11 }, (_, at) => `Item ${String(at + 1)}: the committee approved the report`)]));
         await scanner.getByRole("img", { name: "Document page 2" }).waitFor();
         await tap(page, "Searchable PDF");

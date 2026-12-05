@@ -1,23 +1,34 @@
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import type { ClockScene } from "../../fakes/clock.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
-import { away } from "./shell.ts";
+import { away, hold, homeOf } from "./shell.ts";
+
+async function openAddSheet(page: Page, target: Locator) {
+  await hold(page, target, 900);
+  await page.getByRole("button", { name: "Add to Home" }).click();
+  return page.getByRole("dialog", { name: "Add to Home" });
+}
 
 /** `apps` put on Home the way a person does it: hold a tile, Add to Home, pick each, close the sheet, Done. */
 export async function addToHome(page: Page, apps: readonly string[]) {
-  const home = page.locator("[data-alpha-home-layer]:not([inert])");
-  const box = await home.getByRole("button", { name: "Notes", exact: true }).first().boundingBox();
-  if (box === null) throw new Error("Home draws no Notes tile");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(900);
-  await page.mouse.up();
-  await page.getByRole("button", { name: "Add to Home" }).click();
-  const sheet = page.getByRole("dialog", { name: "Add to Home" });
+  const sheet = await openAddSheet(page, homeOf(page).getByRole("button", { name: "Notes", exact: true }).first());
   for (const app of apps) await sheet.getByRole("button", { name: app, exact: true }).click();
   if (await sheet.isVisible()) await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Done" }).click();
+}
+
+export async function addAndOpenOnPhone(page: Page, shot: Capture["shot"], app: string, ready: string, timeout?: number) {
+  const sheet = await openAddSheet(page, page.locator('[data-home-tile="view:Notes"]'));
+  await sheet.waitFor();
+  await shot(`Add to Home offers ${app}`);
+  await sheet.getByRole("button", { name: app, exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Done" }).click();
+  await shot(`${app} on Home`);
+  await homeOf(page).getByRole("button", { name: new RegExp(`^${app}`) }).first().click();
+  await page.getByText(ready).waitFor(timeout === undefined ? undefined : { timeout });
+  await shot(`${app} opened on the phone`);
 }
 
 /** Clock added to Home and opened from its tile. */
