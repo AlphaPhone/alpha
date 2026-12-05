@@ -28,7 +28,7 @@ import { simulation, type Simulation } from "./simulate.ts";
 import { vibestackCommand } from "./skill-links.ts";
 import { runTasks } from "./tasks.ts";
 import { tests } from "./testing/check.ts";
-import { sha, digest, indent, packageScripts, pruneSidecars, configuredSnapshot, watchStamp, testInputs, readSrc, codeDirs, codeDirOf, owner, specOwnerPaths, projectRoot, allDone, UNREAD, workspacePackages, fileDigestIfExists, filesUnder, withSpecDir, SIMULATIONS, TRACES, type Citation, type Reported, type SrcFile, type WatchedPath } from "./util.ts";
+import { sha, digest, indent, packageScripts, pruneSidecars, configuredSnapshot, watchStamp, testInputs, readSrc, codeDirs, codeDirOf, owner, specOwnerPaths, projectRoot, allDone, pool, UNREAD, workspacePackages, fileDigestIfExists, filesUnder, withSpecDir, SIMULATIONS, TRACES, type Citation, type Reported, type SrcFile, type WatchedPath } from "./util.ts";
 import { profile, type TestProfile } from "./testing/profile.ts";
 
 export { readSpecs, parseSpec, expandListHelpers, type Spec, type Rule, type Story } from "./parse.ts";
@@ -622,6 +622,13 @@ async function typecheck(memory: Memory, root: string, dir: string, compiler: "v
   return { ok: r.ok, out: lines.filter((line) => !line.startsWith("bundled:///") && !local(line)).join("\n"), cacheable, extraFiles };
 }
 
+/**
+ * What one package's tests are given of the memory the check may use, so that the packages tested at once fit in it:
+ * an application's journeys, each beside a real agent and compiling its sources on a cold cache, reach 4 GB on one
+ * worker, and a 16 GB box running every package's tests at once lets the kernel kill whichever is largest.
+ */
+const TEST_PACKAGE_BYTES = 5 * 1024 ** 3;
+
 type CheckPhase = "generation" | "simulation" | "types" | "proof" | "tests" | "traces" | "explore" | "review";
 type EndPhase = (at?: number) => void;
 type StartPhase = (phase: CheckPhase) => EndPhase;
@@ -969,6 +976,31 @@ async function checkLocked(root: string, accept: false | "frozen" | "reviews" | 
       ledger = proofs.ledger;
       if (!allOk) skip("tests, traces and explore", restates);
       else {
+        if (config.stages.tests === "skip") {
+          skip("tests", "disabled by vibestack config");
+        } else {
+          const tested = observe?.("tests");
+          const testsRemembered = new Set<string>();
+          const maxWorkers = Math.max(1, Math.floor(os.availableParallelism() / Math.max(1, dirs.length * activePeerCount())));
+          const usable = Math.min(os.totalmem(), process.constrainedMemory() || Number.POSITIVE_INFINITY);
+          const packagesAtOnce = Math.max(1, Math.floor(usable / TEST_PACKAGE_BYTES));
+          const allTestRows = await withSpecDir(config.spec.dir, () => pool(dirs, (dir) =>
+            tests(root, dir, specs, (key, ran, keep) => {
+              if (!key.startsWith("static-v1:")) testsRemembered.add(dir);
+              return remembered(memory, entry(root, "tests", dir, { inputs: key }), ran, keep);
+            }, mode, memory.fresh, config.stages.tests === "vitest", {
+              maxWorkers,
+              onCitations: (rows) => { citationDirs++; collectedCitations.push(...rows); },
+            }), packagesAtOnce));
+          for (let i = 0; i < dirs.length; i++) {
+            const ranSuite = allTestRows[i].some(([ok, , summary, , where]) => ok && summary === "pass" && where?.endsWith("run test"));
+            if (ranSuite && !testsRemembered.has(dirs[i])) manifestSafe = false;
+            for (const r of allTestRows[i]) report(within(dirs[i], result(r)));
+          }
+          tested?.();
+        }
+        // The pages are explored once the tests are done: a dev server, its browser and every package's tests at once
+        // outgrow a 16 GB box, and the kernel then kills whichever of them is largest.
         const exploreRemembered = new Map<string, number>();
         const explored = config.stages.explore === "skip" ? undefined : observe?.("explore");
         const explorePromise = config.stages.explore === "skip"
@@ -980,27 +1012,6 @@ async function checkLocked(root: string, accept: false | "frozen" | "reviews" | 
             }, mode, root)))
             .finally(() => explored?.());
         if (explorePromise) running.push(explorePromise.catch(() => {}));
-        if (config.stages.tests === "skip") {
-          skip("tests", "disabled by vibestack config");
-        } else {
-          const tested = observe?.("tests");
-          const testsRemembered = new Set<string>();
-          const maxWorkers = Math.max(1, Math.floor(os.availableParallelism() / Math.max(1, dirs.length * activePeerCount())));
-          const allTestRows = await withSpecDir(config.spec.dir, () => allDone(dirs.map((dir) =>
-            tests(root, dir, specs, (key, ran, keep) => {
-              if (!key.startsWith("static-v1:")) testsRemembered.add(dir);
-              return remembered(memory, entry(root, "tests", dir, { inputs: key }), ran, keep);
-            }, mode, memory.fresh, config.stages.tests === "vitest", {
-              maxWorkers,
-              onCitations: (rows) => { citationDirs++; collectedCitations.push(...rows); },
-            }))));
-          for (let i = 0; i < dirs.length; i++) {
-            const ranSuite = allTestRows[i].some(([ok, , summary, , where]) => ok && summary === "pass" && where?.endsWith("run test"));
-            if (ranSuite && !testsRemembered.has(dirs[i])) manifestSafe = false;
-            for (const r of allTestRows[i]) report(within(dirs[i], result(r)));
-          }
-          tested?.();
-        }
         const traced = observe?.("traces");
         await loadConformanceDomains(root, dirs, scripts, machines, loadDomain);
         const tracesRemembered = new Map<string, number>();
