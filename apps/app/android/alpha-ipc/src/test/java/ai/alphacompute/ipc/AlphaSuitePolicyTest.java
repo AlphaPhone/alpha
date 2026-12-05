@@ -162,6 +162,28 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(other, offer, reviewJson));
     }
 
+    @Test public void preservesOnlyLineFeedAndTabForEligibleThinValues() {
+        var policy = AlphaSuitePolicy.defaults();
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        String value = "First line\n\tSecond line";
+        assertTrue(ThinNotesObservation.acceptsInput(inbox, "inbox-compose", "field", "Message", value));
+        assertFalse(ThinNotesObservation.acceptsInput(inbox, "inbox-compose", "button", "Back from draft", value));
+        assertTrue(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Note", value));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Title", value));
+        assertFalse(ThinNotesObservation.acceptsInput(maps, "maps-place-name", "field", "Place name", value));
+        for (var app : Map.of("Slack", "slack-composer", "Telegram", "telegram-composer").entrySet()) {
+            var messenger = new ThinNotesObservation.Profile(policy.ruleForView(app.getKey()), ThinNotesObservation.APP_ACTION);
+            assertTrue(ThinNotesObservation.acceptsInput(messenger, app.getValue(), "field", "Message", value));
+        }
+        for (char forbidden : new char[] { '\r', 0x00, 0x1B, 0x7F, 0x85, 0x2028, 0x2029 }) {
+            assertFalse(ThinNotesObservation.acceptsInput(inbox, "inbox-compose", "field", "Message", "First" + forbidden + "second"));
+            assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Note", "First" + forbidden + "second"));
+        }
+        assertFalse(ThinNotesObservation.acceptsInput(inbox, "inbox-compose", "field", "Message", "\n" + "a".repeat(4_000)));
+    }
+
     @Test public void reviewedNoteDraftRequiresTheExactNotesEditorControl() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);

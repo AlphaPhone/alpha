@@ -735,6 +735,12 @@ happens. A fill of a closed chooser uses its own selection handler for one
 unique, enabled option by its displayed name. The phone checks the value
 drawn by the same chooser before reporting the selection applied.
 
+Within a thin app, line feeds and tabs go only to the current authorized
+textarea through its own text input. Other control characters and the
+Unicode line and paragraph separators are refused. A reviewed thin fill
+can carry line feeds and tabs in the Note body or Message composer of
+their exact reviewed draft.
+
 A press or fill of a control that is not consequential, proposed for the
 owner's own message whose words name it or supply the text to fill, runs
 right after the reply with no card. Ask before Alpha acts covers the

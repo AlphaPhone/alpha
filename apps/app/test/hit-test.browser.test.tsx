@@ -519,7 +519,7 @@ describe("Browser hit-test", () => {
     const name = page.getByRole("textbox", { name: "Name", exact: true });
     const input = page.getByRole("textbox", { name: "Text", exact: true });
     const draftName = "Manual workflow fixture";
-    const draftText = "Supplied fixture text";
+    const draftText = "Supplied fixture text\n\tSecond line";
     await expect.element(name).toBeEnabled();
     await actThin("Name", draftName);
     await expect.element(name).toHaveValue(draftName);
@@ -561,7 +561,7 @@ describe("Browser hit-test", () => {
     const shownDescription = thinOffer();
     expect(shownDescription).toMatchObject({ view: "workflows", layer: "workflows-describe-draft" });
     expect(shownDescription?.controls.map(({ label }) => label).sort()).toEqual(["Cancel", "What should it do?"]);
-    const request = "Keep the supplied text in the workflow draft.";
+    const request = "Keep the supplied text.\n\tLeave the draft open.";
     await actThin("What should it do?", request);
     await expect.element(prompt).toHaveValue(request);
     await expect.element(description.getByRole("button", { name: "Draft workflow", exact: true })).toBeEnabled();
@@ -669,7 +669,7 @@ describe("Browser hit-test", () => {
     const subject = page.getByRole("textbox", { name: "Subject", exact: true });
     const message = page.getByRole("textbox", { name: "Message", exact: true });
     const back = page.getByRole("button", { name: "Back from draft", exact: true });
-    const words = { subject: "Studio booking", message: "Could we meet on Tuesday?" };
+    const words = { subject: "Studio booking", message: "Could we meet on Tuesday?\n\tBetween 10 and 12." };
 
     await expect.element(compose).toBeEnabled();
     await actThin("Compose");
@@ -685,6 +685,16 @@ describe("Browser hit-test", () => {
     await subject.fill("Owner's wording");
     await expect.element(subject).toHaveValue("Owner's wording");
     expect(thinBridge()?.perform(beforeEdit, "From before the edit")).toBe("refused");
+    await expect.element(message).toHaveValue("");
+    for (const character of ["\n", "\t"]) {
+      const target = thinOffer()?.controls.find(({ label }) => label === "Subject")?.id ?? "";
+      expect(thinBridge()?.perform(target, `First${character}second`)).toBe("refused");
+    }
+    for (const character of ["\r", "\u0000", "\u001b", "\u007f", "\u0085", "\u2028", "\u2029"]) {
+      const target = thinOffer()?.controls.find(({ label }) => label === "Message")?.id ?? "";
+      expect(thinBridge()?.perform(target, `First${character}second`)).toBe("refused");
+    }
+    await expect.element(subject).toHaveValue("Owner's wording");
     await expect.element(message).toHaveValue("");
     await actThin("Subject", words.subject);
     await actThin("Message", words.message);
