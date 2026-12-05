@@ -566,6 +566,16 @@ visit changes. The offer carries only the field label. Account and
 conversation names, message history, typed values, thread and reply
 composers, edits, attachments, in-flight sends, and review panels stay on
 the phone.
+Packaged Maps can describe the open place card as Place details and offer
+Close place when it returns to Maps browse or search. A card that can
+rename its place can offer Rename place and, in the resulting form, Place
+name and Cancel. Filling requires the owner's approval of the exact new
+text, stays with the same place card and draft revision, and fills the
+field without applying the name. Cancel returns to the place card.
+The offer carries no place name, coordinates, results, route details,
+or typed value. Permission, credits, share, provider waits, and reviews
+withhold the place or name offer. Returning to Calendar, applying a
+name, saving, sharing, and requesting directions stay with the owner.
 The packaged apps use the suite's exact application and view identity
 for these offers. The app marks the scope and the controls it can offer
 in that scope. The labels, roles, disabled state and consequence come

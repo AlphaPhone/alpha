@@ -113,10 +113,13 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
   return ["Notes", ...new Set(labels)];
 }
 
-function noteDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
-  if (view !== "notes" || layer !== "notes-editor") return undefined;
-  if (role === "field" && (label === "Title" || label === "Note")) return "outward";
-  return role === "button" && label === "Back to notes" ? "destructive" : undefined;
+function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "notes" && layer === "notes-editor") {
+    if (role === "field" && (label === "Title" || label === "Note")) return "outward";
+    if (role === "button" && label === "Back to notes") return "destructive";
+  }
+  if (view === "maps" && layer === "maps-place-name" && role === "field" && label === "Place name") return "destructive";
+  return undefined;
 }
 
 function isMessageComposer(view: string, layer: string): boolean {
@@ -180,7 +183,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const controls = displayed.controls.map((seen): OfferedControl => {
         const { role, disabled } = seen.control;
         const label = messageComposer ? "Message" : seen.control.label;
-        const reviewed = messageComposer ? "destructive" : noteDraftConsequence(wireView, displayed.layer, seen.control);
+        const reviewed = messageComposer ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
         const consequence = reviewed ?? seen.control.consequence;
         const action = actionOf(seen);
         const id = action ? host.crypto.randomUUID() : undefined;
@@ -200,7 +203,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
-      const draft = messageComposer || (wireView === "notes" && displayed.layer === "notes-editor") ? draftValues(displayed) : undefined;
+      const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
       if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map(),
         ...(draft === undefined ? {} : { draft }) };
       return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };

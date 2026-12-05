@@ -949,6 +949,10 @@ describe("Browser hit-test", () => {
 
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
+    const savedKey = "alpha/maps/saved@1";
+    const savedName = "Private lookout";
+    const savedPlaces = JSON.stringify([{ name: savedName, spot: { name: savedName, at: { lat: 43740000, lng: 7426000 } } }]);
+    localStorage.setItem(savedKey, savedPlaces);
     const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
     const disclosure = page.getByRole("button", { name: "Continue", exact: true });
@@ -958,6 +962,12 @@ describe("Browser hit-test", () => {
       await disclosure.click();
     }
     await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    await page.getByRole("button", { name: savedName, exact: true }).click();
+    const savedPlace = page.getByRole("region", { name: "Place details", exact: true });
+    await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
+    expect(JSON.stringify(thinOffer())).not.toContain(savedName);
+    await actThin("Close place");
+    expect(thinOffer()?.layer).toBe("maps-browse");
     await actThin("Search");
     await fillThin({ label: "Search Maps", value: "coffee", layer: "maps-search", role: "searchbox" });
     await mapsView.close();
@@ -975,6 +985,64 @@ describe("Browser hit-test", () => {
     await actThin("Search");
     await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
     expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
+
+    // spec/app/maps/index.md, "Story: Look at a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const coordinates = "43.73, 7.42";
+    await actThin("Search Maps", coordinates);
+    await page.getByRole("searchbox", { name: "Search Maps", exact: true }).click();
+    await userEvent.keyboard("{Enter}");
+    const place = page.getByRole("region", { name: "Place details", exact: true });
+    await expect.element(place.getByRole("button", { name: "Rename place", exact: true })).toBeVisible();
+    const details = thinOffer();
+    expect(details).toMatchObject({ view: "maps", layer: "maps-place" });
+    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Close place", "Rename place"]);
+    const staleRename = details?.controls.find(({ label }) => label === "Rename place")?.id ?? "";
+    await place.getByRole("button", { name: "Share", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Close share", exact: true }).click();
+    expect(thinBridge()?.perform(staleRename)).toBe("refused");
+
+    await actThin("Rename place");
+    const name = place.getByRole("textbox", { name: "Place name", exact: true });
+    await expect.element(name).toHaveValue("Dropped pin");
+    const exactName = () => {
+      const draft = thinOffer();
+      expect(draft).toMatchObject({ view: "maps", layer: "maps-place-name" });
+      expect(draft?.controls.map(({ label }) => label).sort()).toEqual(["Cancel", "Place name"]);
+      const fill = draft?.controls.find(({ label }) => label === "Place name");
+      expect(fill).toMatchObject({ role: "field", consequence: "destructive", id: expect.any(String) });
+      return fill?.id ?? "";
+    };
+    const previous = "Owner's draft name";
+    const value = "Landmark draft";
+    await name.fill(previous);
+    const changed = exactName();
+    expect(thinBridge()?.perform(changed, value)).toBe("refused");
+    await expect.element(name).toHaveValue(previous);
+    await name.fill("Changed");
+    await name.fill(previous);
+    expect(thinBridge()?.perform(changed, value, true)).toBe("refused");
+
+    const accepted = exactName();
+    expect(thinBridge()?.perform(accepted, value, true)).toBe("applied");
+    await expect.element(name).toHaveValue(value);
+    expect(thinBridge()?.perform(accepted, value, true)).toBe("refused");
+    const projection = JSON.stringify(thinOffer());
+    for (const privateText of [coordinates, previous, value, "Dropped pin", savedName]) expect(projection).not.toContain(privateText);
+
+    const staleDraft = exactName();
+    await actThin("Cancel");
+    await expect.element(name).not.toBeInTheDocument();
+    await expect.element(place.getByRole("heading", { name: "Dropped pin", exact: true })).toBeVisible();
+    await actThin("Rename place");
+    expect(thinBridge()?.perform(staleDraft, value, true)).toBe("refused");
+    await expect.element(name).toHaveValue("Dropped pin");
+    await actThin("Cancel");
+    await actThin("Close place");
+    expect(thinOffer()?.layer).toBe("maps-search");
+    expect(signedOut.maps.asked.filter(({ path }) => path.includes("/places/") || path.includes("/routes"))).toEqual([]);
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);
 
   it('Confirms mode changes through thin Camera (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
