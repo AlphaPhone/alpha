@@ -140,6 +140,10 @@ they replace the prior view.
 All 18 companion APKs built from `3d3f22a0b9` passed signature and manifest
 checks. In the isolated Android 35 lab, each installed APK matched its
 lab-signed copy and its activity rendered the expected app in the foreground.
+The Launcher and 18 companion debug APKs built from `5588e9303b` also passed
+signature and artifact checksum verification. Signed Core and Files were built
+and verified again at `0ceb4843df`. All 44 selected Chromium journeys passed
+at `0ceb4843df`, including Reminders Quick Add and the six Files sort orders.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
@@ -169,6 +173,10 @@ Address, Clear address, and Cancel editing controls. Cancel editing returned
 to the same blank tab with the original tab count and no page load.
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core.
+In a later run with signed Reminders from `399e47f74c`, Android's Assistant
+read the open Sort and filter menu. Core returned that it could not see the
+active screen. The request ended before dispatch, and the list kept its
+original Due date order.
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
 same Run history. The standalone app's first-page Back left the task.
