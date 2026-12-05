@@ -630,10 +630,13 @@ pick a day without changing any event.
 Photos can switch between its Library and Albums. On an open clip, the
 floating sheet yields focus so Photos can open Edit video for that same
 clip and confirm when its new editor is ready. Settings can open
-General, Display, Sound, About, and Licenses, fill Search components, open a
-visible public license and go Back to the same search. The standalone Sound
-page shares its fixed title and Back to General. The owner reads the audio
-facts and starts Android's Sound settings and Do Not Disturb from the page.
+General, Display, Sound, Battery, Notifications, About, and Licenses, fill
+Search components, open a visible public license and go Back to the same
+search. On their General route, the standalone Sound, Battery and
+Notifications screen reports contain only the fixed page title and Back
+to General. The owner reads the phone facts and manages Android settings,
+channels and notification collection through the page. Notifications
+opened from App permissions goes back to Privacy.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. Browser can fill an address without

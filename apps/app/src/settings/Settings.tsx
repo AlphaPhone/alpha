@@ -129,7 +129,10 @@ const pageNames: Record<Exclude<Page, "BrowserPasswordsPage" | "CarrierInfoPage"
   About: "about", Activity: "activity", Licences: "licences", Developer: "developer", Problems: "problems",
 };
 const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name]) => [name, page])) as Record<SettingsPageName, Page>;
-const thinSettings: Readonly<Partial<Record<Page, string>>> = { Top: "settings-top", General: "settings-general", Display: "settings-display", Sound: "settings-sound", About: "settings-about" };
+const thinSettings: Readonly<Partial<Record<Page, string>>> = {
+  Top: "settings-top", General: "settings-general", Display: "settings-display", Sound: "settings-sound",
+  Battery: "settings-battery", Notifications: "settings-notifications", About: "settings-about",
+};
 
 const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
   AccountAndPlan: "account-and-plan", GoogleAndEmail: "google-and-email", CalendarAccount: "calendar-account",
@@ -633,6 +636,7 @@ function Notifications({ runtime, alpha, common }: PageProps) {
   };
   return <SettingsNotificationsPage {...common} onPhone={phone} browserAlerts={browserAlerts}
     backLabel={page === "PrivacyNotifications" ? "Back to Privacy" : "Back to General"}
+    backLayer={page === "Notifications" ? "settings-general" : undefined}
     alerts={reading(facts, "Alerts")} doNotDisturb={reading(facts, "Sound")} collectionPolicy={phone ? alpha.slot("settings/notification-collection") : undefined} channels={facts?.alerts ?? []} />;
 }
 
@@ -755,7 +759,8 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       : <Over key={key} inert={!active} aria-hidden={!active || undefined} className={[rises ? "" : "motion-safe:animate-none", active ? "" : "invisible"].filter(Boolean).join(" ") || undefined}>{drawnPage}</Over>;
   };
   const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
-  const visibleSettings = account.state === true || (page === "Sound" && start !== undefined) ? undefined : thinSettings[page];
+  const leavingForAndroid = start !== undefined && (page === "Sound" || page === "Battery" || page === "Notifications");
+  const visibleSettings = account.state === true || leavingForAndroid ? undefined : thinSettings[page];
   const watchEscape = (element: HTMLElement | null) => {
     if (!element || !escapeBack) return;
     const handle = (event: KeyboardEvent) => {
