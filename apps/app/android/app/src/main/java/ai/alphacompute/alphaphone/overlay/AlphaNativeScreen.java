@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
@@ -312,8 +313,7 @@ final class AlphaNativeScreen {
 
     static boolean isOwnedScreenPackage(String packageName) {
         return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
-            || (packageName != null && ThinNotesObservation.profileFor(
-                new ComponentName(packageName, ThinNotesObservation.COMPONENT.getClassName())) != null);
+            || (packageName != null && AlphaSuitePolicy.defaults().ruleForThinActivity(packageName, AlphaSuitePolicy.THIN_ACTIVITY) != null);
     }
 
     private static App appAt(ComponentName component) {

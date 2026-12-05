@@ -15,8 +15,6 @@ import org.json.JSONObject;
 
 /** Owned thin screen offers and the original Notes list observation shared by the Activity and elected Assistant. */
 public final class ThinNotesObservation {
-    public static final String PACKAGE = "ai.alphacompute.notes";
-    public static final ComponentName COMPONENT = new ComponentName(PACKAGE, AlphaSuitePolicy.THIN_ACTIVITY);
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
@@ -68,10 +66,6 @@ public final class ThinNotesObservation {
         } catch (JSONException invalid) {
             return null;
         }
-    }
-
-    public static Offer offer(String encoded) {
-        return offer(profileFor(COMPONENT), encoded);
     }
 
     public static Offer offer(Profile profile, String encoded) {
