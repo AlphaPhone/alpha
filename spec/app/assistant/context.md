@@ -647,6 +647,7 @@ withholds original and draft addresses, suggestions and page contents.
 The owner submits the address.
 The loaded tab's switcher can open a new normal tab at its blank Address
 editor, with the previous tabs and their pages kept.
+The loaded Browser menu offers Close menu, which returns to the same page.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.

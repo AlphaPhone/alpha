@@ -229,7 +229,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, offered.replace("\"label\":\"Address\"", "\"label\":\"Address\",\"value\":\"https://example.test/private\"")));
     }
 
-    @Test public void admitsOnlyThePublicBrowserSwitcherControls() {
+    @Test public void admitsOnlyThePublicBrowserNavigationControls() {
         var policy = AlphaSuitePolicy.defaults();
         var browser = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(browser.app(), ThinNotesObservation.ACTION);
@@ -247,6 +247,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
         assertNull(ThinNotesObservation.offer(browser, offered.replace("New tab", "New private tab")));
         assertNull(ThinNotesObservation.offer(browser, offered.replace("New tab", "Close current tab")));
+
+        String menuOffer = offered.replace("browser-switcher", "browser-menu")
+            .replace("Back to page", "Close menu").replace("New tab", "Library, bookmarks and history");
+        var menu = ThinNotesObservation.offer(browser, menuOffer);
+        assertNotNull(menu);
+        assertEquals("Browser menu", menu.publicTitle());
+        assertEquals(List.of("Close menu", "Library, bookmarks and history"), menu.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, menuOffer));
+        assertNull(ThinNotesObservation.offer(browser, menuOffer.replace("Close menu", "Share")));
     }
 
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {

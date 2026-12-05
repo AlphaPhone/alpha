@@ -176,6 +176,9 @@ opened. It opens the new tab's blank address editor and keeps the existing
 tabs and their pages. Those controls have fixed labels. The offer
 withholds the tab count, card titles, addresses and page content.
 
+On the same secure loaded page the Browser menu offers its Close menu
+button. It dismisses the menu and returns to the current page visit.
+
 On that same loaded tab the standalone Browser offers Edit address. The
 owner's address editor offers Address, Clear address and Cancel editing for
 the current draft and original page visit. Filling changes the draft
