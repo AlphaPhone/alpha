@@ -1386,10 +1386,11 @@ open menu can be answered on the phone from the description paired with the
 owner's turn. The answer can name the view, an established public menu name,
 and shared control labels. A read-only Photos album can be identified as an
 open photo album using its fixed description. The answer can also name
-**Run details** or **Run history** when the current Workflows layer carries
-that exact public heading. When the observation is partial, the answer says
-so. It leaves draft values and descriptive body text out of that answer and
-makes no device proposal.
+**Sound**, **Battery**, and **Notifications** in Settings and **Run details**
+and **Run history** in Workflows when the current view and layer carry their
+corresponding fixed public headings. When the observation is partial, the
+answer says so. It leaves draft values and descriptive body text out of that
+answer and makes no device proposal.
 
 ```quint
 pure val localTextProvider: str = "alpha-local-llm"
