@@ -773,10 +773,11 @@ describe("Browser hit-test", () => {
     await openFilter();
     await actThin("Filter", "Alpha private filter draft");
     await expect.element(filter).toHaveValue("Alpha private filter draft");
-    await expect.element(page.getByRole("button", { name: "Filter", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: /^(?:Apply filter|Filter)$/u })).toBeEnabled();
     const filterOffer = thinOffer();
     expect(filterOffer).toMatchObject({ view: "files", layer: "files-filter", controls: [
       { label: "Filter", role: "field", id: expect.any(String) },
+      { label: "Apply filter", role: "button", id: expect.any(String) },
       { label: "Close filter controls", role: "button", id: expect.any(String) },
     ] });
     expect(JSON.stringify(filterOffer)).not.toMatch(/Alpha private filter draft|notes\.txt|Documents|Internal storage/u);
@@ -794,6 +795,26 @@ describe("Browser hit-test", () => {
     await closeFilter.click();
     expect(thinBridge()?.perform(closed ?? "", "Stale private filter draft")).toBe("refused");
     expect(library.files.calls.slice(initialCalls)).toEqual([]);
+    await openFilter();
+    await actThin("Filter", "notes");
+    const search = Promise.withResolvers<void>();
+    library.files.hold = search.promise;
+    try {
+      const apply = thinOffer()?.controls.find(({ label }) => label === "Apply filter")?.id;
+      expect(apply).toBeDefined();
+      expect(thinBridge()?.perform(apply ?? "")).toBe("pending");
+      await expect.poll(() => library.files.calls.slice(initialCalls)).toEqual(["storageQuery"]);
+      expect(thinBridge()?.status(apply ?? "")).toBe("pending");
+      search.resolve();
+      await expect.poll(() => thinBridge()?.status(apply ?? "")).toBe("applied");
+      await expect.element(page.getByRole("group", { name: "Found", exact: true }).getByRole("button", { name: "notes.txt", exact: true })).toBeVisible();
+      expect(JSON.stringify(thinOffer())).not.toMatch(/notes\.txt|Documents/u);
+    } finally {
+      search.resolve();
+      delete library.files.hold;
+    }
+    await actThin("Close filter controls");
+    await page.getByRole("button", { name: "Clear the filter", exact: true }).click();
     await actThin("Files tools");
     await expect.element(page.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
     await actThin("New folder");

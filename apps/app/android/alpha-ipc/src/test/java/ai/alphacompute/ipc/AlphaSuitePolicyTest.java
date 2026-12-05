@@ -75,6 +75,8 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Filter files", form.publicTitle());
         assertEquals(handle, form.controls().getFirst().id());
         assertNull(ThinNotesObservation.offer(files, filter.replace("\"field\"", "\"button\"")));
+        assertNotNull(ThinNotesObservation.offer(files, filter.replace("\"field\"", "\"button\"").replace("\"Filter\"", "\"Apply filter\"")));
+        assertNull(ThinNotesObservation.offer(files, filter.replace("\"Filter\"", "\"Apply filter\"")));
         assertNull(ThinNotesObservation.offer(files, filter.replace("\"Filter\"", "\"Folder contents\"")));
         assertNull(ThinNotesObservation.offer(notes, filter.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }

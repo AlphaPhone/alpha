@@ -611,10 +611,12 @@ write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
 Confirming a rename is consequential. A packaged Files tools menu can
 open Filter files for the folder or category it shows. The resulting
-form offers the Filter field and Close filter controls. Its offer follows
+form offers the Filter field, Apply filter and Close filter controls. Its offer follows
 the same listing and draft, and carries no query, folder or result names.
 Filling drafts text in the form. Closing discards it without running a
-search. The owner submits a filter from the form.
+search. Apply filter uses the visible draft and the form's normal local search.
+The receipt confirms the next complete answer for that exact filter in the
+same mounted form. A changed draft or folder retires the offer.
 Reminders
 can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.

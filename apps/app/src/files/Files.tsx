@@ -123,28 +123,36 @@ interface FilterDraft {
 }
 
 /** The filter's text and kind while the owner sets them: typing re-renders only this form, never the listing under it. */
-function FilterForm({ draft, search, close, bindClose }: {
+function FilterForm({ draft, read, search, close, bindClose }: {
   readonly draft: FilterDraft;
+  readonly read: FilesState["search"];
   readonly search: (wanted: Filter) => void;
   readonly close: () => void;
   readonly bindClose: RefCallback<HTMLButtonElement> | undefined;
 }) {
-  const [query, setQuery] = useState({ text: draft.text, revision: 0 });
-  const [kind, setKind] = useState(draft.kind);
+  const [query, setQuery] = useState({ text: draft.text, kind: draft.kind, revision: 0 });
   const offered = bindClose !== undefined;
+  const wanted = { ...everything, text: query.text.trim(), kind: query.kind ?? "Other", anyKind: query.kind === undefined } satisfies Filter;
+  const filter = read.filter;
+  const settled = offered && read.searching && read.query.status === "Loaded" && read.complete
+    && filter.text === wanted.text && filter.kind === wanted.kind && filter.anyKind === wanted.anyKind
+    && filter.from === wanted.from && filter.to === wanted.to;
   return (
-    <form data-alpha-thin-layer={offered ? "files-filter" : undefined} data-alpha-thin-ready={offered ? String(draft.from) : undefined}
+    <form data-alpha-thin-layer={offered ? "files-filter" : undefined} data-alpha-files-filter-draft={offered ? String(draft.from) : undefined}
+      data-alpha-thin-ready={settled ? String(read.query.ticket) : undefined}
       data-alpha-draft-revision={offered ? query.revision : undefined} className="flex shrink-0 flex-col gap-2 px-4 pb-2"
-      onSubmit={(event) => { event.preventDefault(); search({ ...everything, text: query.text.trim(), kind: kind ?? "Other", anyKind: kind === undefined }); }}>
+      onSubmit={(event) => { event.preventDefault(); search(wanted); }}>
       <div className="flex gap-2">
         <SearchField aria-label="Filter" data-alpha-thin-control={offered ? "" : undefined} data-screen-value-withheld=""
-          value={query.text} onValueChange={(text) => setQuery((was) => ({ text, revision: was.revision + 1 }))} className="flex-1" />
-        <Button type="submit" variant="outline">Filter</Button>
+          value={query.text} onValueChange={(text) => setQuery((was) => ({ ...was, text, revision: was.revision + 1 }))} className="flex-1" />
+        <Button type="submit" variant="outline" data-alpha-thin-control={offered ? "files-filter" : undefined}
+          data-alpha-thin-ready={offered ? String(read.query.ticket + 1) : undefined}>Apply filter</Button>
         <Button ref={bindClose} type="button" variant="ghost" size="icon" aria-label="Close filter controls"
           data-alpha-thin-control={offered ? "files-library" : undefined} onClick={close}><X /></Button>
       </div>
       <div role="group" aria-label="Kind" className="flex flex-wrap gap-1">
-        {kinds.map(([one, name]) => <Chip key={name} pressed={kind === one} onPressedChange={() => setKind(one)}>{name}</Chip>)}
+        {kinds.map(([one, name]) => <Chip key={name} pressed={query.kind === one}
+          onPressedChange={() => setQuery((was) => ({ ...was, kind: one, revision: was.revision + 1 }))}>{name}</Chip>)}
       </div>
     </form>
   );
@@ -291,7 +299,7 @@ export function Files({ runtime, alpha }: FilesProps) {
       const library = libraryRef.current;
       if (library?.dataset.alphaThinReady !== filterVisit) return undefined;
       return (anchor) => libraryRef.current === library && library.dataset.alphaThinReady === filterVisit
-        && (target === "library" ? anchor === library : library.contains(anchor) && anchor.getAttribute("data-alpha-thin-ready") === String(draft.from + 1));
+        && (target === "library" ? anchor === library : library.contains(anchor) && anchor.getAttribute("data-alpha-files-filter-draft") === String(draft.from + 1));
     });
   };
   const refresh = owner({ type: "refresh" });
@@ -360,7 +368,7 @@ export function Files({ runtime, alpha }: FilesProps) {
             })}
           </nav>
         )}
-        {filtering && showFilter && <FilterForm key={draft.from} draft={draft} search={(wanted) => tell({ type: "searchFor", wanted })}
+        {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
           close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => bindFilterDestination(element, "library") : undefined} />}
         <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">

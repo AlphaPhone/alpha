@@ -120,7 +120,7 @@ public final class ThinNotesObservation {
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
-                    && !("button".equals(role) && "Close filter controls".equals(label))) return null;
+                    && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (settingsSound && !("button".equals(role) && "Back to General".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
