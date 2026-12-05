@@ -3,6 +3,7 @@ import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOpera
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
+import { parseView } from "../surface.ts"
 import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
@@ -155,7 +156,7 @@ export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visi
 /** Where the control `operation` names stands on the screen now, as its card shows it and its approval is bound to, or nothing while no one control has that exact label. */
 export function screenSpotNow(operation: ScreenOperation, visit: ScreenVisit | undefined): string | undefined {
   if (visit?.place.kind === "native") return nativeNamed(operation, visit.place) === undefined ? undefined
-    : visit.place.offer.view === "phone" ? "Phone" : "Notes"
+    : parseView(visit.place.offer.view)
   const found = named(operation, visit)
   return found === undefined ? undefined : screenSpot(found.seen, found.target)
 }

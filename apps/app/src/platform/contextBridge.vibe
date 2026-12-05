@@ -1,6 +1,7 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
 import type { View } from "../../gen/app__shell.ts"
 import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
+import { parseView } from "../surface.ts"
 import { registered } from "./device.vibe"
 
 /** Bounded foreground context snapshot published by a standalone Alpha app to `AlphaCore`. */
@@ -444,8 +445,8 @@ const overlayName = "AlphaOverlayHost"
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 const NativeScreen = Schema.Struct({
-  view: Schema.Literals(["notes", "phone"]),
-  layer: Schema.Literals(["notes-list", "notes-options", "notes-folder-draft", "phone-recents", "phone-contacts", "phone-keypad"]),
+  view: Schema.String,
+  layer: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,79}$/u)),
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
   controls: Schema.Array(Schema.Struct({
@@ -465,7 +466,8 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
-  return screen.revision > 0 && screen.layer.startsWith(`${screen.view}-`) && screen.controls.length > 0
+  return screen.revision > 0 && parseView(screen.view)?.toLowerCase() === screen.view
+    && screen.layer.startsWith(`${screen.view}-`) && screen.controls.length > 0
     && screen.controls.length <= 16 ? screen : undefined
 }
 

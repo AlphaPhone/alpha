@@ -57,6 +57,11 @@ final class AlphaNativeScreen {
                 new Control("button", "Single column view"), new Control("button", "Grid view")))),
         new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of("phone-recents", PHONE_SEARCH, "phone-contacts", PHONE_SEARCH, "phone-keypad", PHONE_TABS)),
+        new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
+            "Messages", Map.of(
+                "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
+                "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
+                    new Control("button", "Cancel")))),
         THIN_NOTES);
 
     private record Target(ActivityId activity, App app) {}
