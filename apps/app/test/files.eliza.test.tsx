@@ -138,7 +138,7 @@ it('Show Files destinations, filter from Home and open the named file with the r
   });
   await press("Decline");
   await finishTurn(alpha, runtime, trashTurn);
-  await waitForScreen(() => expect(document.querySelector('[role="log"]')?.textContent).toContain("Declined"));
+  await waitForScreen(() => expect(Array.from(document.querySelectorAll("[data-alpha-device-receipt]"), (receipt) => receipt.textContent)).toContain("Declined"));
   expect([receipts().map(({ operation }): unknown => JSON.parse(operation)), { stored: world.files.stored, trash: world.files.trash }])
     .toEqual([[filter, open, found], before]);
 }, 300_000);
