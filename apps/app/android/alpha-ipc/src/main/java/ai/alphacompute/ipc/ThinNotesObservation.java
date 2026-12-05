@@ -111,6 +111,11 @@ public final class ThinNotesObservation {
         return VIEW.equals(profile.app().id()) ? 40 : 4_000;
     }
 
+    public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
+        return profile != null && "photos".equals(profile.app().id()) && "photos-clip-viewer".equals(layer)
+            && "button".equals(role) && "Edit video".equals(label);
+    }
+
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
         if (profile == null || offer == null || encoded == null || encoded.length() > 512
             || encoded.getBytes(StandardCharsets.UTF_8).length > 512) return Map.of();

@@ -18,7 +18,7 @@ type ReviewPlan = {
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
-type Press = { readonly kind: "navigation"; readonly layer: string }
+type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
@@ -27,6 +27,7 @@ type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly
 
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
+const readinessMarker = "data-alpha-thin-ready";
 const maxOfferBytes = 8_192;
 const maxControls = 60;
 const reviews = new WeakMap<Element, ReviewBinding>();
@@ -81,7 +82,7 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
     return binding !== undefined && control.value !== "selected" ? { kind: "confirmation", binding } : undefined;
   }
   const next = element.getAttribute(controlMarker);
-  if (next) return { kind: "navigation", layer: next };
+  if (next) return { kind: "navigation", layer: next, witness: element.getAttribute(readinessMarker) };
   if (((control.role === "option" || control.role === "tab") && control.value !== "selected") || control.role === "toggle") {
     return { kind: "selection", element, value: control.value };
   }
@@ -90,13 +91,16 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
 
 function sameAction(one: Action, other: Action): boolean {
   if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
-  if (one.kind === "navigation") return other.kind === one.kind && other.layer === one.layer;
+  if (one.kind === "navigation") return other.kind === one.kind && other.layer === one.layer && other.witness === one.witness;
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
   return other.kind === one.kind && other.value === one.value;
 }
 
-function pressedOn(screen: Displayed, press: Press): boolean {
-  if (press.kind === "navigation") return screen.layer === press.layer;
+function pressedOn(screen: Displayed, press: Press, from: Displayed): boolean {
+  if (press.kind === "navigation") {
+    return screen.layer === press.layer && (press.witness === null
+      || (screen.anchor === from.anchor && screen.anchor.getAttribute(readinessMarker) === press.witness));
+  }
   const current = screen.controls.find(({ element }) => element === press.element);
   return current !== undefined && current.control.value !== press.value;
 }
@@ -130,14 +134,14 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     screen.anchor === capture.displayed.anchor && screen.layer === capture.displayed.layer
     && screen.visit === capture.displayed.visit && screen.seen.root === capture.displayed.seen.root
     && host.performance.now() < capture.expires;
-  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean): Outcome => {
+  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200): Outcome => {
     const latest = current();
     if (latest && confirmed(latest)) return "applied";
-    readback = { id, confirmed, expires: host.performance.now() + 1_200 };
+    readback = { id, confirmed, expires: host.performance.now() + wait };
     return "pending";
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-sensitive", layerMarker, controlMarker,
+    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-sensitive", layerMarker, controlMarker, readinessMarker,
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 
@@ -227,7 +231,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       }
       const chose = choiceOptionReadback(live.element);
       flushSync(() => pressElement(live.element));
-      return confirmReadback(id, (latest) => pressedOn(latest, action) && (chose?.() ?? true));
+      return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true),
+        action.kind === "navigation" && action.witness !== null ? 4_000 : undefined);
     },
     status(id) {
       if (settling?.id === id) return settling.outcome;

@@ -44,6 +44,7 @@ import com.getcapacitor.WebViewListener;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -57,7 +58,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
     private static final long SCREEN_OFFER_DURATION_MS = 120_000;
     private static final long SCREEN_READBACK_DURATION_MS = 1_200;
-    private static final long SCREEN_REVIEW_READBACK_DURATION_MS = 4_000;
+    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = 4_000;
     private static final long SCREEN_READBACK_INTERVAL_MS = 40;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
@@ -78,7 +79,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private long thinScreenRequest;
     private ThinScreenOffer thinScreenOffer;
     private ThinScreenReview thinScreenReview;
-    private ReviewFocus reviewFocus;
+    private ScreenFocus screenFocus;
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
     private volatile boolean windowFocused;
@@ -88,7 +89,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private record ThinScreenReview(ThinScreenOffer offer, String nonce) {}
 
-    private record ReviewFocus(Runnable ready, Consumer<Bundle> complete, Runnable timeout) {}
+    private record ScreenFocus(Runnable ready, Consumer<Bundle> complete, Runnable timeout) {}
 
     private record InsetsState(int top, int bottom, boolean keyboard) {
         void publish(WebView page) {
@@ -175,7 +176,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         documentVisit += 1;
         thinScreenOffer = null;
         thinScreenReview = null;
-        finishReviewFocus(false);
+        finishScreenFocus(false);
     }
 
     @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
@@ -264,8 +265,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             thinScreenOffer = null;
             String handle = JSONObject.quote(prepare);
             long request = thinScreenRequest;
-            long expires = SystemClock.uptimeMillis() + SCREEN_REVIEW_READBACK_DURATION_MS;
-            whenReviewFocused(offered, signal, expires, () -> checkThinPreparation(offered, request,
+            long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
+            whenScreenFocused(offered, signal, expires, () -> checkThinPreparation(offered, request,
                 "window.alphaThinScreen?.prepare(" + handle + ") ?? null",
                 "window.alphaThinScreen?.reviewStatus(" + handle + ") ?? null", expires, signal, complete), complete);
             return;
@@ -295,8 +296,18 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String input = value == null ? "" : ", " + JSONObject.quote(value);
         String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
-        long wait = "camera".equals(offered.profile().app().id()) ? SCREEN_REVIEW_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS;
-        checkThinScreenResult(offered, dispatch, readback, SystemClock.uptimeMillis() + wait, signal, complete);
+        boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
+        boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id());
+        long expires = SystemClock.uptimeMillis() + (longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS);
+        if (needsFocus) {
+            long request = thinScreenRequest;
+            whenScreenFocused(offered, signal, expires, () -> {
+                if (request != thinScreenRequest) complete.accept(screenResult("refused"));
+                else checkThinScreenResult(offered, dispatch, readback, expires, signal, true, complete);
+            }, complete);
+        } else {
+            checkThinScreenResult(offered, dispatch, readback, expires, signal, false, complete);
+        }
     }
 
     private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {
@@ -343,13 +354,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         thinScreenReview = null;
         String handle = JSONObject.quote(nonce);
-        long expires = SystemClock.uptimeMillis() + SCREEN_REVIEW_READBACK_DURATION_MS;
-        whenReviewFocused(reviewed.offer(), signal, expires, () -> checkThinScreenResult(reviewed.offer(),
+        long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
+        whenScreenFocused(reviewed.offer(), signal, expires, () -> checkThinScreenResult(reviewed.offer(),
             "window.alphaThinScreen?.commit(" + handle + ") ?? null",
-            "window.alphaThinScreen?.status(" + handle + ") ?? null", expires, signal, complete), complete);
+            "window.alphaThinScreen?.status(" + handle + ") ?? null", expires, signal, false, complete), complete);
     }
 
-    private void whenReviewFocused(ThinScreenOffer offered, CancellationSignal signal, long expires,
+    private void whenScreenFocused(ThinScreenOffer offered, CancellationSignal signal, long expires,
         Runnable dispatch, Consumer<Bundle> complete) {
         Runnable ready = () -> {
             if (windowFocused && hasWindowFocus() && SystemClock.uptimeMillis() < expires && thinOfferCurrent(offered, signal)) {
@@ -358,35 +369,37 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         };
         if (windowFocused && hasWindowFocus()) {
             ready.run();
-        } else if (reviewFocus != null) {
+        } else if (screenFocus != null) {
             complete.accept(screenResult("refused"));
         } else {
-            Runnable timeout = () -> finishReviewFocus(false);
-            reviewFocus = new ReviewFocus(ready, complete, timeout);
+            Runnable timeout = () -> finishScreenFocus(false);
+            screenFocus = new ScreenFocus(ready, complete, timeout);
             mainHandler.postAtTime(timeout, expires);
         }
     }
 
-    private void finishReviewFocus(boolean focused) {
-        var waiting = reviewFocus;
+    private void finishScreenFocus(boolean focused) {
+        var waiting = screenFocus;
         if (waiting == null) return;
-        reviewFocus = null;
+        screenFocus = null;
         mainHandler.removeCallbacks(waiting.timeout());
         if (focused) waiting.ready().run();
         else waiting.complete().accept(screenResult("refused"));
     }
 
     private void checkThinScreenResult(ThinScreenOffer offered, String script, String readback, long expires,
-        CancellationSignal signal, Consumer<Bundle> complete) {
-        if (!observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)) {
+        CancellationSignal signal, boolean needsFocus, Consumer<Bundle> complete) {
+        BooleanSupplier current = () -> observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
+            && (!needsFocus || windowFocused && hasWindowFocus());
+        if (!current.getAsBoolean()) {
             complete.accept(screenResult("uncertain"));
             return;
         }
         offered.page().evaluateJavascript(script, result -> {
             String status = "uncertain";
-            if (observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)) {
+            if (current.getAsBoolean()) {
                 if ("\"pending\"".equals(result) && SystemClock.uptimeMillis() < expires) {
-                    mainHandler.postDelayed(() -> checkThinScreenResult(offered, readback, readback, expires, signal, complete),
+                    mainHandler.postDelayed(() -> checkThinScreenResult(offered, readback, readback, expires, signal, needsFocus, complete),
                         SCREEN_READBACK_INTERVAL_MS);
                     return;
                 }
@@ -464,7 +477,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         windowFocused = hasFocus;
-        if (hasFocus) finishReviewFocus(true);
+        if (hasFocus) finishScreenFocus(true);
         if (!hasFocus || !pageLoaded) return;
         var bridge = getBridge();
         WebView page = bridge == null ? null : bridge.getWebView();

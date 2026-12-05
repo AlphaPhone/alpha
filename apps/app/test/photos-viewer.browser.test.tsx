@@ -281,13 +281,14 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it('Rotate and trim an open clip in standalone Photos (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
+it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
   await page.viewport(412, 915);
   const world = { ...scene(), phone: true };
   clipIn(world, new URL("./fakes/img/clip.webm", import.meta.url).href);
   const editing = Promise.withResolvers<void>();
+  let opening = editing.promise;
   world.photos.beginVideoEdit = async () => {
-    await editing.promise;
+    await opening;
     return { sessionId: "thin-clip", operationId: "thin-clip", duration: 5, width: 480, height: 320 };
   };
   let saved = 0;
@@ -309,16 +310,18 @@ it('Rotate and trim an open clip in standalone Photos (spec/app/photos/viewer.md
     const outcome = bridge?.perform(id, value);
     await expect.poll(() => outcome === "pending" ? bridge?.status(id) : outcome).toBe("applied");
   };
-  expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [{ label: "Edit video", role: "button" }] });
-  expect(offeredId("Edit video")).toBeUndefined();
-  await edit.click();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [{ label: "Edit video", role: "button", id: expect.any(String) }] });
+  const openEditor = offeredId("Edit video") ?? "";
+  expect(bridge?.perform(openEditor)).toBe("pending");
+  expect(bridge?.perform(openEditor)).toBe("refused");
   const start = page.getByRole("slider", { name: "Start seconds", exact: true });
   const end = page.getByRole("slider", { name: "End seconds", exact: true });
   const rotate = page.getByRole("button", { name: "Rotate video", exact: true });
   await expect.element(rotate).toBeVisible();
-  expect(offer()).toBeUndefined();
+  expect(bridge?.status(openEditor)).toBe("pending");
   editing.resolve();
   await expect.element(rotate).toBeEnabled();
+  await expect.poll(() => bridge?.status(openEditor)).toBe("applied");
   await expect.poll(() => offer()).toMatchObject({ view: "photos", layer: "photos-clip-editor", controls: expect.arrayContaining([
     expect.objectContaining({ label: "Rotate video", role: "button", id: expect.any(String) }),
     expect.objectContaining({ label: "Start seconds", role: "field", id: expect.any(String) }),
@@ -348,5 +351,17 @@ it('Rotate and trim an open clip in standalone Photos (spec/app/photos/viewer.md
   await until(alpha, runtime, Viewer, (state) => state.edit.turns === 0 && state.edit.start === 0 && state.edit.end === 50);
   await apply("Close video editor");
   await expect.element(edit).toBeVisible();
+
+  const refused = Promise.withResolvers<void>();
+  opening = refused.promise;
+  const refusedEditor = offeredId("Edit video") ?? "";
+  expect(bridge?.perform(refusedEditor)).toBe("pending");
+  await expect.element(rotate).toBeVisible();
+  refused.reject(new Error("The clip changed"));
+  await expect.element(edit).toBeEnabled();
+  opening = Promise.resolve();
+  await edit.click();
+  await expect.element(rotate).toBeEnabled();
+  expect(bridge?.status(refusedEditor)).not.toBe("applied");
   expect(saved).toBe(0);
 });

@@ -496,7 +496,7 @@ final class AlphaNativeScreen {
         });
     }
 
-    void perform(JSONObject input, Consumer<Boolean> reply, Runnable unconfirmed) {
+    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
         if (offered == null || operation == null || !offered.id().equals(operation.lease())
@@ -505,13 +505,28 @@ final class AlphaNativeScreen {
             return;
         }
         clearLease();
-        OfferedAction action = offered.offer().actions().entrySet().stream()
-            .filter(entry -> operation.names(entry.getKey())).map(Map.Entry::getValue).findFirst().orElse(null);
-        if (action == null || action.action() == null || action.reviewId() != null || action.disabled()) {
+        var selected = offered.offer().actions().entrySet().stream()
+            .filter(entry -> operation.names(entry.getKey())).findFirst().orElse(null);
+        if (selected == null || selected.getValue().action() == null || selected.getValue().reviewId() != null || selected.getValue().disabled()) {
             reply.accept(false);
             return;
         }
-        dispatch(action.action(), action.arguments(operation.value()), result -> completeAction(result, reply, unconfirmed), unconfirmed);
+        Control control = selected.getKey();
+        OfferedAction action = selected.getValue();
+        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        boolean needsFocus = ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
+        Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
+        if (restoreFocus == null) {
+            reply.accept(false);
+            return;
+        }
+        dispatch(action.action(), action.arguments(operation.value()), result -> {
+            restoreFocus.run();
+            completeAction(result, reply, unconfirmed);
+        }, () -> {
+            restoreFocus.run();
+            unconfirmed.run();
+        });
     }
 
     private static void completeAction(Bundle result, Consumer<Boolean> reply, Runnable unconfirmed) {
