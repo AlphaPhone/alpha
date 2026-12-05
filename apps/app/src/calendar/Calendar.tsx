@@ -1322,15 +1322,16 @@ function drawnTiming(form: Element) {
     && endDate.value === dateValue(end) && endTime.value === timeValue(end);
 }
 
-type CalendarStartStep = { readonly press: () => void; readonly thin?: CalendarTimeRowProps["thinEarlier"] };
+type CalendarTimingStep = { readonly press: () => void; readonly thin?: CalendarTimeRowProps["thinEarlier"] };
+type TimingEdit = Extract<Editor.Event, { type: "setTiming" }>;
+type TimingDraft = {
+  readonly runtime: CalendarProps["runtime"];
+  readonly day: number;
+  readonly ready: string;
+  readonly fields: Pick<Fields, "begin" | "end">;
+};
 
-function bindStartStep(button: HTMLButtonElement | null, { runtime, day, ready, fields, edit }: {
-  runtime: CalendarProps["runtime"];
-  day: number;
-  ready: string;
-  fields: Pick<Fields, "begin" | "end">;
-  edit: Extract<Editor.Event, { type: "setTiming" }>;
-}) {
+function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields }: TimingDraft, edit: TimingEdit) {
   if (!button) return undefined;
   const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
   return thinScreenDestination(button, () => {
@@ -1350,6 +1351,11 @@ function bindStartStep(button: HTMLButtonElement | null, { runtime, day, ready, 
   }, JSON.stringify([ready, fields.begin, fields.end]));
 }
 
+function timingStep(edit: TimingEdit, press: () => void, draft?: TimingDraft): CalendarTimingStep {
+  if (draft === undefined) return { press };
+  return { press, thin: { layer: newEventLayer, ref: (button) => bindTimingStep(button, draft, edit) } };
+}
+
 function FormTimingCard({
   fields, reminder, canEdit, thin, startDay, endDay, inclusiveEndDay, length, lengthMinutes, setWall, setWallError, retime, startAt, lasting,
 }: {
@@ -1357,12 +1363,14 @@ function FormTimingCard({
   setWall: (base: number, value: string, apply: (ms: number) => void) => void;
   setWallError: (message: string) => void;
   retime: (begin: number, end: number) => void;
-  startAt: (minutes: number) => CalendarStartStep | undefined;
-  lasting: (minutes: number) => (() => void) | undefined;
+  startAt: (minutes: number) => CalendarTimingStep | undefined;
+  lasting: (minutes: number) => CalendarTimingStep | undefined;
 }) {
   const showsTime = !fields.allDay || reminder;
   const earlier = showsTime ? startAt(earlierStart(minutesOf(fields.begin))) : undefined;
   const later = showsTime ? startAt(laterStart(minutesOf(fields.begin))) : undefined;
+  const endEarlier = showsTime && !reminder ? lasting(shorterEnd(lengthMinutes)) : undefined;
+  const endLater = showsTime && !reminder ? lasting(longerEnd(lengthMinutes)) : undefined;
   return (
     <CalendarFormCard className="py-1 pr-2 pl-4">
       {!showsTime ? null : (
@@ -1374,7 +1382,8 @@ function FormTimingCard({
           {reminder ? null : (
             <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)} thinField={thin}
               onChange={(value) => setWall(endDay, value, (end) => retime(fields.begin, end))}
-              earlierLabel="End earlier" laterLabel="End later" onEarlier={lasting(shorterEnd(lengthMinutes))} onLater={lasting(longerEnd(lengthMinutes))} />
+              earlierLabel="End earlier" laterLabel="End later" onEarlier={endEarlier?.press} onLater={endLater?.press}
+              thinEarlier={endEarlier?.thin} thinLater={endLater?.thin} />
           )}
         </>
       )}
@@ -1435,14 +1444,15 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const peopleScope = editorLayer === undefined ? undefined : { layer: editorLayer, ready: editorReady(e) };
   const thinDraft = peopleScope !== undefined && picking === undefined;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
-  const timing = (begin: number, end: number) => ({ type: "setTiming" as const, start: begin, end });
+  const timing = (begin: number, end: number): TimingEdit => ({ type: "setTiming", start: begin, end });
   const retime = (begin: number, end: number) => {
     if (!Number.isFinite(begin) || !Number.isFinite(end) || end <= begin || !timingChangeAllowed(locked, true) || !editor.can(timing(begin, end))) return;
     setWallError("");
     const changedTime = fields.reminderDateOnly === true && timeValue(begin) !== timeValue(fields.begin);
     change({ ...fields, begin, end, ...(changedTime ? { reminderDateOnly: false } : {}) }, timing(begin, end));
   };
-  const retimer = (begin: number, end: number) => (!locked && end > begin && editor.can(timing(begin, end)) ? () => retime(begin, end) : undefined);
+  const timingDraft = thinNew && thinDraft && peopleScope !== undefined && !fields.allDay && !e.extras && !e.unreadable
+    && e.owner === viewOwner && e.banner === "NoBanner" ? { runtime, day: e.day, ready: peopleScope.ready, fields } : undefined;
   const length = fields.end - fields.begin;
   const lengthMinutes = Math.max(1, Math.round(length / 60_000));
   const startDay = civilDay(fields.begin);
@@ -1468,19 +1478,23 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     apply(resolved.ms);
   };
   // spec/app/calendar/writing.md, "Times are minutes of the day; the start stays within the day and nudges by fifteen minutes"; spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
-  const startAt = (minutes: number): CalendarStartStep | undefined => {
+  const startAt = (minutes: number): CalendarTimingStep | undefined => {
     if (locked || !canEdit || minutes === minutesOf(fields.begin)) return undefined;
     const resolved = localWallTime(startDay, Math.floor(minutes / 60), minutes % 60);
+    const valid = wallTimeSavable(resolved.kind);
     const edit = timing(resolved.ms, resolved.ms + length);
     const press = () => {
-      if (!wallTimeSavable(resolved.kind)) { setWallError(wallMessage(resolved.kind)); return; }
+      if (!valid) { setWallError(wallMessage(resolved.kind)); return; }
       retime(edit.start, edit.end);
     };
-    if (!thinNew || !thinDraft || peopleScope === undefined || fields.allDay || e.extras || e.unreadable
-      || e.owner !== viewOwner || e.banner !== "NoBanner" || !wallTimeSavable(resolved.kind) || !editor.can(edit)) return { press };
-    return { press, thin: { layer: newEventLayer, ref: (button) => bindStartStep(button, { runtime, day: e.day, ready: peopleScope.ready, fields, edit }) } };
+    return timingStep(edit, press, valid && editor.can(edit) ? timingDraft : undefined);
   };
-  const lasting = (minutes: number) => retimer(fields.begin, fields.begin + minutes * 60_000);
+  const lasting = (minutes: number): CalendarTimingStep | undefined => {
+    const edit = timing(fields.begin, fields.begin + minutes * 60_000);
+    if (locked || edit.end <= edit.start || edit.end === fields.end || !editor.can(edit)) return undefined;
+    const changesEnd = dateValue(edit.end) !== dateValue(fields.end) || timeValue(edit.end) !== timeValue(fields.end);
+    return timingStep(edit, () => retime(edit.start, edit.end), changesEnd ? timingDraft : undefined);
+  };
   const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
     ...chip, onPick: !locked && canEdit && editor.can(timing(nextBegin, nextEnd)) ? () => moveStartTo(chip.key) : undefined,
   }));

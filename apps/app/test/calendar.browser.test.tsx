@@ -186,16 +186,16 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   const startTime = form.getByLabelText("Start time", { exact: true });
   const endTime = form.getByLabelText("End time", { exact: true });
   const later = form.getByRole("button", { name: "Start later", exact: true });
-  const askForLaterStart = async (id: string) => {
+  const askForTimeStep = async (label: "Start later" | "End earlier", id: string) => {
     await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
     const openFormConversation = page.getByRole("button", { name: "Open conversation", exact: true });
     if (openFormConversation.query() !== null) await openFormConversation.click();
-    later.element().scrollIntoView({ block: "center" });
-    await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Start later");
+    form.getByRole("button", { name: label, exact: true }).element().scrollIntoView({ block: "center" });
+    await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
     const snapshots = world.ask.metadata?.length ?? 0;
     world.ask.nextReplyChunks = ["Checking the draft time."];
     world.ask.nextActions = () => {
-      alsoPending(review, id, { type: "screen_press", label: "Start later" }, lastOwnerTurn(world).messageId);
+      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
       return [directProposal(id)];
     };
     await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -203,7 +203,7 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   };
   await startTime.fill("23:54");
   await expect.element(later).toBeEnabled();
-  await askForLaterStart("move-start-to-last-minute");
+  await askForTimeStep("Start later", "move-start-to-last-minute");
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "move-start-to-last-minute", outcome: "applied" }));
   await expect.element(startTime).toHaveValue("23:59");
   await expect.element(endTime).toHaveValue("00:59");
@@ -211,7 +211,7 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
 
   await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
   await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
-  await askForLaterStart("no-later-start-today");
+  await askForTimeStep("Start later", "no-later-start-today");
   expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
     expect.objectContaining({ label: "Start later", role: "button", disabled: true }),
   ]));
@@ -220,6 +220,19 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   await expect.element(later).toBeDisabled();
   await expect.element(startTime).toHaveValue("23:59");
   await expect.element(endTime).toHaveValue("00:59");
+
+  await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
+  await endTime.fill("00:00");
+  await expect.element(form.getByRole("button", { name: "End earlier", exact: true })).toBeDisabled();
+  await expect.element(form.getByRole("button", { name: "End later", exact: true })).toBeEnabled();
+  await askForTimeStep("End earlier", "no-shorter-than-one-minute");
+  expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "End earlier", role: "button", disabled: true }),
+  ]));
+  await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+  await deviceReceipts(alpha, review).not.toContainEqual(expect.objectContaining({ operationId: "no-shorter-than-one-minute", outcome: "applied" }));
+  await expect.element(startTime).toHaveValue("23:59");
+  await expect.element(endTime).toHaveValue("00:00");
   expect([world.calendar.phoneEvents, world.calendar.phoneSaves, world.calendar.writes]).toEqual([[], 0, []]);
 });
 

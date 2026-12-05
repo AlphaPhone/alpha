@@ -40,6 +40,10 @@ pure def lawStartStaysInTheDay(start: int): bool =
 ### The duration is at least one minute, and an end at or before the start is refused
 
 A date edit changes the chosen day, never the duration.
+End earlier is disabled when the duration is already exactly one minute.
+In standalone Calendar's timed new event draft, Ask Alpha can use End earlier
+and End later when they change the rendered end. The start stays fixed. The
+press settles when the same locally kept draft shows the new end.
 
 ```quint
 pure def longerEnd(duration: int): int = duration + 15
