@@ -227,6 +227,46 @@ describe("Maps on a phone", () => {
     expect(world.maps.guidance.session).toBe("alpha-maps-1");
   });
 
+  it('Show the nearest Starbucks on the map from Home: the reply that shows a place brings Maps forward on it (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/maps/index.md, "A map card in the conversation opens its place on the phone\'s map once Maps is on screen, never over navigation")', async () => {
+    const world = { ...scene(), phone: true };
+    const nearest = cloudPlace("test:near-star", "Starbucks", 43.731, 7.421, undefined, { address: "Nearby branch, Monaco" });
+    world.maps.places = [nearest];
+    const place = { name: nearest.name, provider: "eliza-cloud", providerPlaceId: nearest.id, formattedAddress: "Nearby branch, Monaco", categories: ["coffee_shop"] };
+    world.ask.nextActions = () => [{ action: "MAPS_SELECT", data: { place: { ...place, coordinates: nearest.coordinate } } }];
+    world.ask.nextReplyChunks = [serializeMapsCard({ kind: "place", place: { ...place, ...nearest.coordinate }, attribution: null })];
+    const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
+    const chat = assistant.runtime(alpha);
+    await until(alpha, chat, Composer, (s) => s.slot === "Open");
+    await until(alpha, chat, Conversation, (s) => s.ready);
+    const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
+    if (composer()?.hidden) await press("Type");
+    await fill("Message Alpha", "Show it on the map");
+    await press("Send");
+    await until(alpha, maps.runtime(alpha), Screen, (s) => s.place !== 0 && !s.trip.away && !s.directions);
+    expect([(await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).trail.at(-1), world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes")])
+      .toEqual(["Maps", []]);
+  });
+
+  it('A search near the owner with no location fix says so on its card and leaves the screen alone (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/maps/index.md, "The agent\'s search shows its cards in the conversation and leaves the screen alone")', async () => {
+    const world = { ...scene(), phone: true };
+    const prompt = "I need your precise location to search near you for “coffee shop”. If the phone can't get a location fix, name a place and I'll search there.";
+    world.ask.nextReplyChunks = [serializeMapsCard({ kind: "locate", intent: "place-near", prompt, query: "coffee shop" })];
+    const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
+    const chat = assistant.runtime(alpha);
+    await until(alpha, chat, Composer, (s) => s.slot === "Open");
+    await until(alpha, chat, Conversation, (s) => s.ready);
+    const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
+    if (composer()?.hidden) await press("Type");
+    await fill("Message Alpha", "Find coffee shops near me");
+    await press("Send");
+    await until(alpha, chat, Reply, (s) => s.status === "Settled");
+    const log = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
+    await drawn(() => vi.waitFor(() => expect(log()).toContain(prompt)));
+    expect([log().includes("“coffee shop” near you"), document.querySelector("section[aria-label=Maps]"), world.maps.asked]).toEqual([true, null, []]);
+  });
+
   it("Search for a place, get directions and navigate (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\"; spec/app/maps/index.md, \"Story: Navigate\")", async () => {
     const world = { ...scene(), phone: true };
     const mapsScreen = () => screenShown("maps", 1, false, true)?.description;
@@ -1126,7 +1166,7 @@ describe("Maps in a browser", () => {
 
   it("Let the agent read the place I am looking at, only by the handle it was told and once I approved (spec/app/maps/index.md, \"Story: Let the agent help with Maps\")", async () => {
     const world = scene();
-    const { alpha, runtime } = await onMaps(world);
+    const { alpha, runtime, close } = await onMaps(world);
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
 
     // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a search alone is never readable
@@ -1158,6 +1198,28 @@ describe("Maps in a browser", () => {
     await hardware("home");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
     expect(await runtime.runPromise(mapsSelected())).toBeUndefined();
+    await close();
+
+    // spec/app/maps/index.md, "Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown": a place Google served is read too, with Google's credit
+    const googleWorld = scene();
+    if (!googleWorld.maps.coverage.available) throw new Error("expected available coverage");
+    googleWorld.maps.coverage = {
+      ...googleWorld.maps.coverage,
+      providerId: "eliza-cloud-google",
+      capabilities: { ...googleWorld.maps.coverage.capabilities, map: true },
+      tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Google" },
+    };
+    const google = await openGoogleMaps(googleWorld);
+    await typeMapSearch("gallery");
+    await enter("Search Maps");
+    await until(google.alpha, google.runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 1);
+    await press("Harbour Gallery");
+    await until(google.alpha, google.runtime, Screen, (s) => s.place !== 0);
+    const googleSelected = await google.runtime.runPromise(mapsSelected());
+    if (googleSelected === undefined) throw new Error("Google's Maps named no place to the agent");
+    const googleTarget = { kind: googleSelected.kind, id: googleSelected.id, revision: googleSelected.revision };
+    expect(await google.runtime.runPromise(readSelected({ type: "maps_read_selected", target: googleTarget }, () => Promise.resolve(true))))
+      .toMatchObject({ kind: "applied", result: { target: googleTarget, fields: { kind: "map-place", providerId: "eliza-cloud-google", label: "Harbour Gallery" } } });
   });
 
   it("The agent shows a place and proposes a route from the phone, which only I start (spec/app/maps/index.md, \"Story: Let the agent help with Maps\")", async () => {

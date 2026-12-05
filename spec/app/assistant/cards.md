@@ -60,21 +60,35 @@ approve or decline it. Once the screen changes, whether the owner moved or
 an approved card of the same reply brought its app to the front, a card
 not yet decided stays under its reply, settled, offering nothing, and says
 it was withdrawn because the screen changed, so ask again from this
-screen. It is never dropped in silence. A card that waits for its view to
-be built ("Open Files to review") or whose decision is under way keeps to
-its own rule and is not shown as withdrawn.
+screen. A card bound to the message that asked for it ends the same way
+once the owner types a newer message, on the same screen too: it says it
+was withdrawn because a newer message was sent. It is never dropped in
+silence, neither when the next message is sent nor when its reply comes.
+A card that waits for its view to be built ("Open Files to review") or
+whose decision is under way keeps to its own rule and is not shown as
+withdrawn while its message is still the newest; an open-page card that
+no message asked for stays live on its screen across later messages
+("At most one pending open-page review waits in a conversation, and
+asking for the same page again keeps its card").
 
 ```quint
-type ReviewShown = ReviewLive | ReviewWithdrawn | ReviewHeld
+type ReviewShown = ReviewLive | ReviewWithdrawn | ReviewSuperseded | ReviewHeld
 
-pure def reviewShown(offeredFor: int, screen: int, waitsForView: bool, deciding: bool): ReviewShown =
-  if (offeredFor == screen) ReviewLive else if (waitsForView or deciding) ReviewHeld else ReviewWithdrawn
+pure def reviewShown(offeredFor: int, screen: int, newerSent: bool, waitsForView: bool, deciding: bool): ReviewShown =
+  if (offeredFor == screen and not(newerSent)) ReviewLive
+  else if (deciding or (waitsForView and not(newerSent))) ReviewHeld
+  else if (offeredFor != screen) ReviewWithdrawn
+  else ReviewSuperseded
 
-pure def lawOnlyTheScreenItWasOfferedForKeepsAReviewLive(offeredFor: int, screen: int, waitsForView: bool, deciding: bool): bool =
-  reviewShown(offeredFor, screen, waitsForView, deciding) == ReviewLive implies offeredFor == screen
+pure def lawOnlyTheScreenItWasOfferedForKeepsAReviewLive(offeredFor: int, screen: int, newerSent: bool, waitsForView: bool, deciding: bool): bool =
+  reviewShown(offeredFor, screen, newerSent, waitsForView, deciding) == ReviewLive implies (offeredFor == screen and not(newerSent))
 
-pure def lawAnUndecidedReviewIsNeverDroppedInSilence(offeredFor: int, screen: int): bool =
-  offeredFor != screen implies reviewShown(offeredFor, screen, false, false) == ReviewWithdrawn
+pure def lawAnUndecidedReviewIsNeverDroppedInSilence(offeredFor: int, screen: int, newerSent: bool): bool =
+  (offeredFor != screen or newerSent) implies
+    (reviewShown(offeredFor, screen, newerSent, false, false) == ReviewWithdrawn or reviewShown(offeredFor, screen, newerSent, false, false) == ReviewSuperseded)
+
+pure def lawAChangedScreenIsTheReasonGiven(offeredFor: int, screen: int, newerSent: bool): bool =
+  offeredFor != screen implies reviewShown(offeredFor, screen, newerSent, false, false) == ReviewWithdrawn
 ```
 
 ### A pending phone-step review card stays anchored to the turn that offered it

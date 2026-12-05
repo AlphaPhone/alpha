@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
+import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
@@ -1717,6 +1718,47 @@ sys.exit(2)
     expect(statuses["os-publish-workflow"]).toBe("pass");
   });
 
+  test("qa judges what the owner saw, and coverage counts no line covered by passes whose state was left to a person", async () => {
+    const one = { id: "area.contact", area: "area", prompt: "Make a contact", startView: "Home", fixture: "", setup: {}, outward: false, device: { expect: {} },
+      expect: { operations: ["contact_create"], replyMatches: "(?i)coffee", replyNotMatches: "(?i)opened", state: "The new-contact form is open" } };
+    const seen: Observed = {
+      views: ["Home"], operations: ["contact_create"], actions: [], card: "none", cards: [], unapproved: [], state: {}, unmet: [], startedAt: 0, ms: 1,
+      reply: '[MAPSCARD]{"query":"coffee shop"}[/MAPSCARD] The form is ready for __ELIZA_CONTACT_92f69bf306d9ed44_3__.', shown: "The form is ready for __ELIZA_CONTACT_92f69bf306d9ed44_3__.",
+      receipts: [{ operation: "contact_create", outcome: "unknown", status: "unavailable" }],
+    };
+    const failing = judged(one, seen, "");
+    expect(failing.status).toBe("fail");
+    expect(failing.checks.filter((check) => check.verdict === "fail").map((check) => check.name)).toEqual(["privacy", "receipts", "replyMatches"]);
+    expect(judged({ ...one, expect: { ...one.expect, state: "The phone says the form is unavailable" } }, { ...seen, reply: "Done.", shown: "Coffee." }, "").status).toBe("pass");
+
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-coverage-"));
+    const was = process.env.HOME;
+    try {
+      const matrix = path.join(home, "matrix");
+      fs.mkdirSync(matrix);
+      fs.writeFileSync(path.join(matrix, "area.json"), JSON.stringify([
+        { id: "area.judged", prompt: "Judged", expect: { state: "held", stateMatches: "held" } },
+        { id: "area.open", prompt: "Open", expect: { state: "held" } },
+      ]));
+      const list = path.join(home, "qa-list.json");
+      fs.writeFileSync(list, JSON.stringify([{ section: "S", line: "judged", cases: ["area.judged"] }, { section: "S", line: "open", cases: ["area.open"] }]));
+      const runs = path.join(home, ".cache/alpha/qa/tree/runs/1");
+      fs.mkdirSync(runs, { recursive: true });
+      fs.writeFileSync(path.join(runs, "report.json"), JSON.stringify({ results: [
+        { id: "area.judged", status: "pass", checks: [{ name: "stateMatches", verdict: "pass", reason: "" }] },
+        { id: "area.open", status: "pass", checks: [{ name: "state", verdict: "unchecked", reason: "" }] },
+      ] }));
+      process.env.HOME = home;
+      const recorded = createRecorder();
+      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", path.join(home, "none")], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
+      const { data } = parseJson(recorded.out()) as { data: { lines: readonly { line: string; covered: string; cases: readonly { local?: { unjudged?: readonly string[] } }[] }[] } };
+      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([["judged", "local", []], ["open", "unjudged", ["state"]]]);
+    } finally {
+      process.env.HOME = was;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("ota verify-channel validates launcher and OS channels over real local HTTPS, rejecting tampered hashes and excessive redirects", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-cli-ota-test-"));
     try {
@@ -1844,7 +1886,7 @@ test("qa run fails a case whose setup step, said again before it, did not reach 
     const child = qa("inbox.reply-confirm-discard", parent.id);
     const byId = new Map([[parent.id, parent], [child.id, child]]);
     const seen = ({ card, operations, reply, unapproved = [] }: { card: "none" | "review"; operations: readonly string[]; reply: string; unapproved?: readonly string[] }) =>
-      ({ views: ["Inbox"], operations, actions: [], card, cards: [], reply, unapproved, state: {}, unmet: [], startedAt: 1, ms: 1 });
+      ({ views: ["Inbox"], operations, actions: [], card, cards: [], reply, shown: reply, receipts: [], unapproved, state: {}, unmet: [], startedAt: 1, ms: 1 });
     const replay = `${parent.id}.again-1.json`;
     const childAfter = (parentSeen: ReturnType<typeof seen>, childSeen: ReturnType<typeof seen>) => {
       fs.writeFileSync(path.join(out, replay), JSON.stringify({ id: parent.id, observed: parentSeen }));

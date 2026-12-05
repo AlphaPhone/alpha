@@ -277,7 +277,7 @@ export effect function openOwnInApps(view: View, route: number, beside: boolean)
   if (current(try shell.get())) try contained(shell.send({ type: "openView", view }, current), "opening an app from Apps")
 }
 
-// spec/app/home/index.md, "A tap on one of Alpha's own tiles on bare Home asks the shell to open that app, never while Home is being edited"; spec/app/home/index.md, "An Alpha tile beside the landscape Ask sheet opens its app and lowers Ask Alpha to rest"
+// spec/app/home/index.md, "A tap on one of Alpha's own tiles on Home, bare or under Ask Alpha's sheet, asks the shell to open that app, never while Home is being edited"; spec/app/home/index.md, "An Alpha tile beside the landscape Ask sheet opens its app beside that sheet"
 effect function ownTileVisit(view: View, route: number, beside: boolean) {
   const free = try homeInput(beside)
   return (home: Home.Home, shell: Shell.Shell) => {

@@ -105,10 +105,11 @@ Prewarm speech output and status without opening the microphone, hold or
 release the native speech engine across an active conversation, ask for the
 microphone, open app settings, listen or record, close the microphone, send
 a turn, play a sentence of the reply, set the speaker output, hush the reply,
-shut the conversation down, ask again after a while whether a stop that
-could not be confirmed has gone quiet, open a screen, check whether
-recognition is ready for Ask Alpha's recorder, transcribe a clip, abandon a
-recording, or fill a field with dictated text.
+carry the conversation from the network service onto the phone, keeping the
+speaker as the owner set it, shut the conversation down, ask again after a
+while whether a stop that could not be confirmed has gone quiet, open a
+screen, check whether recognition is ready for Ask Alpha's recorder,
+transcribe a clip, abandon a recording, or fill a field with dictated text.
 
 ```quint
 type Effect =
@@ -123,6 +124,7 @@ type Effect =
   | Play({ session: int, turn: int })
   | SetSpeakerOutput({ session: int, speakerTicket: int, muted: bool })
   | Hush({ turn: int })
+  | ToPhone({ session: int, muted: bool })
   | Shut({ session: int, keyboard: bool })
   | Release({ afterMs: int })
   | Navigate({ session: int, turn: int, place: int, sourceRoute: int })
@@ -1397,7 +1399,7 @@ pure def sometimesCallNoticeOnReturn(v: Voice): bool = v.callNotice == CallNotic
 > conversation: carry on on the phone, wait out a brief refusal, and only
 > tell me when nothing works.
 
-### A network failure before Alpha has spoken moves the conversation to the phone at once, and the failed turn is not sent again
+### A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice
 
 The phone's speech must be ready; the route then holds the network off. A
 failure with the phone's speech unavailable holds nothing. A failure of the
@@ -1405,6 +1407,12 @@ microphone opened while Alpha thinks is not a failure of the turn, which
 was already sent: see "A microphone that fails while Alpha thinks loses only
 itself, and Alpha's reply still comes". A failure after the owner pressed
 Stop while speaking does not move the conversation: Talk ends, as Stop does.
+Otherwise, once the owner's turn is sent, the conversation keeps its session
+and turn: the reply goes on in the phone's own voice, the sentence the
+network cut off said again from its start, the speaker kept as the owner set
+it, and Alpha then listens on the phone. Discovered on the owner's Pixel:
+Cloud speech that failed while Alpha spoke cut the reply off mid-sentence
+and dropped the rest of it.
 
 ```quint
 pure def canSpeechFailed(v: Voice, session: int, fault: R::Fault, wait: int, deviceReady: bool, now: int): bool =
@@ -1417,8 +1425,12 @@ pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, device
   val base = { ...v, route: route, queued: 0, played: 0, replied: false, playing: 0, claim: 0, claimRoute: 0, speaker: SpeakerUnknown }
   val shut = List(Shut({ session: v.session, keyboard: false }))
   val onPhone = begin(false, { ...base, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, mic: Off })
+  val replying = v.phase == Thinking or v.phase == Speaking
   if (v.ending) shutDown(if (transient) D::NoFailure else D::Recognition, false, { ...v, route: route })
   else if (v.phase == Thinking and opened(v.mic)) { state: { ...v, mic: Off }, out: List() }
+  else if (v.network and R::fallsBack(fault) and deviceReady and replying)
+    { state: { ...v, route: route, network: false, mic: Off, duplex: false },
+      out: List(ToPhone({ session: v.session, muted: v.speaker == SpeakerOff or v.speaker == SpeakerMuting })) }
   else if (v.network and R::fallsBack(fault) and v.played == 0 and v.queued == 0 and deviceReady)
     { state: onPhone.state, out: shut.concat(onPhone.out) }
   else if (transient and v.retries < 2 and wait <= 30000)
@@ -1427,6 +1439,14 @@ pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, device
   else shutDown(if (transient) D::NoFailure else D::Recognition, false, { ...v, route: route })
 
 pure def sometimesFellBackToThePhone(v: Voice): bool = v.phase == Listening and not(v.network) and v.route.holdUntil > 0 and v.session >= 2
+
+pure def sometimesAReplyFinishesOnThePhone(v: Voice): bool = v.phase == Speaking and not(v.network) and v.route.holdUntil > 0 and v.session == 1
+
+pure def stepAReplyUnderWayKeepsItsTurn(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  (via == "speechFailed" and before.network and not(after.network) and (before.phase == Thinking or before.phase == Speaking) and talking(after))
+    implies (after.session == before.session and after.turn == before.turn and after.phase == before.phase
+      and after.queued == before.queued and after.played == before.played and after.replied == before.replied
+      and out.every(e => match e { | Shut(_) => false | _ => true }))
 ```
 
 ### A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes
@@ -1479,7 +1499,7 @@ pure def sometimesSecondQuietRetry(v: Voice): bool = v.retries == 2 and v.retryA
 ## Story: Go where the conversation takes me
 
 > As the owner, I want Alpha to open the screen it is talking about and
-> keep talking there, and to stop talking when I go somewhere else myself.
+> keep talking there, and to keep talking when I go somewhere else myself.
 
 ### An active voice conversation may ask the shell to open Home or any admitted screen
 
@@ -1545,10 +1565,14 @@ pure def claimReleased(v: Voice, session: int): Voice =
   { ...v, claim: 0, claimRoute: 0 }
 ```
 
-### Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it
+### Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for
 
-The shell names the exact route and whether Talk wrote it. Arriving manually
-at the requested destination still ends Talk.
+The shell names the exact route and whether Talk wrote it. Switching apps,
+going Home or a screen an app opens for the agent never ends Talk: the
+owner stops it with Stop. Only the spoken move Talk claimed counts
+as followed; any other navigation, the owner's arriving at the requested
+destination by hand included, releases a claim still waiting, so that spoken
+move can no longer open anything.
 
 ```quint
 pure def canNavigated(v: Voice, place: int, arrivedRoute: int, spoken: bool): bool =
@@ -1558,10 +1582,12 @@ pure def navigated(v: Voice, place: int, arrivedRoute: int, spoken: bool): Chang
   if (not(talking(v))) { state: v, out: List() }
   else if (spoken and v.claim != 0 and place == v.claim and v.claimRoute == arrivedRoute)
     { state: { ...v, claim: 0, claimRoute: 0, followed: place }, out: List() }
-  else shutDown(D::NoFailure, false, v)
+  else { state: { ...v, claim: 0, claimRoute: 0 }, out: List() }
 
 pure def stepVoiceFollowsOnlyItsOwnNavigation(before: Voice, via: str, after: Voice): bool =
-  (via == "navigated" and talking(before) and talking(after)) implies (before.claim != 0 and after.followed == before.claim)
+  via == "navigated" implies (talking(after) == talking(before) and after.phase == before.phase and after.mic == before.mic
+    and (talking(before) implies after.claim == 0)
+    and (after.followed != before.followed implies (before.claim != 0 and after.followed == before.claim)))
 
 pure def alwaysAClaimBelongsToAnActiveConversation(v: Voice): bool =
   (v.claim != 0 implies (v.phase == Listening or v.phase == Transcribing or v.phase == Thinking or v.phase == Speaking))

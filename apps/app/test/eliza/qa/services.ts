@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { request as nodeRequest } from "node:http";
+import type { AgentAsked } from "@repo/eliza-harness";
 
 export interface ServiceKey {
   readonly token: string;
@@ -45,7 +46,7 @@ export function servicesAt(file: string) {
   const told = JSON.parse(fs.readFileSync(file, "utf8")) as Services;
   return {
     ...told,
-    agent: (options?: { readonly gmail?: boolean }) => said<StartedAgent>(`${told.control}/agents`, { token: told.token, body: options ?? {} }),
+    agent: (asked?: AgentAsked) => said<StartedAgent>(`${told.control}/agents`, { token: told.token, body: asked ?? {} }),
     stop: (id: string) => said<unknown>(`${told.control}/agents/${id}`, { token: told.token, method: "DELETE" }),
     mailLease: (gmail: boolean) => said<{ readonly access: string }>(`${told.control}/mail-lease?gmail=${gmail}`, { token: told.token }).then(({ access }) => access),
   };

@@ -32,7 +32,7 @@ function lines(card: MapsCard): string[] {
     case "places": return card.places.map((place) => place.formattedAddress ? `${place.name} · ${place.formattedAddress}` : place.name);
     case "route": return [`From ${card.origin.name}`, `${modes[card.travelMode] ?? card.travelMode} · ${distance(card.distanceMeters)} · ${minutes(card.durationSeconds)}`, ...card.warnings];
     case "handoff": return [card.webUri];
-    case "locate": return ["Uses on-device location"];
+    case "locate": return [card.prompt];
   }
 }
 

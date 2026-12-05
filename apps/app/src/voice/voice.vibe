@@ -1431,6 +1431,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       try (try VoiceBridge).hush(turn)
       if (memory.activeTurn !== undefined && memory.activeTurn.turn <= turn) try memory.activeTurn.stop()
     });
+    when { tag: "ToPhone", let session, let muted }: run("toPhone", effect { try (try VoiceBridge).toPhone(session, muted) });
     when { tag: "Shut", let session }: answer("shut", effect {
       const { memory } = try VoiceWords
       memory.clearQueued()

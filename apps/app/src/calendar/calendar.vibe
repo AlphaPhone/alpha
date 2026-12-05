@@ -102,7 +102,7 @@ export effect function readFeed(day: number): Option.Option<ReadonlyArray<Read>>
 
 // spec/app/calendar/presentation.md, "A day is free only when the read covering it was complete"; spec/app/calendar/index.md, "Only the newest answer for each source is shown, and only while it may still be read"
 /** The agent's calendar for the window around `day`, whether Google gave only part of it, and whether the feed is for the window asked; none where no Google account is connected to the agent. */
-effect function readWhole(day: number): Option.Option<{ readonly rows: ReadonlyArray<Read>; readonly partial: boolean; readonly exact: boolean }>!Failure!Agent {
+export effect function readWhole(day: number): Option.Option<{ readonly rows: ReadonlyArray<Read>; readonly partial: boolean; readonly exact: boolean }>!Failure!Agent {
   const urlParams = feedParams(day)
   const feed = try ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/feed", { urlParams }), Feed)
   if (feed.state === "unavailable") return Option.none()

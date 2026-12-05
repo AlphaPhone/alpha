@@ -144,7 +144,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
             <div className="px-4 pb-2">
-              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={can({ type: "clearFilter" }) ? () => void send({ type: "clearFilter" }) : undefined} clearLabel={`Clear filter ${query}`}>
+              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={can({ type: "clearFilter" }) ? () => void send({ type: "clearFilter" }) : undefined} clearLabel={`Clear filter ${query}`} clearConsequence="none">
                 <span className="truncate">{query} · <span className="tabular-nums">{state.rows}</span></span>
               </Chip>
             </div>
@@ -332,7 +332,7 @@ function Editor({ runtime }: ContactsProps) {
       if (Exit.isFailure(outcome)) runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set(before)));
     });
   };
-  const title = state.form === "Adding" ? "New contact" : "Edit contact";
+  const title = state.form === "Changing" ? "Edit contact" : "New contact";
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
     <div className="flex min-h-0 flex-1 flex-col">

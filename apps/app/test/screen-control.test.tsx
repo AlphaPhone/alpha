@@ -2,21 +2,71 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun } from "@elizaos/agent";
 import { BrowserReview, Tabs, TabsContent } from "@repo/ui";
-import { ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Conversation from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import * as Pages from "../gen/app__settings.effect.vibe";
+import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
+import * as Shell from "../gen/app__shell.effect.vibe";
+import type { Event as ShellEvent } from "../gen/app__shell.ts";
+import type { Mount } from "../src/areas.ts";
+import assistant from "../src/assistant/index.tsx";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
-import { underAct } from "./alpha.tsx";
+import type { Alpha } from "../src/runtime/area.tsx";
+import { closeAll, drawn, later, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
 
 underAct();
 
-afterEach(() => {
+afterEach(async () => {
+  await closeAll();
   document.body.innerHTML = "";
 });
+
+interface TurnSent {
+  readonly observation?: { readonly view: string; readonly sensitive?: boolean };
+  readonly screen?: { readonly controls: ReadonlyArray<{ readonly label: string; readonly disabled?: true }> };
+}
+
+const askMounts = (view: "Settings" | "Wallet"): Mount[] => [
+  { at: "assistant", load: () => import("../src/assistant/index.tsx") },
+  view === "Settings"
+    ? { at: "view:Settings", load: () => import("../src/settings/index.tsx") }
+    : { at: "view:Wallet", load: () => import("../src/wallet/index.tsx") },
+];
+
+const toShell = (alpha: Alpha, event: ShellEvent) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (shell) => Effect.asVoid(shell.send(event)))));
+
+/** Alpha on an enrolled phone with Ask Alpha ready, `view` in front and Ask Alpha at `detent` over it. */
+async function askOver(world: ReturnType<typeof scene>, view: "Settings" | "Wallet", detent: "Sheet" | "Full") {
+  const { alpha } = await open(world, askMounts(view));
+  const runtime = assistant.runtime(alpha);
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open");
+  await until(alpha, runtime, Conversation.Machine, (s) => s.ready);
+  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
+  if (world.image) await until(alpha, alpha.runtime, Shell.Machine, (s) => s.image);
+  await toShell(alpha, { type: "openView", view });
+  await toShell(alpha, { type: "raise", detent });
+  await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, view) && s.assistant === detent);
+  return { alpha, runtime };
+}
+
+/** The owner types `text` into Ask Alpha and sends it. */
+async function ask(alpha: Alpha, runtime: ReturnType<typeof assistant.runtime>, text: string) {
+  act(() => {
+    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    if (!box) throw new Error("no composer");
+    typeInto(box, text);
+  });
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+  await press("Send");
+}
 
 function mountPage(html: string): HTMLDivElement {
   const page = document.createElement("div");
@@ -183,10 +233,10 @@ describe("screen-dom and screen-control security hardening", () => {
     const page = mountPage('<main><button type="button">Next</button></main>');
     page.querySelector("button")?.addEventListener("click", () => { clicks += 1; });
 
-    const runtime = ManagedRuntime.make(Conversation.machine({
+    const runtime = ManagedRuntime.make(Layer.merge(Conversation.machine({
       ...Conversation.initial,
       context: { ...Conversation.initial.context, showing: { tag: "App", view: "Clock" }, revision: 1, sensitive: false },
-    }));
+    }), Shell.machine()));
 
     try {
       const owner = () => Promise.resolve(true);
@@ -227,6 +277,10 @@ describe("screen-dom and screen-control security hardening", () => {
       const whileCovered = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(clicks).toBe(1);
+      page.setAttribute("data-screen-shown", "");
+      const underTalk = await runtime.runPromise(screenAction(press, owner, false, clock));
+      expect([underTalk, clicks]).toEqual([{ kind: "refused", code: NOT_DISPATCHED }, 1]);
+      page.removeAttribute("data-screen-shown");
       page.removeAttribute("inert");
 
       const hiddenBtn = document.createElement("button");
@@ -306,5 +360,43 @@ describe("screen-dom and screen-control security hardening", () => {
     } finally {
       await runtime.dispose();
     }
+  });
+});
+
+describe("what Ask Alpha sees and presses under its own chat", () => {
+  it('Let my agent see the screen in front and work its controls: with Ask Alpha at full height over Settings, the turn describes General as Settings\' own control and "Press General" lowers Ask Alpha to its sheet and opens General (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    const review = textReview(world.notes.owner, "press-general", { type: "screen_press", label: "General" });
+    world.telephony.textReview = review;
+    const { alpha, runtime } = await askOver(world, "Settings", "Full");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening General."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+    };
+    await ask(alpha, runtime, "Press General");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Settings under the full chat is described as it draws, General not disabled.
+    await vi.waitFor(() => expect((world.ask.metadata?.[0] as TurnSent | undefined)?.screen?.controls.find(({ label }) => label === "General")).toMatchObject({ label: "General" }));
+    expect((world.ask.metadata?.[0] as TurnSent).screen?.controls.find(({ label }) => label === "General")?.disabled).toBeUndefined();
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": the chat lowers to its sheet and the press reaches Settings' own General row.
+    await vi.waitFor(async () => {
+      if (review.receipts.length === 0) await later(alpha, 150);
+      expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-general" })]);
+    }, { timeout: 10_000 });
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Settings") && s.assistant === "Sheet");
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
+  });
+
+  it('Wallet is private to the agent: a turn from Wallet states its screen sensitive and carries no description of it (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await askOver(world, "Wallet", "Sheet");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Wallet is private, so I can't see it."];
+    await ask(alpha, runtime, "What do you see on screen?");
+    await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
+    const sent = world.ask.metadata?.[0] as TurnSent;
+    expect(sent.observation).toMatchObject({ view: "wallet", sensitive: true });
+    expect(sent.screen).toBeUndefined();
   });
 });

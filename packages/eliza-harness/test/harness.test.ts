@@ -11,6 +11,7 @@ import { Effect } from "effect";
 import { alone, checkout, checkoutSource, prepared } from "../src/checkout.ts";
 import { packEntryName, packRoot, stagePackEntry } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
+import { startProvider } from "../src/providers/provider-routes.ts";
 import { qaState } from "../src/qa.ts";
 import { type Cloud, type RealModel, said, scratch, startCloud } from "../src/services.ts";
 
@@ -22,16 +23,29 @@ const looseTool = { type: "function", function: { name: "RESTORE_CONTEXT", param
 const called = { id: "call_1", type: "function", function: { name: "CALCULATE", arguments: "{\"expression\":\"17 * 24\"}" } };
 const usage = { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 };
 
+const question = (model: string, tools: readonly object[], stream: boolean, said: string) =>
+  ({ model, messages: [{ role: "system", content: "You are Alpha." }, { role: "user", content: said }], tools, max_tokens: 64, stream });
+
+/** Post `body` to a chat route under `token`: its status and the whole of its answer, a stream's frames included, or only its first piece when the caller `leaves` once it arrives. */
+function ask(url: string, token: string, body: object, leaves = false) {
+  return new Promise<{ status: number; text: string; wait?: string }>((done, fail) => {
+    const asked = http.request(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` } }, (answer) => {
+      let text = "";
+      const settle = () => done({ status: answer.statusCode ?? 0, text, wait: answer.headers["retry-after"] });
+      answer.setEncoding("utf8").on("data", (part: string) => {
+        text += part;
+        if (!leaves) return;
+        asked.destroy();
+        settle();
+      }).on("close", settle);
+    });
+    asked.on("error", fail).end(JSON.stringify(body));
+  });
+}
+
 /** Ask `cloud`'s chat route as its owner's agent does, with `tools`: its status and the whole of its answer, a stream's frames included. */
 function chat(cloud: Cloud, tools: readonly object[], stream: boolean, said = "what's 17 times 24") {
-  const body = JSON.stringify({ model: cloud.model, messages: [{ role: "system", content: "You are Alpha." }, { role: "user", content: said }], tools, max_tokens: 64, stream });
-  return new Promise<{ status: number; text: string; wait?: string }>((done, fail) => {
-    const headers = { "content-type": "application/json", authorization: `Bearer ${cloud.owners.get(owner)!.token}` };
-    http.request(`${cloud.local}/api/v1/chat/completions`, { method: "POST", headers }, (answer) => {
-      let text = "";
-      answer.setEncoding("utf8").on("data", (part: string) => { text += part; }).on("end", () => done({ status: answer.statusCode ?? 0, text, wait: answer.headers["retry-after"] }));
-    }).on("error", fail).end(body);
-  });
+  return ask(`${cloud.local}/api/v1/chat/completions`, cloud.owners.get(owner)!.token, question(cloud.model, tools, stream, said));
 }
 
 /** A cloud of one funded owner over `real`, or the scripted model, given to `use` and stopped after it. */
@@ -48,10 +62,14 @@ async function withCloud<A>(real: RealModel | undefined, use: (cloud: Cloud, sta
 
 /**
  * A model provider in place of Cerebras: what each call it was sent carried, and a tool call for an answer, streamed
- * where asked; a rate limit for the owner who says "busy", and a stream cut off after its first piece for one who says "cut".
+ * where asked; a rate limit for the owner who says "busy", a stream cut off after its first piece for one who says "cut",
+ * a stream held open after its first piece until its caller leaves for one who says "held", whose leaving `left` keeps,
+ * and a connection dropped before any answer for one who says "refuse".
  */
 async function startUpstream() {
   const heard: { authorization?: string; body: { model: string; stream?: boolean; messages: { content: string }[]; tools?: { function: { strict?: boolean } }[] } }[] = [];
+  let leave: () => void = () => undefined;
+  const left = new Promise<void>((done) => { leave = done; });
   const server = http.createServer((incoming, outgoing) => {
     let text = "";
     incoming.setEncoding("utf8").on("data", (part: string) => { text += part; }).on("end", () => {
@@ -59,6 +77,7 @@ async function startUpstream() {
       heard.push({ authorization: incoming.headers.authorization, body });
       const named = { id: "chatcmpl-upstream", created: 1_790_000_000, model: body.model };
       const said = body.messages.at(-1)?.content;
+      if (said === "refuse") return void incoming.socket.destroy();
       if (said === "busy") return void outgoing.writeHead(429, { "content-type": "application/json", "retry-after": "7" }).end(JSON.stringify({ message: "Too many requests", type: "too_many_requests_error", code: "request_quota_exceeded" }));
       if (body.stream !== true) {
         return void outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...named, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [called] }, finish_reason: "tool_calls" }], usage }));
@@ -67,11 +86,12 @@ async function startUpstream() {
       const piece = (delta: object, finish: string | null) => frame({ ...named, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] });
       outgoing.writeHead(200, { "content-type": "text/event-stream" });
       if (said === "cut") return void outgoing.write(piece({ role: "assistant", content: "17" }, null), () => outgoing.destroy());
+      if (said === "held") return void outgoing.on("close", () => leave()).write(piece({ role: "assistant", content: "17" }, null));
       outgoing.end([piece({ role: "assistant", tool_calls: [{ index: 0, ...called }] }, null), piece({}, "tool_calls"), frame({ ...named, object: "chat.completion.chunk", choices: [], usage }), frame("[DONE]")].join(""));
     });
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, heard, stop: () => new Promise<void>((done) => server.close(() => done())) };
+  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, heard, left, stop: () => new Promise<void>((done) => server.close(() => done())) };
 }
 
 /** Every file under `directory` whose bytes hold `secret`. */
@@ -210,6 +230,44 @@ describe("the eliza harness", () => {
       await upstream.stop();
     }
   }, 300_000);
+
+  it("logs each call it forwards to a real model once, as it ends: answered whole, rate limited and retried, cut off by the model, left by its caller, or dropped before an answer", async () => {
+    const upstream = await startUpstream();
+    const state = scratch();
+    const log = path.join(state, "model.jsonl");
+    const key = `test-provider-${randomBytes(12).toString("hex")}`;
+    const provider = await startProvider(key, { baseUrl: upstream.baseUrl, model: "qwen-3.8-27b", defaultMaxTokens: 40_960, key: "test-upstream" }, undefined, undefined);
+    const before = process.env.ALPHA_MODEL_TIMING_LOG;
+    process.env.ALPHA_MODEL_TIMING_LOG = log;
+    try {
+      const url = `${provider.origin}/v1/chat/completions`;
+      const asked = (stream: boolean, said: string, leaves = false) => ask(url, key, question("qwen-3.8-27b", [strictTool], stream, said), leaves);
+      const whole = [(await asked(false, "what's 17 times 24")).status, (await asked(true, "what's 17 times 24")).status];
+      const busy = (await asked(false, "busy")).status;
+      const cut = await asked(true, "cut").then(({ status }) => status, () => "reset");
+      const held = (await asked(true, "held", true)).status;
+      await upstream.left;
+      const dropped = (await asked(false, "refuse")).status;
+      const rows = fs.readFileSync(log, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line) as { status?: number; complete: boolean; said: string; called: string[] });
+      expect({ whole, busy, held, dropped }).toEqual({ whole: [200, 200], busy: 429, held: 200, dropped: 502 });
+      expect([200, "reset"]).toContain(cut);
+      expect(rows.map(({ status, complete, said, called }) => ({ status, complete, said, called }))).toEqual([
+        { status: 200, complete: true, said: "", called: ["CALCULATE"] },
+        { status: 200, complete: true, said: "", called: ["CALCULATE"] },
+        { status: 429, complete: true, said: "", called: [] },
+        { status: 429, complete: true, said: "", called: [] },
+        { status: 200, complete: false, said: "17", called: [] },
+        { status: 200, complete: false, said: "17", called: [] },
+        { status: undefined, complete: false, said: "", called: [] },
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.ALPHA_MODEL_TIMING_LOG;
+      else process.env.ALPHA_MODEL_TIMING_LOG = before;
+      await provider.stop();
+      await upstream.stop();
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  });
 
   it("rejects Bun commands, runtime APIs, setup and lockfiles in the active tree", () => {
     const tree = scratch();
