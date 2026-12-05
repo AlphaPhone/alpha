@@ -676,7 +676,10 @@ the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
 outcome in its answer. If an explicit named press or fill for an owned app
 cannot start because Core has no live offer during that Assist visit, Core
-says it cannot see the active app screen. Ordinary questions still go to chat.
+says it cannot see the active app screen. If the resident grounds a direct
+request in the description and the current offer has no action for that
+control, Core says that control is unavailable. Ordinary questions still go
+to chat.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
