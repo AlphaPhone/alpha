@@ -62,14 +62,14 @@ effect function account(): (string | undefined)!!Cloud {
   } catch (failed) => (failed instanceof CloudError && failed.failure.tag === "CloudCredentialInvalid" ? "" : undefined)
 }
 
-/** Whether the agent has a connected calendar: `undefined` on transient overload/network errors so `connected` is preserved. */
-effect function probeConnected(): (boolean | undefined)!!(Agent | Shown) {
-  return effect {
-    const listed = try ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/calendars"), Calendars)
-    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
-    ;(try Shown).listed(listed.calendars)
-    return listed.calendars.length > 0
-  } catch (failure) => (failure instanceof Refused && !Link.cloudRetryable(failure.status) ? false : undefined)
+/** The agent's connection and calendar names, kept only while the account that requested them is still signed in. A transient failure preserves the last connection. */
+effect function probeConnected(owner: string): (boolean | undefined)!!(Agent | Cloud | Shown) {
+  const listed = ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/calendars"), Calendars) catch (failure) =>
+    failure instanceof Refused && !Link.cloudRetryable(failure.status) ? { calendars: [] } : undefined
+  if (listed === undefined || (try account()) !== owner) return undefined
+  // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
+  ;(try Shown).listed(listed.calendars)
+  return listed.calendars.length > 0
 }
 
 /** Settled once Calendar has read who is signed in on start, so cold-start drafts never open under owner 0 before owner 1 arrives. */
@@ -113,7 +113,7 @@ effect function tellOwner(settled?: () => void!!) {
   if (settled !== undefined) try settled()
   if (owner === 0) return
   if (!changed && before.connected) return
-  const connected = try probeConnected()
+  const connected = try probeConnected(who)
   if (connected !== undefined) try contained(view.send({ type: "googleChanged", connected }), "telling Calendar of the agent's account")
 }
 

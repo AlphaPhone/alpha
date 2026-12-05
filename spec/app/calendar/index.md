@@ -840,7 +840,8 @@ pure def sometimesSearching(s: Calendar): bool = s.overlay == Search and s.phone
 The phone's calendar and its current read stay. The former owner's Google
 read is dropped with its rows. The new owner's account is
 told afterwards, and only then is Google read for it, so an answer read for
-the owner before is refused.
+the owner before is refused. A list returned by the agent can name or connect
+calendars only while the requesting account is still signed in.
 
 ```quint
 pure def canOwnerChanged(s: Calendar, owner: int, hidden: Set[int]): bool = owner != s.owner and owner >= 0
