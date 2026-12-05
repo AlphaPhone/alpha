@@ -1251,7 +1251,9 @@ describe("Browser hit-test", () => {
       completed: true, completedAtMs: world.now, snoozedUntilMs: null, notifiedAtMs: null, agentTaskId: null,
       revision: 1, createdAtMs: world.now, updatedAtMs: world.now,
     } as const;
-    world.reminders.items.push(completed);
+    const alphabetical = { ...completed, id: "private-active-a", title: "Alphabetical errand", notes: "", dueDate: "2026-12-24", priority: "high", completed: false, completedAtMs: null } as const;
+    const scheduled = { ...alphabetical, id: "private-active-z", title: "Zipper repair", dueDate: "2026-12-20", priority: "low", createdAtMs: world.now + 1 } as const;
+    world.reminders.items.push(completed, alphabetical, scheduled);
     const writes: string[] = [];
     const { agent } = services(world);
     const { alpha } = await openOver(fakeWorld(world, { agent: (request) => {
@@ -1336,7 +1338,7 @@ describe("Browser hit-test", () => {
     await actThin("Back");
     await expect.element(openDraft).toBeVisible();
 
-    await page.getByRole("button", { name: `${privateList} 0`, exact: true }).click();
+    await page.getByRole("button", { name: `${privateList} 2`, exact: true }).click();
     await expect.poll(() => thinOffer()?.layer).toBe("reminders-items");
     expect(JSON.stringify(thinOffer())).not.toContain(privateList);
     await actThin("New reminder");
@@ -1353,11 +1355,44 @@ describe("Browser hit-test", () => {
       .toMatchObject({ role: "button", label: "Sort and filter", id: expect.any(String) });
     await actThin("Sort and filter");
     await expect.element(sortMenu).toBeVisible();
-    const showOffer = thinOffer();
-    expect(showOffer).toMatchObject({ view: "reminders", layer: "reminders-sort-filter", controls: [
+    const alphaItem = page.getByText(alphabetical.title, { exact: true });
+    const scheduledItem = page.getByText(scheduled.title, { exact: true });
+    const alphabeticalFirst = () => Boolean(alphaItem.element().compareDocumentPosition(scheduledItem.element()) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(alphabeticalFirst()).toBe(false);
+    await sortMenu.getByRole("menuitem", { name: "Sort by Title", exact: true }).click();
+    await expect.element(sortMenu).not.toBeInTheDocument();
+    await expect.poll(alphabeticalFirst).toBe(true);
+
+    await actThin("Sort and filter");
+    await expect.element(sortMenu).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("reminders-sort-filter");
+    const firstSortOffer = thinOffer();
+    expect(firstSortOffer).toMatchObject({ view: "reminders", layer: "reminders-sort-filter", controls: [
+      { role: "button", label: "Sort by Due date", id: expect.any(String) },
+      { role: "button", label: "Sort by Priority", id: expect.any(String) },
+      { role: "button", label: "Sort by Created", id: expect.any(String) },
       { role: "button", label: "Show completed", id: expect.any(String) },
     ] });
-    expect(JSON.stringify(showOffer)).not.toMatch(/Confidential packing|signed papers|blue envelope/u);
+    const staleSort = firstSortOffer?.controls.find(({ label }) => label === "Sort by Due date")?.id ?? "";
+    const sorted = thinBridge()?.perform(staleSort);
+    await expect.poll(() => sorted === "pending" ? thinBridge()?.status(staleSort) : sorted).toBe("applied");
+    await expect.element(sortMenu).not.toBeInTheDocument();
+    await expect.poll(alphabeticalFirst).toBe(false);
+    expect(thinBridge()?.perform(staleSort)).toBe("refused");
+    for (const [label, expected] of [["Sort by Priority", true], ["Sort by Created", false], ["Sort by Title", true]] as const) {
+      await actThin("Sort and filter");
+      await actThin(label);
+      await expect.element(sortMenu).not.toBeInTheDocument();
+      await expect.poll(alphabeticalFirst).toBe(expected);
+      await expect.element(page.getByRole("heading", { name: privateList, exact: true })).toBeVisible();
+      await expect.element(doneItem).not.toBeInTheDocument();
+    }
+
+    await actThin("Sort and filter");
+    await expect.element(sortMenu).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("reminders-sort-filter");
+    const showOffer = thinOffer();
+    expect(JSON.stringify(showOffer)).not.toMatch(/Confidential packing|signed papers|blue envelope|Alphabetical errand|Zipper repair/u);
     const showCompleted = showOffer?.controls.find(({ label }) => label === "Show completed")?.id ?? "";
     await later(alpha, 61_000);
     await expect.element(sortMenu.getByRole("menuitem", { name: "Show completed", exact: true })).toBeVisible();
@@ -1393,6 +1428,10 @@ describe("Browser hit-test", () => {
     await actThin("Show completed");
     await expect.element(doneItem).toBeVisible();
     await actThin("Sort and filter");
+    await actThin("Sort by Due date");
+    await expect.poll(alphabeticalFirst).toBe(false);
+    await expect.element(doneItem).toBeVisible();
+    await actThin("Sort and filter");
     await actThin("Hide completed");
     await expect.element(doneItem).not.toBeInTheDocument();
     await actThin("Back");
@@ -1402,7 +1441,7 @@ describe("Browser hit-test", () => {
     await expect.element(sortMenu.getByRole("menuitem", { name: "Clear completed", exact: true })).toBeVisible();
     expect(thinOffer()?.controls.some(({ label }) => label === "Clear completed")).not.toBe(true);
     expect(writes).toEqual([]);
-    expect(world.reminders.items).toEqual([completed]);
+    expect(world.reminders.items).toEqual([completed, alphabetical, scheduled]);
   }, 30_000);
 
   it('Reviews Create for the current thin Files draft (spec/app/files/index.md, "An approved new folder is created once in the exact parent shown on the approval")', async () => {

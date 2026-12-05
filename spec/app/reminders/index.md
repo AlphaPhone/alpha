@@ -199,9 +199,11 @@ or Completed from the overview and press Back to return. It confirms the
 requested view on the same mounted Reminders screen. The offer shares the
 fixed names of smart lists and omits their counts, custom list names and
 task details. In a custom list or All, Ask Alpha can open Sort and filter
-and press Show completed or Hide completed. That press confirms the changed
-filter on the same list after the menu closes. Clear completed stays in the
-app.
+and pick a different sort by due date, priority, title or creation time, or
+press Show completed or Hide completed. Each press confirms the changed sort
+or filter on the same list after the menu closes and preserves its other
+setting. Sorting keeps the local view preference without changing reminder
+records. Clear completed stays in the app.
 
 ```quint
 pure def canSelectSmartView(s: Reminders, view: SmartView): bool =
