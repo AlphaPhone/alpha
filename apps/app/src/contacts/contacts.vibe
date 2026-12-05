@@ -274,8 +274,9 @@ effect function written(id: number, change: Change, contact: string): Event!!(Te
 // spec/app/contacts/index.md, "The phone's answer ends the change it names"
 /** Saves the currently reviewed new-contact form and awaits that exact native write. */
 export effect function saveReviewedContact(form: Form, current: () => Promise<boolean>): ("applied" | "refused" | "uncertain")!!(Device | Rows | PhoneMachine | Shell | Contacts.Machine) {
-  if (reviewedContactNames(form) === undefined || !(try (try Device).showing()) || !(try tryPromise(current))
-    || !showing(try (try Shell).get(), "Contacts")) return "refused"
+  if (reviewedContactNames(form) === undefined || !(try (try Device).showing())) return "refused"
+  const approved = tryPromise(current) catch () => false
+  if (!approved || !showing(try (try Shell).get(), "Contacts")) return "refused"
   const contacts = try Contacts.Machine
   const phoneClear = clear(try (try PhoneMachine).get())
   const state = try contacts.get()
@@ -284,7 +285,8 @@ export effect function saveReviewedContact(form: Form, current: () => Promise<bo
   const intent: ReviewedSave = { id: state.write.id + 1, form, current }
   try store.set({ reviewedSave: intent })
   return try ensuring(effect {
-    if (!(try contained(contacts.send({ type: "save", clear: phoneClear }, From.owner), "saving the reviewed contact"))) return "refused" as const
+    const sameDraft = (latest: Contacts.Contacts) => latest.write.id === state.write.id && latest.form === "Adding" && !latest.brought
+    if (!(try contained(contacts.send({ type: "save", clear: phoneClear }, sameDraft), "saving the reviewed contact"))) return "refused" as const
     const wait = Stream.filter(contacts.changes, (next) => next.write.id >= intent.id && !Contacts.pending(next))
     const settled = timeout(Stream.runHead(wait), "5 seconds") catch () => Option.none()
     const result = Option.getOrUndefined(settled)
