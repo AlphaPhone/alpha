@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (crisp-light -> framework) -->
+<resources>
+  <color name="accent_device_default_dark">#0000FF</color>
+  <color name="accent_device_default_light">#0000FF</color>
+  <color name="background_device_default_dark">#FFFFFF</color>
+  <color name="background_device_default_light">#FFFFFF</color>
+  <color name="config_defaultNotificationColor">#FF0000FF</color>
+  <color name="primary_dark_device_default_settings">#FFFFFF</color>
+  <color name="primary_device_default_dark">#FFFFFF</color>
+  <color name="primary_device_default_light">#FFFFFF</color>
+  <color name="primary_device_default_settings">#FFFFFF</color>
+  <color name="surface_dark">#FAFAFA</color>
+  <color name="surface_header_dark">#F3F3F3</color>
+  <color name="surface_variant_dark">#E6E6E6</color>
+  <color name="system_on_primary_container_light">#000000</color>
+  <color name="system_on_primary_light">#FFFFFF</color>
+  <color name="system_on_surface_light">#000000</color>
+  <color name="system_on_surface_variant_light">#666666</color>
+  <color name="system_outline_light">#8C8C8C</color>
+  <color name="system_outline_variant_light">#E3E3E3</color>
+  <color name="system_primary_container_light">#E6E6E6</color>
+  <color name="system_primary_light">#0000FF</color>
+  <color name="system_surface_container_high_light">#F3F3F3</color>
+  <color name="system_surface_container_highest_light">#E6E6E6</color>
+  <color name="system_surface_container_light">#FAFAFA</color>
+  <color name="system_surface_container_low_light">#FAFAFA</color>
+  <color name="system_surface_container_lowest_light">#FFFFFF</color>
+  <color name="system_surface_light">#FFFFFF</color>
+  <color name="system_surface_tint_light">#0000FF</color>
+  <color name="system_surface_variant_light">#F3F3F3</color>
+</resources>

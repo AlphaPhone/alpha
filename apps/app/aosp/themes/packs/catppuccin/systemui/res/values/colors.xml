@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (catppuccin -> systemui) -->
+<resources>
+  <color name="alpha_theme_accent">#3E4153</color>
+  <color name="alpha_theme_background">#1C1D29</color>
+  <color name="alpha_theme_border">#46495B</color>
+  <color name="alpha_theme_card">#262735</color>
+  <color name="alpha_theme_destructive">#F68199</color>
+  <color name="alpha_theme_foreground">#CED7F0</color>
+  <color name="alpha_theme_muted">#313343</color>
+  <color name="alpha_theme_muted_foreground">#AAAFC2</color>
+  <color name="alpha_theme_ok">#9EDE9D</color>
+  <color name="alpha_theme_primary">#CCA6FC</color>
+  <color name="alpha_theme_primary_foreground">#12131D</color>
+  <color name="alpha_theme_warn">#FFB97A</color>
+  <color name="biometric_dialog_accent">#CCA6FC</color>
+  <color name="material_dynamic_primary80">#CCA6FC</color>
+  <color name="notification_shade_background_color">#1C1D29</color>
+  <color name="qs_tile_icon_active">#12131D</color>
+  <color name="shade_scrim_background_dark">#1C1D29</color>
+</resources>

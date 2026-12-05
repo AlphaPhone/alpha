@@ -1997,7 +1997,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const source = frameworksSource(directory);
     const output = join(directory, "staged-cf");
     const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
-      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play");
+      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes");
     expect(result).toMatchObject({ ok: true, value: { launcher: { productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, problems: [] } } });
     // spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant": the check `pnpm cli pixel-release build` runs reads the suite's launcher as the suite stage did
     const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "launcher-debug.apk"), "--aosp-source", source, "--aapt", tools.aapt);
@@ -2034,6 +2034,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(suiteMk).toContain("AlphaSuitePrivappPermissions");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher/product.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher-features/product.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
+    expect(readFileSync(join(output, "themes/themes.mk"), "utf8")).toContain("AlphaThemeInkDarkFramework");
     expect(existsSync(join(output, "preferred-apps/alpha-home.xml"))).toBe(false);
     expect(existsSync(join(output, "default-permissions"))).toBe(false);
     expect(bp).not.toContain("prebuilt_priv_app_native {");

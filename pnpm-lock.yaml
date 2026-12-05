@@ -632,6 +632,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@repo/design-system':
+        specifier: workspace:*
+        version: link:../design-system
       vibestack:
         specifier: workspace:*
         version: link:../..

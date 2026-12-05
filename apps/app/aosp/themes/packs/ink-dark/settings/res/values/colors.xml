@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (ink-dark -> settings) -->
+<resources>
+  <color name="alpha_color_accent">#262626</color>
+  <color name="alpha_color_background">#000000</color>
+  <color name="alpha_color_border">#262626</color>
+  <color name="alpha_color_card">#0B0B0B</color>
+  <color name="alpha_color_foreground">#FFFFFF</color>
+  <color name="alpha_color_muted_foreground">#8F8F8F</color>
+  <color name="alpha_color_primary">#8A93FF</color>
+  <color name="alpha_color_primary_foreground">#000000</color>
+  <color name="settingslib_accent_primary_variant">#8A93FF</color>
+  <color name="settingslib_background_surface">#000000</color>
+  <color name="settingslib_surface_dark">#0B0B0B</color>
+  <color name="settingslib_surface_light">#0B0B0B</color>
+  <color name="settingslib_text_color_primary_device_default">#FFFFFF</color>
+  <color name="settingslib_text_color_secondary_device_default">#8F8F8F</color>
+  <color name="switchbar_background_color">#151515</color>
+</resources>

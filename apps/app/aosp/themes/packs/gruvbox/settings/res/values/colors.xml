@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (gruvbox -> settings) -->
+<resources>
+  <color name="alpha_color_accent">#4A443D</color>
+  <color name="alpha_color_background">#23201C</color>
+  <color name="alpha_color_border">#504942</color>
+  <color name="alpha_color_card">#2D2925</color>
+  <color name="alpha_color_foreground">#EADBBE</color>
+  <color name="alpha_color_muted_foreground">#BAAE9C</color>
+  <color name="alpha_color_primary">#F1BA44</color>
+  <color name="alpha_color_primary_foreground">#1B1814</color>
+  <color name="settingslib_accent_primary_variant">#F1BA44</color>
+  <color name="settingslib_background_surface">#23201C</color>
+  <color name="settingslib_surface_dark">#2D2925</color>
+  <color name="settingslib_surface_light">#2D2925</color>
+  <color name="settingslib_text_color_primary_device_default">#EADBBE</color>
+  <color name="settingslib_text_color_secondary_device_default">#BAAE9C</color>
+  <color name="switchbar_background_color">#3B3631</color>
+</resources>

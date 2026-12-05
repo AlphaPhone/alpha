@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (catppuccin -> framework) -->
+<resources>
+  <color name="accent_device_default_dark">#CCA6FC</color>
+  <color name="accent_device_default_light">#CCA6FC</color>
+  <color name="background_device_default_dark">#1C1D29</color>
+  <color name="background_device_default_light">#1C1D29</color>
+  <color name="config_defaultNotificationColor">#FFCCA6FC</color>
+  <color name="primary_dark_device_default_settings">#1C1D29</color>
+  <color name="primary_device_default_dark">#1C1D29</color>
+  <color name="primary_device_default_light">#1C1D29</color>
+  <color name="primary_device_default_settings">#1C1D29</color>
+  <color name="surface_dark">#262735</color>
+  <color name="surface_header_dark">#313343</color>
+  <color name="surface_variant_dark">#3E4153</color>
+  <color name="system_on_primary_container_dark">#12131D</color>
+  <color name="system_on_primary_dark">#12131D</color>
+  <color name="system_on_surface_dark">#CED7F0</color>
+  <color name="system_on_surface_variant_dark">#AAAFC2</color>
+  <color name="system_outline_dark">#737689</color>
+  <color name="system_outline_variant_dark">#46495B</color>
+  <color name="system_primary_container_dark">#CCA6FC</color>
+  <color name="system_primary_dark">#CCA6FC</color>
+  <color name="system_primary_dim_dark">#CCA6FC</color>
+  <color name="system_surface_bright_dark">#3E4153</color>
+  <color name="system_surface_container_dark">#262735</color>
+  <color name="system_surface_container_high_dark">#313343</color>
+  <color name="system_surface_container_highest_dark">#3E4153</color>
+  <color name="system_surface_container_low_dark">#262735</color>
+  <color name="system_surface_container_lowest_dark">#1C1D29</color>
+  <color name="system_surface_dark">#1C1D29</color>
+  <color name="system_surface_dim_dark">#1C1D29</color>
+  <color name="system_surface_tint_dark">#CCA6FC</color>
+  <color name="system_surface_variant_dark">#3E4153</color>
+  <color name="system_under_surface_dark">#1C1D29</color>
+</resources>

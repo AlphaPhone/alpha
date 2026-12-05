@@ -1,0 +1,294 @@
+package ai.alphacompute.playbridge;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+/** Pure JVM JUnit tests verifying Sandboxed Google Play bridge ordering, signer pinning, and zero-priv-app isolation. */
+public final class AlphaPlayBridgeTest {
+    private static final String GOOGLE_CERT = SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_SHA256;
+    private static final String FAKE_CERT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String SHA_GSF = "1111111111111111111111111111111111111111111111111111111111111111";
+    private static final String SHA_GMS = "2222222222222222222222222222222222222222222222222222222222222222";
+    private static final String SHA_STORE = "3333333333333333333333333333333333333333333333333333333333333333";
+
+    private static void check(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private static JSONObject validManifestJson() throws Exception {
+        return new JSONObject()
+            .put("schemaVersion", 1)
+            .put("channel", "stable")
+            .put("releaseTimestampEpochSec", 1790000000L)
+            .put("entries", new JSONArray()
+                .put(new JSONObject()
+                    .put("packageName", SandboxedPlayPolicy.PACKAGE_GSF)
+                    .put("versionCode", 37L)
+                    .put("apkFileName", "gsf-37.apk")
+                    .put("apkSha256", SHA_GSF)
+                    .put("signerSha256", GOOGLE_CERT)
+                    .put("sizeBytes", 4_194_304L))
+                .put(new JSONObject()
+                    .put("packageName", SandboxedPlayPolicy.PACKAGE_GMS)
+                    .put("versionCode", 2520L)
+                    .put("apkFileName", "gms-2520.apk")
+                    .put("apkSha256", SHA_GMS)
+                    .put("signerSha256", GOOGLE_CERT)
+                    .put("sizeBytes", 64_000_000L))
+                .put(new JSONObject()
+                    .put("packageName", SandboxedPlayPolicy.PACKAGE_VENDING)
+                    .put("versionCode", 4600L)
+                    .put("apkFileName", "vending-4600.apk")
+                    .put("apkSha256", SHA_STORE)
+                    .put("signerSha256", GOOGLE_CERT)
+                    .put("sizeBytes", 32_000_000L)));
+    }
+
+    private static final class FakeDevice {
+        boolean gmsCompatPresent = true;
+        boolean installerPresent = true;
+        boolean failVerify = false;
+        String failPackage = "";
+        boolean injectPrivGrantOnGms = false;
+        SandboxedPlayPolicy.InstallManifestSpec stagedManifest = null;
+        final Map<String, SandboxedPlayPolicy.PackageInspection> installed = new HashMap<>();
+        final List<String> installCalls = new ArrayList<>();
+        final List<String> uninstallCalls = new ArrayList<>();
+
+        AlphaPlayBridge createBridge() {
+            AlphaPlayBridge.PackageInspector inspector = new AlphaPlayBridge.PackageInspector() {
+                @Override public boolean isGmsCompatPresent() {
+                    return gmsCompatPresent;
+                }
+
+                @Override public boolean isInstallerServicePresent() {
+                    return installerPresent;
+                }
+
+                @Override public SandboxedPlayPolicy.PackageInspection inspect(String packageName) {
+                    return installed.getOrDefault(packageName, SandboxedPlayPolicy.PackageInspection.absent(packageName));
+                }
+            };
+            AlphaPlayBridge.InstallerGateway gateway = new AlphaPlayBridge.InstallerGateway() {
+                @Override public SandboxedPlayPolicy.InstallManifestSpec loadStagedManifest() {
+                    return stagedManifest;
+                }
+
+                @Override public SandboxedPlayPolicy.ValidationOutcome verifyRelease(
+                    SandboxedPlayPolicy.InstallManifestSpec manifest
+                ) {
+                    if (failVerify) {
+                        return SandboxedPlayPolicy.ValidationOutcome.fail("MANIFEST_SIGNATURE_INVALID", "Signature rejected");
+                    }
+                    return SandboxedPlayPolicy.ValidationOutcome.pass();
+                }
+
+                @Override public SandboxedPlayPolicy.ValidationOutcome installPackage(
+                    SandboxedPlayPolicy.ManifestPackageSpec entry
+                ) {
+                    installCalls.add(entry.packageName());
+                    if (entry.packageName().equals(failPackage)) {
+                        return SandboxedPlayPolicy.ValidationOutcome.fail("INSTALL_SESSION_FAILED", "Simulated session failure");
+                    }
+                    boolean privileged = injectPrivGrantOnGms && SandboxedPlayPolicy.PACKAGE_GMS.equals(entry.packageName());
+                    installed.put(entry.packageName(), new SandboxedPlayPolicy.PackageInspection(
+                        entry.packageName(),
+                        true,
+                        entry.versionCode(),
+                        privileged ? "/system/priv-app/" + entry.apkFileName() : "/data/app/~~sandbox/" + entry.apkFileName(),
+                        privileged,
+                        false,
+                        privileged,
+                        false,
+                        List.of(GOOGLE_CERT)
+                    ));
+                    return SandboxedPlayPolicy.ValidationOutcome.pass();
+                }
+
+                @Override public SandboxedPlayPolicy.ValidationOutcome uninstallPackage(String packageName) {
+                    uninstallCalls.add(packageName);
+                    installed.remove(packageName);
+                    return SandboxedPlayPolicy.ValidationOutcome.pass();
+                }
+            };
+            return new AlphaPlayBridge(inspector, gateway);
+        }
+    }
+
+    /** Verifies 1-tap happy path installs strictly in GSF -> GMS -> Play Store order and uninstalls in reverse. */
+    @Test
+    public void testVerifiedInstallOrderAndReverseUninstall() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+
+        JSONObject initial = bridge.statusJson();
+        check("idle".equals(initial.getString("phase")), "initial status is idle");
+        check(initial.getBoolean("gmsCompatReady"), "GmsCompat + installer ready");
+        check(initial.getInt("googlePrivAppGrants") == 0, "zero priv-app grants initially");
+
+        List<String> phases = new ArrayList<>();
+        JSONObject result = bridge.installSuite(validManifestJson(), (phase, pkg, code) -> phases.add(phase));
+        check(result.getBoolean("ok"), "valid install succeeds");
+        check("installed".equals(result.getString("phase")), "final phase is installed");
+        check(result.getInt("googlePrivAppGrants") == 0, "zero priv-app grants after install");
+        check(result.getBoolean("sandboxedInDataApp"), "all packages reside in /data/app");
+        check(
+            List.of("verifying", "installing_gsf", "installing_gms", "installing_store", "installed").equals(phases),
+            "exact state transitions emitted: " + phases
+        );
+        check(
+            SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER.equals(device.installCalls),
+            "packages installed strictly in GSF -> GMS -> Play Store order"
+        );
+
+        JSONObject removed = bridge.uninstallSuite();
+        check(removed.getBoolean("ok"), "uninstall succeeds");
+        check("idle".equals(removed.getString("phase")), "phase returns to idle after uninstall");
+        check(
+            SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER.equals(device.uninstallCalls),
+            "uninstall runs strictly in Play Store -> GMS -> GSF order"
+        );
+    }
+
+    /** Verifies fail-closed rejection on wrong manifest order, untrusted signer, path traversal, and missing GmsCompat. */
+    @Test
+    public void testFailClosedManifestAndEnvironmentChecks() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+
+        JSONObject swapped = validManifestJson();
+        JSONArray entries = swapped.getJSONArray("entries");
+        JSONObject first = entries.getJSONObject(0);
+        JSONObject second = entries.getJSONObject(1);
+        entries.put(0, second);
+        entries.put(1, first);
+        JSONObject wrongOrder = bridge.installSuite(swapped, null);
+        check(!wrongOrder.getBoolean("ok"), "GMS before GSF rejected");
+        check("INVALID_INSTALL_ORDER".equals(wrongOrder.getString("failureCode")), "wrong order code");
+        check(device.installCalls.isEmpty(), "zero packages installed when manifest order invalid");
+
+        JSONObject badSigner = validManifestJson();
+        badSigner.getJSONArray("entries").getJSONObject(0).put("signerSha256", FAKE_CERT);
+        JSONObject signerRejected = bridge.installSuite(badSigner, null);
+        check(!signerRejected.getBoolean("ok"), "untrusted signer rejected");
+        check("UNTRUSTED_MANIFEST_SIGNER".equals(signerRejected.getString("failureCode")), "signer failure code");
+
+        JSONObject traversal = validManifestJson();
+        traversal.getJSONArray("entries").getJSONObject(0).put("apkFileName", "../evil.apk");
+        JSONObject traversalRejected = bridge.installSuite(traversal, null);
+        check(!traversalRejected.getBoolean("ok"), "path traversal rejected");
+        check("UNSAFE_FILENAME".equals(traversalRejected.getString("failureCode")), "unsafe filename code");
+
+        JSONObject outOfOrderSingle = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_VENDING, validManifestJson());
+        check(!outOfOrderSingle.getBoolean("ok"), "direct Play Store install before GSF rejected");
+        check("ORDER_INVARIANT_BROKEN".equals(outOfOrderSingle.getString("failureCode")), "step order invariant code");
+
+        device.gmsCompatPresent = false;
+        JSONObject noCompat = bridge.installSuite(validManifestJson(), null);
+        check(!noCompat.getBoolean("ok"), "missing GmsCompat fails closed");
+        check("GMS_COMPAT_MISSING".equals(noCompat.getString("failureCode")), "GMS_COMPAT_MISSING code");
+    }
+
+    /** Verifies mid-install failure and privileged-grant detection halt immediately without advancing to Play Store. */
+    @Test
+    public void testMidInstallFailureAndPrivilegedGrantRefusal() throws Exception {
+        FakeDevice failMid = new FakeDevice();
+        failMid.failPackage = SandboxedPlayPolicy.PACKAGE_GMS;
+        AlphaPlayBridge failBridge = failMid.createBridge();
+        JSONObject midResult = failBridge.installSuite(validManifestJson(), null);
+        check(!midResult.getBoolean("ok"), "GMS failure halts suite");
+        check(
+            List.of(SandboxedPlayPolicy.PACKAGE_GSF, SandboxedPlayPolicy.PACKAGE_GMS).equals(failMid.installCalls),
+            "Play Store never attempted after GMS failure"
+        );
+
+        FakeDevice privDevice = new FakeDevice();
+        privDevice.injectPrivGrantOnGms = true;
+        AlphaPlayBridge privBridge = privDevice.createBridge();
+        JSONObject privResult = privBridge.installSuite(validManifestJson(), null);
+        check(!privResult.getBoolean("ok"), "privileged Google grant fails closed");
+        check("PRIVILEGED_GRANT_DETECTED".equals(privResult.getString("failureCode")), "priv-app failure code");
+        check(privResult.getInt("googlePrivAppGrants") == 1, "priv grant count reported");
+        check(
+            List.of(SandboxedPlayPolicy.PACKAGE_GSF, SandboxedPlayPolicy.PACKAGE_GMS).equals(privDevice.installCalls),
+            "Play Store blocked once privileged grant detected"
+        );
+
+        JSONObject refusedUninstall = privBridge.uninstallSuite();
+        check(!refusedUninstall.getBoolean("ok"), "refuses uninstalling privileged system Google packages");
+        check("PRIVILEGED_GRANT_DETECTED".equals(refusedUninstall.getString("failureCode")), "uninstall refusal code");
+    }
+
+    /** Verifies empty-parameter plugin calls resolve staged manifests and fail closed when none is staged. */
+    @Test
+    public void testStagedManifestFallbackFailsClosedWhenAbsent() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+
+        JSONObject missing = bridge.verifyRelease(new JSONObject());
+        check(!missing.getBoolean("ok"), "absent staged manifest fails closed");
+        check("NULL_MANIFEST".equals(missing.getString("failureCode")), "NULL_MANIFEST when absent");
+
+        device.stagedManifest = AlphaPlayBridge.parseManifest(validManifestJson());
+        JSONObject verified = bridge.verifyRelease(new JSONObject());
+        check(verified.getBoolean("ok"), "staged manifest resolves and verifies cleanly");
+
+        JSONObject gsfStep = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GSF, null);
+        check(gsfStep.getBoolean("ok"), "stepwise GSF install resolves staged manifest");
+        check(List.of(SandboxedPlayPolicy.PACKAGE_GSF).equals(device.installCalls), "GSF installed via staged manifest");
+    }
+
+    /** Verifies staged APK path containment refuses missing files, path escapes, and symlinks, and IPC metadata matches service. */
+    @Test
+    public void testStagedApkPathContainmentAndIpcContract() throws Exception {
+        check(
+            "ai.alphacompute.playinstaller.IAlphaPlayInstaller".equals(AlphaPlayBridge.INSTALLER_BINDER_DESCRIPTOR),
+            "IPC descriptor must match AlphaPlayInstallerService.BINDER_DESCRIPTOR"
+        );
+        check(
+            AlphaPlayBridge.TRANSACTION_INSTALL_PACKAGE == android.os.IBinder.FIRST_CALL_TRANSACTION,
+            "IPC transaction code must match AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE"
+        );
+
+        Path staging = Files.createTempDirectory("alpha-play-bridge-stage-");
+        Path outside = Files.createTempFile("alpha-play-outside-", ".apk");
+        try {
+            Path validApk = staging.resolve("gsf-37.apk");
+            Files.write(validApk, "staged-gsf".getBytes(StandardCharsets.UTF_8));
+            Path resolved = AlphaPlayBridge.resolveStagedApkPath(staging, "gsf-37.apk");
+            check(validApk.toAbsolutePath().normalize().equals(resolved), "regular staged APK resolves cleanly");
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "missing.apk") == null, "missing APK fails closed");
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "../evil.apk") == null, "path traversal fails closed");
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "/etc/passwd") == null, "absolute path fails closed");
+
+            Path symlinkApk = staging.resolve("link.apk");
+            Files.createSymbolicLink(symlinkApk, outside);
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "link.apk") == null, "symlink APK fails closed");
+        } finally {
+            Files.deleteIfExists(staging.resolve("link.apk"));
+            Files.deleteIfExists(staging.resolve("gsf-37.apk"));
+            Files.deleteIfExists(staging);
+            Files.deleteIfExists(outside);
+        }
+    }
+
+    /** Standalone JVM entry point for fast verification without Gradle overhead. */
+    public static void main(String[] args) throws Exception {
+        AlphaPlayBridgeTest suite = new AlphaPlayBridgeTest();
+        suite.testVerifiedInstallOrderAndReverseUninstall();
+        suite.testFailClosedManifestAndEnvironmentChecks();
+        suite.testMidInstallFailureAndPrivilegedGrantRefusal();
+        suite.testStagedManifestFallbackFailsClosedWhenAbsent();
+        suite.testStagedApkPathContainmentAndIpcContract();
+    }
+}
