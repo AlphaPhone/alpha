@@ -367,6 +367,62 @@ describe("Browser hit-test", () => {
     expect(reminderLists()).toEqual(originals);
   }, 30_000);
 
+  it('Reviews Create for the current thin Files draft (spec/app/files/index.md, "An approved new folder is created once in the exact parent shown on the approval")', async () => {
+    await page.viewport(390, 844);
+    const library = { ...scene(), phone: true };
+    const folders = () => library.files.stored.filter(({ directory, path }) => directory && path.startsWith("Documents/Review fixture"));
+    await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
+    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+    await page.getByRole("group", { name: "Listed", exact: true }).getByRole("button", { name: "Documents", exact: true }).click();
+    await actThin("Files options");
+    await actThin("New folder");
+    const dialog = page.getByRole("dialog", { name: "New folder", exact: true });
+    const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+    await expect.element(name).toBeVisible();
+    const prepare = async (draft: string) => {
+      await actThin("Name", draft);
+      await expect.element(name).toHaveValue(draft);
+      const bridge = thinBridge();
+      const captured = bridge?.read();
+      const id = captured?.reviewOffer?.controls.find(({ label }) => label === "Create")?.id;
+      if (!bridge || !id) throw new Error("The current folder draft has no review");
+      expect(captured?.offer?.controls.find(({ label }) => label === "Create")).toEqual({ role: "button", label: "Create", consequence: "outward" });
+      expect(JSON.stringify(captured)).not.toContain(draft);
+      expect(bridge.perform(id)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Create folder", reviewDetail: `Create “${draft}” in Internal storage › Documents.` });
+      const review = bridge.reviewStatus(id);
+      if (typeof review === "string") throw new Error("The current folder draft could not be prepared");
+      return { bridge, nonce: review.reviewNonce };
+    };
+
+    const declined = await prepare("Review fixture declined");
+    expect(folders()).toEqual([]);
+    expect(declined.bridge.read()?.reviewOffer).toBeDefined();
+    expect(declined.bridge.commit(declined.nonce)).toBe("refused");
+    const stale = await prepare("Review fixture changed");
+    await name.fill("Review fixture different");
+    await name.fill("Review fixture changed");
+    expect(stale.bridge.commit(stale.nonce)).toBe("refused");
+    expect(folders()).toEqual([]);
+
+    const replaced = await prepare("Review fixture replaced parent");
+    const parent = library.files.stored.find(({ directory, path }) => directory && path === "Documents");
+    if (!parent) throw new Error("The Documents fixture is missing");
+    parent.modified += 1;
+    expect(replaced.bridge.commit(replaced.nonce)).toBe("pending");
+    await expect.poll(() => replaced.bridge.status(replaced.nonce)).toBe("refused");
+    expect(folders()).toEqual([]);
+
+    const approved = await prepare("Review fixture approved");
+    expect(approved.bridge.commit(approved.nonce)).toBe("pending");
+    await expect.poll(() => approved.bridge.status(approved.nonce)).toBe("applied");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Review fixture approved", exact: true })).toBeVisible();
+    expect(approved.bridge.commit(approved.nonce)).toBe("refused");
+    expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
+  }, 30_000);
+
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
   it('Works thin search and contact drafts (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {

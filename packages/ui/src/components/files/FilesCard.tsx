@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Dialog, DialogClose, DialogContent, type DialogContentProps, DialogTitle } from "../Dialog.tsx";
 
@@ -8,7 +8,7 @@ export type FilesCardProps = {
   /** Withholds the card from screen descriptions, or admits its draft fields while requiring review of its confirm action. */
   screen?: "withheld" | "draft";
   /** The standalone draft's scope and the scope that Cancel returns to. */
-  thinDraft?: { readonly layer: string; readonly back: string };
+  thinDraft?: { readonly layer: string; readonly back: string; readonly confirmRef?: Ref<HTMLButtonElement> };
   /** Called with `false` when Escape or a press on the dimmed page closes it. */
   onOpenChange: (open: boolean) => void;
   /** The card's heading and accessible name: what it asks or which item it is about. */
@@ -53,7 +53,7 @@ export function FilesCard({ open, onOpenChange, screen, thinDraft, title, messag
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
             {cancelLabel ? <DialogClose className={filesCardCancel} data-alpha-thin-control={thin?.back}>{cancelLabel}</DialogClose> : null}
-            {confirmLabel ? <button type="button" className={filesCardConfirm} data-alpha-thin-control={thin ? "" : undefined} data-consequence={draft ? "outward" : undefined} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
+            {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin ? "" : undefined} data-consequence={draft ? "outward" : undefined} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}
       </DialogContent>

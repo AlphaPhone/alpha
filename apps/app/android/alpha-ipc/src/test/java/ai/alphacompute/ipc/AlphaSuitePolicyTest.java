@@ -10,10 +10,33 @@ import android.content.pm.PackageManager;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
+        var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offerJson = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"files-new-folder","revision":8,
+             "controls":[{"role":"button","label":"Create","consequence":"outward"}]}
+            """;
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String reviewJson = """
+            {"layer":"files-new-folder","revision":8,"controls":[{"id":"%s","label":"Create"}]}
+            """.formatted(handle);
+        var offer = ThinNotesObservation.offer(files, offerJson);
+        assertNotNull(offer);
+        assertNull(offer.controls().get(0).id());
+        assertEquals(Map.of("Create", handle), ThinNotesObservation.reviewOffer(files, offer, reviewJson));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(files, offer, reviewJson.replace("revision\":8", "revision\":7")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(files, offer, reviewJson.replace("Create", "Save")));
+        var disabled = ThinNotesObservation.offer(files, offerJson.replace("\"outward\"", "\"outward\",\"disabled\":true"));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(files, disabled, reviewJson));
+        var other = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(other, offer, reviewJson));
+    }
+
     @Test public void defaultsContainCoreAndAllEighteenViews() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         assertEquals(19, policy.allRules().size());

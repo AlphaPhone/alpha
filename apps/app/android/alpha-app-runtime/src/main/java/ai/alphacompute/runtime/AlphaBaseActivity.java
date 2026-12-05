@@ -57,6 +57,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
     private static final long SCREEN_OFFER_DURATION_MS = 120_000;
     private static final long SCREEN_READBACK_DURATION_MS = 1_200;
+    private static final long SCREEN_REVIEW_READBACK_DURATION_MS = 4_000;
     private static final long SCREEN_READBACK_INTERVAL_MS = 40;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
@@ -76,12 +77,15 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private long documentVisit;
     private long thinScreenRequest;
     private ThinScreenOffer thinScreenOffer;
+    private ThinScreenReview thinScreenReview;
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
     private volatile boolean windowFocused;
 
     private record ThinScreenOffer(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
-        long expiry, ThinNotesObservation.Offer offer) {}
+        long expiry, ThinNotesObservation.Offer offer, Map<String, String> reviews) {}
+
+    private record ThinScreenReview(ThinScreenOffer offer, String nonce) {}
 
     private record InsetsState(int top, int bottom, boolean keyboard) {
         void publish(WebView page) {
@@ -167,6 +171,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private void leaveScreenVisit() {
         documentVisit += 1;
         thinScreenOffer = null;
+        thinScreenReview = null;
     }
 
     @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
@@ -177,13 +182,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         long visit = documentVisit;
         long request = ++thinScreenRequest;
         thinScreenOffer = null;
+        thinScreenReview = null;
         if (!observationCurrent(profile, assistant, page, visit, signal)) {
             complete.accept(List.of());
             return;
         }
         page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
             if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, signal)
-                || result == null || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 256) {
+                || result == null || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 768) {
                 complete.accept(List.of());
                 return;
             }
@@ -204,8 +210,11 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             var offered = payload == null ? null : ThinNotesObservation.offer(profile, payload.toString());
             if (offered != null) {
                 extras.putString(ThinNotesObservation.OFFER, payload.toString());
+                var review = description.optJSONObject(ThinNotesObservation.REVIEW_OFFER);
+                var reviews = ThinNotesObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
+                if (!reviews.isEmpty()) extras.putString(ThinNotesObservation.REVIEW_OFFER, review.toString());
                 thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
-                    SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered);
+                    SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered, reviews);
             }
             if (extras.isEmpty()) {
                 complete.accept(List.of());
@@ -217,10 +226,42 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     @Override public void onPerformDirectAction(String actionId, Bundle arguments, CancellationSignal signal, Consumer<Bundle> complete) {
-        var offered = thinScreenOffer;
-        if (offered == null || !offered.profile().carrier().equals(actionId) || SystemClock.elapsedRealtime() >= offered.expiry()
-            || !observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)) {
+        if (arguments == null) {
             complete.accept(screenResult("refused"));
+            return;
+        }
+        String prepare;
+        String commit;
+        try {
+            prepare = arguments.getString(ThinNotesObservation.PREPARE);
+            commit = arguments.getString(ThinNotesObservation.COMMIT);
+            if ((prepare != null || commit != null) && arguments.size() != 1) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+        } catch (RuntimeException invalid) {
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        if (commit != null) {
+            commitThinReview(actionId, commit, signal, complete);
+            return;
+        }
+        var offered = thinScreenOffer;
+        if (offered == null || !offered.profile().carrier().equals(actionId) || !thinOfferCurrent(offered, signal)) {
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        if (prepare != null) {
+            if (!offered.reviews().containsValue(prepare)) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+            thinScreenOffer = null;
+            String handle = JSONObject.quote(prepare);
+            checkThinPreparation(offered, thinScreenRequest, "window.alphaThinScreen?.prepare(" + handle + ") ?? null",
+                "window.alphaThinScreen?.reviewStatus(" + handle + ") ?? null",
+                SystemClock.uptimeMillis() + SCREEN_REVIEW_READBACK_DURATION_MS, signal, complete);
             return;
         }
         String id;
@@ -249,6 +290,55 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
         checkThinScreenResult(offered, dispatch, readback, SystemClock.uptimeMillis() + SCREEN_READBACK_DURATION_MS, signal, complete);
+    }
+
+    private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {
+        return SystemClock.elapsedRealtime() < offered.expiry()
+            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal);
+    }
+
+    private void checkThinPreparation(ThinScreenOffer offered, long request, String script, String readback, long expires,
+        CancellationSignal signal, Consumer<Bundle> complete) {
+        if (request != thinScreenRequest || !thinOfferCurrent(offered, signal)) {
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        offered.page().evaluateJavascript(script, result -> {
+            if (request != thinScreenRequest || !thinOfferCurrent(offered, signal)) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+            if ("\"pending\"".equals(result) && SystemClock.uptimeMillis() < expires) {
+                mainHandler.postDelayed(() -> checkThinPreparation(offered, request, readback, readback, expires, signal, complete),
+                    SCREEN_READBACK_INTERVAL_MS);
+                return;
+            }
+            var reviewed = ThinNotesObservation.preparedReview(result);
+            if (reviewed == null) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+            thinScreenReview = new ThinScreenReview(offered, reviewed.nonce());
+            var reply = screenResult("prepared");
+            reply.putString(ThinNotesObservation.REVIEW_NONCE, reviewed.nonce());
+            reply.putString(ThinNotesObservation.REVIEW_TITLE, reviewed.title());
+            reply.putString(ThinNotesObservation.REVIEW_DETAIL, reviewed.detail());
+            complete.accept(reply);
+        });
+    }
+
+    private void commitThinReview(String actionId, String nonce, CancellationSignal signal, Consumer<Bundle> complete) {
+        var reviewed = thinScreenReview;
+        if (reviewed == null || !reviewed.nonce().equals(nonce) || !reviewed.offer().profile().carrier().equals(actionId)
+            || !thinOfferCurrent(reviewed.offer(), signal)) {
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        thinScreenReview = null;
+        String handle = JSONObject.quote(nonce);
+        checkThinScreenResult(reviewed.offer(), "window.alphaThinScreen?.commit(" + handle + ") ?? null",
+            "window.alphaThinScreen?.status(" + handle + ") ?? null",
+            SystemClock.uptimeMillis() + SCREEN_REVIEW_READBACK_DURATION_MS, signal, complete);
     }
 
     private void checkThinScreenResult(ThinScreenOffer offered, String script, String readback, long expires,

@@ -540,8 +540,8 @@ picker without adding a city or sharing the search value.
 The packaged apps use the suite's exact application and view identity
 for these offers. The app marks the scope and the controls it can offer
 in that scope. The labels, roles, disabled state and consequence come
-from the drawn controls. A consequential or disabled control can be
-described, but the offer carries no action for it. This also lets
+from the drawn controls. A disabled control can be described without giving the assistant an
+action. A consequential control can require an owner review. This also lets
 Workflows change draft filters and apply them together, and Inbox choose
 which mailbox folder to show. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
@@ -553,8 +553,14 @@ Control, Notification summaries, Sandboxed Google Play, and Themes &
 navigation links as navigation buttons. Each subpage offers Back once it
 is visible. A Phone Use profile review withholds the offer. Settings
 authorization stays at the owner surface.
+In packaged Files, Create on an open
+new-folder draft can prepare a review for the elected Alpha assistant. The
+card shows the owner the exact proposed name and parent. Its words and
+one-use confirmation stay on the phone outside the agent's turn. Editing
+or leaving that draft retires the approval. Files checks the parent again
+before dispatch and reports the storage attempt's outcome.
 The Files naming cards can offer their name field and cancellation.
-Creating a folder or confirming a rename is consequential. Reminders
+Confirming a rename is consequential. Reminders
 can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 Contacts can name the parts of an open new-contact draft without sharing
