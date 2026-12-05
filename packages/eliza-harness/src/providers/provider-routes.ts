@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
@@ -51,10 +51,11 @@ interface Tool { readonly type: string; readonly function: { readonly name: stri
 interface CallTiming {
   readonly kind: "model";
   readonly startedAt: number;
-  readonly headersMs: number;
+  readonly headersMs: number | undefined;
   readonly firstMs: number | undefined;
   readonly ms: number;
   readonly status: number | undefined;
+  readonly complete: boolean;
   readonly messages: number;
   readonly tools: number;
   readonly called: string[];
@@ -98,14 +99,16 @@ function answeredBefore(messages: unknown): string[] {
 const carries = (part: Delta | undefined) =>
   part !== undefined && ([part.content, part.reasoning, part.reasoning_content].some((one) => typeof one === "string" && one !== "") || (part.tool_calls?.length ?? 0) > 0);
 
-function noted(log: string, input: Record<string, unknown>, startedAt: number, answer: IncomingMessage) {
-  const headersMs = Date.now() - startedAt;
+function noted(log: string, input: Record<string, unknown>, startedAt: number, upstream: ClientRequest) {
   const called = new Set<string>();
+  const args = new Map<number, string>();
+  let answer: IncomingMessage | undefined;
+  let headersMs: number | undefined;
   let firstMs: number | undefined;
   let usage: unknown;
   let said = "";
-  const args = new Map<number, string>();
   let pending = "";
+  let streamed = false;
   const read = (json: string) => {
     let body: { choices?: Choice[]; usage?: unknown };
     try { body = JSON.parse(json) as typeof body; } catch { return; }
@@ -127,18 +130,26 @@ function noted(log: string, input: Record<string, unknown>, startedAt: number, a
     pending = done.pop() ?? "";
     for (const line of done) if (line.startsWith("data:") && line.slice(5).trim() !== "[DONE]") read(line.slice(5).trim());
   };
-  const streamed = String(answer.headers["content-type"] ?? "").includes("text/event-stream");
-  answer.on("end", () => {
+  const write = () => {
     if (streamed) lines("\n");
     else read(pending);
     const messages = Array.isArray(input.messages) ? input.messages.length : 0;
     const tools = Array.isArray(input.tools) ? input.tools.length : 0;
-    const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer.statusCode, messages, tools, called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
+    const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer?.statusCode, complete: answer?.complete ?? false, messages, tools, called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
     fs.appendFileSync(log, `${JSON.stringify(row)}\n`);
+  };
+  upstream.on("close", () => {
+    if (answer === undefined) write();
   });
-  return (part: Buffer) => {
-    if (streamed) lines(part.toString("utf8"));
-    else pending += part.toString("utf8");
+  return (heard: IncomingMessage) => {
+    answer = heard;
+    headersMs = Date.now() - startedAt;
+    streamed = String(heard.headers["content-type"] ?? "").includes("text/event-stream");
+    heard.on("data", (part: Buffer) => {
+      if (streamed) lines(part.toString("utf8"));
+      else pending += part.toString("utf8");
+    });
+    heard.on("close", write);
   };
 }
 
@@ -151,10 +162,9 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
     return;
   }
   const upstream = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${real.key}` } }, (answer) => {
+    heard?.(answer);
     const wait = answer.headers["retry-after"];
     if (answer.statusCode === 429 && attempt === 0 && !outgoing.destroyed) {
-      const timing = process.env.ALPHA_MODEL_TIMING_LOG;
-      if (timing) answer.on("data", noted(timing, input, startedAt, answer));
       answer.resume();
       const seconds = Number(wait);
       void scheduler.wait(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 45_000)).then(() => {
@@ -163,10 +173,10 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
       return;
     }
     outgoing.writeHead(answer.statusCode ?? 502, { "content-type": answer.headers["content-type"] ?? "application/json", "cache-control": "no-store", ...(wait === undefined ? {} : { "retry-after": wait }) }).flushHeaders();
-    const timing = process.env.ALPHA_MODEL_TIMING_LOG;
-    if (timing) answer.on("data", noted(timing, input, startedAt, answer));
     pipeline(answer, outgoing, () => undefined);
   });
+  const timing = process.env.ALPHA_MODEL_TIMING_LOG;
+  const heard = timing ? noted(timing, input, startedAt, upstream) : undefined;
   upstream.on("error", (cause) => {
     if (outgoing.destroyed) return;
     if (outgoing.headersSent) return void outgoing.destroy();
