@@ -161,6 +161,7 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   await expect.poll(() => world.ask.turns.size).toBe(1);
   await dialog.getByRole("button", { name: "Close month", exact: true }).click();
   await expect.element(dialog).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
   await chooseDate.click();
   await expect.element(month).toHaveValue("10");
   for (const answer of world.ask.turns.values()) answer();
