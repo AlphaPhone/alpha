@@ -461,10 +461,10 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  it('Works the custom timer draft in the packaged Clock view (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+  it('Works the Clock timer draft and Stopwatch (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    const clock = await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
     await actThin("Timers");
     const opener = page.getByRole("button", { name: "New timer", exact: true });
     await expect.element(opener).toBeEnabled();
@@ -498,6 +498,55 @@ describe("Browser hit-test", () => {
     await actThin("Back to timers");
     await expect.element(opener).toBeVisible();
     expect(thinOffer()?.layer).toBe("clock-timers");
+    expect(world.clock.timers).toEqual([]);
+
+    // spec/app/clock/stopwatch.md, "Story: Time laps with the stopwatch"
+    await actThin("Stopwatch");
+    const stopwatch = page.getByRole("region", { name: "Stopwatch", exact: true });
+    const control = (label: string) => stopwatch.getByRole("button", { name: label, exact: true });
+    const offered = (label: string) => thinOffer()?.controls.find((entry) => entry.label === label);
+    const laps = stopwatch.getByRole("list", { name: "Recorded laps", exact: true });
+    await expect.element(control("Start")).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ view: "clock", layer: "clock-stopwatch" });
+    expect(offered("Start")).toMatchObject({ role: "button", label: "Start", id: expect.any(String) });
+    expect(offered("Lap")?.id).toBeUndefined();
+    await actThin("Start");
+    await expect.element(control("Pause")).toBeEnabled();
+
+    const elapsed = stopwatch.getByLabelText("Stopwatch elapsed time", { exact: true });
+    const beforeTick = elapsed.element().textContent;
+    const tickingLap = offered("Lap")?.id ?? "";
+    expect(tickingLap).not.toBe("");
+    await later(clock.alpha, 1_200);
+    await expect.poll(() => elapsed.element().textContent).not.toBe(beforeTick);
+    const lapOutcome = thinBridge()?.perform(tickingLap);
+    await expect.poll(() => lapOutcome === "pending" ? thinBridge()?.status(tickingLap) : lapOutcome).toBe("applied");
+    await expect.element(laps.getByRole("listitem").nth(0)).toBeVisible();
+
+    const staleLap = offered("Lap")?.id ?? "";
+    expect(staleLap).not.toBe("");
+    await control("Lap").click();
+    await expect.element(laps.getByRole("listitem").nth(1)).toBeVisible();
+    expect(thinBridge()?.perform(staleLap)).toBe("refused");
+    await expect.element(laps.getByRole("listitem").nth(2)).not.toBeInTheDocument();
+    await actThin("Pause");
+    await expect.element(control("Resume")).toBeEnabled();
+    await expect.element(control("Reset")).toBeEnabled();
+    const paused = elapsed.element().textContent;
+    await later(clock.alpha, 700);
+    expect(elapsed.element().textContent).toBe(paused);
+    expect(offered("Reset")).toBeUndefined();
+    expect(offered("Lap")).toBeUndefined();
+    expect(Object.keys(offered("Resume") ?? {}).sort()).toEqual(["id", "label", "role"]);
+    await actThin("Resume");
+    await expect.element(control("Pause")).toBeEnabled();
+    await expect.element(laps.getByRole("listitem").nth(1)).toBeVisible();
+    const leftStopwatch = offered("Lap")?.id ?? "";
+    expect(leftStopwatch).not.toBe("");
+    await page.getByRole("tab", { name: "Alarms", exact: true }).click();
+    await expect.element(stopwatch).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(leftStopwatch)).toBe("refused");
+    expect(world.clock.alarms).toEqual([]);
     expect(world.clock.timers).toEqual([]);
   }, 30_000);
 
