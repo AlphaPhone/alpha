@@ -5,7 +5,7 @@ import java.util.UUID
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 sealed class ScreenControl(val label: String, val role: String) {
     class Button(label: String, val press: () -> Boolean) : ScreenControl(label, "button")
-    class Field(label: String, val fill: (String) -> Boolean) : ScreenControl(label, "field")
+    class Field(label: String, val multiline: Boolean = false, val fill: (String) -> Boolean) : ScreenControl(label, "field")
 }
 
 data class ScreenSurface(val view: String, val layer: String, val controls: List<ScreenControl>)
@@ -58,7 +58,10 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
             is ScreenControl.Button -> control.press.takeIf { input == ScreenInput.Press }
             is ScreenControl.Field -> {
                 val value = (input as? ScreenInput.Fill)?.value ?: return false
-                if (value.length > 4000 || value.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }) return false
+                if (value.length > 4000 || value.any {
+                    it == '\u2028' || it == '\u2029' ||
+                        (it.isISOControl() && !(control.multiline && (it == '\t' || it == '\n')))
+                }) return false
                 val fill = { control.fill(value) }
                 fill
             }

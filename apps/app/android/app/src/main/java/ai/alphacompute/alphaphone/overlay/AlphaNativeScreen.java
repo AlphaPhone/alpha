@@ -207,7 +207,8 @@ final class AlphaNativeScreen {
                 return input.has("value") ? null : new Operation(id, control, null);
             }
             if (!(input.opt("value") instanceof String value) || value.length() > MAX_FIELD_LENGTH
-                || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)) return null;
+                || value.codePoints().anyMatch(code -> (Character.isISOControl(code) && code != '\t' && code != '\n')
+                    || code == 0x2028 || code == 0x2029)) return null;
             return new Operation(id, control, value);
         }
     }

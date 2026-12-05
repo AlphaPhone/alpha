@@ -211,9 +211,11 @@ class NotesLogicTest {
         assertTrue(perform(visible.id("Title"), ScreenInput.Fill("Prototype note")))
         assertFalse(perform(visible.id("Back"), ScreenInput.Press))
         val titled = requireNotNull(offer())
-        assertTrue(perform(titled.id("Note"), ScreenInput.Fill("A locally saved example")))
+        val body = "A locally saved example\nSecond line"
+        assertFalse(perform(titled.id("Note"), ScreenInput.Fill("Not\u0000saved")))
+        assertTrue(perform(titled.id("Note"), ScreenInput.Fill(body)))
         val saved = persistence.loadAll().single { it.id == noteId }
-        assertEquals("Prototype note" to "A locally saved example", saved.title to saved.body)
+        assertEquals("Prototype note" to body, saved.title to saved.body)
 
         val registeredBack = requireNotNull(offer())
         assertTrue(perform(registeredBack.id("Back"), ScreenInput.Press))

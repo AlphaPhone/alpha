@@ -64,13 +64,13 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 })
             }
             if (NotesScreenControl.TITLE in visible) {
-                add(ScreenControl.Field(NotesScreenControl.TITLE.label) { value ->
+                add(ScreenControl.Field(NotesScreenControl.TITLE.label, multiline = true) { value ->
                     updateNoteTitle(note.id, value)
                     uiState.value.editingNote?.title == value
                 })
             }
             if (NotesScreenControl.BODY in visible && note.showsBodyEditor) {
-                add(ScreenControl.Field(NotesScreenControl.BODY.label) { value ->
+                add(ScreenControl.Field(NotesScreenControl.BODY.label, multiline = true) { value ->
                     updateNoteBody(note.id, value)
                     uiState.value.editingNote?.body == value
                 })
