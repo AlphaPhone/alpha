@@ -116,7 +116,7 @@ describe("Build the pack only from the pinned eliza", () => {
   // spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
   // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
-  it.live("Build the pack only from the pinned eliza", () => effect {
+  it("Build the pack only from the pinned eliza", async () => {
     const built = manifest()
     const registered = built.actions.map(({ name }) => name)
     const { actions, plugins } = policy()
@@ -179,7 +179,7 @@ describe("Build the pack only from the pinned eliza", () => {
     expect(coreActions.every((name) => actions.allowed.includes(name))).toBe(true)
     expect(Object.values(actions.refused).every((reason) => reason.trim() !== "")).toBe(true)
     const worker = packagedWorkflowWorker()
-    const closure = try verifyWorkerArtifact(worker.runtimeDir)
+    const closure = await runPromise(verifyWorkerArtifact(worker.runtimeDir))
     expect(workerAdmitted(worker.sha256, built.workflowWorkerSha256 ?? "")).toBe(true)
     expect(closure.manifest.files[worker.executable]).toBe(worker.sha256)
     const admitted = (target: string) => gate.admit({ method: "GET", target, streamed: false, body: undefined }).tag === "Admitted"
