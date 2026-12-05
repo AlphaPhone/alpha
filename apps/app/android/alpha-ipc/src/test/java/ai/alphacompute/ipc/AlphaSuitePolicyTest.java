@@ -95,6 +95,27 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Private photo fixture\"}]")));
     }
 
+    @Test public void admitsThePackagedSoundTitleAndBackWithoutAudioFactsOrHandoffs() {
+        var policy = AlphaSuitePolicy.defaults();
+        var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(settings.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"settings","layer":"settings-sound","revision":8,
+             "controls":[{"role":"button","label":"Back to General","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var sound = ThinNotesObservation.offer(settings, offered);
+        assertNotNull(sound);
+        assertEquals("Sound", sound.publicTitle());
+        assertEquals("Back to General", sound.controls().getFirst().label());
+        assertNotNull(sound.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, offered.replace("Back to General", "Sound settings")));
+        assertNull(ThinNotesObservation.offer(settings, offered.replace("Back to General", "Do Not Disturb")));
+        assertNull(ThinNotesObservation.offer(settings, offered.replace("\"label\":\"Back to General\"", "\"label\":\"Back to General\",\"value\":\"40%\"")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

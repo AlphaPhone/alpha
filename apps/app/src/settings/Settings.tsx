@@ -129,7 +129,7 @@ const pageNames: Record<Exclude<Page, "BrowserPasswordsPage" | "CarrierInfoPage"
   About: "about", Activity: "activity", Licences: "licences", Developer: "developer", Problems: "problems",
 };
 const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name]) => [name, page])) as Record<SettingsPageName, Page>;
-const thinSettings: Readonly<Partial<Record<Page, string>>> = { Top: "settings-top", General: "settings-general", Display: "settings-display", About: "settings-about" };
+const thinSettings: Readonly<Partial<Record<Page, string>>> = { Top: "settings-top", General: "settings-general", Display: "settings-display", Sound: "settings-sound", About: "settings-about" };
 
 const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
   AccountAndPlan: "account-and-plan", GoogleAndEmail: "google-and-email", CalendarAccount: "calendar-account",
@@ -755,7 +755,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       : <Over key={key} inert={!active} aria-hidden={!active || undefined} className={[rises ? "" : "motion-safe:animate-none", active ? "" : "invisible"].filter(Boolean).join(" ") || undefined}>{drawnPage}</Over>;
   };
   const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
-  const visibleSettings = account.state === true ? undefined : thinSettings[page];
+  const visibleSettings = account.state === true || (page === "Sound" && start !== undefined) ? undefined : thinSettings[page];
   const watchEscape = (element: HTMLElement | null) => {
     if (!element || !escapeBack) return;
     const handle = (event: KeyboardEvent) => {

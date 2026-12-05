@@ -86,8 +86,10 @@ public final class ThinNotesObservation {
             boolean fileDetails = files && "files-preview-details".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean photoAlbum = "photos-album-grid".equals(layer);
+            boolean settingsSound = "settings-sound".equals(layer);
             if (fileFilter && !files) return null;
             if (photoAlbum && (!"photos".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
+            if (settingsSound && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum) return null;
             String publicTitle = switch (layer) {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
@@ -96,6 +98,7 @@ public final class ThinNotesObservation {
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "photos-album-grid" -> "Photo album";
+                case "settings-sound" -> "Sound";
                 default -> null;
             };
             Set<String> ids = new HashSet<>();
@@ -109,6 +112,7 @@ public final class ThinNotesObservation {
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
                     && !("button".equals(role) && "Close filter controls".equals(label))) return null;
+                if (settingsSound && !("button".equals(role) && "Back to General".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
