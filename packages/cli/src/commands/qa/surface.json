@@ -116,6 +116,7 @@
     {"id":"account.help","area":"account","kind":"help","what":"Explain credits, where their balance is, and signing out","cases":["help.add-credits","help.sign-out","help.credits-balance"],"journeys":[]},
     {"id":"inbox.open","area":"inbox","kind":"open","what":"Open Inbox","cases":["inbox.open","screen.open-inbox"],"journeys":["inbox.test.tsx","inbox-launcher.test.tsx"]},
     {"id":"inbox.see","area":"inbox","kind":"see","what":"What is on Inbox, as the agent reads it","cases":["screen.see-inbox"],"journeys":[]},
+    {"id":"inbox.see-saved-list","area":"inbox","kind":"see","what":"Describe the displayed offline Inbox message list with its fixed title","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"inbox.compose-address","area":"inbox","kind":"crud-create","resource":"email draft","what":"New email to an address","cases":["inbox.new-email-address"],"journeys":["inbox-compose-handoff.test.tsx"]},
     {"id":"inbox.compose-contact","area":"inbox","kind":"crud-create","resource":"email draft","what":"New email to a contact","cases":["inbox.new-email-contact","inbox.new-email-contact-no-address"],"journeys":["inbox-compose-handoff.test.tsx"]},
     {"id":"inbox.draft-subject","area":"inbox","kind":"crud-update","resource":"email draft","what":"Edit the draft's subject","cases":["inbox.draft-subject"],"journeys":[]},

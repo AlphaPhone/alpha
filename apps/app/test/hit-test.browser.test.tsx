@@ -948,7 +948,12 @@ describe("Browser hit-test", () => {
     const fixture = world.inbox.mail.find(({ card }) => card.id === "g1");
     if (fixture === undefined) throw new Error("Missing Inbox message fixture");
     fixture.card = { ...fixture.card, isUnread: false, labels: fixture.card.labels.filter((label) => label !== "UNREAD") };
-    const mount = () => openOver(fakeWorld(world), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
+    const { cloud } = services(world);
+    let offlineAccounts: Promise<void> | undefined;
+    const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
+      if (offlineAccounts !== undefined && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") await offlineAccounts;
+      return cloud(request);
+    } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
     const app = await mount();
     const list = page.getByRole("list", { name: "Email messages" });
     const standup = list.getByRole("button", { name: /Standup notes/ });
@@ -956,6 +961,20 @@ describe("Browser hit-test", () => {
     const back = page.getByRole("button", { name: "Back to the list", exact: true });
     const standupMessage = page.getByRole("main", { name: "Standup notes", exact: true });
     const revisedMessage = page.getByRole("main", { name: "Revised term sheet", exact: true });
+    await expect.element(standup).toBeEnabled();
+    expect(thinOffer()?.controls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Compose", id: expect.any(String) }),
+      expect.objectContaining({ label: "More folders", id: expect.any(String) }),
+    ]));
+    await page.getByRole("button", { name: "Search email", exact: true }).click();
+    await expect.element(page.getByRole("searchbox", { name: "Search mail", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+    await page.getByRole("button", { name: "More folders", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Drafts", exact: true }).click();
+    await expect.element(page.getByText("No drafts", { exact: true })).toBeVisible();
+    expect(thinOffer()?.controls.length).toBeGreaterThan(0);
+    await page.getByRole("group", { name: "Folder", exact: true }).getByRole("button", { name: "Inbox", exact: true }).click();
     await expect.element(standup).toBeEnabled();
     const retained = list.element();
     await standup.click();
@@ -992,8 +1011,18 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.secrets.has("inbox-saved-bodies")).toBe(true);
     await app.close();
 
-    await mount();
-    await expect.element(page.getByText("Saved list", { exact: true })).toBeVisible();
+    const held = Promise.withResolvers<void>();
+    offlineAccounts = held.promise;
+    try {
+      await mount();
+      await expect.element(page.getByText("Saved list", { exact: true })).toBeVisible();
+      await expect.element(revised).toBeVisible();
+      expect(thinOffer()?.controls.length).not.toBe(0);
+    } finally {
+      held.resolve();
+    }
+    const messageList = { protocol: "ai.alphacompute.screen.v1", view: "inbox", layer: "inbox-list", revision: expect.any(Number), controls: [] };
+    await expect.poll(() => thinOffer()).toEqual(messageList);
     await revised.click();
     await expect.element(page.getByText("Saved copy · Links and attachments are off", { exact: true })).toBeVisible();
     await expect.element(revisedMessage.getByText(/Need your eyes by Friday/)).toBeVisible();
@@ -1003,6 +1032,7 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(saved)).not.toMatch(/Revised term sheet|Need your eyes|northpoint|Term sheet v3/u);
     await actThin("Back to the list");
     await expect.element(revised).toBeVisible();
+    expect(thinOffer()).toEqual(messageList);
     expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], []]);
   }, 30_000);
 

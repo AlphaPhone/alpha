@@ -44,7 +44,8 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxF
       })}
       <Menu modal={false}>
         <MenuTrigger asChild>
-          <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"} data-alpha-thin-control="inbox-folders" disabled={!onChoose}
+          <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"}
+            data-alpha-thin-control={onChoose === undefined ? undefined : "inbox-folders"} disabled={!onChoose}
             onPointerDown={() => { pointerRef.current = true; }} onKeyDown={() => { pointerRef.current = false; }}
             className={cn("h-11 gap-3 px-3.5 before:inset-0", moreSelected && "w-28 justify-start bg-foreground text-background hover:bg-foreground active:bg-foreground")}>
             {moreLabel}<ChevronDown aria-hidden className="size-4" />
