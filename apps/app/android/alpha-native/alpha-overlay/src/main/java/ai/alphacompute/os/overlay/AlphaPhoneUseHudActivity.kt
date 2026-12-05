@@ -75,6 +75,9 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
                     },
                     onOwnerTakeOver = {
                         hudState = PhoneUseHudReducer.ownerTakeOver(hudState)
+                        lifecycleScope.launch {
+                            agentClient.sendControlStop("owner_takeover")
+                        }
                     },
                     onReconcileAndResume = {
                         hudState = PhoneUseHudReducer.reconcileAndResume(
@@ -82,6 +85,9 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
                             freshSnapId = hudState.latestSnapId + 1,
                             targetSurface = ExecutionSurface.VIRTUAL_DISPLAY,
                         )
+                        lifecycleScope.launch {
+                            agentClient.sendControlResume()
+                        }
                     },
                     onTriggerTakeover = { trigger ->
                         hudState = PhoneUseHudReducer.triggerTakeover(hudState, trigger)

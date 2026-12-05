@@ -303,6 +303,11 @@ class OverlayStateTest {
         assertEquals("/api/alpha-control/interrupt", interruptFrame.path)
         assertEquals("owner_stop", JSONObject(interruptFrame.bodyUtf8).getString("reason"))
 
+        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1")
+        assertEquals("POST", resumeFrame.method)
+        assertEquals("/api/alpha/control/lease", resumeFrame.path)
+        assertTrue(JSONObject(resumeFrame.bodyUtf8).getBoolean("resumeTakeover"))
+
         val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsStatusRequest("call-notif-1")
         assertEquals("GET", notifFrame.method)
         assertEquals("/api/alpha/notifications/status", notifFrame.path)
@@ -347,6 +352,58 @@ class OverlayStateTest {
         assertEquals(TakeoverTrigger.PAYMENT, updatedHud.takeoverTrigger)
         assertEquals("Firefox", updatedHud.targetAppName)
         assertEquals(3, updatedHud.usedOps)
+
+        // Parse live resident-agent control state JSON where takeover is a string enum ("TakeoverAuth")
+        val stringTakeoverPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": true,
+              "lease": {
+                "status": "LeaseRevoked",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 2,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "takeover": "TakeoverAuth"
+            }
+        """.trimIndent()
+        val parsedStringTakeover = AlphaOverlayBrokerProtocol.parseControlStateResponse(stringTakeoverPayload)
+        assertNotNull(parsedStringTakeover)
+        assertTrue(parsedStringTakeover!!.takeoverPaused)
+        assertTrue(parsedStringTakeover.needsReconcile)
+        assertEquals(TakeoverTrigger.SIGN_IN, parsedStringTakeover.takeoverTrigger)
+        assertEquals(ExecutionSurface.FOREGROUND, parsedStringTakeover.surface)
+
+        // After fresh observation reconciles state (needsReconcile=false) while still paused, HUD clears reconciliationRequired
+        val reconciledPausedPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": false,
+              "lease": {
+                "status": "LeaseActive",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 2,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "takeover": "TakeoverAuth"
+            }
+        """.trimIndent()
+        val parsedReconciledPaused = AlphaOverlayBrokerProtocol.parseControlStateResponse(reconciledPausedPayload)
+        assertNotNull(parsedReconciledPaused)
+        assertTrue(parsedReconciledPaused!!.takeoverPaused)
+        assertFalse(parsedReconciledPaused.needsReconcile)
+        val reconciledHud = AlphaOverlayBrokerProtocol.applyControlSnapshot(
+            current = PhoneUseHudState.runningVirtualDisplay(),
+            snapshot = parsedReconciledPaused,
+            resolvedAppLabel = "Firefox",
+        )
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, reconciledHud.lifecycle)
+        assertFalse(reconciledHud.reconciliationRequired)
+        assertEquals(TakeoverTrigger.SIGN_IN, reconciledHud.takeoverTrigger)
 
         // Parse live notification intelligence status
         val notifPayload = """

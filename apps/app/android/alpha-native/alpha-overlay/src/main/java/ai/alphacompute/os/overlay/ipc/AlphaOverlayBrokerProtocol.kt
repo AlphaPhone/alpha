@@ -36,6 +36,7 @@ object AlphaOverlayBrokerProtocol {
 
     /** Resident agent HTTP-over-Binder endpoints for control and notifications. */
     const val PATH_CONTROL_STATE: String = "/api/alpha/control/state"
+    const val PATH_CONTROL_LEASE: String = "/api/alpha/control/lease"
     const val PATH_CONTROL_STOP: String = "/api/alpha/control/stop"
     const val PATH_CONTROL_INTERRUPT: String = "/api/alpha-control/interrupt"
     const val PATH_NOTIFICATIONS_STATUS: String = "/api/alpha/notifications/status"
@@ -66,6 +67,7 @@ object AlphaOverlayBrokerProtocol {
         val tier: ControlLadderTier,
         val takeoverPaused: Boolean,
         val takeoverTrigger: TakeoverTrigger,
+        val needsReconcile: Boolean = false,
     )
 
     /** Parsed `/api/alpha/notifications/status` live health snapshot from the resident agent. */
@@ -85,6 +87,18 @@ object AlphaOverlayBrokerProtocol {
         inlineBody = null,
         headersJson = defaultHeadersJson(),
     )
+
+    /** Builds a `POST /api/alpha/control/lease` owner resume-after-takeover Binder frame. */
+    fun buildControlResumeRequest(callId: String): BrokerRequestFrame {
+        val payload = JSONObject().put("resumeTakeover", true).toString()
+        return BrokerRequestFrame(
+            callId = callId,
+            method = "POST",
+            path = PATH_CONTROL_LEASE,
+            inlineBody = payload.toByteArray(StandardCharsets.UTF_8),
+            headersJson = defaultHeadersJson(),
+        )
+    }
 
     /** Builds a `POST /api/alpha/control/stop` kill-switch Binder frame. */
     fun buildControlStopRequest(
@@ -165,9 +179,18 @@ object AlphaOverlayBrokerProtocol {
             }
         }
 
-        val takeover = root.optJSONObject("takeover")
-        val takeoverPaused = takeover?.optBoolean("paused", false) ?: false
-        val takeoverTrigger = parseTakeoverTrigger(takeover?.optString("reason", "").orEmpty())
+        val rawTakeover = root.opt("takeover")
+        val takeoverPaused: Boolean
+        val takeoverTrigger: TakeoverTrigger
+        if (rawTakeover is JSONObject) {
+            takeoverPaused = rawTakeover.optBoolean("paused", false)
+            takeoverTrigger = parseTakeoverTrigger(rawTakeover.optString("reason", ""))
+        } else {
+            val takeoverStr = (rawTakeover as? String).orEmpty().trim()
+            takeoverPaused = takeoverStr.isNotEmpty() && !takeoverStr.equals("TakeoverNone", ignoreCase = true)
+            takeoverTrigger = parseTakeoverTrigger(takeoverStr)
+        }
+        val needsReconcile = root.optBoolean("needsReconcile", takeoverPaused)
 
         BrokerControlSnapshot(
             leaseActive = leaseActive,
@@ -179,6 +202,7 @@ object AlphaOverlayBrokerProtocol {
             tier = tier,
             takeoverPaused = takeoverPaused,
             takeoverTrigger = takeoverTrigger,
+            needsReconcile = needsReconcile,
         )
     }.getOrNull()
 
@@ -218,7 +242,7 @@ object AlphaOverlayBrokerProtocol {
             lifecycle = lifecycle,
             usedOps = snapshot.usedOps,
             maxOps = snapshot.maxOps,
-            reconciliationRequired = snapshot.takeoverPaused,
+            reconciliationRequired = snapshot.needsReconcile,
             takeoverTrigger = if (snapshot.takeoverPaused) snapshot.takeoverTrigger else TakeoverTrigger.NONE,
             takeoverCardExpanded = snapshot.takeoverPaused,
         )
@@ -273,7 +297,7 @@ object AlphaOverlayBrokerProtocol {
             "takeoverauth", "sign_in", "signin", "auth" -> TakeoverTrigger.SIGN_IN
             "takeoverpayment", "payment", "billing" -> TakeoverTrigger.PAYMENT
             "takeoverpermission", "permission" -> TakeoverTrigger.PERMISSION
-            "protected_screen", "secure" -> TakeoverTrigger.PROTECTED_SCREEN
+            "takeoverambiguous", "ambiguous", "protected_screen", "secure" -> TakeoverTrigger.PROTECTED_SCREEN
             else -> TakeoverTrigger.NONE
         }
 

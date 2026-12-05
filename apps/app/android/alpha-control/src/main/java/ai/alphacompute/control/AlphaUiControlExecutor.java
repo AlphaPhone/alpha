@@ -121,6 +121,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     };
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean reportingTakeover = new AtomicBoolean(false);
     private final AtomicInteger lastAgentSnapshotId = new AtomicInteger(0);
     private ScheduledExecutorService worker;
     private ExecutorService interruptWorker;
@@ -176,7 +177,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             : new AppFunctionsBridge(this.appContext);
         this.sessionManager = customSessionManager != null
             ? customSessionManager
-            : new VirtualDisplaySessionManager(VirtualDisplaySessionManager.fromClient(this.bridgeClient), null);
+            : new VirtualDisplaySessionManager(VirtualDisplaySessionManager.fromClient(this.bridgeClient), this::handleSessionSnapshot);
         this.profileController = customProfileController != null
             ? customProfileController
             : new ReversibleProfileController(
@@ -531,6 +532,76 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
+    /** Map a phone-side VirtualDisplay takeover reason to the coordinator wire enum, or null if non-takeover. */
+    static String wireTakeoverReason(VirtualDisplaySessionManager.TakeoverReason reason) {
+        if (reason == null) return null;
+        switch (reason) {
+            case SIGN_IN:
+                return "TakeoverAuth";
+            case PAYMENT:
+                return "TakeoverPayment";
+            case PERMISSION:
+                return "TakeoverPermission";
+            case AMBIGUOUS_TARGET:
+                return "TakeoverAmbiguous";
+            default:
+                return null;
+        }
+    }
+
+    /** Notify the resident agent immediately of a phone-detected human takeover pause. */
+    public void postTakeover(VirtualDisplaySessionManager.TakeoverReason reason, String packageName) {
+        String wire = wireTakeoverReason(reason);
+        if (wire == null) {
+            postInterrupt(reason == null ? "interrupted" : reason.name().toLowerCase(java.util.Locale.ROOT), packageName);
+            return;
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("reason", "takeover_paused");
+            body.put("takeoverReason", wire);
+            if (packageName != null && !packageName.isEmpty()) body.put("packageName", packageName);
+            sendJson("POST", ROUTE_INTERRUPT, body);
+        } catch (JSONException ignored) {
+            return;
+        }
+    }
+
+    /** Pause the active VirtualDisplay session for human takeover and report the pause to the resident agent. */
+    public VirtualDisplaySessionManager.SessionSnapshot pauseSessionForTakeover(
+        VirtualDisplaySessionManager.TakeoverReason reason,
+        String detail,
+        String activityName
+    ) {
+        VirtualDisplaySessionManager.SessionSnapshot snapshot;
+        reportingTakeover.set(true);
+        try {
+            snapshot = sessionManager.pauseForTakeover(reason, detail, activityName);
+        } finally {
+            reportingTakeover.set(false);
+        }
+        if (snapshot.state == VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER) {
+            postTakeover(snapshot.takeoverReason, snapshot.packageName);
+        }
+        return snapshot;
+    }
+
+    /** Pause the active VirtualDisplay session for human takeover without an explicit activity class name. */
+    public VirtualDisplaySessionManager.SessionSnapshot pauseSessionForTakeover(
+        VirtualDisplaySessionManager.TakeoverReason reason,
+        String detail
+    ) {
+        return pauseSessionForTakeover(reason, detail, "");
+    }
+
+    private void handleSessionSnapshot(VirtualDisplaySessionManager.SessionSnapshot snapshot) {
+        if (!reportingTakeover.get()
+            && snapshot != null
+            && snapshot.state == VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER) {
+            submitInterrupt(() -> postTakeover(snapshot.takeoverReason, snapshot.packageName));
+        }
+    }
+
     private StepOutcome executeLaunchPackage(String packageName, String expectedPackage, int displayId, String activityName) {
         String explicitPkg = packageName == null ? "" : packageName.trim();
         String leasedPkg = expectedPackage == null ? "" : expectedPackage.trim();
@@ -829,7 +900,20 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         long nowMs = System.currentTimeMillis();
         long ttlMs = op.optLong("durationMs", 0L);
         try {
-            return new StepOutcome("done", null, profileController.apply(spec, nowMs, ttlMs).toJson());
+            ReversibleProfileController.ProfilePreview planned = profileController.preview(spec);
+            ReversibleProfileController.ProfileReceipt receipt = profileController.apply(spec, nowMs, ttlMs);
+            JSONObject json = receipt.toJson();
+            JSONArray failedKeys = new JSONArray();
+            for (ReversibleProfileController.SettingChange change : planned.changes) {
+                if (!receipt.entries.containsKey(change.key)) {
+                    failedKeys.put(change.key.wireName);
+                }
+            }
+            json.put("failedKeys", failedKeys);
+            if (!planned.changes.isEmpty() && receipt.entries.isEmpty()) {
+                return new StepOutcome("refused", "PROFILE_WRITE_DENIED", json);
+            }
+            return new StepOutcome("done", null, json);
         } catch (JSONException failed) {
             return new StepOutcome("refused", "PROFILE_FAILED", null);
         }
