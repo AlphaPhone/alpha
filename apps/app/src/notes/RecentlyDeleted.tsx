@@ -92,7 +92,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
       </div>
     </section>}
     <Sheet open={reviewing || selected !== undefined} onOpenChange={(open) => { if (!open && can(back)) send(back); }}>
-      <SheetContent title={heading} description={details} data-alpha-notes-trash-sheet="" ref={pageMark("alpha-notes-trash-sheet")}
+      <SheetContent title={heading} description={details} data-alpha-notes-trash-sheet="" data-screen-withheld="" ref={pageMark("alpha-notes-trash-sheet")}
         {...(!reviewing && { "data-alpha-notes-recovery": "", "aria-labelledby": undefined, "aria-label": `Recover “${title}”?` })}
         className="bottom-27 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_8.75rem)] gap-2 bg-card px-6 pt-7.5 shadow-none pb-[calc(0.75rem+max(1.75rem,calc(max(var(--alpha-native-inset-bottom,0px),env(safe-area-inset-bottom))+0.75rem)))] before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/45 [&>div:first-child]:gap-2 [&>div:last-child]:mt-4 [&>div:last-child]:gap-2.5 [&>div:last-child>*]:h-13 [&>div:last-child>*]:text-base [&>p]:leading-plain [&>div:first-child>h2]:pt-0"
         actions={reviewing ? <>
@@ -112,7 +112,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
     <Sheet open={reviewingRecording} onOpenChange={(open) => {
       if (!open && recovery.can(dismissRecording, "Owner")) void recovery.send(dismissRecording, From.owner);
     }}>
-      <SheetContent title="Delete the recording?" description="Recording deletion unconfirmed"
+      <SheetContent title="Delete the recording?" description="Recording deletion unconfirmed" data-screen-withheld=""
         actions={<>
           <Button variant="secondary" size="lg" disabled={!recovery.can(keepRecording, "Owner")}
             onClick={() => void recovery.send(keepRecording, From.owner)}>Keep recording</Button>
