@@ -272,7 +272,7 @@ describe("Files on a phone", () => {
     await until(alpha, runtime, Browser, (s) => s.picked.length === 0);
     await choose("Filter files");
     await fill("Filter", "beach");
-    await press("Filter");
+    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded");
     await hardware("back");
     await until(alpha, runtime, Browser, (s) => !s.search.searching);
@@ -353,12 +353,12 @@ describe("Files on a phone", () => {
     // spec/app/files/index.md, "The owner sets a filter of a kind and a text for the place showing, as a chip the owner sees and clears; only what matches both is shown"
     await choose("Filter files");
     await fill("Filter", "LEASE");
-    await press("Filter");
+    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded");
     expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["lease.pdf"]);
     await fill("Filter", "");
     await press("Images");
-    await press("Filter");
+    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && !s.search.filter.anyKind);
     expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["beach.jpg"]);
     // spec/app/files/index.md, "A refresh asks the filter on again for the place showing, so what it found is never older than what the place lists"
@@ -381,7 +381,7 @@ describe("Files on a phone", () => {
     await choose("Filter files");
     await fill("Filter", "song");
     await press("Any kind");
-    await press("Filter");
+    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.hits.length === 1);
     expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["song.mp3"]);
   });
