@@ -1861,13 +1861,14 @@ describe("on a phone", () => {
       await vi.waitFor(() => expect(releases.length).toBeGreaterThan(0));
       await hardware("home");
       world.calendar.approvals.splice(0);
-      world.calendar.summary = undefined;
       await reopenSignedOut(world, alpha, agent);
       const expected = answered() + releases.length;
       await drawn(() => releases.splice(0).forEach((release) => release()));
       await vi.waitFor(() => expect(answered()).toBe(expected));
       await drawn(() => {});
       expect(releases).toEqual([]);
+      expect(shown.listedCalendars().map((entry) => entry.summary)).not.toContain("Family");
+      world.calendar.summary = undefined;
       hold(false);
       // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": a changed owner drops the requests Calendar read, so the read begun before it shows no card, blank or with Approve
       const after = await agent.runPromise(Effect.flatMap(Changes, (machine) => machine.get()));
