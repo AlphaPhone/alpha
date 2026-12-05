@@ -148,6 +148,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
+    private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
     private volatile boolean seeScreenEnabled = true;
     private boolean keyguardHidden;
@@ -243,6 +244,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void endAssist() {
+        if (screenFocusYield != null) {
+            screenFocusYield = null;
+            updateWindowParamsForCurrentMode(false);
+        }
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
         coreAssistVisit = null;
         if (visit != null) visit.dismiss();
@@ -951,7 +956,8 @@ public final class AlphaFloatingOverlayController implements
                         () -> seeScreenEnabled && description.current().getAsBoolean())));
             });
         AlphaOverlayChatClient.CoreScreenAccess core = notes == null ? null
-            : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit, visit::run);
+            : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit, visit::run,
+                () -> yieldScreenFocus(visit));
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
     }
 
@@ -1101,7 +1107,25 @@ public final class AlphaFloatingOverlayController implements
         return params;
     }
 
+    private Runnable yieldScreenFocus(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        if (mode != Mode.SHEET || visit != coreAssistVisit || !seeScreenEnabled || rootView == null
+            || layoutParams == null || activeWindowManager == null || screenFocusYield != null) return null;
+        var window = rootView;
+        var permit = new Object();
+        screenFocusYield = permit;
+        updateWindowParamsForCurrentMode(false);
+        return () -> {
+            if (screenFocusYield != permit) return;
+            screenFocusYield = null;
+            if (mode == Mode.SHEET && rootView == window) updateWindowParamsForCurrentMode(false);
+        };
+    }
+
     private void updateWindowParamsForCurrentMode() {
+        updateWindowParamsForCurrentMode(true);
+    }
+
+    private void updateWindowParamsForCurrentMode(boolean showKeyboard) {
         if (activeWindowManager == null || rootView == null || layoutParams == null) return;
         if (mode == Mode.SHEET) {
             layoutParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -1110,8 +1134,10 @@ public final class AlphaFloatingOverlayController implements
             layoutParams.y = 0;
             layoutParams.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            if (screenFocusYield != null) layoutParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
             layoutParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE;
+                | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                    : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
             if (Build.VERSION.SDK_INT >= 30) {
                 layoutParams.setFitInsetsTypes(0);
             }

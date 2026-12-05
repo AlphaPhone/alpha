@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -434,7 +435,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    void prepare(String leaseId, String label, Consumer<ReviewPreview> reply) {
+    void prepare(String leaseId, String label, Supplier<Runnable> yieldFocus, Consumer<ReviewPreview> reply) {
         Lease offered = lease;
         if (!hasLease(leaseId) || cancelAction != null || offered == null) {
             reply.accept(null);
@@ -446,9 +447,15 @@ final class AlphaNativeScreen {
             reply.accept(null);
             return;
         }
+        Runnable restoreFocus = yieldFocus.get();
+        if (restoreFocus == null) {
+            reply.accept(null);
+            return;
+        }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.PREPARE, action.reviewId());
         dispatch(action.action(), arguments, result -> {
+            restoreFocus.run();
             try {
                 ReviewPreview preview = hasLease(leaseId) && lease == offered ? ReviewPreview.parse(result) : null;
                 if (preview != null) prepared = new Prepared(offered, action.action(), preview.nonce());
@@ -456,10 +463,13 @@ final class AlphaNativeScreen {
             } catch (RuntimeException malformed) {
                 reply.accept(null);
             }
-        }, () -> reply.accept(null));
+        }, () -> {
+            restoreFocus.run();
+            reply.accept(null);
+        });
     }
 
-    void commit(String leaseId, String nonce, Consumer<Boolean> reply, Runnable unconfirmed) {
+    void commit(String leaseId, String nonce, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
         Prepared pending = prepared;
         if (pending == null || !pending.nonce().equals(nonce) || pending.lease() != lease
             || !hasLease(leaseId) || cancelAction != null) {
@@ -467,9 +477,20 @@ final class AlphaNativeScreen {
             return;
         }
         clearLease();
+        Runnable restoreFocus = yieldFocus.get();
+        if (restoreFocus == null) {
+            reply.accept(false);
+            return;
+        }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.COMMIT, nonce);
-        dispatch(pending.action(), arguments, result -> completeAction(result, reply, unconfirmed), unconfirmed);
+        dispatch(pending.action(), arguments, result -> {
+            restoreFocus.run();
+            completeAction(result, reply, unconfirmed);
+        }, () -> {
+            restoreFocus.run();
+            unconfirmed.run();
+        });
     }
 
     void perform(JSONObject input, Consumer<Boolean> reply, Runnable unconfirmed) {

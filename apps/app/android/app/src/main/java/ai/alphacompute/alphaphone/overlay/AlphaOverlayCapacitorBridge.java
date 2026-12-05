@@ -618,7 +618,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     resolveCall(callId, new JSONObject());
                 } else {
                     turn.prepared(null);
-                    attachment.session().nativeScreen().prepare(options.optString("lease"), options.optString("label"), preview -> {
+                    attachment.session().nativeScreen().prepare(options.optString("lease"), options.optString("label"), turn::yieldFocus, preview -> {
                         if (preview == null || !turn.current() || attachment != screenAttachment) {
                             resolveCall(callId, new JSONObject());
                             return;
@@ -639,7 +639,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 if (!enrollmentAdmitted(attachment) || !turn.consumeReview(nonce)) {
                     resolveCall(callId, jsonObject("applied", false));
                 } else {
-                    attachment.session().nativeScreen().commit(options.optString("lease"), nonce,
+                    attachment.session().nativeScreen().commit(options.optString("lease"), nonce, turn::yieldFocus,
                         applied -> resolveCall(callId, jsonObject("applied", applied)),
                         () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
                 }

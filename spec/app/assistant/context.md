@@ -564,7 +564,10 @@ new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and
 one-use confirmation stay on the phone outside the agent's turn. Editing
 or leaving that draft retires the approval. Files checks the parent again
-before dispatch and reports the storage attempt's outcome.
+before dispatch and reports the storage attempt's outcome. The floating
+sheet gives the same foreground Files window focus only while it prepares
+or applies that action, so Files makes its own focus and identity checks.
+Ask Alpha takes focus again to show the review and its outcome.
 In packaged Contacts, Save on a new name-only contact can prepare the same
 kind of review. The owner sees the exact first and last name. An edit or a
 retired form ends that approval. The receipt comes from Contacts' pending

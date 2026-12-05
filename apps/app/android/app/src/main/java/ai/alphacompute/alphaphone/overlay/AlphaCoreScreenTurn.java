@@ -5,6 +5,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -23,6 +24,7 @@ final class AlphaCoreScreenTurn {
     private final BooleanSupplier current;
     private final Consumer<String> preview;
     private final Review review;
+    private final Supplier<Runnable> yieldFocus;
     private final Set<String> chatRoutes;
     private final String stopRoute;
     private final String id = UUID.randomUUID().toString();
@@ -31,10 +33,11 @@ final class AlphaCoreScreenTurn {
     private String approvedNonce;
 
     AlphaCoreScreenTurn(String conversation, String room, String text,
-        BooleanSupplier current, Consumer<String> preview, Review review) throws JSONException {
+        BooleanSupplier current, Consumer<String> preview, Review review, Supplier<Runnable> yieldFocus) throws JSONException {
         this.current = current;
         this.preview = preview;
         this.review = review;
+        this.yieldFocus = yieldFocus;
         String base = "/api/conversations/" + conversation + "/messages";
         stopRoute = "/api/turns/" + room + "/abort";
         chatRoutes = Set.of(base, base + "/stream");
@@ -47,6 +50,8 @@ final class AlphaCoreScreenTurn {
     String id() { return id; }
 
     boolean current() { return !result.isDone() && current.getAsBoolean(); }
+
+    Runnable yieldFocus() { return current() ? yieldFocus.get() : null; }
 
     boolean admitsStop(String route) { return stopRoute.equals(route); }
 

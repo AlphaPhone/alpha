@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -74,7 +75,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         void read(Consumer<AlphaNativeScreen.Description> reply);
     }
 
-    record CoreScreenAccess(BooleanSupplier current, Consumer<AlphaCoreScreenTurn> run) {}
+    record CoreScreenAccess(BooleanSupplier current, Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {}
 
     /** Callback receiving streamed assistant replies, voice transcripts, and control state updates. */
     public interface Listener {
@@ -378,7 +379,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         CoreScreenAccess access) throws Exception {
         AlphaCoreScreenTurn turn = new AlphaCoreScreenTurn(conversation, conversationRoom, prompt,
             () -> !closed.get() && channel.policy().servingEpoch() == epoch && access.current().getAsBoolean(),
-            listener::onAssistantDelta, listener::onScreenReview);
+            listener::onAssistantDelta, listener::onScreenReview, access.yieldFocus());
         activeCoreTurn.set(turn);
         AlphaCoreScreenTurn.Result answer;
         try {
