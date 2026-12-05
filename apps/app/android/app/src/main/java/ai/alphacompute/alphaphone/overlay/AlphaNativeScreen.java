@@ -256,6 +256,7 @@ final class AlphaNativeScreen {
     private Target foreground;
     private volatile long foregroundGeneration;
     private Lease lease;
+    private Lease prefetched;
     private Prepared prepared;
     private Runnable cancelRead;
     private Runnable cancelAction;
@@ -345,14 +346,16 @@ final class AlphaNativeScreen {
             reply.accept(new JSONObject());
             return;
         }
-        if (lease != null && SystemClock.elapsedRealtime() < lease.expires()) {
-            reply.accept(lease.reply());
+        Lease captured = prefetched;
+        prefetched = null;
+        if (captured != null && lease == captured && hasLease(captured.id())) {
+            reply.accept(captured.reply());
             return;
         }
-        lease = null;
+        clearLease();
         requestOffer(target, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
-                lease = new Lease(target, UUID.randomUUID().toString(), SystemClock.elapsedRealtime() + LEASE_DURATION_MS, offer);
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + LEASE_DURATION_MS);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
@@ -361,11 +364,12 @@ final class AlphaNativeScreen {
     /** Captures the current app-owned screen fresh for one typed or dictated turn. */
     void describe(Consumer<Description> reply) {
         Target target = foreground;
-        long generation = foregroundGeneration;
         if (!current(target) || cancelRead != null || cancelAction != null) {
             reply.accept(null);
             return;
         }
+        invalidateOffer();
+        long generation = foregroundGeneration;
         requestOffer(target, offer -> {
             if (offer == null || generation != foregroundGeneration) {
                 reply.accept(null);
@@ -373,6 +377,10 @@ final class AlphaNativeScreen {
             }
             try {
                 long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : LEASE_DURATION_MS);
+                if (!offer.actions().isEmpty()) {
+                    lease = newLease(target, offer, expires);
+                    prefetched = lease;
+                }
                 reply.accept(new Description(metadata(offer), () -> generation == foregroundGeneration
                     && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
                     && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
@@ -380,6 +388,10 @@ final class AlphaNativeScreen {
                 throw new IllegalStateException(impossible);
             }
         });
+    }
+
+    private static Lease newLease(Target target, Offer offer, long expires) {
+        return new Lease(target, UUID.randomUUID().toString(), expires, offer);
     }
 
     private void requestOffer(Target target, Consumer<Offer> reply) {
@@ -444,8 +456,7 @@ final class AlphaNativeScreen {
             reply.accept(false);
             return;
         }
-        prepared = null;
-        lease = null;
+        clearLease();
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.COMMIT, nonce);
         dispatch(pending.action(), arguments, result -> completeAction(result, reply, unconfirmed), unconfirmed);
@@ -459,8 +470,7 @@ final class AlphaNativeScreen {
             reply.accept(false);
             return;
         }
-        lease = null;
-        prepared = null;
+        clearLease();
         OfferedAction action = offered.offer().actions().entrySet().stream()
             .filter(entry -> operation.names(entry.getKey())).map(Map.Entry::getValue).findFirst().orElse(null);
         if (action == null || action.action() == null || action.reviewId() != null || action.disabled()) {
@@ -525,9 +535,14 @@ final class AlphaNativeScreen {
 
     private void invalidateOffer() {
         foregroundGeneration += 1;
-        lease = null;
-        prepared = null;
+        clearLease();
         if (cancelRead != null) runNow(cancelRead);
+    }
+
+    private void clearLease() {
+        lease = null;
+        prefetched = null;
+        prepared = null;
     }
 
     private void runNow(Runnable completion) {
