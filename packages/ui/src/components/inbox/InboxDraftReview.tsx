@@ -78,7 +78,7 @@ export function InboxDraftReview({ open, operation, from, to, cc = [], bcc = [],
           {repeat ? <InboxNotice kind="mayHaveGone" /> : null}
           {operation === "replace" || operation === "deleteCopy" ? <InboxNotice kind="cannotUndo" /> : null}
           {unaddressed ? <InboxNotice kind="needsRecipient" /> : null}
-          <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-3 text-base">
+          <dl data-screen-withheld="" className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-3 text-base">
             <dt className="text-sm text-muted-foreground">From</dt>
             <dd className="min-w-0 break-words">{from}</dd>
             {lines.map((line) =>
