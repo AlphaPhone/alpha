@@ -18,6 +18,11 @@ that commits in a normal tab becomes an entry of the
 The secure mark, the tab's back and forward, the refusal message under the
 address bar and the find bar belong to the page too.
 
+Ask Alpha can press Edit address on a blank normal tab in standalone
+Browser once the session has restored and no page is waiting to load.
+It opens the empty Address field in that same tab and leaves navigation
+to a separate request.
+
 ```quint
 import read as R from "../../kit/read"
 import shared.* from "./shared"

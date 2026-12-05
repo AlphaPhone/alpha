@@ -260,6 +260,11 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     && state.phase === "Shown" && state.secure && shownAddress !== undefined && nativePage?.navigation !== undefined;
   const loadedControls = committed && !state.finding;
   const tabId = idOf(tab);
+  const settledBlank = (current: State) => current.hydrated && current.restore.ticket === tabs.restore.ticket
+    && current.erasing === "Kept" && !current.native.includes(tab) && Option.isNone(runtime.runSync(pages.aimed(tab)))
+    && tabHost.session.info(tabId)?.url === undefined && tabHost.session.pageBinding(tabId) === undefined;
+  const blankEdit = standalone && native && tabHost.web === undefined && thinSearch && settledBlank(tabs)
+    && share.state?.handoff.showing !== true && readingPage === undefined && browser.can({ type: "cover", layer: "Address" });
   const committedPage = standalone && hasLibrary && committed && share.state?.handoff.showing !== true
     && reviewed === undefined && readingPage === undefined
     ? tabHost.session.pageBinding(tabId, { https: true }) : undefined;
@@ -300,6 +305,21 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     const current = currentTabVisit(root, layer);
     return current?.page.phase === "Shown" && current.page.secure && current.page.finding === finding
       && tabHost.session.current(captured, tabId) ? current : undefined;
+  };
+  const bindBlankEdit = (button: HTMLButtonElement | null) => {
+    if (button === null || !blankEdit) return undefined;
+    return thinScreenDestination(button, () => {
+      const root = browserRoot.current;
+      const blankAt = (layer: "Uncovered" | "Address") => {
+        const current = root === null ? undefined : currentTabVisit(root, layer);
+        return current?.page.phase === "Blank" && settledBlank(current.tabs);
+      };
+      if (root === null || !root.contains(button) || !blankAt("Uncovered")) return undefined;
+      return (anchor) => root.contains(anchor) && !button.isConnected && blankAt("Address")
+        && anchor.getAttribute("data-alpha-browser-address-tab") === String(tab)
+        && anchor.getAttribute("data-alpha-draft-revision") === String(draft.revision + 1)
+        && anchor.querySelector<HTMLInputElement>("input[data-alpha-thin-control]")?.value === "";
+    }, JSON.stringify([tab, tabs.restore.ticket, state.load, draft.revision]));
   };
   const bindMenuClose = (button: HTMLButtonElement | null) => {
     if (button === null || loadedPage === undefined) return;
@@ -445,8 +465,9 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
               private={privateTab}
               tabs={tabs.open.length}
               onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
-              thinEdit={loadedPage !== undefined && loadedLayer === "browser-page" && loadedVisit !== undefined
-                ? { visit: loadedVisit, ref: (element) => bindAddressDestination(element, loadedPage, "Uncovered") } : undefined}
+              thinEdit={blankEdit ? { layer: "browser-address", ref: bindBlankEdit }
+                : loadedPage !== undefined && loadedLayer === "browser-page" && loadedVisit !== undefined
+                  ? { layer: "browser-loaded-address", visit: loadedVisit, ref: (element) => bindAddressDestination(element, loadedPage, "Uncovered") } : undefined}
               onStop={can({ type: "stop" }) ? () => void send({ type: "stop" }) : undefined}
               onBack={can({ type: "goBack" }) ? () => void send({ type: "goBack" }) : undefined}
               onForward={can({ type: "goForward" }) ? () => void send({ type: "goForward" }) : undefined}
