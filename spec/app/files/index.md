@@ -669,6 +669,11 @@ limit the dates a file last changed. A filter the
 agent set and is still waiting on is answered as failed when the owner
 replaces it.
 
+After an owner filter finishes successfully for a standalone storage folder
+whose unfiltered listing has rows, closing its controls leaves a Clear the
+filter button that Ask Alpha can press. It confirms the same unfiltered
+listing without reading storage again or sharing the filter text or file names.
+
 ```quint
 pure def asking(wanted: S::Filter, asker: int, s: Files): Moved =
   val search = S::searchFor(s.search, wanted, where(s), asker)

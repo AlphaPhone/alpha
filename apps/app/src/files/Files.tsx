@@ -2,7 +2,7 @@
 import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
-import { Fragment, memo, useCallback, useMemo, useRef, useState, type Dispatch, type RefCallback, type SetStateAction } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type RefCallback, type SetStateAction } from "react";
 import { type Event as FilesEvent, type Files as FilesState, Machine, type Order } from "../../gen/app__files.effect.vibe";
 import { ahead, backLayer, browse, chosen, detailed, grouped, empty, filled } from "../../gen/app__files.ts";
 import { useMachine } from "../../gen/app__files.react.ts";
@@ -160,10 +160,38 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 
 type FilesMachine = ReturnType<typeof useMachine>;
 
-function folderLayoutVisit(state: FilesState): string | undefined {
+function folderListingVisit(state: FilesState): string | undefined {
   return !state.inCategory && !state.trash && browse(state) === "Showing" && !state.sheet.open
-    && state.picked.length === 0 && state.items.length > 0 && finding(state.search) === "NoFilter"
+    && state.picked.length === 0 && state.items.length > 0
     ? JSON.stringify([state.trail, state.listing.ticket, state.layout, state.order, state.reversed]) : undefined;
+}
+
+function appliedFilterTicket({ search }: FilesState): number | undefined {
+  return search.searching && search.query.status === "Loaded" && search.asker === 0 ? search.query.ticket : undefined;
+}
+
+function bindClearFilter({ element, runtime, currentLibrary, listingVisit, filterVisit, filterTicket }: {
+  element: HTMLButtonElement;
+  runtime: FilesProps["runtime"];
+  currentLibrary: () => HTMLDivElement | null;
+  listingVisit: string;
+  filterVisit: string;
+  filterTicket: number;
+}) {
+  return thinScreenDestination(element, () => {
+    const library = currentLibrary();
+    const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+    if (!library?.contains(element) || library.dataset.alphaThinReady !== filterVisit
+      || folderListingVisit(before) !== listingVisit || appliedFilterTicket(before) !== filterTicket) return undefined;
+    return (anchor) => {
+      if (anchor !== library || currentLibrary() !== library || library.dataset.alphaThinReady !== filterVisit || element.isConnected) return false;
+      const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+      const listing = library.querySelector("[data-alpha-files-layout]");
+      return finding(after.search) === "NoFilter" && after.search.query.ticket === filterTicket && after.items === before.items
+        && folderListingVisit(after) === listingVisit && listing?.children.length === before.items.length
+        && listing.getAttribute("data-alpha-files-layout") === before.layout;
+    };
+  }, JSON.stringify([listingVisit, filterTicket]));
 }
 
 interface ListingProps {
@@ -299,14 +327,24 @@ export function Files({ runtime, alpha }: FilesProps) {
   const changeLayout = { type: "showAs", layout: grid ? "Rows" : "Grid" } as const;
   const showFilter = owner({ type: "searchFor", wanted: everything });
   const filterVisit = JSON.stringify([placeKey, state.listing.ticket]);
-  const layoutVisit = previewing || selecting || filtering || activeNaming !== undefined ? undefined : folderLayoutVisit(state);
+  const listingVisit = previewing || selecting || filtering || activeNaming !== undefined ? undefined : folderListingVisit(state);
+  const layoutVisit = looked === "NoFilter" ? listingVisit : undefined;
+  const clearFilter = { type: "clearFilter" } as const;
+  const filterTicket = appliedFilterTicket(state);
+  const clearButton: ComponentProps<typeof Chip>["clearButtonProps"] = listingVisit !== undefined && filterTicket !== undefined && owner(clearFilter)
+    ? {
+      "data-alpha-thin-control": "files-library",
+      "data-consequence": "none",
+      ref: (element) => element === null ? undefined : bindClearFilter({ element, runtime, currentLibrary: () => libraryRef.current, listingVisit, filterVisit, filterTicket }),
+    } : undefined;
   const bindLayoutDestination = (element: HTMLDivElement | null) => {
     if (!element || layoutVisit === undefined) return undefined;
     return thinScreenDestination(element, () => {
       const library = libraryRef.current;
       const listing = library?.querySelector("[data-alpha-files-layout]");
       const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-      if (!library || !listing || library.dataset.alphaThinReady !== filterVisit || folderLayoutVisit(before) !== layoutVisit
+      if (!library || !listing || library.dataset.alphaThinReady !== filterVisit || folderListingVisit(before) !== layoutVisit
+        || finding(before.search) !== "NoFilter"
         || listing.getAttribute("data-alpha-files-layout") !== state.layout) return undefined;
       const rows = Array.from(listing.children);
       return (anchor) => anchor === library && libraryRef.current === library && library.dataset.alphaThinReady === filterVisit
@@ -402,7 +440,8 @@ export function Files({ runtime, alpha }: FilesProps) {
           </div>
           {looked !== "NoFilter" && (
             <div className="flex flex-col gap-2">
-              <div className="px-2"><Chip onClear={owner({ type: "clearFilter" }) ? () => { tell({ type: "clearFilter" }); setDraft((was) => ({ ...was, text: "", kind: undefined, from: was.from + 1 })); } : undefined} clearLabel="Clear the filter" className="h-9 max-w-full gap-1.5 pr-1 pl-3.5 text-sm font-semibold">
+              <div className="px-2"><Chip onClear={owner(clearFilter) ? () => { tell(clearFilter); setDraft((was) => ({ ...was, text: "", kind: undefined, from: was.from + 1 })); } : undefined}
+                clearLabel="Clear the filter" clearButtonProps={clearButton} className="h-9 max-w-full gap-1.5 pr-1 pl-3.5 text-sm font-semibold">
                 {[state.search.filter.text === "" ? "" : `“${state.search.filter.text}”`, state.search.filter.anyKind ? "" : kinds.find(([one]) => one === state.search.filter.kind)?.[1] ?? "", dateRange(state.search.filter), looked === "Found" ? `${state.search.hits.length}${state.search.complete ? "" : "+"}` : ""].filter(Boolean).join(" · ") || "Everything"}
               </Chip></div>
               {looked === "Looking" && <div className="px-6 py-2"><Spinner label="Searching" /></div>}

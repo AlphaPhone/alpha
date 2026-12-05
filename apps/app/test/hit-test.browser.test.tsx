@@ -1114,7 +1114,28 @@ describe("Browser hit-test", () => {
     await actThin("Apply filter");
     expect(document.querySelector('[aria-label="Found"]')?.textContent ?? "").toContain(unindexedName);
     await actThin("Close filter controls");
-    await page.getByRole("button", { name: "Clear the filter", exact: true }).click();
+    const clear = page.getByRole("button", { name: "Clear the filter", exact: true });
+    await expect.element(clear).toBeEnabled();
+    const clearOffer = thinOffer();
+    const oldClear = clearOffer?.controls.find(({ label }) => label === "Clear the filter");
+    expect([oldClear?.label, oldClear?.role, typeof oldClear?.id, oldClear?.consequence]).toEqual(["Clear the filter", "button", "string", undefined]);
+    expect(JSON.stringify(clearOffer)).not.toMatch(/unindexed download|lease\.pdf|Download\//iu);
+
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Filter files", exact: true }).click();
+    await filter.fill("lease");
+    await page.getByRole("button", { name: "Apply filter", exact: true }).click();
+    const found = page.getByRole("group", { name: "Found", exact: true });
+    await expect.element(found.getByRole("button", { name: "lease.pdf", exact: true })).toBeVisible();
+    await closeFilter.click();
+    expect(thinBridge()?.perform(oldClear?.id ?? "")).toBe("refused");
+    await expect.element(found.getByRole("button", { name: "lease.pdf", exact: true })).toBeVisible();
+    const callsBeforeClear = library.files.calls.length;
+    await actThin("Clear the filter");
+    await expect.element(clear).not.toBeInTheDocument();
+    await expect.element(found).not.toBeInTheDocument();
+    await expect.element(currentList.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    expect([names(), currentList.element().parentElement === scroll, library.files.calls.slice(callsBeforeClear)]).toEqual([namesBefore, true, []]);
 
     library.files.drawsPages = true;
     await currentList.getByRole("button", { name: "lease.pdf", exact: true }).click();
