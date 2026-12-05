@@ -1,5 +1,7 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture } from "../flow.ts";
+import { addAndOpenOnPhone } from "./clock.ts";
+import { homeOf, touch } from "./shell.ts";
 
 const story = {
   auth: 'spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"',
@@ -32,17 +34,6 @@ async function reviewScopes(page: Page) {
   await page.getByText("Review Slack user scopes").waitFor();
 }
 
-/** A finger's touch along `points`, sent as the touchscreen sends it. */
-async function touch(page: Page, points: readonly (readonly [number, number])[]) {
-  const session = await page.context().newCDPSession(page);
-  const [first, ...rest] = points;
-  if (first === undefined) return;
-  await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: first[0], y: first[1] }] });
-  for (const [x, y] of rest) await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
-  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  await session.detach();
-}
-
 /** Back in a browser, which has no Back button: a swipe in from the left edge. */
 async function back(page: Page) {
   await touch(page, [[4, 400], [30, 400], [70, 400], [120, 400]]);
@@ -51,7 +42,7 @@ async function back(page: Page) {
 
 /** Home in a browser, where only the launcher swipes Home: Back from the edge until Home is in front. */
 async function toHome(page: Page) {
-  const home = page.locator("[data-alpha-home-layer]:not([inert])");
+  const home = homeOf(page);
   for (let step = 0; step < 4 && (await home.count()) === 0; step += 1) await back(page);
   await home.first().waitFor();
 }
@@ -178,24 +169,7 @@ export const slack: AreaFlows = {
       title: "Slack on an Alpha phone: added to Home and opened",
       stories: [story.auth],
       async run({ page, shot }) {
-        const tile = page.locator('[data-home-tile="view:Notes"]');
-        const box = await tile.boundingBox();
-        if (box === null) throw new Error("Home shows no Notes tile");
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        await page.mouse.down();
-        await page.waitForTimeout(900);
-        await page.mouse.up();
-        await page.getByRole("button", { name: "Add to Home" }).click();
-        const sheet = page.getByRole("dialog", { name: "Add to Home" });
-        await sheet.waitFor();
-        await shot("Add to Home offers Slack");
-        await sheet.getByRole("button", { name: "Slack", exact: true }).click();
-        await page.keyboard.press("Escape");
-        await page.getByRole("button", { name: "Done" }).click();
-        await shot("Slack on Home");
-        await page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: /^Slack/ }).first().click();
-        await page.getByText("Connect Slack").waitFor({ timeout: 60_000 });
-        await shot("Slack opened on the phone");
+        await addAndOpenOnPhone(page, shot, "Slack", "Connect Slack", 60_000);
         await reviewScopes(page);
         await page.getByRole("button", { name: "Approve & connect" }).click();
         await page.getByText("Continue in Slack").waitFor();
