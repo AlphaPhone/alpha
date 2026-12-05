@@ -40,7 +40,7 @@ const tabs = [
  */
 export function PhoneTabs({ title, contacts, voicemail, unheard, onBack, backLabel = "Back to apps", thinNavigation, children }: PhoneTabsProps) {
   const selector = (
-    <TabsList aria-label="Phone" data-alpha-thin-layer={thinNavigation ? "phone-tabs" : undefined} className="gap-0.5 rounded-panel p-[3px]">
+    <TabsList aria-label="Phone" className="gap-0.5 rounded-panel p-[3px]">
       {tabs.map(({ name, Icon }) => {
         if ((name === "Voicemail" && !voicemail) || (name === "Contacts" && !contacts)) return null;
         return (

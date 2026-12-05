@@ -52,7 +52,7 @@ import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
-import { type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
+import { StandaloneView, type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
@@ -586,7 +586,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
             leading={hasStepBack && <AppBack alpha={alpha} />}
             className={launcherHeaderTop}
           />}
-          {alpha.slot(`view:${view}`)}
+          <StandaloneView value={view}>{alpha.slot(`view:${view}`)}</StandaloneView>
         </div>
         <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} canGoBack={canGoBack} />
       </main>
