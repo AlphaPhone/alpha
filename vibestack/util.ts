@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import type * as TS from "typescript";
 import { isExcludedSpecPath, loadConfig, type ResolvedVibestackConfig } from "./config.ts";
@@ -32,6 +33,20 @@ export async function allDone(promises: readonly unknown[]): Promise<unknown[]> 
     if (r.status === "rejected") throw r.reason;
     return r.value;
   });
+}
+
+/** What `work` gives for each item, with at most `concurrency` of them running at once: a failure is thrown only once every lane has stopped. */
+export async function pool<T, R>(items: readonly T[], work: (item: T) => Promise<R>, concurrency = os.availableParallelism() * 2): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await work(items[i]);
+    }
+  };
+  await allDone(Array.from({ length: Math.min(items.length, Math.max(1, concurrency)) }, lane));
+  return results;
 }
 
 /** Files and symbolic links below a project directory, excluding directory entries. */
