@@ -600,10 +600,11 @@ describe("Browser hit-test", () => {
     expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
   }, 30_000);
 
-  // spec/app/inbox/index.md, "Story: See my mail"
+  // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
   it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     await page.viewport(390, 844);
     const workflows = { ...scene(), phone: true };
+    workflows.workflows.run = true;
     const opened = await openOver(fakeWorld(workflows), only("view:Workflows", "notice"), {
       world: workflows, surface: { mode: "app", view: "Workflows" },
     });
@@ -639,6 +640,54 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toBeUndefined();
     expect(workflows.workflows.changes).toEqual([]);
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    const history = page.getByRole("region", { name: "Run history", exact: true });
+    const execution = history.getByRole("button", { name: "Finished execution", exact: true });
+    await expect.element(execution).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ view: "workflows", layer: "workflows-run-history", controls: [] });
+    await execution.click();
+    const runDetails = page.getByRole("region", { name: "Run details", exact: true });
+    const done = runDetails.getByRole("button", { name: "Done", exact: true });
+    const output = "Your statement is ready.";
+    const runText = runDetails.getByText(output, { exact: true });
+    await expect.element(runText).toBeVisible();
+    await expect.element(done).toBeEnabled();
+    const firstRun = thinOffer();
+    const oldDone = firstRun?.controls.find(({ label }) => label === "Done")?.id ?? "";
+    expect(oldDone).not.toBe("");
+    await done.click();
+    await expect.element(execution).toBeVisible();
+    await execution.click();
+    await expect.element(runText).toBeVisible();
+    expect(thinBridge()?.perform(oldDone)).toBe("refused");
+
+    const doneTop = Math.floor(done.element().getBoundingClientRect().top);
+    await page.viewport(390, doneTop - 1);
+    await expect.poll(() => done.element().getBoundingClientRect().top >= window.innerHeight).toBe(true);
+    expect(thinOffer()).toMatchObject({ view: "workflows", layer: "workflows-run-details", controls: [] });
+    await page.viewport(390, 844);
+    const mountedRun = runDetails.element();
+    const countReads = workflows.workflows.receiptReads;
+    const runOffer = thinOffer();
+    expect(runOffer).toMatchObject({ view: "workflows", layer: "workflows-run-details", controls: [{ role: "button", label: "Done", id: expect.any(String) }] });
+    expect(runOffer?.controls).toHaveLength(1);
+    await actThin("Done");
+    await expect.element(execution).toBeVisible();
+    await expect.element(runDetails).not.toBeInTheDocument();
+    expect(history.element().closest('[data-alpha-thin-layer="workflows-run-history"]')).toBe(mountedRun);
+    const retainedHistory = thinOffer();
+    expect(retainedHistory).toMatchObject({ view: "workflows", layer: "workflows-run-history", controls: [] });
+    expect(workflows.workflows.receiptReads).toBe(countReads);
+    const wire = JSON.stringify([firstRun, runOffer, retainedHistory]);
+    for (const value of [output, "Monthly statement", "monthly-statement-r1", "Finished execution", "2026-11-24"]) expect(wire).not.toContain(value);
+
+    workflows.workflows.stage = "Waiting";
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.element(monthly).toBeVisible();
+    await monthly.click();
+    await history.getByRole("button", { name: "Waiting for approval execution", exact: true }).click();
+    await expect.element(runDetails.getByRole("region", { name: "Workflow approval", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    expect([workflows.workflows.admissions, workflows.workflows.changes, workflows.workflows.decisions]).toEqual([[], [], []]);
     await opened.close();
 
     const inbox = { ...scene(), phone: true };
