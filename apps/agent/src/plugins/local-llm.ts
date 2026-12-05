@@ -681,8 +681,8 @@ async function exactScreenRead(params: LocalModelParams, runtime: IAgentRuntime 
     || message.content.source !== "device" || (message.content.attachments?.length ?? 0) !== 0) return undefined;
   const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(message);
   if (unqualifiedQuestion.test(request) && (browserPage !== undefined || reviewedEmail !== undefined
-    || useSelectedVoiceNoteTranscript === true || message.content.inReplyTo !== undefined)) return undefined;
-  if (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined) return undefined;
+    || useSelectedVoiceNoteTranscript === true || message.content.inReplyTo !== undefined
+    || (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined))) return undefined;
   const text = screen === undefined ? "The current screen description is unavailable." : sharedScreenText(screen, askingMenu);
   return { text: `[answer] ${text}`, toolCalls: [], finishReason: "stop" };
 }

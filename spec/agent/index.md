@@ -64,6 +64,11 @@ the model to open the addressed conversation with an empty composer. A
 request to create a contact with only a phone number once met an unnecessary
 request for a name, so the prompt directs the model to open the new-contact
 form with the number alone, for the person to review and save.
+
+An explicit owner question about the current screen uses the turn's
+validated screen description. The agent reports the description as
+unavailable when this turn carries none.
+
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
 it. The new-event form gets start and end in ISO timestamps with the

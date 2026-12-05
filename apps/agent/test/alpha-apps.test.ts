@@ -1585,6 +1585,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly view?: "notes" | "phone" | "files";
             readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
+            readonly withoutReadback?: boolean;
             readonly asReply?: boolean;
             readonly secretSwapSession?: SecretSwapSession;
             readonly tools?: readonly { name: string; parameters: unknown }[];
@@ -1599,7 +1600,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
             ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
           } };
-          const message = { agentId, entityId: ownerId, roomId, id, content: { text, metadata } };
+          const message = { agentId, entityId: ownerId, roomId, id, content: { text, ...(options.withoutReadback ? {} : { metadata }) } };
           stored.set(id, options.reading === undefined ? { ...message, content: { text } } : {
             ...message, content: { ...message.content, source: options.readingSource ?? "device",
               ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
@@ -1742,9 +1743,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const unavailable = { text: "[answer] The current screen description is unavailable.", toolCalls: [], finishReason: "stop" };
         expect(await ask(question, { ...menu, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(question, { ...menu, reading: { ...menu.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
+        expect(await ask("What is on this screen", { ...menu, withoutReadback: true })).toMatchObject(unavailable);
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...menu, withoutReadback: true })).toMatchObject(inference);
         expect(await ask(`${question} and close it`, menu)).toMatchObject(inference);
       },
     );
