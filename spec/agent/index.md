@@ -1409,7 +1409,10 @@ The manifest is the one `readBundleManifest` reads back for the bundle's own
 bytes (eliza's "A manifest is read only for its own bundle bytes and only when
 it is one a build could write"). The pin is `eliza.lock.json`'s commit as the
 harness reads it. eliza pins the workflow worker's digest exactly when the
-bundle carries the workflow plugin.
+bundle carries the workflow plugin. The pack uses the pinned worker
+artifact builder to verify the executable, its dependency tree and
+compiler assets from the same source and lockfile. Android stages that
+artifact and keys its reuse by the full worker manifest.
 
 ```quint
 type Manifest = { sourceCommit: str, node: str, localInference: bool, plugins: List[str], productPlugin: str, workerPinned: bool, actions: List[str] }

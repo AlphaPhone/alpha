@@ -6,6 +6,7 @@ import { AgentRuntime, canActionRun } from "@elizaos/core"
 import { describe, expect, it } from "@effect/vitest"
 import { CleanupReceipt } from "@elizaos/plugin-notes-client"
 import { telegramAccountRoot, type ChatPage, type MessagePage, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client"
+import { verifyWorkerArtifact } from "@elizaos/plugin-workflow-worker"
 import { vi } from "vitest"
 import { withTelegramActions } from "../src/plugins/telegram.vibe"
 import { type RecordedRequest, type Reply, packagedWorkflowWorker, said, startSlackProvider } from "@repo/eliza-harness"
@@ -115,7 +116,7 @@ describe("Build the pack only from the pinned eliza", () => {
   // spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
   // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
-  it("Build the pack only from the pinned eliza", () => {
+  it.live("Build the pack only from the pinned eliza", () => effect {
     const built = manifest()
     const registered = built.actions.map(({ name }) => name)
     const { actions, plugins } = policy()
@@ -177,7 +178,10 @@ describe("Build the pack only from the pinned eliza", () => {
     ])
     expect(coreActions.every((name) => actions.allowed.includes(name))).toBe(true)
     expect(Object.values(actions.refused).every((reason) => reason.trim() !== "")).toBe(true)
-    expect(workerAdmitted(packagedWorkflowWorker().sha256, built.workflowWorkerSha256 ?? "")).toBe(true)
+    const worker = packagedWorkflowWorker()
+    const closure = try verifyWorkerArtifact(worker.runtimeDir)
+    expect(workerAdmitted(worker.sha256, built.workflowWorkerSha256 ?? "")).toBe(true)
+    expect(closure.manifest.files[worker.executable]).toBe(worker.sha256)
     const admitted = (target: string) => gate.admit({ method: "GET", target, streamed: false, body: undefined }).tag === "Admitted"
     expect([
       "/api/notifications?nativeTransport=true",

@@ -320,7 +320,7 @@ export async function stageRuntime(): Promise<string> {
   const manifestFile = join(bundle, "manifest.json");
   if (!existsSync(entry) || !existsSync(manifestFile)) throw new Error("The agent pack is not built: node scripts/android.ts pack");
   const worker = workflowWorker();
-  const workerBytes = readFileSync(join(worker.dir, worker.executable));
+  const workerManifest = readFileSync(join(worker.dir, "manifest.json"));
   const digest = createHash("sha256")
     .update(prepared().commit)
     .update("\0")
@@ -332,7 +332,7 @@ export async function stageRuntime(): Promise<string> {
     .update("\0")
     .update(worker.executable)
     .update("\0")
-    .update(workerBytes)
+    .update(workerManifest)
     .digest("hex")
     .slice(0, 16);
   const runtimes = join(android, "runtime");
