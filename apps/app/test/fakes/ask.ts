@@ -1,15 +1,20 @@
 // spec/app/ask/index.md, "Story: Talk to my agent"
-import type { TurnReply } from "@elizaos/agent";
+import type { ShownStep, TurnReply } from "@elizaos/agent";
 import type { DraftAddress } from "../../src/assistant/draft-device.vibe";
 import type { Faked } from "./phone.ts";
 import type { Route } from "./routes.ts";
+
+export const calendarThenReminders: readonly ShownStep[] = [
+  { name: "CALENDAR_LIST", label: "Using Calendar", status: "done" },
+  { name: "REMINDERS_LIST", label: "Using Reminders", status: "running" },
+];
 
 export interface AskScene {
   opened: number;
   readonly said: string[];
   down: boolean;
   stalled: boolean;
-  readonly turns: Map<string, (narration?: string) => void>;
+  readonly turns: Map<string, (steps?: readonly ShownStep[]) => void>;
   /** While set, the agent holds each answer to an abort of a turn until the test lets it go, as an agent slow to stop a turn does. */
   holdAborts?: boolean;
   readonly heldAborts: (() => void)[];
@@ -250,9 +255,9 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
       if (scene.holdAfterTools) {
         scene.holdAfterTools = false;
         controller.enqueue(frame({ type: "status", activity: "Working" }));
-        scene.turns.set(room, (narration) => {
-          if (narration !== undefined) {
-            controller.enqueue(frame({ type: "narration", text: narration }));
+        scene.turns.set(room, (steps) => {
+          if (steps !== undefined) {
+            controller.enqueue(frame({ type: "steps", steps }));
             return;
           }
           scene.turns.delete(room);

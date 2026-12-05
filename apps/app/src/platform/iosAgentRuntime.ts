@@ -1,5 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
-import { appOpenAcknowledgment, asksForQuietActions, stepNarration, type ReplyStreamHooks, type ShownStep } from "@elizaos/agent";
+import { actionIntent, appOpenAcknowledgment, asksForQuietActions, type ReplyStreamHooks, type ShownStep } from "@elizaos/agent";
 import {
   AgentRuntime,
   registerAsyncContextStorageFactory,
@@ -63,29 +63,28 @@ export interface IosAgentRuntimeDeps {
 const MAX_PLANNER_STEPS = 6;
 const MAX_TOOL_RESULT_CHARS = 6_000;
 
-type ToolActivity = { readonly app: string; readonly intent: string; readonly read?: true };
+type ToolActivity = { readonly app: string; readonly read?: true };
 
 const toolActivity: Readonly<Record<string, ToolActivity | undefined>> = {
-  VIEWS: { app: "", intent: "open that view" },
-  NOTES_LIST: { app: "Notes", intent: "check your notes", read: true },
-  NOTES_GET: { app: "Notes", intent: "look up the note", read: true },
-  NOTES_CREATE: { app: "Notes", intent: "create the note" },
-  NOTES_UPDATE: { app: "Notes", intent: "update the note" },
-  NOTES_DELETE: { app: "Notes", intent: "work on that deletion" },
-  CLOCK_STATE: { app: "Clock", intent: "check Clock", read: true },
-  CLOCK_TIMER: { app: "Clock", intent: "work on the timer" },
-  CLOCK_ALARM: { app: "Clock", intent: "work on the alarm" },
-  REMINDERS_LIST: { app: "Reminders", intent: "check your reminders", read: true },
-  REMINDERS_CREATE: { app: "Reminders", intent: "add the reminder" },
-  REMINDERS_COMPLETE: { app: "Reminders", intent: "mark the reminder complete" },
-  REMINDERS_DELETE: { app: "Reminders", intent: "work on that deletion" },
-  MEMORY_GRAPH_SEARCH: { app: "Photos", intent: "search your photo library", read: true },
-  MEMORY_GRAPH_INSIGHTS: { app: "Photos", intent: "check your photo library", read: true },
-  MEMORY_GRAPH_ASK: { app: "Photos", intent: "look that up in Photos", read: true },
-  SAFARI_COPILOT_STATUS: { app: "Safari", intent: "check Safari", read: true },
-  SAFARI_COPILOT_PAGES: { app: "Safari", intent: "check your Safari pages", read: true },
-  CALENDAR_LIST: { app: "Calendar", intent: "check your calendar", read: true },
-  CALENDAR_CREATE: { app: "Calendar", intent: "create the calendar event" },
+  NOTES_LIST: { app: "Notes", read: true },
+  NOTES_GET: { app: "Notes", read: true },
+  NOTES_CREATE: { app: "Notes" },
+  NOTES_UPDATE: { app: "Notes" },
+  NOTES_DELETE: { app: "Notes" },
+  CLOCK_STATE: { app: "Clock", read: true },
+  CLOCK_TIMER: { app: "Clock" },
+  CLOCK_ALARM: { app: "Clock" },
+  REMINDERS_LIST: { app: "Reminders", read: true },
+  REMINDERS_CREATE: { app: "Reminders" },
+  REMINDERS_COMPLETE: { app: "Reminders" },
+  REMINDERS_DELETE: { app: "Reminders" },
+  MEMORY_GRAPH_SEARCH: { app: "Photos", read: true },
+  MEMORY_GRAPH_INSIGHTS: { app: "Photos", read: true },
+  MEMORY_GRAPH_ASK: { app: "Photos", read: true },
+  SAFARI_COPILOT_STATUS: { app: "Safari", read: true },
+  SAFARI_COPILOT_PAGES: { app: "Safari", read: true },
+  CALENDAR_LIST: { app: "Calendar", read: true },
+  CALENDAR_CREATE: { app: "Calendar" },
 };
 
 const ALPHA_CHARACTER: Character = {
@@ -1332,7 +1331,7 @@ function buildAlphaViewsPlugin(): Plugin {
   return { name: "alpha-views", description: "AlphaPhone GUI view navigation actions.", actions: [navigateAction] };
 }
 
-type IosTurnDisplay = Pick<ReplyStreamHooks, "onAcknowledgment" | "onNarration" | "onSteps"> & {
+type IosTurnDisplay = Pick<ReplyStreamHooks, "onAcknowledgment" | "onSteps"> & {
   readonly onToken: (delta: string) => void;
 };
 
@@ -1361,14 +1360,8 @@ class IosActionProgress {
     const label = app ? `Using ${app}` : "Working";
     const index = this.steps.length;
     this.steps.push({ name, label, status: "running" });
-    if (!this.quiet) {
-      const intent = viewLabel ? `open ${viewLabel}` : activity?.intent;
-      if (index === 0 && !this.opening) {
-        this.display.onAcknowledgment?.(`I’ll ${intent ?? "get started"}.`);
-      } else if (index > 0) {
-        const narration = stepNarration(this.steps, intent);
-        if (narration) this.display.onNarration?.(narration);
-      }
+    if (index === 0 && !this.opening && !this.quiet) {
+      this.display.onAcknowledgment?.(`I’ll ${actionIntent(name, label)}.`);
     }
     this.display.onSteps?.([...this.steps]);
     return (success) => {
@@ -2396,7 +2389,6 @@ export class IosElizaAgentHost {
         write({ type: "token", text: delta, fullText: cumulative });
       },
       onAcknowledgment: (text) => write({ type: "acknowledgment", text }),
-      onNarration: (text) => write({ type: "narration", text }),
       onSteps: (steps) => write({ type: "steps", steps }),
     };
     const turn = await this.executeTurn(conversationId, userText, clientMessageId, body, display, signal);

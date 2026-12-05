@@ -641,6 +641,7 @@ public final class AgentDaemonManager: ObservableObject {
                     }
 
                     if (200...299).contains(httpResponse.statusCode) {
+                        var reader = QuickReplyReader(prompt: trimmed)
                         for try await line in bytes.lines {
                             try Task.checkCancellation()
                             let trimmedLine = line.trimmingCharacters(in: .whitespaces)
@@ -650,7 +651,7 @@ public final class AgentDaemonManager: ObservableObject {
                                 continuation.finish()
                                 return
                             }
-                            if let update = try Self.quickReplyUpdate(from: payload) {
+                            if let update = try reader.update(from: payload) {
                                 continuation.yield(update)
                                 if case .done = update {
                                     continuation.finish()
@@ -1055,28 +1056,63 @@ public final class AgentDaemonManager: ObservableObject {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    nonisolated static func quickReplyUpdate(from jsonLine: String) throws -> QuickReplyUpdate? {
-        guard let data = jsonLine.data(using: .utf8),
-              let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              frame["provisional"] as? Bool != true else { return nil }
-        switch frame["type"] as? String {
-        case "error": throw URLError(.badServerResponse)
-        case "acknowledgment", "narration":
-            guard let text = frame["text"] as? String, !text.isEmpty else { return nil }
-            return .progress(text)
-        case "done":
-            if frame["failureKind"] is String, (frame["fullText"] as? String ?? "").isEmpty { throw URLError(.badServerResponse) }
-            return (frame["fullText"] as? String ?? frame["text"] as? String).map(QuickReplyUpdate.done)
-        case "token", "reply_ready":
-            if let full = frame["fullText"] as? String { return .replace(full) }
-            return (frame["text"] as? String).map(QuickReplyUpdate.append)
-        case nil, "delta", "chunk":
-            let payload = frame["payload"] as? [String: Any]
-            for key in ["delta", "token", "text", "content"] {
-                if let text = frame[key] as? String { return .append(text) }
+    struct QuickReplyReader {
+        let quiet: Bool
+        private var acknowledged = false
+        private var sawTool = false
+        private var showingReply = false
+        private var stepCount = 0
+
+        init(prompt: String) {
+            quiet = prompt.range(of: #"\b(?:quietly|silently|in silence|without (?:speaking|saying anything|(?:an? |any )?(?:acknowledg(?:e)?ment|cue|narration|commentary))|no (?:acknowledg(?:e)?ment|cue|narration|commentary)|(?:do not|don['’]t) (?:acknowledge|narrate|say anything))\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+
+        mutating func update(from jsonLine: String) throws -> QuickReplyUpdate? {
+            guard let data = jsonLine.data(using: .utf8),
+                  let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  frame["provisional"] as? Bool != true else { return nil }
+            switch frame["type"] as? String {
+            case "error": throw URLError(.badServerResponse)
+            case "tool":
+                sawTool = true
+                return nil
+            case "acknowledgment":
+                guard !quiet, !acknowledged, !sawTool, stepCount == 0, !showingReply, let text = frame["text"] as? String,
+                      !text.isEmpty, text.count <= 120 else { return nil }
+                acknowledged = true
+                return .progress(text)
+            case "steps":
+                guard !quiet, !showingReply, let steps = frame["steps"] as? [[String: String]], steps.count > stepCount else { return nil }
+                stepCount = steps.count
+                guard let next = steps.last, next["status"] == "running", let previous = steps.dropLast().last,
+                      steps.dropLast().allSatisfy({ ["done", "not_done", "proposed"].contains($0["status"] ?? "") }) else { return nil }
+                let outcome: String
+                switch previous["status"] {
+                case "not_done": outcome = "That step didn’t finish."
+                case "proposed": outcome = previous["name"] == "VIEWS" ? "The view is ready to open." : "I’ve prepared that action."
+                default: outcome = "I’ve finished that step."
+                }
+                let label = next["label"] ?? ""
+                let intent = label.hasPrefix("Using ") && label.count > 6
+                    ? (next["name"] == "VIEWS" ? "open " : "work in ") + String(label.dropFirst(6))
+                    : "work on the next step"
+                return .progress("\(outcome) Next I’ll \(intent).")
+            case "done":
+                showingReply = true
+                if frame["failureKind"] is String, (frame["fullText"] as? String ?? "").isEmpty { throw URLError(.badServerResponse) }
+                return (frame["fullText"] as? String ?? frame["text"] as? String).map(QuickReplyUpdate.done)
+            case "token", "reply_ready":
+                showingReply = showingReply || (frame["type"] as? String) == "reply_ready" || !((frame["fullText"] ?? frame["text"]) as? String ?? "").isEmpty
+                if let full = frame["fullText"] as? String { return .replace(full) }
+                return (frame["text"] as? String).map(QuickReplyUpdate.append)
+            case nil, "delta", "chunk":
+                let payload = frame["payload"] as? [String: Any]
+                for key in ["delta", "token", "text", "content"] {
+                    if let text = frame[key] as? String { return .append(text) }
+                }
+                return (payload?["delta"] as? String ?? payload?["text"] as? String).map(QuickReplyUpdate.append)
+            default: return nil
             }
-            return (payload?["delta"] as? String ?? payload?["text"] as? String).map(QuickReplyUpdate.append)
-        default: return nil
         }
     }
 }

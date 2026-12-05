@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -338,7 +339,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (screen.webUri != null) meta.put("webUri", screen.webUri);
                 payload.put("metadata", new JSONObject().put("overlayContext", meta));
             }
-            streamTurn(convId, payload.toString().getBytes(StandardCharsets.UTF_8), screen, speakReply);
+            streamTurn(convId, payload.toString().getBytes(StandardCharsets.UTF_8), screen, speakReply, new StreamedReply(prompt));
         } catch (Exception failed) {
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
             listener.onAssistantError("Could not reach Alpha right now.");
@@ -421,9 +422,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return android.util.Base64.decode(shot.base64Jpeg, android.util.Base64.DEFAULT);
     }
 
-    private void streamTurn(String convId, byte[] body, ScreenSnapshot screen, boolean speakReply) throws Exception {
+    private void streamTurn(String convId, byte[] body, ScreenSnapshot screen, boolean speakReply, StreamedReply reply) throws Exception {
         ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
-        StreamedReply reply = new StreamedReply();
         AtomicBoolean errorReported = new AtomicBoolean(false);
         String path = "/api/conversations/" + convId + "/messages/stream";
         Object lock = new Object();
@@ -515,12 +515,44 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static final class StreamedReply {
+        private static final Pattern QUIET = Pattern.compile("\\b(?:quietly|silently|in silence|without (?:speaking|saying anything|(?:an? |any )?(?:acknowledg(?:e)?ment|cue|narration|commentary))|no (?:acknowledg(?:e)?ment|cue|narration|commentary)|(?:do not|don['’]t) (?:acknowledge|narrate|say anything))\\b", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        final boolean quiet;
         final StringBuilder words = new StringBuilder();
+        int stepCount;
         String activity = "";
         boolean acknowledged;
         boolean ranTool;
         boolean ready;
         boolean done;
+
+        StreamedReply(String prompt) {
+            quiet = QUIET.matcher(prompt).find();
+        }
+
+        String nextActivity(JSONArray steps) {
+            if (steps == null || steps.length() <= stepCount) return "";
+            stepCount = steps.length();
+            if (stepCount < 2) return "";
+            for (int index = 0; index < stepCount; index++) {
+                JSONObject step = steps.optJSONObject(index);
+                if (step == null) return "";
+                String status = step.optString("status");
+                if (index == stepCount - 1 ? !"running".equals(status) : !List.of("done", "not_done", "proposed").contains(status)) return "";
+            }
+            JSONObject previous = steps.optJSONObject(stepCount - 2);
+            JSONObject next = steps.optJSONObject(stepCount - 1);
+            String outcome = switch (previous.optString("status")) {
+                case "not_done" -> "That step didn’t finish.";
+                case "proposed" -> "VIEWS".equals(previous.optString("name")) ? "The view is ready to open." : "I’ve prepared that action.";
+                default -> "I’ve finished that step.";
+            };
+            String nextLabel = next.optString("label");
+            String intent = "work on the next step";
+            if (nextLabel.startsWith("Using ") && nextLabel.length() > 6) {
+                intent = ("VIEWS".equals(next.optString("name")) ? "open " : "work in ") + nextLabel.substring(6);
+            }
+            return outcome + " Next I’ll " + intent + ".";
+        }
     }
 
     private boolean consumeSseLine(String line, StreamedReply reply, ScreenSnapshot screen, boolean speakReply) {
@@ -549,10 +581,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         if (obj.optBoolean("provisional", false)) return false;
         boolean acknowledgment = "acknowledgment".equals(type);
-        if (acknowledgment || "narration".equals(type)) {
-            String words = obj.optString("text", "").trim();
-            if (reply.ready || reply.words.length() != 0 || words.isEmpty() || words.equals(reply.activity)) return false;
-            if (acknowledgment && (reply.acknowledged || reply.ranTool || words.length() > 120)) return false;
+        if (acknowledgment || "steps".equals(type)) {
+            if (reply.quiet || reply.ready || reply.words.length() != 0) return false;
+            String words = acknowledgment ? obj.optString("text", "").trim() : reply.nextActivity(obj.optJSONArray("steps"));
+            if (words.isEmpty()) return false;
+            if (acknowledgment && (reply.acknowledged || reply.ranTool || reply.stepCount != 0 || words.length() > 120)) return false;
             if (acknowledgment) reply.acknowledged = true;
             reply.activity = words;
             listener.onAssistantDelta(words);

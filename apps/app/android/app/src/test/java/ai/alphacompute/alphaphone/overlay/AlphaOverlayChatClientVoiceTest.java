@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -75,21 +76,43 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void displaysProgressWithoutAddingItToTheStreamedReply() throws Exception {
         RecordingListener listener = new RecordingListener();
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
-            AlphaOverlayChatClient.StreamedReply reply = new AlphaOverlayChatClient.StreamedReply();
-            client.consumeEventObject(new JSONObject().put("type", "acknowledgment").put("text", "Sure."), reply, null, false);
-            client.consumeEventObject(new JSONObject().put("type", "narration").put("text", "Next I’ll use Maps."), reply, null, false);
-            client.consumeEventObject(new JSONObject().put("type", "narration").put("text", "Next I’ll use Maps."), reply, null, false);
-            client.consumeEventObject(new JSONObject().put("type", "acknowledgment").put("text", "Sure."), reply, null, false);
+            AlphaOverlayChatClient.StreamedReply reply = new AlphaOverlayChatClient.StreamedReply("Open Maps");
+            JSONObject cue = new JSONObject().put("type", "acknowledgment").put("text", "Sure.");
+            client.consumeEventObject(cue, reply, null, false);
+            client.consumeEventObject(cue, reply, null, false);
+            JSONObject parallel = steps("running", "running");
+            client.consumeEventObject(parallel, reply, null, false);
+            client.consumeEventObject(steps("done", "running"), reply, null, false);
+            JSONObject failed = steps("done", "not_done", "running");
+            client.consumeEventObject(failed, reply, null, false);
+            client.consumeEventObject(failed, reply, null, false);
+            client.consumeEventObject(steps("done", "not_done", "proposed", "running"), reply, null, false);
+            client.consumeEventObject(steps("done", "not_done", "proposed", "proposed", "running"), reply, null, false);
+            client.consumeEventObject(steps("done", "not_done", "proposed", "proposed", "done", "running"), reply, null, false);
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "draft").put("provisional", true), reply, null, false);
             assertEquals("", reply.words.toString());
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "Ready."), reply, null, false);
-            assertEquals(List.of("Sure.", "Next I’ll use Maps.", "Ready."), listener.assistantUpdates);
             assertEquals("Ready.", reply.words.toString());
             client.consumeEventObject(new JSONObject().put("type", "done").put("fullText", ""), reply, null, false);
-            client.consumeEventObject(new JSONObject().put("type", "narration").put("text", "Late."), reply, null, false);
-            assertEquals(List.of("Sure.", "Next I’ll use Maps.", "Ready.", ""), listener.assistantUpdates);
+            client.consumeEventObject(steps("done", "done", "done", "done", "done", "done", "running"), reply, null, false);
+            AlphaOverlayChatClient.StreamedReply quiet = new AlphaOverlayChatClient.StreamedReply("Check Maps without commentary");
+            client.consumeEventObject(cue, quiet, null, false);
+            client.consumeEventObject(failed, quiet, null, false);
+            assertEquals(List.of("Sure.", "That step didn’t finish. Next I’ll open Maps.",
+                "The view is ready to open. Next I’ll work in Notes.", "I’ve prepared that action. Next I’ll work in Notes.",
+                "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
             assertEquals("", reply.words.toString());
         }
+    }
+
+    private static JSONObject steps(String... statuses) throws Exception {
+        JSONArray steps = new JSONArray();
+        for (String status : statuses) {
+            boolean view = steps.length() == 2;
+            steps.put(new JSONObject().put("name", view ? "VIEWS" : "NOTES_CREATE")
+                .put("label", view ? "Using Maps" : "Using Notes").put("status", status));
+        }
+        return new JSONObject().put("type", "steps").put("steps", steps);
     }
 
     @Test

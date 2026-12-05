@@ -1,4 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
+import type { ShownStep } from "@elizaos/agent";
 import { Effect, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 import { delivery, preparedIn } from "../src/assistant/views.vibe";
@@ -18,7 +19,7 @@ import {
 } from "../src/platform/index.vibe";
 import { iosAgentFor } from "../src/platform/iosAgent.vibe";
 import { IosElizaAgentHost, isModelIdentityQuestion, parsePlannerToolCallsFromText } from "../src/platform/iosAgentRuntime.ts";
-import { directKeyBridge, type DirectStreamRequest, doneEvent, fakeNativeStore, foundationAnswer, foundationText, type FoundationToolRequest, freshIosStores, nativeListeners, sseEvents, type StreamDone, streamedTokens, toolCallingFoundation } from "./fakes/ios.ts";
+import { directKeyBridge, type DirectStreamRequest, doneEvent, fakeNativeStore, foundationAnswer, foundationText, type FoundationToolRequest, freshIosStores, iosTurnController, nativeListeners, sseEvents, type StreamDone, streamedTokens, toolCallingFoundation } from "./fakes/ios.ts";
 
 interface ScriptedLocalStep {
   readonly deltas?: readonly string[];
@@ -215,32 +216,39 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     const turn = {
       text: "Check my Zara receipt and remind me to return the jacket, then open reminders",
-      clientMessageId: "chain-with-progress",
       metadata: { viewClientId: "renderer-chain" },
     };
-    const path = "/api/conversations/conv-multistep/messages";
-    const chunks: string[] = [];
-    await host.stream({ method: "POST", path: path + "/stream", body: turn }, (chunk) => {
-      chunks.push(chunk);
-      const event = sseEvents([chunk])[0];
-      if (event?.type === "acknowledgment" || event?.type === "narration") {
-        executionOrder.push(event.type);
-      }
+    const { id, roomId } = host.conversations.ensure("conv-multistep");
+    const controller = await iosTurnController(host);
+    await controller.bind({ id, roomId });
+    const cues: string[] = [];
+    let finalSteps: readonly ShownStep[] = [];
+    const result = await controller.send(turn, {
+      stream: {
+        onAcknowledgment: (text) => cues.push(text),
+        onNarration: (text) => cues.push(text),
+        onSteps: (steps) => { finalSteps = steps; },
+      },
     });
+    expect(result.kind).toBe("Replied");
+    if (result.kind !== "Replied") throw new Error(result.kind);
+    expect(cues).toEqual([
+      expect.stringContaining("search your photo library"),
+      expect.stringContaining("add the reminder"),
+      expect.stringContaining("open Reminders"),
+    ]);
+    const path = `/api/conversations/${id}/messages`;
+    const repeated = { ...turn, clientMessageId: result.clientMessageId };
     const replay: string[] = [];
-    await host.stream({ method: "POST", path: path + "/stream", body: turn }, (chunk) => replay.push(chunk));
+    await host.stream({ method: "POST", path: path + "/stream", body: repeated }, (chunk) => replay.push(chunk));
     expect(sseEvents(replay).map((event) => event.type)).toEqual(["token", "done"]);
-    const events = sseEvents(chunks);
-    const handoffs = events.filter((event) => event.type === "narration").map((event) => event.text);
-    expect(handoffs).toEqual([expect.stringContaining("add the reminder"), expect.stringContaining("open Reminders")]);
-    const finalSteps = events.filter((event) => event.type === "steps").at(-1)?.steps;
     expect(finalSteps).toEqual([
       { name: "MEMORY_GRAPH_SEARCH", label: "Using Photos", status: "done" },
       { name: "MEMORY_GRAPH_INSIGHTS", label: "Using Photos", status: "done" },
       { name: "REMINDERS_CREATE", label: "Using Reminders", status: "done" },
       { name: "VIEWS", label: "Using Reminders", status: "proposed" },
     ]);
-    const res = await host.request({ method: "POST", path, body: turn });
+    const res = await host.request({ method: "POST", path, body: repeated });
 
     const data = res.data as {
       readonly text: string;
@@ -255,7 +263,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(captured[2]?.temperature).toBe(0.25);
     expect(captured[0]?.systemPrompt).not.toContain("Gemma 4 E2B");
     expect(captured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
-    expect(executionOrder).toEqual(["acknowledgment", "search:Zara", "insights", "narration", "narration"]);
+    expect(executionOrder).toEqual(["search:Zara", "insights"]);
     expect(data.text).toBe("Found your $189 Zara receipt, added a high-priority return reminder for Dec 2, and opened Reminders.");
     expect(data.actionResults.map((r) => r.action)).toEqual([
       "MEMORY_GRAPH_SEARCH",
@@ -593,28 +601,32 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       conversations: new IosConversationStore(),
     });
 
-    const chunks: string[] = [];
-    await host.stream({
-      method: "POST",
-      path: "/api/conversations/conv-crud/messages/stream",
-      body: { text: "Clean up my draft note, rent reminder, eggs timer, and check calendar without a cue" },
-    }, (chunk) => chunks.push(chunk));
-    const events = sseEvents(chunks);
-    expect(events.filter(({ type }) => type === "acknowledgment" || type === "narration")).toEqual([]);
-    expect(events.filter(({ type }) => type === "steps").at(-1)?.steps).toContainEqual({
-      name: "CALENDAR_LIST", label: "Using Calendar", status: "not_done",
-    });
-    const data = doneEvent<StreamDone<{ readonly success?: boolean; readonly available?: boolean }>>(events);
-
-    expect(data.fullText).toContain("Eggs timer");
+    const controller = await iosTurnController(host);
+    const { id, roomId } = host.conversations.ensure("conv-crud");
+    await controller.bind({ id, roomId });
+    const cues: string[] = [];
+    let finalSteps: readonly ShownStep[] = [];
+    const result = await controller.send(
+      { text: "Clean up my draft note, rent reminder, eggs timer, and check calendar without a cue" },
+      { stream: {
+        onAcknowledgment: (text) => cues.push(text),
+        onNarration: (text) => cues.push(text),
+        onSteps: (steps) => { finalSteps = steps; },
+      } },
+    );
+    expect(result.kind).toBe("Replied");
+    if (result.kind !== "Replied") throw new Error(result.kind);
+    expect(cues).toEqual([]);
+    expect(finalSteps).toContainEqual({ name: "CALENDAR_LIST", label: "Using Calendar", status: "not_done" });
+    expect(result.reply.text).toContain("Eggs timer");
     expect(notesStore.snapshot().notes.some((n) => n.id === createdNote?.id)).toBe(false);
     expect((notesStore.snapshot().trash ?? []).some((t) => t.note.title === "Final Draft")).toBe(true);
     expect(remindersStore.snapshot().items.some((i) => i.id === createdRem.id)).toBe(false);
     expect(clockStore.snapshot().timers).toHaveLength(0);
     expect(cancelled).toEqual([`timer-${createdTimer.id}`]);
-    const calResult = data.actionResults.find((r) => r.action === "CALENDAR_LIST");
-    expect(calResult?.data.success).toBe(false);
-    expect(calResult?.data.available).toBe(false);
+    expect(result.reply.actionResults).toContainEqual(expect.objectContaining({
+      action: "CALENDAR_LIST", data: expect.objectContaining({ success: false, available: false }),
+    }));
 
     const calHttp = await host.request({ method: "GET", path: "/api/calendar/events" });
     expect(calHttp.data).toEqual({ available: false, events: [] });

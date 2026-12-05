@@ -30,7 +30,7 @@ import { type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platfo
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, typeInto, underAct, until } from "./alpha.tsx";
-import { draftKey, untoldStep } from "./fakes/ask.ts";
+import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
@@ -729,8 +729,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
     await vi.waitFor(() => expect(document.body.textContent).toContain("Let me look"));
     expect([document.body.textContent?.includes("Using Calendar"), document.body.textContent?.includes("Working")]).toEqual([false, false]);
-    const next = "I checked the calendar. Next I’ll look at reminders.";
-    await drawn(() => { for (const progress of world.ask.turns.values()) { progress(next); progress(next); } });
+    const next = "I’ve finished that step in Calendar. Next I’ll check your reminders.";
+    await drawn(() => { for (const progress of world.ask.turns.values()) { progress(calendarThenReminders); progress(calendarThenReminders); } });
     await vi.waitFor(() => expect(document.body.textContent).toContain(next));
     expect(document.body.textContent?.includes("Let me look")).toBe(false);
     await drawn(() => { for (const release of [...world.ask.turns.values()]) release(); });

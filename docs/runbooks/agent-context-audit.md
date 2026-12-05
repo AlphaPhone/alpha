@@ -862,7 +862,7 @@ An explicit typed or spoken request to switch local/cloud voice mode is handled 
 ### Implementation boundaries
 
 1. Recognize a direct request for a registered view or an explicitly named app. Emit a neutral receipt before waiting for model planning. The normal planner still selects and validates the action. A quiet request suppresses speech and an ordinary question about an app receives its own answer.
-2. Once tools are chosen, announce the plan before dispatch. Reuse the model's short cue where available. A single opening receipt can cover a single app open. Keep provisional tokens, tool markup and private arguments out of the spoken cue.
+2. Once tools are chosen, announce the plan before dispatch. Reuse a valid cue for the admitted action. With an empty or omitted cue, the resident can derive a short intent from the registered operation and public app label. Accompanying model prose or a malformed sibling cue prevents that fallback. An explicit request for quiet suppresses it. A single opening receipt can cover a single app open. Keep provisional tokens, tool markup and private arguments out of the spoken cue.
 3. Use admitted starts and settled results for progress between steps. Only a distinct next step earns “next”. A failed or proposed step keeps its own outcome. A pending next action cannot count as completed, and two concurrent starts give no basis for saying the first finished.
 4. Keep interim notices scoped to the live turn, separate from its final text and history. Duplicate sends can replay the final reply. Cancellation should stop outstanding speech. Stream and voice consumers need to handle the same notice without doubling it.
 
