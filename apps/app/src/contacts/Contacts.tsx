@@ -3,7 +3,7 @@ import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, E
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_NUMBER, type ContactDetail } from "@elizaos/os-bridges";
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, use, useCallback, useMemo, useRef } from "react";
 import type { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
 import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, readable, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
@@ -26,6 +26,7 @@ import type { Device } from "../platform/index.vibe";
 import { CommsBar, type CommsServices, useCommsDock } from "../comms/ui.tsx";
 import { emailFieldLabel, emailLabel, emailRemoveLabel, phoneFieldLabel, phoneLabel, phoneRemoveLabel } from "./labels.ts";
 import { type Alpha, shallow, useStore } from "../runtime/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { AppBack, useFirstPageBack } from "../shell/ui.tsx";
 import { Layers, Over, Under } from "../shell/ui.tsx";
 
@@ -68,6 +69,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const returningRef = useRef<{ tab: Tab } | undefined>(undefined);
   const shell = useShell(runtime, shellOf, shallow).state;
   const firstPageBack = useFirstPageBack(alpha);
+  const standalone = use(StandaloneView) === "Contacts";
   const book = useBook(runtime);
   const listed = useStore(book, rowsOf);
   const sought = useStore(book, soughtOf);
@@ -98,7 +100,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const fromPhone = shell?.fromPhone ?? false;
   const contactVisit = !fromPhone && readable(state) && shown(state) && state.editable
     && !state.brought && !state.confirming && !pending(state) && !uncertain(state)
-    && opened?.notes !== undefined && opened.id === state.contact
+    && opened !== undefined && opened.id === state.contact && (standalone || opened.notes !== undefined)
     ? JSON.stringify([state.contact, state.card.ticket, opened.version]) : undefined;
   const contactLayer = contactVisit === undefined ? undefined : state.form === "Changing" ? "contacts-edit" : "contacts-detail";
   const phoneTabs = !state.opened && fromPhone;
@@ -142,7 +144,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
         </EmptyState>
       )}
   </>;
-  const editor = editing && <Over><Editor runtime={runtime} contactVisit={contactLayer === "contacts-edit" ? contactVisit : undefined} /></Over>;
+  const editor = editing && <Over><Editor runtime={runtime} standalone={standalone} contactVisit={contactLayer === "contacts-edit" ? contactVisit : undefined} /></Over>;
   const content = (
     <section aria-label="Contacts" data-alpha-thin-layer={state.opened || editing ? contactLayer : "contacts-list"}
       data-alpha-thin-ready={contactVisit} className="flex min-h-0 flex-1 flex-col">
@@ -296,22 +298,31 @@ interface ContactValuesProps {
   /** The contact as the phone holds it, whose number or address keeps its type when the form saves it. */
   base: ContactDetail | undefined;
   locked: boolean;
+  thinDraft: boolean;
   change: (values: readonly string[]) => void;
 }
 
 /** A phone or email field, with room for the owner to add and remove entries, each named by the type it is saved with. */
-function ContactValues({ kind, values, base, locked, change }: ContactValuesProps) {
+function ContactValues({ kind, values, base, locked, thinDraft, change }: ContactValuesProps) {
   const phone = kind === "Phone";
+  const defaultType = phone ? "mobile" : "home";
+  const slots = values.map((value, index) => {
+    const type = (phone ? base?.phoneNumbers.find((one) => one.number === value)?.type
+      : base?.emailAddresses.find((one) => one.address === value)?.type) ?? defaultType;
+    const label = phone ? phoneFieldLabel(type, index === 0) : emailFieldLabel(type, index === 0);
+    return { value, type, label };
+  });
+  const firstIsUniqueDefault = thinDraft && slots[0]?.type === defaultType && slots.filter(({ label }) => label === kind).length === 1;
   return (
     <>
-      {values.map((value, at) => {
-        const type = phone ? base?.phoneNumbers.find((one) => one.number === value)?.type ?? "mobile" : base?.emailAddresses.find((one) => one.address === value)?.type ?? "home";
-        const label = phone ? phoneFieldLabel(type, at === 0) : emailFieldLabel(type, at === 0);
+      {slots.map(({ value, type, label }, at) => {
+        const thinField = at === 0 && firstIsUniqueDefault;
         const remaining = values.filter((_, index) => index !== at);
         return (
           // eslint-disable-next-line @eslint-react/no-array-index-key -- The editor keeps focus on the slot when its value changes.
-          <div key={at} className="flex min-h-14 items-center gap-2 rounded-tile bg-secondary pr-1.5 pl-4.5">
+          <div key={at} data-screen-withheld={thinDraft && !thinField ? "" : undefined} className="flex min-h-14 items-center gap-2 rounded-tile bg-secondary pr-1.5 pl-4.5">
             <Input className="h-14.5 border-0 bg-transparent px-0.5 py-px text-lg shadow-none focus-visible:outline-none" type={phone ? "tel" : "email"} autoComplete="off" disabled={locked}
+              data-alpha-thin-control={thinField ? "" : undefined} data-screen-value-withheld={thinField ? "" : undefined}
               maxLength={phone ? CONTACT_MAX_NUMBER : CONTACT_MAX_ADDRESS} aria-label={label} placeholder={label} value={value}
               onChange={(event) => change(values.map((one, index) => index === at ? event.target.value : one))} />
             {(value !== "" || values.length > 1) && <Button type="button" size="icon" variant="ghost" disabled={locked} className="text-muted-foreground"
@@ -324,10 +335,10 @@ function ContactValues({ kind, values, base, locked, change }: ContactValuesProp
 }
 
 /** The form that adds a contact or changes one: a name, several numbers and addresses, and notes where they are available. */
-function Editor({ runtime, contactVisit }: ContactsProps & { contactVisit?: string }) {
+function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contactVisit?: string; standalone: boolean }) {
   const { state, can, send } = useContacts(runtime);
   const phone = usePhone(runtime).state;
-  const { card, form, problem, editBase, refusedWrite } = useStore(useBook(runtime));
+  const { card, form, problem, editBase, refusedWrite, draftRevision } = useStore(useBook(runtime));
   if (!state || !phone) return null;
   const safe = clear(phone);
   const locked = pending(state);
@@ -348,12 +359,14 @@ function Editor({ runtime, contactVisit }: ContactsProps & { contactVisit?: stri
   const newDraft = state.form === "Adding" && !state.brought;
   const existingDraft = state.form === "Changing" && contactVisit !== undefined
     && card?.id === state.contact && editBase === card && problem !== "stale" && problem !== "not-found"
-    && can({ type: "fill", part: "Notes", count: 0 });
+    && can({ type: "fill", part: standalone ? "Names" : "Notes", count: 0 });
+  const thinIdentity = standalone && existingDraft;
   const reviewDetail = newDraft ? reviewedContactNames(form) : undefined;
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <form aria-label={title} data-alpha-thin-layer={newDraft ? "contacts-new" : undefined} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
+      <form aria-label={title} data-alpha-thin-layer={newDraft ? "contacts-new" : undefined}
+        data-alpha-draft-revision={thinIdentity ? draftRevision : undefined} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
         event.preventDefault();
         if (canSave) void send({ type: "save", clear: safe });
       }}>
@@ -376,10 +389,12 @@ function Editor({ runtime, contactVisit }: ContactsProps & { contactVisit?: stri
         <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
           {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
-          <Input className={nameField} aria-label="First name" data-alpha-thin-control={newDraft ? "" : undefined} placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
-          <Input className={nameField} aria-label="Last name" data-alpha-thin-control={newDraft ? "" : undefined} placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
-          <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} change={(phones) => update({ ...form, phones }, "Phones")} />
-          <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} change={(emails) => update({ ...form, emails }, "Emails")} />
+          <Input className={nameField} aria-label="First name" data-alpha-thin-control={newDraft || thinIdentity ? "" : undefined}
+            data-screen-value-withheld={thinIdentity ? "" : undefined} placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
+          <Input className={nameField} aria-label="Last name" data-alpha-thin-control={newDraft || thinIdentity ? "" : undefined}
+            data-screen-value-withheld={thinIdentity ? "" : undefined} placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
+          <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} thinDraft={thinIdentity} change={(phones) => update({ ...form, phones }, "Phones")} />
+          <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} thinDraft={thinIdentity} change={(emails) => update({ ...form, emails }, "Emails")} />
           {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-none rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none"
             rows={3} autoComplete="off" aria-label="Notes" data-alpha-thin-control={existingDraft ? "" : undefined}
             data-screen-value-withheld={existingDraft ? "" : undefined} placeholder="Notes" maxLength={CONTACT_MAX_NOTES}
