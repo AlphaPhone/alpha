@@ -26,6 +26,8 @@ export interface BrowserLibraryProps {
   loading: boolean;
   failed: boolean;
   onBack: () => void;
+  /** The current Browser visit where Ask Alpha can switch library tabs or go back to the page. */
+  thinVisit?: string;
   onDownloads: () => void;
   onOpen: (url: string) => void;
   onRemoveBookmark?: (entry: BrowserLibraryEntry) => void;
@@ -48,18 +50,21 @@ const sections = ["Bookmarks", "History"] as const;
  * time range is the repo's `Select` and the actions its `Button`, drawn as v119's: a 44px white field with a 14px corner
  * beside a dark Clear history, and Reset browser data as quiet text under them.
  */
-export function BrowserLibrary({ bookmarks, history, loading, failed, onBack, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
+export function BrowserLibrary({ bookmarks, history, loading, failed, onBack, thinVisit, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
   const [section, setSection] = useState<typeof sections[number]>("Bookmarks");
   const [clearOpen, setClearOpen] = useState(false);
   const [range, setRange] = useState(historyRanges[0]?.id ?? "");
   const historyShown = section === "History";
+  const thinNavigation = thinVisit !== undefined && !clearOpen;
   return (
     <Tabs value={section} onValueChange={(value) => { setSection(value as typeof section); setClearOpen(false); }} className="absolute inset-0 z-50 min-h-0 gap-0 bg-background motion-safe:animate-rise">
       <header data-host-chrome="" className="flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-2 in-data-[alpha-launcher]:pr-3">
         <h1 className="sr-only">Browser library</h1>
-        <Button variant="ghost" size="icon" aria-label="Back to page" className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>
+        <Button variant="ghost" size="icon" aria-label="Back to page" data-alpha-thin-control={thinNavigation ? "browser-page" : undefined}
+          data-alpha-thin-ready={thinNavigation ? thinVisit : undefined} className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>
         <TabsList aria-label="Browser library" className="gap-0.5 p-0.75">
-          {sections.map((one) => <TabsTrigger key={one} value={one} className="min-h-11 flex-none data-[state=active]:bg-alpha data-[state=active]:text-alpha-foreground">{one}</TabsTrigger>)}
+          {sections.map((one) => <TabsTrigger key={one} value={one} data-alpha-thin-control={thinNavigation ? "" : undefined}
+            className="min-h-11 flex-none data-[state=active]:bg-alpha data-[state=active]:text-alpha-foreground">{one}</TabsTrigger>)}
         </TabsList>
         {historyShown && (onClearHistory || onResetData) && (
           <Button variant="ghost" size="icon" aria-label="Clear history" aria-expanded={clearOpen} aria-controls="alpha-history-clear" className="ml-auto rounded-full" onClick={() => setClearOpen(!clearOpen)}>
@@ -70,7 +75,7 @@ export function BrowserLibrary({ bookmarks, history, loading, failed, onBack, on
       <Button variant="ghost" className="mx-5 min-h-11 shrink-0 justify-start gap-3 rounded-xl" onClick={onDownloads}><Download aria-hidden />Downloads</Button>
       {sections.map((one) => (
         <TabsContent key={one} value={one} className="flex min-h-0 flex-1 flex-col rounded-none data-[state=inactive]:hidden">
-          <div className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto pt-2")}>
+          <div data-screen-withheld={thinVisit === undefined ? undefined : ""} className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto pt-2")}>
             {one === "History" && clearOpen && (
               <div id="alpha-history-clear" role="group" aria-label="Clear history options" className="mx-5 mt-1 mb-2.5 flex flex-col gap-2 rounded-xl bg-secondary p-3.5">
                 <Label htmlFor="alpha-history-range" className="font-semibold">Time range</Label>
