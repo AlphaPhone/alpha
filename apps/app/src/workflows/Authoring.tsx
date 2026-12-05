@@ -12,6 +12,7 @@ import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effe
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
+import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, removeDraftStep, renameDraft, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
 
@@ -66,16 +67,21 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const dayCount = /^[1-7]$/.test(days) ? Number(days) : undefined;
   const missing = resources ? choices.length === 0 || (calendar && (useRunDay ? dayCount === undefined : !text || !suffix || suffix <= text))
     : !asksForNoText && text.trim() === "" && selected !== "compose_draft";
+  const submit = async () => {
+    const added = await onAdd(selected, first ? 0 : from?.id ?? 0, text, suffix, choices, useRunDay ? dayCount : undefined);
+    setRejected(!added);
+    if (added) {
+      setText("");
+      setSuffix("");
+      setChoices([]);
+    }
+    return added;
+  };
+  const suppliedText = selected === "supplied_text";
   return (
     <form className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
-      void onAdd(selected, first ? 0 : from?.id ?? 0, text, suffix, choices, useRunDay ? dayCount : undefined).then((added) => {
-        setRejected(!added);
-        if (!added) return;
-        setText("");
-        setSuffix("");
-        setChoices([]);
-      });
+      void submit();
     }}>
       <label className="grid gap-1 text-sm">Step
         <Select value={selected} onValueChange={(value) => {
@@ -144,7 +150,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
         </fieldset>
       ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
         : <label className="grid gap-1 text-sm">{selected === "compose_draft" ? "Prefix" : selected === "model_draft" ? "Instructions" : selected === "save_note" ? "Note title" : selected === "app_notification" ? "Notification title" : "Text"}
-          <Textarea value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000} onChange={(event) => setText(event.currentTarget.value)} />
+          <Textarea data-alpha-thin-control={suppliedText ? "" : undefined} value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000} onChange={(event) => setText(event.currentTarget.value)} />
         </label>}
       {selected === "compose_draft" && <label className="grid gap-1 text-sm">Suffix
         <Input value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => setSuffix(event.currentTarget.value)} />
@@ -152,7 +158,12 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       {rejected && <Alert variant="warn" role="status">{calendar
         ? "Pick calendars · max 7 days"
         : "Invalid step inputs"}</Alert>}
-      <Button type="submit" variant="secondary" disabled={missing || (!first && from === undefined)}>
+      <Button type="submit" variant="secondary" disabled={missing || (!first && from === undefined)}
+        data-alpha-thin-control={suppliedText ? "" : undefined}
+        ref={suppliedText ? (element) => element ? thinScreenConfirmation(element, JSON.stringify([prior.length, text]), async (press) => {
+          let added: Promise<boolean> | undefined;
+          return press(() => { added = submit(); }) && (await added) === true;
+        }) : undefined : undefined}>
         <Plus aria-hidden />Add step
       </Button>
     </form>
@@ -175,7 +186,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const unfinished = activeRun || draftIncomplete;
   const open = { type: "openBuilder", workflow: 0, version: 0, unfinished: activeRun } as const;
   const tell = (event: Event) => { if (builder.can(event)) void builder.send(event); };
-  if (!state.open) return offered && builder.can(open) ? <WorkflowChoice label="Steps" icon={<ListChecks />} onClick={() => tell(open)} /> : null;
+  if (!state.open) return offered && builder.can(open) ? <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} /> : null;
   const editable = unlocked(state);
   const describe = { type: "describe", unlocked: editable, generates: state.generates } as const;
   const review = { type: "reviewSave", unfinished } as const;
@@ -209,7 +220,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         </Alert>
       )}
       <label className="grid gap-1 text-sm">Name
-        <Input disabled={!canRename} value={draft.name} maxLength={maxName} onChange={(event) => void runtime.runPromiseExit(renameDraft(event.currentTarget.value))} />
+        <Input data-alpha-thin-control="" disabled={!canRename} value={draft.name} maxLength={maxName} onChange={(event) => void runtime.runPromiseExit(renameDraft(event.currentTarget.value))} />
       </label>
       <ol aria-label="Workflow steps" className="divide-y divide-border">
         {draft.steps.map((step) => <li key={step.id} className="py-2">{titles[step.operation]}</li>)}
@@ -268,7 +279,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         </div>
       )}
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
-      <ConfirmDialog open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
+      <ConfirmDialog withheld open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
         confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell({ type: "cancelSave" })}>
         {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
       </ConfirmDialog>

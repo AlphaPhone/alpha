@@ -141,7 +141,7 @@ function visibleSurface(root: Element) {
     if (node.nodeType === 3) return node.nodeValue ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as Element;
-    if (omitted(element) || (element !== selected && !rendered(element))) return "";
+    if (omitted(element) || leaves.has(element.tagName) || (element !== selected && !rendered(element))) return "";
     if (element === selected) {
       const style = selected.ownerDocument.defaultView?.getComputedStyle(selected);
       if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return "";

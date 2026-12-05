@@ -408,6 +408,67 @@ describe("Browser hit-test", () => {
     expect(world.clock.timers).toEqual([]);
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    await openOver(fakeWorld(world), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
+    await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
+    await actThin("Add to Workflows");
+    await actThin("More options");
+    await actThin("Steps");
+
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    const input = page.getByRole("textbox", { name: "Text", exact: true });
+    const draftName = "Manual workflow fixture";
+    const draftText = "Supplied fixture text";
+    await expect.element(name).toBeEnabled();
+    await actThin("Name", draftName);
+    await expect.element(name).toHaveValue(draftName);
+    await actThin("Text", draftText);
+    await expect.element(input).toHaveValue(draftText);
+
+    const draft = thinOffer();
+    expect(draft).toMatchObject({ view: "workflows", layer: "workflows-step-draft" });
+    expect(draft?.controls).toContainEqual(expect.objectContaining({ role: "field", label: "Text" }));
+    expect(JSON.stringify(draft)).not.toContain(draftName);
+    expect(JSON.stringify(draft)).not.toContain(draftText);
+    expect(draft?.controls.some(({ label, id }) => id !== undefined && /^(?:Describe to Alpha|Review workflow|Save workflow|Run now|Discard draft)$/u.test(label))).toBe(false);
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+
+    const add = page.getByRole("button", { name: "Add step", exact: true });
+    add.element().scrollIntoView({ block: "center" });
+    await actThin("Add step");
+    const steps = page.getByRole("list", { name: "Workflow steps", exact: true });
+    await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
+    await expect.element(input).toHaveValue("");
+    const review = page.getByRole("button", { name: "Review workflow", exact: true });
+    await expect.element(review).toBeEnabled();
+    await review.click();
+    const confirmation = page.getByRole("alertdialog", { name: `Save “${draftName}”?` });
+    await expect.element(confirmation.getByRole("button", { name: "Save workflow", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(confirmation).not.toBeInTheDocument();
+
+    name.element().scrollIntoView({ block: "center" });
+    const staleName = thinOffer()?.controls.find(({ label }) => label === "Name")?.id ?? "";
+    expect(staleName).not.toBe("");
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    await back.click();
+    await expect.element(name).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Steps", exact: true }).click();
+    await expect.element(name).toHaveValue(draftName);
+    await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
+    expect(thinBridge()?.perform(staleName, "Obsolete draft")).toBe("refused");
+    await expect.element(name).toHaveValue(draftName);
+    await actThin("Back");
+    await expect.element(name).not.toBeInTheDocument();
+    await actThin("Back");
+    await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
+    expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
+  }, 30_000);
+
   // spec/app/inbox/index.md, "Story: See my mail"
   it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     await page.viewport(390, 844);
