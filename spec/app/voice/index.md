@@ -1017,17 +1017,25 @@ spoken, so the phone ignored it and Alpha talked on for about ten seconds.
 Discovered on the owner's Pixel: Alpha sometimes heard its own reply and
 answered it, again and again. The phone's echo canceller does not promise
 to take all of Alpha's voice out of the microphone, and the last of a reply
-can still sound as the microphone reopens. For a transcript with at least
-three words near Alpha's speech, the voice service classifies it as echo
-when at least sixty percent of the words match in order and at least three
-match a consecutive run. The comparison allows minor recognition errors.
-Two words count as echo only when they match a pair Alpha said together.
-A partial single word is compared with the current reply and a final single
-word only with its opening words. This lets a short "no", "wait" or "yes"
-interrupt or answer when it passes those checks. Speech identified as echo
-cannot interrupt Alpha or become the next turn after Alpha finishes speaking. Discovered on the owner's Pixel: one word was echo only when it
-was the whole reply, so the "sure" of "Sure, taking you home" came back as
-the owner's next turn. When they began is when
+can still sound as the microphone reopens. So words that began while Alpha
+spoke, or within a moment of its last audio, that are mostly Alpha's own
+words in order, with at least three matching a consecutive run (allowing minor
+recognition errors), are its echo. The voice service classifies what it hears
+before Talk can accept it as a turn. Alpha's echo never interrupts it or
+becomes a turn, even when its final transcript arrives after Alpha has stopped
+speaking. Heard words are compared only with what Alpha was sounding when they
+began: the sentence sounding then, the one before it, and those it has sounded
+since; a sentence Alpha has queued but not yet sounded is never its echo. Two
+words are echo only when Alpha sounded them together. One word is echo only
+while Alpha is still sounding it, or, once heard whole, when it is one of the
+first words of Alpha's reply and began within two seconds of that reply
+starting to sound, where the echo canceller is still adapting, so the
+owner's short "no", "wait" or "yes" still interrupts or answers. Discovered
+on the owner's Pixel: one word was echo only when it was the whole reply, so
+the "sure" of "Sure, taking you home" came back as the owner's next turn; and
+the owner's "No." heard over the first sentence of a story was taken for
+Alpha's echo because a sentence still queued said "no one", so Alpha stopped
+only at the final, 1.4 seconds after the owner spoke. When they began is when
 the speech started, not when the recognizer's final arrived after its
 end-of-speech silence. A capture that cannot cancel Alpha's voice keeps the
 microphone closed while Alpha speaks. Over the Cloud speech relay the owner interrupts once their first

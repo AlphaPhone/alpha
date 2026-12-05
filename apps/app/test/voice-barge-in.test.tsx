@@ -6,7 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
-import { closeAll, drawn, open, press, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, open, press, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import type { HeardAt } from "./fakes/voice.ts";
 
@@ -132,6 +132,7 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
   it("never stops Alpha for its own echo, nor takes it as a turn", async () => {
     const talk = await speaking();
     const { hear } = talk;
+    hear.soFar("lighthouse", { turnId: "echo-word" });
     hear.soFar("Once there was a lighthouse", { turnId: "echo" });
     hear.final("Once there was a lighthouse", { turnId: "echo" });
     await expectUninterruptedReply(talk);
@@ -168,6 +169,112 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
     queued.resolve();
     playing.resolve();
     await expectNextTurn(talk, "Wait, what time is it?", "Wait, what time is it?", { turnId: "owner" });
+  });
+
+  it("weighs each segment's final against what Alpha sounded when that segment began, though the next segment has begun", async () => {
+    const talk = await talking();
+    const { world, alpha, area, hear } = talk;
+    world.voice.appendToLastPlayback = true;
+    const segments: Array<() => void> = [];
+    world.voice.segmentStartGate = () => new Promise<void>((resolve) => segments.push(resolve));
+    const playing = Promise.withResolvers<void>();
+    world.voice.playbackHold = () => playing.promise;
+    world.ask.nextReplyChunks = ["I found three emails from Dana this morning about the trip. The first one asks about the budget. The second one is about the hotel. The third one is about the flights."];
+    hear.final("Tell me a story");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
+    await drawn(() => vi.waitFor(() => expect(segments.length).toBe(3)));
+    const vadStart = () => world.voice.emitLocal?.("liveCaptureFrames", { captureId: world.voice.activeMicSession, vad: [{ type: "speech-start" }] });
+    try {
+      vadStart();
+      for (const sounds of segments) {
+        vi.setSystemTime(Date.now() + 4000);
+        sounds();
+        await drawn(() => Promise.resolve());
+      }
+      vi.setSystemTime(Date.now() + 300);
+      vadStart();
+      hear.final("I found three emails from Dana this morning about the trip. The first one asks about the budget.", { turnId: "echo" });
+      await expectUninterruptedReply({ ...talk, playing, hushed: world.voice.hushCalls });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a reply's later sentences as Alpha's own after its first has played thirty seconds", async () => {
+    const talk = await talking();
+    const { world, alpha, area, hear } = talk;
+    world.voice.appendToLastPlayback = true;
+    const playing = Promise.withResolvers<void>();
+    world.voice.playbackHold = () => playing.promise;
+    const late = Promise.withResolvers<void>();
+    let synthesized = 0;
+    world.voice.synthesisGate = () => (++synthesized === 3 ? late.promise : Promise.resolve());
+    world.ask.nextReplyChunks = ["Here is your summary. The first email is from Dana. The second email is from your landlord about the lease renewal."];
+    hear.final("Tell me a story");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
+    await drawn(() => vi.waitFor(() => expect(synthesized).toBe(3)));
+    await later(alpha, 31_000);
+    late.resolve();
+    await drawn(() => Promise.resolve());
+    hear.soFar("from your landlord about the lease", { turnId: "echo" });
+    await expectUninterruptedReply({ ...talk, playing, hushed: world.voice.hushCalls });
+  });
+
+  it("weighs the owner's word only against what Alpha is sounding, never a sentence still queued", async () => {
+    const talk = await talking();
+    const { world, alpha, area, hear } = talk;
+    world.voice.appendToLastPlayback = true;
+    world.voice.segmentStartGate = () => new Promise<void>(() => undefined);
+    const playing = Promise.withResolvers<void>();
+    world.voice.playbackHold = () => playing.promise;
+    world.ask.nextReplyChunks = [MAREN];
+    hear.final("Tell me a story");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
+    await drawn(() => vi.waitFor(() => expect(world.voice.spoken.length).toBeGreaterThan(1)));
+
+    hear.soFar("No.", { turnId: "owner" });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    playing.resolve();
+    await expectNextTurn(talk, "No", "No", { turnId: "owner" });
+  });
+
+  it("takes a lone word that opens Alpha's reply as its echo only while that reply has just begun", async () => {
+    const talk = await speaking("No problem. Once there was a lighthouse on a rocky coast.");
+    try {
+      vi.setSystemTime(Date.now() + 5000);
+      talk.world.ask.nextReplyChunks = ["It is noon."];
+      talk.hear.final("No");
+      await until(talk.alpha, talk.area, Voice.Machine, (s) => s.sent === 2);
+      talk.playing.resolve();
+      await until(talk.alpha, talk.area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2);
+      expect([talk.world.voice.hushCalls > talk.hushed, talk.world.ask.said]).toEqual([true, ["Tell me a story", "No"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends the owner's words that repeat what Alpha said sentences ago", async () => {
+    const talk = await talking();
+    const { world, alpha, area, hear } = talk;
+    world.voice.appendToLastPlayback = true;
+    const segments = Promise.withResolvers<void>();
+    world.voice.segmentStartGate = () => segments.promise;
+    const playing = Promise.withResolvers<void>();
+    world.voice.playbackHold = () => playing.promise;
+    world.ask.nextReplyChunks = ["I will set an alarm for seven. It rings in the kitchen. The kitchen is on the first floor."];
+    hear.final("Tell me a story");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
+    await drawn(() => vi.waitFor(() => expect(world.voice.spoken.length).toBe(3)));
+    try {
+      vi.setSystemTime(Date.now() + 5000);
+      segments.resolve();
+      await drawn(() => Promise.resolve());
+      vi.setSystemTime(Date.now() + 1000);
+      world.voice.emitLocal?.("liveCaptureFrames", { captureId: world.voice.activeMicSession, vad: [{ type: "speech-start" }] });
+      await expectInterruptedAndSent({ ...talk, playing, hushed: world.voice.hushCalls }, "set an alarm for eight", "Set an alarm for eight.", "Set an alarm for eight.", { turnId: "owner" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes Alpha's stray word off the owner's words that interrupted it", async () => {
