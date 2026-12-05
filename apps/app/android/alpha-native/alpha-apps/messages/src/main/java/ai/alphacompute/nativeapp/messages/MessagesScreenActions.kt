@@ -14,7 +14,8 @@ internal const val MESSAGES_BACK_LABEL = "Back"
 internal fun MessagesStore.messagesScreenSurface(state: MessagesUiState): ScreenSurface? {
     if (state.showAttachSheet) return null
     if (state.activeThreadId != null) {
-        if (state.activeThread?.isVerificationOtp != false) return null
+        val thread = state.activeThread ?: return null
+        if (state.newChatDraft != null || MessagesOrganizer.looksLikeSensitiveOtp(thread)) return null
         return ScreenSurface("messages", "messages-thread", listOf(
             ScreenControl.Button(MESSAGES_BACK_LABEL) {
                 closeThread()
