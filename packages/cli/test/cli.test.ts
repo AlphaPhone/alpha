@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
-import { pixelObjectPrefix, pixelOtaAttemptKey, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { resolveAapt2Path } from "../src/commands/alpha-next-validate.ts";
 import { bundleParts } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
@@ -715,6 +716,44 @@ sys.exit(2)
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 90_000);
+
+  test(`Verifies stable and qualification download hosts in a compiled updater APK (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiled-updater-"));
+    const aapt2 = resolveAapt2Path();
+    if (!aapt2) throw new Error("Android build tools are required to compile updater resources");
+    const tools = path.dirname(aapt2);
+    const sdk = path.resolve(tools, "../..");
+    const platform = fs.readdirSync(path.join(sdk, "platforms")).filter(name => /^android-[0-9]+$/.test(name))
+      .sort((one, two) => Number(two.slice(8)) - Number(one.slice(8)))[0];
+    if (!platform) throw new Error("Android platform resources are required to link the updater");
+    const manifest = path.join(directory, "AndroidManifest.xml");
+    const xml = path.join(directory, "res/values");
+    const cert = new X509Certificate(fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/signing/public/releasekey.x509.pem"))).raw;
+    const certificateSha256 = createHash("sha256").update(cert).digest("hex");
+    const stable = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
+    const lab = "https://pixel-lab.example.test/alpha-os-update.json";
+    const github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+    const build = (manifestUrl: string, hosts: readonly string[]) => {
+      const resource = '<resources><bool name="os_update_enabled">true</bool><string name="os_update_manifest">' + manifestUrl +
+        '</string><string name="os_update_ota_certificate">' + certificateSha256 + '</string><string name="os_update_owner_certificate">' +
+        cert.toString("base64") + '</string><string-array name="os_update_hosts">' + hosts.map(host => "<item>" + host + "</item>").join("") + "</string-array></resources>";
+      fs.writeFileSync(path.join(xml, "config.xml"), resource);
+      const compiled = path.join(directory, "resources.zip"), apk = path.join(directory, "updater.apk");
+      execFileSync(aapt2, ["compile", "--dir", path.join(directory, "res"), "-o", compiled]);
+      execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(sdk, "platforms", platform, "android.jar"), "-o", apk, compiled]);
+      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256 });
+    };
+    try {
+      fs.mkdirSync(xml, { recursive: true });
+      fs.writeFileSync(manifest, '<manifest package="ai.eliza.systemupdater"><application/></manifest>');
+      vi.stubEnv("PATH", tools + path.delimiter + process.env.PATH);
+      expect(build(stable, github)).not.toThrow();
+      expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
+      expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
+      expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
+      expect(build(lab, github)).toThrow("different download host list");
+    } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
+  });
 
   test('Pixel release maps the packaged APK and APEX keys (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-mapping-"));
