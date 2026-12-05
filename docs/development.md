@@ -300,9 +300,12 @@ The versioned release stays a draft while the Pixel assets are outstanding.
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
 service-account and workload identity administration, project and artifact-bucket IAM, and
 network provisioning access in `alpha-aosp-lab-20261024` (project number `484320254111`).
-Use a project-authorized Google session and authenticated Terraform Application Default
-Credentials, for example `gcloud auth application-default login` on an administrator's
-workstation. Runtime authentication uses GitHub OIDC. The existing five secrets in the
+Use a project-authorized Google session and Terraform Application Default Credentials.
+For a new release administrator session, use `gcloud auth application-default login --disable-quota-project`.
+Terraform reads the administrator's email for Compute quota
+requests. A quota-project override on Google's identity endpoint can leave that
+contact empty and cause Google to reject the increase. Runtime authentication uses
+GitHub OIDC. The existing five secrets in the
 protected GitHub `release` environment supply both enrolled identities. They stay out of
 Terraform, service-account JSON files, VM metadata, and the host images.
 Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
@@ -417,7 +420,8 @@ gh workflow run pixel-host.yml --repo AlphaPhone/alpha --ref main \
 Apply the module with:
 
 ```bash
-export TF_WORKSPACE=default GOOGLE_CLOUD_QUOTA_PROJECT=alpha-aosp-lab-20261024
+export TF_WORKSPACE=default
+unset GOOGLE_CLOUD_QUOTA_PROJECT
 terraform -chdir=infra/pixel-release init -reconfigure -backend-config=bucket=alpha-aosp-lab-20261024-pixel-tfstate
 terraform -chdir=infra/pixel-release state list
 terraform -chdir=infra/pixel-release plan -out=pixel.tfplan
