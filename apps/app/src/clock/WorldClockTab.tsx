@@ -63,9 +63,9 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onA
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-      <SheetContent title="Add city" data-alpha-clock-city-picker="" withAskAlpha>
+      <SheetContent title="Add city" data-alpha-thin-layer="clock-add-city" withAskAlpha>
         <div className="flex flex-col gap-3 py-1">
-          <SearchField aria-label="Search cities" placeholder="Search cities" value={query} onValueChange={setQuery} />
+          <SearchField aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query} onValueChange={setQuery} />
           {matches.length === 0 ? (
             <p role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">No matching cities</p>
           ) : (
@@ -130,7 +130,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   };
 
   return (
-    <section aria-label="World Clock" data-alpha-clock-world="" className="flex flex-col gap-3.5">
+    <section aria-label="World Clock" data-alpha-thin-layer="clock-world" className="flex flex-col gap-3.5">
       <LocalHero runtime={runtime} hour24={meta.hour24} />
 
       {cities.length > 0 ? (
@@ -139,6 +139,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
             size="sm"
             className="min-h-11 rounded-full px-4"
             aria-label="Add city"
+            data-alpha-thin-control="clock-add-city"
             disabled={!canOpenAddCity}
             onClick={openAddCity}
           >
@@ -150,7 +151,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
 
       {cities.length === 0 ? (
         <EmptyState icon={<Globe aria-hidden />} title="No cities">
-          <Button className="rounded-full px-5" disabled={!canOpenAddCity} onClick={openAddCity}>
+          <Button className="rounded-full px-5" data-alpha-thin-control="clock-add-city" disabled={!canOpenAddCity} onClick={openAddCity}>
             <Plus aria-hidden className="size-4.5" />
             Add city
           </Button>

@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
+    public static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
     private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.settings");
@@ -110,6 +111,11 @@ public final class AlphaSuitePolicy {
 
     public AppRule ruleForPackage(String packageName) {
         return packageName == null ? null : byPackage.get(packageName);
+    }
+
+    public AppRule ruleForThinActivity(String packageName, String className) {
+        AppRule rule = ruleForPackage(packageName);
+        return rule != null && "app".equals(rule.surface()) && THIN_ACTIVITY.equals(className) ? rule : null;
     }
 
     public AppRule ruleForView(String view) {

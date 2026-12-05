@@ -1,6 +1,7 @@
 package ai.alphacompute.ipc;
 
 import android.content.ComponentName;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -10,11 +11,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** The public Notes labels and transient screen actions shared by the packaged Activity and the elected Assistant. */
+/** Owned thin screen offers and the original Notes list observation shared by the Activity and elected Assistant. */
 public final class ThinNotesObservation {
-    private static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
     public static final String PACKAGE = "ai.alphacompute.notes";
-    public static final ComponentName COMPONENT = new ComponentName(PACKAGE, THIN_ACTIVITY);
+    public static final ComponentName COMPONENT = new ComponentName(PACKAGE, AlphaSuitePolicy.THIN_ACTIVITY);
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
@@ -22,24 +22,24 @@ public final class ThinNotesObservation {
     public static final String ID = "id";
     public static final String VALUE = "value";
     public static final String STATUS = "status";
+    public static final int MAX_OFFER_BYTES = 8_192;
     public static final String VIEW = "notes";
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
+    private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
+    private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
+    private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
 
-    public record Control(String id, String role, String label) {}
+    public record Control(String id, String role, String label, String consequence, boolean disabled) {}
     public record Offer(long revision, String layer, List<Control> controls) {}
     public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
 
     private ThinNotesObservation() {}
 
     public static Profile profileFor(ComponentName component) {
-        if (component == null || !THIN_ACTIVITY.equals(component.getClassName())) return null;
-        var app = AlphaSuitePolicy.defaults().ruleForPackage(component.getPackageName());
-        if (app == null || !"app".equals(app.surface())) return null;
-        return switch (app.id()) {
-            case "notes" -> new Profile(app, ACTION);
-            case "clock" -> new Profile(app, APP_ACTION);
-            default -> null;
-        };
+        if (component == null) return null;
+        var app = AlphaSuitePolicy.defaults().ruleForThinActivity(component.getPackageName(), component.getClassName());
+        if (app == null) return null;
+        return new Profile(app, VIEW.equals(app.id()) ? ACTION : APP_ACTION);
     }
 
     public static List<String> labels(String value) {
@@ -65,42 +65,38 @@ public final class ThinNotesObservation {
     }
 
     public static Offer offer(Profile profile, String encoded) {
-        if (profile == null || encoded == null || encoded.length() > 1_024) return null;
+        if (profile == null || WITHHELD.contains(profile.app().id()) || encoded == null || encoded.length() > MAX_OFFER_BYTES
+            || encoded.getBytes(StandardCharsets.UTF_8).length > MAX_OFFER_BYTES) return null;
         try {
             JSONObject json = new JSONObject(encoded);
             if (json.length() != 5 || !PROTOCOL.equals(json.opt("protocol")) || !profile.app().id().equals(json.opt("view"))
-                || !(json.opt("layer") instanceof String layer) || !(json.opt("revision") instanceof Number revision)
+                || !(json.opt("layer") instanceof String layer) || !layer.matches("[a-z][a-z0-9-]{0,79}")
+                || !(json.opt("revision") instanceof Number revision)
                 || revision.longValue() <= 0 || revision.longValue() > 9_007_199_254_740_991L
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
-            if (controls == null || controls.length() == 0 || controls.length() > 2) return null;
+            if (controls == null || controls.length() == 0 || controls.length() > 60) return null;
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
-                if (control == null || control.length() != 3 || !(control.opt(ID) instanceof String id)
-                    || !(control.opt("role") instanceof String role) || !(control.opt("label") instanceof String label)
-                    || id.length() != 36 || !UUID.fromString(id).toString().equals(id) || !ids.add(id) || !labels.add(label)
-                    || !allowed(profile.app().id(), layer, role, label)) return null;
-                allowed.add(new Control(id, role, label));
+                if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
+                    || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
+                    || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
+                boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
+                String consequence = control.opt("consequence") instanceof String value ? value : null;
+                String id = control.opt(ID) instanceof String value ? value : null;
+                if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    || (consequence != null && !CONSEQUENCES.contains(consequence))
+                    || (id != null && (disabled || consequence != null || id.length() != 36
+                        || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
+                allowed.add(new Control(id, role, label, consequence, disabled));
             }
             return new Offer(revision.longValue(), layer, List.copyOf(allowed));
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
         }
-    }
-
-    private static boolean allowed(String view, String layer, String role, String label) {
-        return switch (view + "/" + layer) {
-            case "notes/notes-list" -> "button".equals(role) && "Notes options".equals(label);
-            case "notes/notes-options" -> "button".equals(role) && "New folder".equals(label);
-            case "notes/notes-folder-draft" -> ("field".equals(role) && "Folder name".equals(label))
-                || ("button".equals(role) && "Cancel".equals(label));
-            case "clock/clock-world" -> "button".equals(role) && "Add city".equals(label);
-            case "clock/clock-add-city" -> "field".equals(role) && "Search cities".equals(label);
-            default -> false;
-        };
     }
 
     public static int inputLimit(Profile profile) {

@@ -216,9 +216,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     </>} {...(selected?.kind === "Routine" ? { titleControl: <span className="grow" /> } : {})}>
       {state === undefined && <Spinner aria-label="Refreshing workflows" />}
       {state !== undefined && place?.tag === "ListingRows" && <>
-        <div className="mx-2 flex min-h-12 items-center justify-between gap-3">
+        <div className="mx-2 flex min-h-12 items-center justify-between gap-3" data-alpha-thin-layer="workflows-list">
           <Button ref={filterOpenerRef} variant="ghost" className="h-12 min-w-0 gap-1.5 rounded-lg px-0 text-sm font-normal" aria-label="Filter workflows"
-            aria-haspopup="dialog" disabled={!can(filter)} onClick={() => dispatch(filter)}>
+            aria-haspopup="dialog" data-alpha-thin-control="workflows-filters" disabled={!can(filter)} onClick={() => dispatch(filter)}>
             {listLabel(state.kind, state.status)}<ChevronDown aria-hidden className="size-4" />
           </Button>
           {(state.list.status === "Loaded" || state.owner === 0) && <span aria-label={`${rows.length} ${rows.length === 1 ? "item" : "items"}`} className="shrink-0 text-label text-muted-foreground tabular-nums">{rows.length}</span>}
