@@ -6,6 +6,7 @@ import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes
 import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import https from "node:https";
 import { homedir, tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
 import { gunzipSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -1838,16 +1839,52 @@ export function withPixelSigningKeys<T>(input: CustodyInput, sign: (directory: s
   }
 }
 
-/** Reads the exact protected packet from the pipe after the signing process is isolated. */
-function pixelSigningSecrets() {
-  const packet = Buffer.alloc(256 * 1024 + 1);
-  try {
-    let size = 0;
-    while (size < packet.length) {
-      const count = readSync(0, packet, size, packet.length - size, null);
-      if (count === 0) break;
-      size += count;
+const PIXEL_KEY_PACKET_LIMIT = 256 * 1024;
+const PIXEL_KEY_RETRY_MS = 25;
+const PIXEL_KEY_WAIT_MS = 5 * 60_000;
+
+const errnoCode = (cause: unknown): string | undefined =>
+  typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string" ? cause.code : undefined;
+
+function readPacketFromFd(
+  fd: number,
+  packet: Buffer,
+  options: { readonly retryMs?: number; readonly timeoutMs?: number } = {},
+) {
+  const retryMs = options.retryMs ?? PIXEL_KEY_RETRY_MS;
+  const timeoutMs = options.timeoutMs ?? PIXEL_KEY_WAIT_MS;
+  const deadline = performance.now() + timeoutMs;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let size = 0;
+  while (size < packet.length) {
+    let count: number;
+    try {
+      count = readSync(fd, packet, size, packet.length - size, null);
+    } catch (cause) {
+      const code = errnoCode(cause);
+      if (code === "EINTR") continue;
+      if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) return refuse("timed out waiting for the Pixel signing key packet");
+        Atomics.wait(pause, 0, 0, Math.max(1, Math.min(retryMs, remaining)));
+        continue;
+      }
+      throw cause;
     }
+    if (count === 0) break;
+    size += count;
+  }
+  return size;
+}
+
+/** Reads the exact protected packet from the pipe after the signing process is isolated. */
+export function pixelSigningSecrets(
+  fd = 0,
+  options?: { readonly retryMs?: number; readonly timeoutMs?: number },
+) {
+  const packet = Buffer.alloc(PIXEL_KEY_PACKET_LIMIT + 1);
+  try {
+    const size = readPacketFromFd(fd, packet, options);
     if (size === packet.length) return refuse("the Pixel signing key packet is too large");
     let input: unknown;
     try { input = JSON.parse(packet.toString("utf8", 0, size)); }
