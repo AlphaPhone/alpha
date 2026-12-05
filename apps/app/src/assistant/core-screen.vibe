@@ -8,6 +8,7 @@ import { nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenO
 
 module native {
   import { registerPlugin } from "@capacitor/core"
+  import type { NativeScreenAction } from "../platform/contextBridge.vibe"
 
   interface CoreScreenBridge {
     addListener(event: "turn" | "stop", heard: (value: unknown) => void): Promise<{ remove(): Promise<void> }>
