@@ -101,6 +101,10 @@ the rules for withheld views, secrets and owner review.
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
+The resident integration walks Home and all 18 initial launcher views. It
+checks the actual context sent for 16 ordinary surfaces, a Wallet message
+with its screen withheld, and the two blocked sign-in surfaces. It uses a
+scripted inference response.
 `pnpm cli qa surface` lists which capabilities have journeys and model
 matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
@@ -129,8 +133,10 @@ standalone thin APKs package views from that renderer in separate activities.
 To list the 18 thin packages, their application IDs and their build tasks, run
 `node apps/app/android/suite/build-thin.ts --all --dry-run --json`. The
 thin Notes APK reports its visible list header and buttons to Core through
-a read-only contract. The Chromium journey covers the live renderer, open
-menu and private folder draft. Installed thin APK verification is separate.
+a read-only contract. On a stock Android 35 emulator, Core's resident
+received **Notes** and **Notes options** from the installed thin APK and
+received no context when the editor was open. The Chromium journey also
+covers the open menu and private folder draft.
 Compose Assistant, Phone, Messages and OS Overlay each need their own control
 offers.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
