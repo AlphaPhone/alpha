@@ -12183,6 +12183,11 @@
         "08a5cff2f13d",
         "06f90fee73ad"
       ],
+      "Story: Read back a phone that updated itself / An unattended readback requires a fresh successful automatic installer session on the same phone with no owner confirmation": [
+        "41a29eaad275",
+        "44f430b727ba",
+        "b2ac1eedc612"
+      ],
       "Story: Read back a phone that updated itself / What the simulator tries": [
         "e3b0c44298fc",
         "20ca988f5757",

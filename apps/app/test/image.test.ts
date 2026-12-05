@@ -16,7 +16,7 @@ import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualif
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
@@ -35,6 +35,39 @@ async function run(...argv: string[]) {
   const failure = Cause.squash(exit.cause) as { _tag?: string; message?: string; reason?: string; problems?: readonly string[] };
   return { ok: false as const, tag: failure._tag, said: failure.reason ?? failure.message ?? "", problems: failure.problems };
 }
+
+it('checks the protected stable release record against the previous Pixel build (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+  const directory = scratch();
+  const rows = [["vbmeta", 0], ["vbmeta_system", 1], ["boot", 2], ["vbmeta_vendor", 3], ["init_boot", 4]] as const;
+  const candidate = (build: number, patch: string, bootFloor: number) => {
+    const fingerprint = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha." + build + ".1:user/release-keys";
+    const dateUtc = String(1800000000 + build);
+    return {
+      schema: 1, kind: "aosp-release-compatibility", product: Os.pinned.product, device: Os.pinned.device, channel: "stable",
+      build: { fingerprint, dateUtc, securityPatch: patch, vendorSecurityPatch: "2026-10-05" },
+      certificates: { releasekey: Os.pinned.certificate },
+      artifacts: { signedTargetFiles: { file: "target.zip", sha256: digest("targets" + build) },
+        ota: { file: "ota.zip", type: "full", sizeBytes: 42, sha256: digest("ota" + build), incrementalFrom: null } },
+      verifiedBoot: { algorithm: "SHA256_RSA4096", publicKeySha256: Os.pinned.avb, chainedPartitions: rows.slice(1).map(([name]) => name),
+        images: Object.fromEntries(rows.map(([name]) => [name, digest(name)])),
+        rollbackIndexes: rows.map(([partition, location]) => ({ partition, location, index: String(location === 2 ? bootFloor : 1791158400) })) },
+      payload: { metadata: { "post-build": fingerprint, "post-timestamp": dateUtc, "post-security-patch-level": patch } },
+      problems: [], imageBooted: false, signedUpdateApplied: false, releaseQualified: false, deviceAcceptanceVerified: false,
+    };
+  };
+  const installed = candidate(1, "2026-06-05", 1791158450);
+  const prior = write(directory, "installed.json", installed);
+  const check = (record: ReturnType<typeof candidate>, ...args: string[]) =>
+    run("publication-check", "--candidate", write(directory, "candidate.json", record), ...args);
+  expect(await check(installed)).toMatchObject({ ok: true });
+  expect(await check(candidate(1, "2026-02-31", 1791158450))).toMatchObject({ ok: false });
+  expect(await check(candidate(2, "2026-06-05", 1791158450), "--prior", prior)).toMatchObject({ ok: true });
+  expect(await check(candidate(3, "2026-06-05", 1791158449), "--prior", prior)).toMatchObject({ ok: false, said: "A rollback index decreased or disappeared" });
+  expect(await check(candidate(4, "2026-05-05", 1791158451), "--prior", prior)).toMatchObject({ ok: false });
+  const partial = candidate(5, "2026-06-05", 1791158451);
+  partial.verifiedBoot.rollbackIndexes.pop();
+  expect(await check(partial)).toMatchObject({ ok: false });
+});
 
 const descriptor = (overrides: Record<string, unknown>) => ({
   schemaVersion: 1, brand: "alpha", moduleName: "AlphaPhone", packageName: "ai.alphacompute.alphaphone",
@@ -411,11 +444,16 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
 describe("Update an Alpha Pixel by cable, and get back (spec/app/image/index.md, \"Story: Update an Alpha Pixel by cable, and get back\"; spec/release/os.md, \"Story: Update an image by hand\")", () => {
   const channel = JSON.parse(readFileSync(place("aosp/pixel10a-ota-channel.json"), "utf8")) as { otaCertificateSha256: string; avbPublicKeySha256: string };
   const fingerprint = (build: number) => `Alpha/alpha_stallion_phone/stallion:17/CP2A.${build}/${build}:user/release-keys`;
+  const partitionsByLocation = ["vbmeta", "vbmeta_system", "boot", "vbmeta_vendor", "init_boot"];
   const release = (build: number, rollbackIndex: number) => ({
     schema: 1, kind: "aosp-release-compatibility", product: "alpha_stallion_phone", device: "stallion", channel: "stable",
     build: { fingerprint: fingerprint(build), securityPatch: `2026-${String(build).padStart(2, "0")}-05`, dateUtc: String(1790000000 + build) },
     artifacts: { signedTargetFiles: { file: `signed-target_files-${build}.zip`, sha256: digest(`target files ${build}`) }, ota: { file: `ota-${build}.zip`, sha256: digest(`ota ${build}`), type: "full", incrementalFrom: null } },
-    verifiedBoot: { publicKeySha256: channel.avbPublicKeySha256, rollbackIndexes: [{ partition: "vbmeta", location: 0, index: String(rollbackIndex) }] },
+    verifiedBoot: {
+      publicKeySha256: channel.avbPublicKeySha256, algorithm: "SHA256_RSA4096", chainedPartitions: partitionsByLocation.slice(1),
+      images: Object.fromEntries(partitionsByLocation.map(partition => [partition, digest(partition + build)])),
+      rollbackIndexes: partitionsByLocation.map((partition, location) => ({ partition, location, index: String(rollbackIndex) })),
+    },
     payload: { metadata: { "post-build": fingerprint(build), "post-timestamp": String(1790000000 + build) } },
     certificates: { releasekey: channel.otaCertificateSha256 },
     problems: [], imageBooted: false, signedUpdateApplied: false, releaseQualified: false, deviceAcceptanceVerified: false,
@@ -423,11 +461,24 @@ describe("Update an Alpha Pixel by cable, and get back (spec/app/image/index.md,
 
   it("admits a newer signed release of Alpha's one channel and refuses one that would lower the rollback index", async () => {
     const directory = scratch();
-    const installed = write(directory, "installed.json", release(9, 3));
-    // spec/app/image/index.md, "Alpha has one update channel, stable, for alpha_stallion_phone on stallion, and refuses downgrades": the check reads Alpha's channel without being told to.
-    expect(await run("ota", "check", "--from", installed, "--to", write(directory, "candidate.json", release(10, 3))))
+    const previous = release(9, 3);
+    const installed = write(directory, "installed.json", previous);
+    const historical = write(directory, "historical.json", {
+      ...previous, verifiedBoot: { publicKeySha256: channel.avbPublicKeySha256, rollbackIndexes: previous.verifiedBoot.rollbackIndexes.slice(0, 1) },
+    });
+    const current = release(10, 3);
+    const candidate = write(directory, "candidate.json", current);
+    expect(await run("ota", "check", "--from", historical, "--to", candidate))
       .toMatchObject({ ok: true, value: { admitted: true, executed: false } });
-    expect(await run("ota", "check", "--from", installed, "--to", write(directory, "lower.json", release(10, 2))))
+    expect(await run("ota", "check", "--from", installed, "--to", historical))
+      .toMatchObject({ ok: false, tag: "SigningRefused", said: "The release has a different verified-boot algorithm or chain" });
+    // spec/app/image/index.md, "Alpha has one update channel, stable, for alpha_stallion_phone on stallion, and refuses downgrades": the check reads Alpha's channel without being told to.
+    expect(await run("ota", "check", "--from", installed, "--to", candidate))
+      .toMatchObject({ ok: true, value: { admitted: true, executed: false } });
+    const lower = { ...current, verifiedBoot: { ...current.verifiedBoot, rollbackIndexes: current.verifiedBoot.rollbackIndexes.map(
+      point => point.partition === "init_boot" ? { ...point, index: "2" } : point,
+    ) } };
+    expect(await run("ota", "check", "--from", installed, "--to", write(directory, "lower.json", lower)))
       .toMatchObject({ ok: false, tag: "OtaRefused", said: "A rollback index decreased or disappeared" });
     expect(await run("ota", "check", "--from", installed, "--to", write(directory, "foreign.json", { ...release(10, 3), product: "alpha_cf_x86_64_phone" })))
       .toMatchObject({ ok: false, tag: "SigningRefused", said: "The release belongs to another channel, product, or device" });
@@ -1402,12 +1453,21 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
   it("passes a phone that took the offer in place with Alpha as the installer, and not one another program installed", () => {
     const offer: Offer = { versionCode: 122, sha256: digest("alpha 122"), sizeBytes: 4096, apkUrl: "https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-phone-122.apk", signerSha256: digest("signer") };
     const phone = { version: 121, user: "0", appId: "10234", firstInstall: "2026-11-01 10:00:00", apk: digest("alpha 121"), initiator: "com.android.shell", sent: [] as string[] };
+    const installer = { serial: "pilot-1", transport: "emulator-5642", boot: "9ecd09d8-737e-4898-b124-37293f0c9981", qemu: "1", now: 1000, sessions: "", signer: offer.signerSha256 };
     const adb: Adb = (args) => {
       const line = args.join(" ");
       phone.sent.push(line);
       return replyFor([
         [/^shell am get-current-user$/, () => phone.user],
-        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  appId=${phone.appId}\n  User 10: installed=true\n    firstInstallTime=2026-11-01 09:00:00\n  User 0: installed=true\n    firstInstallTime=${phone.firstInstall}\n  initiatingPackageName=${phone.initiator}`],
+        [/^get-serialno$/, () => installer.transport],
+        [/^shell getprop ro.serialno$/, () => installer.serial],
+        [/^shell getprop ro.kernel.qemu$/, () => installer.qemu],
+        [/^shell cat \/proc\/sys\/kernel\/random\/boot_id$/, () => installer.boot],
+        [/^shell settings --user \d+ get secure android_id$/, () => "1234567890abcdef"],
+        [/^shell pm get-app-links /, () => `  ${PACKAGE}:\n    Signatures: [${installer.signer.toUpperCase().match(/../g)?.join(":")}]\n    Domain verification state:`],
+        [/^shell date \+%s%3N$/, () => String(installer.now)],
+        [/^shell dumpsys package installs$/, () => `Active install sessions:\n  \nHistorical install sessions:\n${installer.sessions}  \nLegacy install sessions:\n  {}\n`],
+        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  appId=${phone.appId}\n  User 10: installed=true\n    firstInstallTime=2026-11-01 09:00:00\n  User 0: installed=true\n    firstInstallTime=${phone.firstInstall}\n  installerPackageName=${phone.initiator}\n  initiatingPackageName=${phone.initiator}`],
         [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
         [/^shell sha256sum /, () => `${phone.apk}  /data/app/alpha/base.apk`],
         [/^shell cmd role get-role-holders /, () => PACKAGE],
@@ -1416,6 +1476,12 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
     };
     const before = readBack({ adb, offer });
     expect(before.observed.identity).toEqual({ uid: "10234", firstInstall: phone.firstInstall });
+    const previousOffer = { ...offer, versionCode: phone.version, sha256: phone.apk, apkUrl: apkUrl(phone.version) };
+    const enrolled = readBack({ adb, offer: previousOffer, unattended: true }).observed;
+    const sameOffer = readBack({ adb, offer, unattended: true }).observed;
+    phone.version = 120;
+    phone.apk = digest("alpha 120");
+    const lagging = readBack({ adb, offer: previousOffer, unattended: true }).observed;
     Object.assign(phone, { version: 122, apk: offer.sha256, initiator: PACKAGE });
     // spec/release/index.md, "A phone updated itself only when it kept its install, runs the offered version with the offered APK's exact bytes, Alpha started the install, and Home and the offer did not change"
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: true, readback: { sameInstall: true, advanced: true, exact: true, selfInitiated: true, homeKept: true, offerKept: true } });
@@ -1434,7 +1500,60 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
     Object.assign(phone, { appId: "10234", firstInstall: before.observed.identity.firstInstall });
     phone.initiator = "com.android.shell";
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: false, readback: { selfInitiated: false } });
-    expect(phone.sent.every((line) => !/install|role add|set-home|am start|force-stop/.test(line))).toBe(true);
+    // spec/release/index.md, "An unattended readback requires a fresh successful automatic installer session on the same phone with no owner confirmation"
+    phone.initiator = PACKAGE;
+    installer.now = 2000;
+    const binding = `alpha-update://${PACKAGE}/122/${offer.sha256}/${offer.signerSha256}/8/intent`;
+    const session = [
+      "  Session 1017067044:",
+      `    userId=0 mOriginalInstallerUid=10234 mOriginalInstallerPackageName=${PACKAGE} `,
+      `    installerPackageName=${PACKAGE} installInitiatingPackageName=${PACKAGE} `,
+      "    mInstallerUid=10234 createdMillis=1100 updatedMillis=1700 committedMillis=1300 ",
+      `    sizeBytes=4096 referrerUri=${binding.slice(0, 9)}`,
+      `    ${binding.slice(9)}/automatic requireUserAction=NOT_REQUIRED `,
+      "    mCommitted=true mPermissionsManuallyAccepted=false mFinalStatus=1 ",
+      `    mSessionApplied=true mSessionFailed=false mAppPackageName=${PACKAGE} `, "",
+    ].join("\n");
+    const result = () => readBack({ adb, offer, before: enrolled, unattended: true });
+    installer.sessions = session;
+    expect(result()).toMatchObject({ passed: true, readback: { offerKept: false }, unattended: { method: "Automatic", sessionId: "1017067044", confirmation: "WithoutConfirmation" } });
+    expect(readBack({ adb, offer, before: sameOffer, unattended: true }).passed).toBe(true);
+    expect(readBack({ adb, offer, before: lagging, unattended: true }).passed).toBe(true);
+    const incompleteBaseline = JSON.parse(JSON.stringify({ ...enrolled, identity: undefined })) as Observed;
+    expect(readBack({ adb, offer, before: incompleteBaseline, unattended: true }).unattended?.method).toBe("Indeterminate");
+    expect(readBack({ adb, offer, before: { ...enrolled, sha256: digest("different bytes of previous version") }, unattended: true }).passed).toBe(false);
+    expect(readBack({ adb, offer, before: enrolled }).passed).toBe(false);
+    expect(readBack({ adb, offer, before: before.observed, unattended: true }).unattended?.method).toBe("Indeterminate");
+    installer.sessions = session.replace("mPermissionsManuallyAccepted=false", "mPermissionsManuallyAccepted=true");
+    expect(result()).toMatchObject({ passed: false, unattended: { method: "Manual" } });
+    installer.sessions = installer.sessions.replace("/intent/automatic", "/intent").replace("NOT_REQUIRED", "UNSPECIFIED");
+    expect(result().unattended?.method).toBe("Manual");
+    for (const incomplete of [
+      "", session.replace("mPermissionsManuallyAccepted=false ", ""), session.replace("NOT_REQUIRED", "UNSPECIFIED"),
+      session.replace(offer.sha256, digest("unrelated file")), session.replace("mInstallerUid=10234", "mInstallerUid=2000"),
+      session.replace("mFinalStatus=1", "mFinalStatus=0"), session.replace("createdMillis=1100", "createdMillis=999"),
+      session + session.replace("1017067044", "1017067045"),
+    ]) {
+      installer.sessions = incomplete;
+      expect(result()).toMatchObject({ passed: false, unattended: { method: "Indeterminate" } });
+    }
+    installer.sessions = session;
+    installer.serial = "another-pilot";
+    expect(result().unattended?.method).toBe("Indeterminate");
+    installer.serial = "pilot-1";
+    const originalBoot = installer.boot;
+    installer.boot = "2356c535-01f6-45c9-8ce3-94150a5c4855";
+    expect(result().unattended?.method).toBe("Indeterminate");
+    installer.boot = originalBoot;
+    installer.now = 1000;
+    Object.assign(phone, { version: 121, apk: previousOffer.sha256 });
+    const alreadyCreated = readBack({ adb, offer: previousOffer, unattended: true }).observed;
+    Object.assign(phone, { version: 122, apk: offer.sha256 });
+    installer.now = 2000;
+    expect(readBack({ adb, offer, before: alreadyCreated, unattended: true }).unattended?.method).toBe("Indeterminate");
+    installer.signer = digest("different signing key");
+    expect(result().unattended?.method).toBe("Indeterminate");
+    expect(phone.sent.filter((line) => line !== "shell dumpsys package installs").every((line) => !/install|role add|set-home|am start|force-stop/.test(line))).toBe(true);
   });
 });
 
@@ -1667,13 +1786,14 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     verifiedBoot: { publicKeySha256: avb }, artifacts: { ota: { sha256: otaSha256 } },
   });
   write(directory, "aosp/pixel10a-ota-channel.json", {
+    product, device, otaCertificateSha256: certificate, avbPublicKeySha256: avb, downgradeAllowed: false,
     recovery: { knownGoodRelease: { buildFingerprint: fingerprint(1), otaSha256, recordFile: knownGood.file } },
     drills: { signedUpdate: "passed", interruptedUpdate: "passed", compatibleRollback: "passed", stockRecovery: "passed" },
   });
   const sourceLockSha256 = digest("aosp-source-lock");
   write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 } });
   const manifest = evidenceFile("published", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip"), buildFingerprint: fingerprint(2),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "os-stable"), buildFingerprint: fingerprint(2),
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
   });
   const report = evidenceFile("drill-report", { result: "test receipt" });
@@ -1685,7 +1805,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const approvalFile = write(directory, "aosp/pixel10a-enrollment.json", approval);
   expect(reviewedPixelEnrollment(directory)).toEqual({
     qualificationSha256: digestOf(readFileSync(approvalFile)), productMakefileSha256: approval.productMakefileSha256,
-    manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, certificateSha256: certificate,
+    manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"], certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
   expect(() => reviewedPixelQualification(directory)).toThrow("pixel10a-qualification.json");
@@ -1695,14 +1815,14 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   expect(await run("qualification-check", "--manifest-url", manifestUrl)).toMatchObject({ ok: false, tag: "UsageError", said: "unknown argument --manifest-url" });
   expect(await run("enroll", "--purpose", "qualification", "--manifest-url", manifestUrl)).toMatchObject({ ok: false, tag: "UsageError", said: "unknown argument --manifest-url" });
   const baselineManifest = evidenceFile("published-baseline", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v1.zip"), buildFingerprint: fingerprint(1),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v1.zip", undefined, "os-stable"), buildFingerprint: fingerprint(1),
     buildTimestamp: 1, sizeBytes: 1800, sha256: otaSha256,
   });
   const privateApproval = { ...approval, ledger: privateLedger, evidence: drillEvidence, manifest: baselineManifest, manifestUrl };
   const privateFile = write(directory, "aosp/pixel10a-qualification.json", privateApproval);
   expect(reviewedPixelQualification(directory)).toEqual({
     qualificationSha256: digestOf(readFileSync(privateFile)), productMakefileSha256: approval.productMakefileSha256,
-    manifestFile: join(directory, baselineManifest.file), manifestUrl, certificateSha256: certificate,
+    manifestFile: join(directory, baselineManifest.file), manifestUrl, hosts: [new URL(manifestUrl).hostname], certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
   const publishedRelease = evidenceFile("applied-public-update", {
@@ -1712,7 +1832,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   write(directory, "aosp/pixel10a-qualification.json", { ...privateApproval, manifest, publishedRelease });
   expect(reviewedPixelQualification(directory)).toMatchObject({ manifestFile: join(directory, manifest.file), manifestUrl });
   const unappliedManifest = evidenceFile("unapplied-public-update", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v3.zip"), buildFingerprint: fingerprint(3),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v3.zip", undefined, "os-stable"), buildFingerprint: fingerprint(3),
     buildTimestamp: 3, sizeBytes: 1950, sha256: digest("unapplied.zip"),
   });
   for (const [change, reason] of [
@@ -1729,7 +1849,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     expect(() => reviewedPixelQualification(directory)).toThrow(reason);
   }
   const reserved = evidenceFile("reserved-private-build", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip"), buildFingerprint: fingerprint(2).replace("/2:", "/alpha.qual.2:"),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "os-stable"), buildFingerprint: fingerprint(2).replace("/2:", "/alpha.qual.2:"),
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
   });
   write(directory, "aosp/pixel10a-qualification.json", { ...privateApproval, manifest: reserved, publishedRelease });
@@ -1932,7 +2052,7 @@ describe("Publish a signed OS update", () => {
       buildTimestamp: 1796000001,
     };
     const manifest1File = write(directory, "manifest1.json", manifest1);
-    // spec/release/os.md, "The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid"
+    // spec/release/os.md, "Alpha keeps test-key pilots on os-pilot and publishes production releases on os-stable"
     expect([
       osKept(osArchiveUrl(firstAsset), firstAsset),
       osKept(osArchiveUrl(firstAsset, "eliza-research/alpha"), firstAsset),

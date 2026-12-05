@@ -485,12 +485,33 @@ resource "google_storage_bucket_iam_member" "publisher_downloads" {
 
   condition {
     title       = "read_production_pixel_downloads"
-    description = "Read the approved launcher, signed OTA, fastboot image and public AVB key."
+    description = "Read the approved launcher, signed OTA, fastboot image, AVB key and signed release record."
     expression = join(" ", [
       "resource.type == 'storage.googleapis.com/Object' &&",
       "((${local.delivered_objects}) || (${local.ota_objects}) ||",
       "(resource.name.startsWith('${local.build_path}') &&",
-      "(resource.name.endsWith('/sign/fastboot-image.zip') || resource.name.endsWith('/sign/avb_pkmd.bin'))))",
+      "(resource.name.endsWith('/sign/fastboot-image.zip') || resource.name.endsWith('/sign/avb_pkmd.bin') || resource.name.endsWith('/sign/release-record.json'))))",
+    ])
+  }
+}
+
+resource "google_project_iam_custom_role" "stable_publication_receipts" {
+  project     = local.project
+  role_id     = "alphaPixelStableHistory"
+  title       = "Alpha Pixel stable publication history"
+  permissions = ["storage.objects.create", "storage.objects.get"]
+}
+
+resource "google_storage_bucket_iam_member" "publisher_history" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.stable_publication_receipts.name
+  member = google_service_account.publisher.member
+
+  condition {
+    title = "append_stable_pixel_publication_receipts"
+    expression = join(" ", [
+      "resource.type == 'storage.googleapis.com/Object' &&",
+      "resource.name.startsWith('${local.object_path}/pixel-stable-publications/v1/') && resource.name.endsWith('.json')",
     ])
   }
 }

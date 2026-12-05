@@ -535,7 +535,8 @@ satisfy this check.
 
 Before the bundle becomes public, the OS update must have been published to
 its channel; no recovery drill or other person's step is waited on. The
-operator can download the APK, complete fastboot image and AVB public key,
+operator can download the APK, complete fastboot image, AVB public key and
+signed release record,
 and follow the published OTA URL to one whole archive on GitHub. If the
 signed whole OTA reaches 2 GiB, publication stops before the public OS
 channel changes. A large factory image may have numbered parts, each with a
@@ -544,7 +545,7 @@ both sources, expected sizes and digests. A retry reuses verified identical
 assets and refuses conflicting bytes. Once the launcher page is public, a
 different Pixel build using that launcher gets its own
 `alpha-os-<buildNumber>` release at the actual Pixel source. The launcher
-channel and the OS pilot keep their own publication and enrollment rules.
+channel and the existing test-key OS pilot keep their own publication and enrollment rules.
 
 ```quint
 type PixelDownloads = {
@@ -599,6 +600,26 @@ pure def updatedItself(r: Readback): bool =
 
 pure def lawAnInstallAnotherProgramStartedIsNoSelfUpdate(readback: Readback): bool =
   not(updatedItself({ ...readback, selfInitiated: false }))
+```
+
+### An unattended readback requires a fresh successful automatic installer session on the same phone with no owner confirmation
+
+A release owner can start observing a signed installation before its successor is published or while the new offer is available. A phone behind the older public offer may skip directly to the successor. A phone at the older offer’s version must run its exact public APK. The before and after reads must identify the same device and install, with Alpha still Home. The installed version advances to the authenticated public offer and its exact bytes. Android must identify a single newly created, committed, successful Alpha session for this user, target, byte count, APK digest and signing root. Its session ID was absent from the baseline. A manual Alpha request or Android's recorded owner confirmation identifies a manual install. Only an automatic Alpha request with user action not required and an explicit record that the owner did not confirm proves an unattended install. Missing or ambiguous evidence leaves the outcome undetermined. This readback does not distinguish sleeping and foreground automatic updates.
+
+```quint
+type InstallMethod = Automatic | Manual | Indeterminate
+type Confirmation = OwnerConfirmed | WithoutConfirmation | ConfirmationUnknown
+
+pure def observedInstallMethod(r: Readback, previousPublicOffer: bool, freshSession: bool,
+  requested: InstallMethod, confirmed: Confirmation, noActionRequired: bool): InstallMethod =
+  if (not(updatedItself({ ...r, offerKept: r.offerKept or previousPublicOffer })) or not(freshSession)) Indeterminate
+  else if (requested == Indeterminate or confirmed == ConfirmationUnknown) Indeterminate
+  else if (requested == Manual or confirmed == OwnerConfirmed) Manual
+  else if (noActionRequired) Automatic
+  else Indeterminate
+
+pure def lawAnOwnerConfirmedInstallCannotProveAnUnattendedUpdate(readback: Readback): bool =
+  observedInstallMethod(readback, true, true, Automatic, OwnerConfirmed, true) != Automatic
 ```
 
 ### What the simulator tries

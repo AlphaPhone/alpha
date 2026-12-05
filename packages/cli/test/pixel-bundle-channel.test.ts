@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pixelBundleInputs } from "../src/commands/pixel-bundle.ts";
+import { publishStable, stablePublicationReceipts, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-release.ts";
 
 const shaOf = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -116,5 +117,109 @@ describe("pixel-bundle OS channel tag validation", () => {
     for (const url of badUrls) {
       expect(() => pixelBundleInputs(bundleFixture(url)), url).toThrow(/canonical OTA URL/);
     }
+  });
+});
+
+
+describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish a signed OS update")', () => {
+  it("recovers an earlier protected publication before offering the next one, and refuses withdrawn, rewound or unavailable history", async () => {
+    const objects = new Map<string, string>();
+    const seen = new Set<string>();
+    let unavailable = false;
+    const storage = vi.spyOn(globalThis, "fetch").mockImplementation(async (resource, options) => {
+      const url = new URL(String(resource));
+      expect(new Headers(options?.headers).get("authorization")).toBe("Bearer test-publisher");
+      if (unavailable) return new Response("", { status: 403 });
+      if (options?.method === "POST") {
+        expect(url.searchParams.get("ifGenerationMatch")).toBe("0");
+        const name = url.searchParams.get("name");
+        if (!name || typeof options.body !== "string") return new Response("", { status: 400 });
+        if (objects.has(name)) return new Response("", { status: 403 });
+        objects.set(name, options.body);
+        return new Response("{}");
+      }
+      const value = objects.get(decodeURIComponent(url.pathname.split("/o/")[1]));
+      return value === undefined ? new Response("", { status: 404 }) : new Response(value);
+    });
+    const candidate = (build: number): PixelPublication => ({
+      manifest: { sha256: shaOf("signed-" + build), buildTimestamp: build }, pins: {}, delivery: {}, build: {}, sign: {},
+    });
+    const first = candidate(1), second = candidate(2), third = candidate(3), fourth = candidate(4);
+    let live: PixelPublication | undefined;
+    let fail = "";
+    let readbacks = 0;
+    let bootstraps = 0;
+    let enterRace: (() => void) | undefined;
+    let raceBarrier: Promise<void> | undefined;
+    let raced = 0;
+    const published: number[] = [];
+    const port = {
+      receipts: stablePublicationReceipts(() => "test-publisher"),
+      channel: async () => live && { ota: String(live.manifest.sha256), manifest: live.manifest },
+      open: async () => { bootstraps++; },
+      readback: async (current: PixelPublication) => {
+        readbacks++;
+        if (!seen.has(String(current.manifest.sha256))) throw new Error("The published download is missing");
+      },
+      admit: async (next: PixelPublication, prior?: PixelPublication) => {
+        if (raceBarrier && prior === undefined) throw new Error("Concurrent bootstrap was not expected");
+        if (raceBarrier && raced < 2) {
+          raced++;
+          if (raced === 2) enterRace?.();
+          await raceBarrier;
+        }
+        if (prior && Number(next.manifest.buildTimestamp) <= Number(prior.manifest.buildTimestamp)) throw new Error("SDK refused stale release");
+      },
+      publish: async (next: PixelPublication) => {
+        if (fail === "delete pointer") { live = undefined; throw new Error(fail); }
+        live = next;
+        if (fail === "interrupted bundle") throw new Error(fail);
+        if (!seen.has(String(next.manifest.sha256))) published.push(Number(next.manifest.buildTimestamp));
+        seen.add(String(next.manifest.sha256));
+      },
+    };
+    try {
+      unavailable = true;
+      await expect(publishStable(first, port)).rejects.toThrow("403");
+      expect(bootstraps).toBe(0);
+      unavailable = false;
+      fail = "interrupted bundle";
+      await expect(publishStable(first, port)).rejects.toThrow(fail);
+      expect(live).toEqual(first);
+      fail = "";
+      await publishStable(second, port);
+      expect(published).toEqual([1, 2]);
+      expect(bootstraps).toBe(1);
+      fail = "delete pointer";
+      await expect(publishStable(third, port)).rejects.toThrow(fail);
+      expect(live).toBeUndefined();
+      fail = "";
+      await publishStable(fourth, port);
+      expect(published).toEqual([1, 2, 3, 4]);
+      await publishStable(fourth, port);
+      expect(readbacks).toBe(1);
+      seen.delete(String(fourth.manifest.sha256));
+      await expect(publishStable(fourth, port)).rejects.toThrow("The published download is missing");
+      expect(published).toEqual([1, 2, 3, 4]);
+      seen.add(String(fourth.manifest.sha256));
+      expect(bootstraps).toBe(1);
+      live = first;
+      await expect(publishStable(candidate(5), port)).rejects.toThrow("protected publication history");
+      live = undefined;
+      await expect(publishStable(candidate(5), port)).rejects.toThrow("protected publication history");
+      expect(published).toEqual([1, 2, 3, 4]);
+      live = fourth;
+      await expect(publishStable(second, port)).rejects.toThrow("SDK refused stale release");
+      live = { ...fourth, manifest: { ...fourth.manifest, buildTimestamp: 99 } };
+      await expect(publishStable(candidate(5), port)).rejects.toThrow("protected publication history");
+      live = fourth;
+      raceBarrier = new Promise(resolve => { enterRace = resolve; });
+      const contenders = await Promise.allSettled([publishStable(candidate(5), port), publishStable(candidate(6), port)]);
+      expect(contenders.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(published.slice(0, 4)).toEqual([1, 2, 3, 4]);
+      expect(published).toHaveLength(5);
+      await publishStable(candidate(7), port);
+      expect(published.at(-1)).toBe(7);
+    } finally { storage.mockRestore(); }
   });
 });
