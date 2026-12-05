@@ -17,7 +17,7 @@ import { closeAll, drawn, later, only, press, underAct, until } from "./alpha.ts
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { alsoPending, textReview, type TextReviewScene } from "./fakes/text-review.ts";
-import { approveButtons, bindDirect, directProposal, lastOwnerTurn, openAssistant, reviewProposal, sendTyped, speak, startVoice } from "./review-support.tsx";
+import { approveButtons, bindDirect, directProposal, lastOwnerTurn, openAssistant, reviewProposal, sendTyped, setAskFirst, speak, startVoice } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
