@@ -134,6 +134,12 @@ pure def openExisting(
 
 ### Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date
 
+In standalone Reminders, Ask Alpha can press New reminder, fill its labeled
+fields, choose the fixed Repeat, Alert and Priority options, and go Back.
+The selected option is confirmed by the form when it returns. The List page
+offers Back and keeps the owner's list names private. The owner uses Save
+directly in the standalone editor.
+
 ```quint
 pure def canOpenPage(e: Editor, page: EditorPage): bool =
   e.open and e.page == FormPage and page != FormPage
