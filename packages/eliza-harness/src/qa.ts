@@ -9,13 +9,15 @@ import { alphaCacheDir } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
 import { qaGmail } from "./providers/google-gmail.ts";
 import { qaMaps } from "./providers/google-maps.ts";
+import type { RunningProvider } from "./providers/shared.ts";
+import { consentToSlack, slackNetwork, startQaSlack } from "./providers/slack-provider.ts";
 import { realModel } from "./serve.ts";
 import { type Agent, type Cloud, type DeviceKey, startAgent, startCloud } from "./services.ts";
 
 /**
  * What the QA lever's runs are told of the services they share: where to ask for an agent, the local cloud every agent
- * of the run calls, the one owner's device key, and the phone's own character, so a real model is given the phone's
- * system prompt. Written to `services.json` in the state directory, which only this user reads.
+ * of the run calls, and the one owner's device key. Each agent asked for starts with the phone's own character as the
+ * built pack holds it then, so a real model is given the system prompt of the latest rebuild. Written to `services.json` in the state directory, which only this user reads.
  */
 export interface QaServices {
   readonly pid: number;
@@ -25,6 +27,8 @@ export interface QaServices {
   readonly key: DeviceKey;
   /** The device key of the second owner, whose Gmail is connected over the fake mailbox `qaMail`: a conversation that asks for Gmail runs as this owner. */
   readonly mailKey: DeviceKey;
+  /** The device key of the third owner, on the free plan with no credits and complimentary compute, as the owner's own phone is: a conversation that asks for `plan` runs as this owner. */
+  readonly freeKey: DeviceKey;
   /** `scripted`, or the real model `ALPHA_DEV_MODEL` named when the services started. */
   readonly model: string;
   /** Where each model call of the run is logged, one JSON line each, when the model is a real one. */
@@ -37,11 +41,18 @@ export interface QaServices {
 /** One agent of the QA services: a fresh process over state of its own, gone when it is stopped. */
 export interface QaAgent { readonly id: string; readonly origin: string; readonly token: string; readonly key: DeviceKey }
 
+/**
+ * What a conversation asks of its agent: `gmail`, the owner whose Gmail is connected; `plan`, the owner on the free
+ * plan with zero credit balance; `slack`, signed in to the Alpha Team workspace of a Slack fake of its own (`startQaSlack`).
+ */
+export interface AgentAsked { readonly gmail?: boolean; readonly plan?: "free-zero-balance"; readonly slack?: boolean }
+
 /** The state directory of the QA services, outside the repository: `ALPHA_QA_STATE`, as the lever names it for its worktree. */
 export const qaState = () => alphaCacheDir("ALPHA_QA_STATE", "qa", "default");
 
 const owner = { email: "owner@alpha.test", credits: 2_000_000_000 };
 const gmailOwner = { email: "gmail@alpha.test", credits: 2_000_000_000 };
+const freeOwner = "free@alpha.test";
 const idleStopMs = 45 * 60_000;
 
 async function body(incoming: IncomingMessage): Promise<Record<string, unknown>> {
@@ -52,11 +63,25 @@ async function body(incoming: IncomingMessage): Promise<Record<string, unknown>>
   return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
 }
 
+/** One JSON call to `agent`'s own route `route`, under its launch token. */
+async function agentSays<A>(agent: Agent, route: string, body: unknown): Promise<A> {
+  const answer = await fetch(`${agent.origin}${route}`, { method: "POST", headers: { authorization: `Bearer ${agent.token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!answer.ok) throw new Error(`${route} answered ${answer.status} ${(await answer.text()).slice(0, 300)}`);
+  return await answer.json() as A;
+}
+
+/** Sign `agent` in to the Slack at `origin` as the owner does: Connect workspace, the browser's approval, and the agent redeeming it. */
+async function signedInToSlack(agent: Agent, origin: string): Promise<void> {
+  const { authorizeUrl } = await agentSays<{ authorizeUrl: string }>(agent, "/api/slack/oauth/start", {});
+  await agentSays<unknown>(agent, "/api/slack/oauth/complete", await consentToSlack(origin, authorizeUrl));
+}
+
 /**
- * Serve the QA services until stopped or idle: one local cloud with two signed-in, funded owners, the second with Gmail
- * connected over the fake mailbox `qaMail`, whose model is the real one `ALPHA_DEV_MODEL` names or the scripted one,
- * and an agent of the built pack for whoever asks, as the owner with Gmail where it asks for `gmail`, each over
- * fresh state in the owner's time zone, started in a few seconds and gone when its asker stops it. A start clears only
+ * Serve the QA services until stopped or idle: one local cloud with three signed-in owners, two funded, the second
+ * with Gmail connected over the fake mailbox `qaMail`, and the third on the free plan with zero credit balance, whose
+ * model is the real one `ALPHA_DEV_MODEL` names or the scripted one, and an agent of the built pack for whoever asks,
+ * as the owner `AgentAsked` names and signed in to a Slack of its own where it asks for `slack`, each over fresh state
+ * in the owner's time zone, started in a few seconds and gone, with its Slack, when its asker stops it. A start clears only
  * what the services keep in the state directory, so the lever's run records and rebuild logs beside them stay.
  */
 export async function serveQa(): Promise<void> {
@@ -66,35 +91,45 @@ export async function serveQa(): Promise<void> {
   const real = realModel();
   const modelLog = path.join(state, "model.jsonl");
   if (real !== undefined) process.env.ALPHA_MODEL_TIMING_LOG = modelLog;
-  const { character } = await builtPack();
   const cloud: Cloud = await startCloud(
     path.join(state, "harness"),
-    [owner.email, gmailOwner.email],
+    [owner.email, gmailOwner.email, freeOwner],
     owner.credits,
     real,
     { emulated: true },
     qaMaps,
     qaGmail(Date.now(), gmailOwner.email),
     [gmailOwner.email],
+    [freeOwner],
   );
   const key = cloud.owners.get(owner.email);
   if (key === undefined) throw new Error(`missing device key for ${owner.email}`);
   const gmailKey = cloud.owners.get(gmailOwner.email);
   if (gmailKey === undefined) throw new Error(`missing device key for ${gmailOwner.email}`);
+  const freeKey = cloud.owners.get(freeOwner);
+  if (freeKey === undefined) throw new Error(`missing device key for ${freeOwner}`);
   const token = randomBytes(24).toString("base64url");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const agents = new Map<string, Agent>();
+  const slacks = new Map<string, RunningProvider>();
   let lastAsked = Date.now();
   const directory = (id: string) => path.join(state, "agents", id);
   const retire = async (id: string, agent: Agent | undefined) => {
     await agent?.stop();
+    await slacks.get(id)?.stop();
+    slacks.delete(id);
     fs.rmSync(directory(id), { recursive: true, force: true });
   };
-  const started = async (cloudApi: string | undefined, useGmail: boolean): Promise<QaAgent> => {
+  const started = async (cloudApi: string | undefined, asked: AgentAsked): Promise<QaAgent> => {
     const id = randomBytes(6).toString("hex");
-    const chosenKey = useGmail ? gmailKey : key;
-    const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, chosenKey, character, false, undefined, timeZone);
+    const chosenKey = asked.plan === "free-zero-balance" ? freeKey : asked.gmail === true ? gmailKey : key;
+    const { character } = await builtPack();
+    const slack = asked.slack === true ? await startQaSlack(Date.now()) : undefined;
+    if (slack !== undefined) slacks.set(id, slack);
+    const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin))
+      .catch(async (cause: unknown) => { await retire(id, undefined); throw cause; });
     agents.set(id, running);
+    if (slack !== undefined) await signedInToSlack(running, slack.origin).catch(async (cause: unknown) => { agents.delete(id); await retire(id, running); throw cause; });
     return { id, origin: running.origin, token: running.token, key: chosenKey };
   };
   const stopAll = async () => {
@@ -111,7 +146,9 @@ export async function serveQa(): Promise<void> {
     if (incoming.method === "GET" && url.pathname === "/mail-lease") return json(outgoing, 200, { access: await cloud.mailAccess(url.searchParams.get("gmail") === "true" ? gmailOwner.email : owner.email) });
     if (incoming.method === "POST" && url.pathname === "/agents") {
       const asked = await body(incoming);
-      return json(outgoing, 200, await started(typeof asked.cloudApi === "string" ? asked.cloudApi : undefined, asked.gmail === true));
+      return json(outgoing, 200, await started(typeof asked.cloudApi === "string" ? asked.cloudApi : undefined, {
+        gmail: asked.gmail === true, slack: asked.slack === true, ...(asked.plan === "free-zero-balance" ? { plan: asked.plan } : {}),
+      }));
     }
     const named = /^\/agents\/([a-f0-9]{12})$/.exec(url.pathname)?.[1];
     if (incoming.method === "DELETE" && named !== undefined) {
@@ -142,6 +179,7 @@ export async function serveQa(): Promise<void> {
     },
     key,
     mailKey: gmailKey,
+    freeKey,
     model: real === undefined ? "scripted" : process.env.ALPHA_DEV_MODEL ?? "",
     modelLog,
     built: process.env.ALPHA_QA_BUILT ?? "",

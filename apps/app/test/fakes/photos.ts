@@ -94,6 +94,13 @@ export function photosScene(): PhotosScene {
   };
 }
 
+/** Camera's recording number `number` as MediaStore lists it once saved: the owner's newest item, a video of `size` bytes. */
+export function savedVideo(scene: PhotosScene, number: number, size: number) {
+  const newest = Math.max(0, ...scene.rows.map(({ date }) => date)) + 60_000;
+  scene.rows.unshift({ ...row(number, `Video ${number}.mp4`, true), id: `m:external_primary:v:${number}`, kind: "video", date: newest, size, duration: 1, path: `https://localhost/_alpha_video_/video-${number}.mp4`, revision: `rev-video-${number}` });
+  scene.changed();
+}
+
 type PhotoPermissions = Pick<PermittedPhotosPlugin, "libraryAccess" | "requestLibraryAccess" | "openLibrarySettings">;
 
 export type EditPicture = NonNullable<PhotosScene["editPreview"]>;
@@ -148,6 +155,20 @@ export function alphaPhotos(scene: PhotosScene): Faked {
     const session = "alpha-test-photo-edit";
     const preview = { sessionId: session, operationId: session, image: photo, width: 1, height: 1, reduced: false, maxEdge: 1024, filter: "none", canReplace: true };
     let nextRowId = Math.max(0, ...scene.rows.map((item) => Number(ownedKey(item).replace(/^v:/, "")) || 0));
+    let changes = 0;
+    const statuses = { favorite: "favorited", unfavorite: "unfavorited", trash: "trashed", restore: "restored" } as const;
+    const flagged = ({ operation, items }: Parameters<PhotosPlugin["changeMany"]>[0]) => {
+      const outcomes = items.map(({ id, revision }) => {
+        const found = scene.rows.find((item) => item.id === id && (item.mutationRevision ?? item.revision) === revision);
+        if (found === undefined) return { id, status: "stale" as const };
+        Object.assign(found, operation === "favorite" || operation === "unfavorite" ? { favorite: operation === "favorite" } : { trashed: operation === "trash" });
+        found.mutationRevision = `rev-${operation}-${++changes}`;
+        const { owned: _owned, ...item } = found;
+        return { id, status: statuses[operation], item };
+      });
+      scene.changed();
+      return { status: outcomes.every(({ status }) => status !== "stale") ? "complete" : "partial", outcomes };
+    };
     let activeSession: string | undefined;
     let confirmations = 0;
     let beganEdit = false;
@@ -241,7 +262,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         }
         return Promise.resolve({ status: "not-started", operationId });
       },
-      changeMany: (input) => scene.changeMany?.(input) ?? Promise.reject(new Error("No matching photo change")),
+      changeMany: (input) => scene.changeMany?.(input) ?? Promise.resolve(flagged(input)),
       /** Kept apart from the editor as the phone's receipts are: what was saved is still found once the editor has closed. */
       cancelEdit: () => {
         activeSession = undefined;

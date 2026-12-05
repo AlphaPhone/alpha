@@ -78,7 +78,10 @@ async function setShell(
   view: View | undefined,
   detent: Detent,
 ) {
-  await drawn(() => alpha.runtime.runPromise(Effect.ignore(Effect.flatMap(Shell, (m) => m.send({ type: "goHome" })))));
+  // spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"
+  const home = () => drawn(() => alpha.runtime.runPromise(Effect.ignore(Effect.flatMap(Shell, (m) => m.send({ type: "goHome" })))));
+  await home();
+  await home();
   await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0 && s.assistant === "Bar");
   if (view !== undefined) {
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "openView", view }))));
@@ -182,13 +185,13 @@ describe("observation.chatHeight", () => {
 
     await setShell(alpha, "Notes", "Bar");
     await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Notes");
-    await until(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-    await press("Talk");
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
     await speakAndWait(alpha, area, world, "Spoken from Notes pill", "turn-5");
     expect(metaAt(world, 4)?.observation).toMatchObject({ view: "notes", sensitive: false, chatHeight: "hidden" });
 
     await setShell(alpha, undefined, "Bar");
+    await press("Stop voice conversation");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
     await until(alpha, area, Dock, (s) => !s.voice);
     await tuckBar(alpha, area);

@@ -3,8 +3,8 @@ import type { DeviceOperation } from "@elizaos/agent";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
-import { button, hardware, press, until } from "./alpha.tsx";
-import { askOnPhone, elizaOwner, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
+import { button, press } from "./alpha.tsx";
+import { askOnPhone, bareHome, elizaOwner, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
 
 const owner = elizaOwner("phone");
 
@@ -22,8 +22,7 @@ it('Open Phone, Contacts and the empty dial pad through Ask Alpha (spec/app/assi
       expect(document.querySelector(`section[aria-label="${view}"]`)).not.toBeNull();
     });
     await finishTurn(alpha, runtime, turn);
-    await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
+    await bareHome(alpha);
   }
 
   await raiseConversation(alpha, runtime);

@@ -2,7 +2,7 @@
 import type { TurnContext } from "@elizaos/agent";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { Effect, Schema } from "effect";
-import { afterEach, beforeAll, expect, it } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { owned } from "@repo/eliza-harness";
 import { Machine as Listing } from "../gen/app__workflows__list.effect.vibe";
 import { Machine as Automations } from "../gen/app__workflows__automations.effect.vibe";
@@ -31,7 +31,7 @@ const openWorkflow = (title: string) => drawn(() => {
 
 const NoticePage = Schema.Struct({
   serviceStatus: Schema.Literal("ready"),
-  notifications: Schema.Array(Schema.Struct({ title: Schema.String, body: Schema.String })),
+  notifications: Schema.Array(Schema.Struct({ title: Schema.String, body: Schema.String, deepLink: Schema.optionalKey(Schema.String) })),
 });
 
 const ResidentConversation = Schema.Struct({ conversation: Schema.Struct({ id: Schema.String }) });
@@ -48,7 +48,7 @@ const readWorkflowList = Schema.decodeUnknownSync(Schema.Struct({
 const ResidentTasks = Schema.Struct({
   tasks: Schema.Array(Schema.Struct({
     taskId: Schema.String, promptInstructions: Schema.String, trigger: Schema.Unknown,
-    state: Schema.Struct({ status: Schema.String, firedAt: Schema.optionalKey(Schema.String) }),
+    state: Schema.Struct({ status: Schema.String, firedAt: Schema.optionalKey(Schema.String), lastDecisionLog: Schema.optionalKey(Schema.String) }),
   })),
 });
 const ResidentPrompts = Schema.Struct({
@@ -62,7 +62,7 @@ const ResidentMessages = Schema.Struct({
   messages: Schema.Array(Schema.Struct({ role: Schema.String, text: Schema.String })),
 });
 
-// spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"; spec/agent/index.md, "The page names the query values each gated route can receive"
+// spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"; spec/agent/index.md, "The page names the query values each gated route can receive"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's"
 it("Runs Morning check-in end-to-end against the real resident agent and delivers its notification", async () => {
   const { alpha } = await openOver(elizaWorld(elizaHandle), only("home", "view:Workflows", "notice"));
   await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
@@ -86,7 +86,7 @@ it("Runs Morning check-in end-to-end against the real resident agent and deliver
   const rawNotices = await alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) =>
     agent.call(HttpClientRequest.get("/api/notifications?nativeTransport=true"))));
   const page = Schema.decodeUnknownSync(NoticePage)(rawNotices);
-  expect(page.notifications.some((notice) => notice.title === "Morning check-in" && notice.body.trim() !== "")).toBe(true);
+  expect(page.notifications.some((notice) => notice.title === "Morning check-in" && notice.body.trim() !== "" && notice.deepLink === "/chat")).toBe(true);
 }, 300_000);
 
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"
@@ -111,11 +111,8 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   };
 
   const before = await morning();
-  if (before.state.status === "fired") {
-    const task = `/api/scheduled-tasks/${encodeURIComponent(before.taskId)}`;
-    await elizaHandle.agentSays<unknown>(`${task}/complete`, {});
-    await elizaHandle.agentSays<unknown>(`${task}/reopen`, {});
-  }
+  await elizaHandle.agentSays<unknown>(`/api/scheduled-tasks/${encodeURIComponent(before.taskId)}/snooze`, { untilIso: new Date(Date.now() + 2_000).toISOString() });
+  await vi.waitFor(async () => expect((await morning()).state).toMatchObject({ status: "fired", lastDecisionLog: "fired" }), { timeout: 90_000, interval: 1_000 });
   const listResult = await workflow("Which workflows do I have?", { action: "list" });
   expect(listResult).toMatchObject({ mutationApplied: false });
   const listed = readWorkflowList(listResult);
@@ -133,6 +130,12 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const after = await morning();
   expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
   expect(Date.parse(after.state.firedAt ?? "")).toBeGreaterThanOrEqual(requestedAt);
+  const ranAgainAt = Date.now();
+  const again = await workflow("Run the morning check-in again", { action: "run", workflowName: "the morning check-in" });
+  expect(again).toMatchObject({ automation: { id: before.taskId, name: "Morning check-in" } });
+  const afterAgain = await morning();
+  expect(afterAgain).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
+  expect(Date.parse(afterAgain.state.firedAt ?? "")).toBeGreaterThanOrEqual(ranAgainAt);
 
   const name = "Daily phone messages digest";
   const instruction = "Summarize the day's phone text messages. Say if they could not be read. Use read-only tools and post only in this conversation.";

@@ -614,8 +614,9 @@ pane, with no Apps drawer, open app or text Ask above it and Ask Alpha
 resting at its sheet. This rule does not see Home editing; keeping cards
 closed while Home is edited is Home's rule. The
 phone's landscape geometry and the same Shell route must still admit
-the request when the app opens. Workflows opens with Ask at rest. The
-card opens the view without running a workflow or acknowledging a brief.
+the request when the app opens. Workflows opens beside the sheet, as any
+app the owner opens does. The card opens the view without running a
+workflow or acknowledging a brief.
 
 ```quint
 pure def canOpenCardBeside(c: Cards, kind: Kind, shell: S::Shell, landscapePhone: bool, shown: bool): bool =

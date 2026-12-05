@@ -22,7 +22,7 @@ import { approveButtons, bindDirect, directProposal, lastOwnerTurn, openAssistan
 underAct();
 afterEach(closeAll);
 
-const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view:Notes", "view:Phone", "notice");
+const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view:Notes", "view:Phone", "view:Calendar", "notice");
 
 function bindDirectRead(world: Scene, review: TextReviewScene) {
   const { conversationId, messageId, requestId } = lastOwnerTurn(world);
@@ -185,7 +185,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
     world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: Date.now() - 60_000, body: "Lunch at noon?", read: false });
     const review = textReview(world.notes.owner, "voice-calls", { type: "calls_read_recent", window: "today" });
-    review.extraCapabilities.push("calls.recent-read.v1", "messages.recent-read.v1");
+    review.extraCapabilities.push("calls.recent-read.v1", "messages.recent-read.v1", "calendar.draft.v1");
     world.telephony.textReview = review;
     const { alpha, area } = await bootApp(world, false, false);
     await startVoice(alpha, area);
@@ -218,6 +218,23 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(4), { timeout: 10_000 }));
     expect(review.claims.slice(-2).toSorted()).toEqual(["both-calls", "both-texts"]);
     await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
+
+    // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for": a new event asked for in Talk on Home opens Calendar's form beside Ask Alpha, Talk keeps listening, and Alpha's reply is spoken with no failed read shown.
+    const start = new Date();
+    start.setHours(17, 0, 0, 0);
+    nextProposal(review, "voice-event", { type: "calendar_create_local", fields: {
+      title: "test event", start: start.toISOString(), end: new Date(start.getTime() + 3_600_000).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    } });
+    const beforeEvent = world.voice.spoken.length;
+    world.ask.nextReplyChunks = ["Opening a new event for test event."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "Create an event at 5pm today called test event"));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === "Calendar");
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening" && s.mic === "On");
+    expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-event", result: { kind: "calendar-draft", status: "opened" } }));
+    expect(world.voice.spoken.slice(beforeEvent).map((said) => said.text)).toContain("Opening a new event for test event.");
+    expect(document.body.textContent).not.toContain("Alpha couldn’t complete that read.");
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("test event");
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"

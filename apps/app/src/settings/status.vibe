@@ -1,13 +1,20 @@
-// spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"; spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in"
+// spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"; spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects"
 import { phoneStatusKey, readPhoneStatus, type PhoneStatus } from "@elizaos/agent"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import { percentOfLevel } from "../../gen/app__settings__facts.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
+import * as Updates from "../../gen/app__update.effect.vibe"
 import { AccountShelf } from "../account/bridge.vibe"
-import { registered, systemOf } from "../platform/index.vibe"
+import { appVersion, noticesOf, registered, systemOf } from "../platform/index.vibe"
 
 const streams = [["music", "media"], ["ring", "ring"], ["alarm", "alarm"]] as const
 type Account = NonNullable<PhoneStatus["account"]>
+type App = NonNullable<PhoneStatus["app"]>
+type Notices = NonNullable<PhoneStatus["notices"]>
+type Finding = NonNullable<App["update"]>["finding"]
+const findings = {
+  Unchecked: undefined, Installable: "installable", NothingNewer: "nothing-newer", OtherKey: "other-key", CheckFailed: "check-failed", InstallingIt: "installing",
+} as const satisfies Record<Updates.Finding, Finding | undefined>
 const themeNames = { Light: "light", Dark: "dark", System: "system" } as const satisfies Record<Prefs.Theme, NonNullable<PhoneStatus["appearance"]>>
 
 /** How long a turn waits for Android's own answer about the battery or the volumes before it goes without it. */
@@ -28,31 +35,78 @@ effect function accountNow(): (Account | undefined)!! {
   return readPhoneStatus({ [phoneStatusKey]: { account: { signedIn: true, contact } } })?.account ?? { signedIn: true }
 }
 
+// spec/app/update/index.md, "Each turn tells the agent the installed build and what the last check found: an update that installs here, nothing newer, a newer build signed with another key, a check that failed, or an install under way"
+/** Alpha as the phone reported it installed, with the version name this build was made as and what its last update check found; nothing before the phone reported it. */
+effect function appNow(): (App | undefined)!! {
+  const updates = Context.getOption(try Effect.context<never>(), Updates.Machine)
+  if (Option.isNone(updates)) return undefined
+  const state = try updates.value.get()
+  if (state.installed <= 0) return undefined
+  const finding = findings[Updates.finding(state)]
+  const offered = finding === "other-key" ? { build: state.others }
+    : finding === "installable" || finding === "installing" ? { build: state.offer.release.version, ...(Updates.offerName(state) === "" ? {} : { version: Updates.offerName(state) }) }
+    : {}
+  const version = appVersion()
+  const app = { build: state.installed, ...(version === "" ? {} : { version }), ...(finding === undefined ? {} : { update: { finding, ...offered } }) }
+  return readPhoneStatus({ [phoneStatusKey]: { app } })?.app
+}
+
+/** An app's name as Android lists it, on one line and short enough to send, or a stand-in where nothing of it is left. */
+function appLabel(label: string): string {
+  return label.toWellFormed().replace(/[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 64).trim() || "an app"
+}
+
 /** Android's answer to `call`, or nothing where it did not answer within a moment. */
 const answered = <A>(call: () => Promise<A>) => Effect.map(Effect.option(timeout(tryPromise(call), androidWait)), Option.getOrUndefined)
 
-/** What the phone reads of itself for a turn sent now, each part only where it could be read: the battery and the volumes from Android, the appearance and text size Alpha holds, and the account signed in. */
+// spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects"
+/** Whether the phone collects other apps' notifications for Alpha and, while it does, how many each app has out as it lists them now, never their titles or text, beside how many of Alpha's own notices are out; nothing where the phone did not answer in time. */
+effect function noticesNow(): (Notices | undefined)!! {
+  if (!registered("ElizaNotifications")) return undefined
+  const [mirror, listed] = try Effect.all([answered(() => noticesOf().mirrorStatus()), answered(() => noticesOf().list())], { concurrency: "unbounded" })
+  if (mirror === undefined) return undefined
+  const rows = listed?.items ?? []
+  const own = Math.min(rows.filter(({ source }) => source === "own").length, 999)
+  const owned = own === 0 ? {} : { own }
+  const stop = !mirror.enabled ? "off" : mirror.paused ? "paused" : !mirror.accessGranted ? "not-allowed" : mirror.apps.length === 0 ? "no-apps" : undefined
+  const counts = new Map<string, number>()
+  for (const { source, appLabel: label } of rows) {
+    if (source !== "external") continue
+    const app = appLabel(label)
+    counts.set(app, (counts.get(app) ?? 0) + 1)
+  }
+  const apps = [...counts].slice(0, 50).map(([app, count]) => ({ app, count: Math.min(count, 999) }))
+  const notices = stop !== undefined ? { collecting: stop, ...owned }
+    : { collecting: "on", ...(listed === undefined || !mirror.connected ? {} : { apps }), ...owned }
+  return readPhoneStatus({ [phoneStatusKey]: { notices } })?.notices
+}
+
+/** What the phone reads of itself for a turn sent now, each part only where it could be read: the battery and the volumes from Android, the appearance and text size Alpha holds, the account signed in, and the notifications Alpha collects. */
 export effect function phoneStatus(): (PhoneStatus | undefined)!!Prefs.Machine {
   const prefs = try (try Prefs.Machine).get()
   const system = registered("ElizaSystem") ? try answered(() => systemOf()) : undefined
-  const [facts, settings] = try Effect.all([
+  const [facts, settings, notices] = try Effect.all([
     system === undefined ? succeed(undefined) : answered(() => system.getSystemFacts()),
     system === undefined ? succeed(undefined) : answered(() => system.getDeviceSettings()),
+    noticesNow(),
   ], { concurrency: "unbounded" })
   const percent = facts?.batteryPercent
   const battery = percent === undefined || !Number.isInteger(percent) || percent < 0 || percent > 100 ? undefined
-    : { percent, ...(facts?.charging === undefined ? {} : { charging: facts.charging }), ...(facts?.powerSave === undefined ? {} : { powerSave: facts.powerSave }) }
+    : { percent, ...(facts?.charging === undefined ? {} : { charging: facts.charging }), ...(facts?.plugged === undefined ? {} : { plugged: facts.plugged }), ...(facts?.powerSave === undefined ? {} : { powerSave: facts.powerSave }) }
   const volumes = streams.flatMap(([android, stream]) => {
     const volume = settings?.volumes.find((one) => one.stream === android)
     return volume === undefined || volume.max <= 0 || volume.current < 0 || volume.current > volume.max ? [] : [{ stream, percent: percentOfLevel(volume.current, volume.max) }]
   })
   const account = try accountNow()
+  const app = try appNow()
   const status: PhoneStatus = {
     ...(battery === undefined ? {} : { battery }),
     ...(volumes.length === 0 ? {} : { volumes }),
     ...(prefs.keeping.read.status === "Loading" ? {} : { appearance: themeNames[prefs.kept] }),
     ...(prefs.size === 0 ? {} : { textSize: prefs.size }),
     ...(account === undefined ? {} : { account }),
+    ...(app === undefined ? {} : { app }),
+    ...(notices === undefined ? {} : { notices }),
   }
   return Object.keys(status).length === 0 ? undefined : status
 }

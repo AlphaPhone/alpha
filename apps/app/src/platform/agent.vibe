@@ -556,9 +556,9 @@ export const relayedAgent = Layer.sync(Agent, () => {
   return over(pluginBridge(plugin), plugged(plugin), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(plugin))
 })
 
-/** What a form the agent asked to open with the owner's draft came to: applied when it opened, refused as not dispatched when it did not, and nothing when the operation takes no such result. */
-export function draftOpened<T extends DeviceOperationType>(operation: Extract<DeviceOperation, { type: T }>, kind: string, opened: boolean) {
-  const result = readResult(operation, { kind, status: opened ? "opened" : "unavailable" })
+/** What a form the agent asked to open with the owner's draft came to: applied when it opened or when another unsaved draft held it, refused as not dispatched when it could not open, and nothing when the operation takes no such result. */
+export function draftOpened<T extends DeviceOperationType>(operation: Extract<DeviceOperation, { type: T }>, kind: string, status: "opened" | "draft-open" | "unavailable") {
+  const result = readResult(operation, { kind, status })
   if (result === undefined) return undefined
-  return opened ? { kind: "applied", result } as const : { kind: "refused", code: NOT_DISPATCHED, result } as const
+  return status === "unavailable" ? { kind: "refused", code: NOT_DISPATCHED, result } as const : { kind: "applied", result } as const
 }

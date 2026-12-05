@@ -436,6 +436,21 @@ const sourceRevisionOf = (row: AndroidCalendarRow) => [...JSON.stringify([row.id
 const revisionOf = (event: AndroidCalendarEvent) => [...JSON.stringify([event.title, event.body, event.location, event.begin, event.end])]
   .reduce((digest, char) => BigInt.asUintN(256, digest * 1_000_003n + BigInt(char.codePointAt(0) ?? 0)), 1n).toString(16).padStart(64, "0");
 
+/** `SelectedCalendarReader.next`: the first timed event starting from `now` up to the phone's local midnight thirty days on, in this phone's zone. */
+function nextEvent(events: ReadonlyArray<AndroidCalendarEvent>, now: number) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const last = new Date(now);
+  last.setHours(0, 0, 0, 0);
+  last.setDate(last.getDate() + 30);
+  const end = last.getTime();
+  const [first] = events.filter((event) => !event.allDay && event.begin >= now && event.begin < end).sort((left, right) => left.begin - right.begin);
+  const instant = (at: number) => new Date(at).toISOString();
+  return {
+    version: 1, kind: "calendar_read_next", window: { start: instant(now), end: instant(end), timeZone },
+    event: first === undefined ? null : { title: first.title ?? "", start: instant(first.begin), end: instant(first.end), allDay: false, timing: "upcoming", timeZone },
+  };
+}
+
 /**
  * `CalendarPlugin.java`, the `ElizaCalendar` plugin: Android's one prompt for Calendar access, the phone's calendars
  * and events of a range, which it lists only once access is granted, a create journaled under its creation identity
@@ -535,9 +550,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       if (op.target !== undefined && (event === undefined || revisionOf(event) !== op.target.revision)) return Promise.resolve({ status: "conflict" });
       if (scene.holdReview) await new Promise<void>((release) => { scene.heldReview = release; });
       if (scene.review !== "applied") return Promise.resolve({ status: scene.review });
-      if (op.type === "calendar_read_next") {
-        return Promise.resolve({ status: "applied", result: { version: 1, kind: "calendar_read_next", window: { start: "2026-11-24T00:00:00.000Z", end: "2026-11-25T00:00:00.000Z", timeZone: "UTC" }, event: null } });
-      }
+      if (op.type === "calendar_read_next") return Promise.resolve({ status: "applied", result: nextEvent(scene.phoneEvents, Date.now()) });
       const target = op.target ?? { sourceId: idOf("local"), eventId: `p${scene.phoneEvents.length + 1}`, revision: "0".repeat(64) };
       const said = op.fields === undefined ? undefined
         : { title: op.fields.title, body: op.fields.description, location: op.fields.location, begin: Date.parse(op.fields.start), end: Date.parse(op.fields.end) };

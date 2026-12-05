@@ -265,7 +265,7 @@ export function AssistantComposer({
       {...props}
     >
       {notice ? <AssistantDraftNotice {...notice} /> : null}
-      {unavailable ? <span role="status" className="sr-only">{reasons[unavailable]}</span> : null}
+      {unavailable ? <span role="status" className="sr-only" data-alpha-unavailable={unavailable}>{reasons[unavailable]}</span> : null}
       {!compact && attachments.length ? (
         <AssistantPendingAttachments attachments={attachments} limit={limit}
           className={pickedFiles ? cn("-mb-2", !bar && "-mx-3") : undefined}

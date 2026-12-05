@@ -265,15 +265,30 @@ pure def lawAPeerThatDoesNotTakeTheScreenGetsNoDay(observed: bool, onCalendar: b
   not(sendsDay(observed, onCalendar, { takes: false, declaresLocation: true, declaresPage: true }))
 ```
 
-### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in
+### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects
 
 So Ask Alpha answers "How much battery do I have left?" or "What account am
 I signed in with?" from what the phone read, and never from a guess. As a
-turn is sent the phone reads its battery level and whether it is charging,
-its media, ring and alarm volumes as percentages of each stream, the
-appearance and text size Alpha holds, and whether an Alpha account is signed
-in, with that account's email address or, where it has none, its phone
-number. Each part goes only where the phone could read it: Android is given
+turn is sent the phone reads its battery level, whether it is charging and
+whether it is plugged in (a phone holding a full charge, or one that paused
+charging to spare the battery, is plugged in without charging), its media,
+ring and alarm volumes as percentages of each stream, the appearance and
+text size Alpha holds, whether an Alpha account is signed in, with that
+account's email address or, where it has none, its phone number, and
+Alpha's installed version name and build with what its last update check
+found ([Updates](../update/index.md), "Each turn tells the agent the
+installed build and what the last check found: an update that installs
+here, nothing newer, a newer build signed with another key, a check that
+failed, or an install under way"), so "What version am I on?" and "How do I
+install it?" are answered from what Alpha holds. It also says whether the
+phone collects other apps' notifications for Alpha, as the policy chosen in
+Settings ([Collection](../notices/collection.md), "Story: Manage collection
+in Settings") stands: off, paused, on without Android's notification access,
+or on with no app chosen; and while it collects, how many notifications each
+app has out as the phone lists them, never a title or text, beside how many
+of Alpha's own notices are out. So "What notifications do I have?" is
+answered from it, and with collecting off the answer says so and that it is
+turned on in Settings → General → Notifications, never a guess. Each part goes only where the phone could read it: Android is given
 a moment to answer, and a part it did not answer in time is left out, never
 filled in. It goes beside the observation as `phoneStatus` when the peer
 takes the screen, and never from a sensitive screen. The account's contact goes to the
@@ -544,13 +559,21 @@ withheld layer stands in front, or the page is covered with no layer over
 it, the description holds no control and no text. Ask Alpha's own sheet
 covers nothing here: Home under it, at any height, is the view in front, as
 an open view is, and Home's cards and Apps tile, which stay drawn but take
-no input while Ask Alpha is open, are described with its tiles, the
+no input while Ask Alpha is open, are described with its tiles and as
+disabled, since no tap reaches them while it is open, the
 previews of conversations, email and calls on those cards withheld as
-everywhere (a part kept
+everywhere. A view, or Home, under Ask Alpha at full height is described
+as it draws, its controls as its own and not disabled, since a press or
+fill of one lowers Ask Alpha to its sheet first (a part kept
 from input only while Ask Alpha stands over it is marked
-`data-screen-shown`). A sensitive screen sends no
+`data-screen-shown`, and `data-screen-lowers` only while that is Ask Alpha
+at full height). Home under Talk beside it in landscape is described as it
+draws, its controls disabled, since nothing a press does lowers Talk. A
+sensitive screen sends no
 description, and neither do Wallet, Passwords or Approvals, whatever they
-show. When there is more than fits, the controls on the visible part of the
+show: a turn from one of those views states its screen sensitive, as a
+sensitive screen's turn does, so the agent is told the view is private and
+names nothing on it. When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
 cut; a very large page is read only up to a bound, and the description
 says so too.
@@ -565,7 +588,12 @@ Remove, Clear, Deny, Decline, Unsubscribe, Sign out and their like) or holds
 Send, Call, Pay, Delete or Sign out anywhere, or a link that is not a web
 address of Alpha's own. A control a view itself marks
 `data-consequence="none"` is not consequential whatever its name: a note's
-row, named by the title the owner wrote, only opens or selects that note.
+row, named by the title the owner wrote, only opens or selects that note,
+a chip's clear control the view marks as a filter's or a search's ("Clear
+filter") only takes that filter or search away, leaving every item as it
+was, while a chip that removes a picture from a draft stays consequential,
+and a photo's "Remove from
+favorites" only unmarks it, as "Favorite" marks it again.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WithheldView
@@ -581,6 +609,10 @@ pure def lawAWithheldViewIsNeverDescribed(observed: bool, sensitive: bool, peer:
 
 pure def lawAnUntoldTurnDescribesNothing(sensitive: bool, shown: ScreenView, peer: Peer): bool =
   not(describesScreen(false, sensitive, shown, peer))
+
+pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive or shown == WithheldView
+
+pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
 ```
 
 ### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review
@@ -604,7 +636,11 @@ ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
 held as typing does and submits nothing, and never into a read-only field,
 so the view's own handlers, and every guard of its machine, decide what
-happens.
+happens. While Ask Alpha stands at full height over the view, where no tap
+of the owner's reaches the control either, the phone lowers Ask Alpha to its sheet, as
+Back does, once it has found the control and that it may run, then finds
+it again and presses or fills it; a step that may not run leaves Ask Alpha
+where it stands.
 
 A press or fill of a control that is not consequential, proposed for the
 owner's own message whose words name it or supply the text to fill, runs

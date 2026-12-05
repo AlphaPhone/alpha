@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { list, record, text, texts } from "./device-data.ts";
+import { unjudged } from "./evaluate.ts";
 import { type QaCase, loadMatrix } from "./matrix.ts";
 import { type SpecStoryCoverage, specStoryCoverageLines, summarizeSpecStories } from "./stories.ts";
 
@@ -17,6 +18,8 @@ export interface Seen {
   readonly status: string;
   readonly at: number;
   readonly report: string;
+  /** For a pass, the checks of the state the case asks for that the lever left to a person: a pass with any proves what was said and done, not what the phone holds. */
+  readonly unjudged?: readonly string[];
   /** Local runs: how many of the case's fixture clauses the lever did not set up. */
   readonly unmet?: number;
   /** Device runs: the Alpha version it ran on. */
@@ -33,6 +36,12 @@ export interface LineCoverage {
   readonly section: string;
   readonly line: string;
   readonly cases: readonly CaseCoverage[];
+  /**
+   * How far its cases prove the line: `device` when every case passed on the phone and `local` when every case passed
+   * on this machine, each with the state judged; `unjudged` when every case passed somewhere but some only with the
+   * state left to a person, which proves no line; `open` otherwise.
+   */
+  readonly covered: "device" | "local" | "unjudged" | "open";
 }
 
 /** Every line of the owner's QA list with the matrix cases that serve it and their latest local and device results. */
@@ -136,10 +145,22 @@ function latest(files: readonly string[], device: boolean, problems: string[]): 
       if (id === "") continue;
       const unmet = list(record(result.observed).unmet).length;
       const version = text(result.alphaVersion) || text(report.alphaVersion);
-      found.set(id, { status: text(result.status), at, report: file, ...(device ? (version === "" ? {} : { alphaVersion: version }) : { unmet }) });
+      const status = text(result.status);
+      const left = status === "pass" ? unjudged(list(result.checks).map(record).map((check) => ({ name: text(check.name), verdict: text(check.verdict) }))) : [];
+      found.set(id, { status, at, report: file, ...(left.length === 0 ? {} : { unjudged: left }), ...(device ? (version === "" ? {} : { alphaVersion: version }) : { unmet }) });
     }
   }
   return found;
+}
+
+/** Whether `seen` is a pass that judged everything its case asks for, the state included. */
+export const judgedPass = (seen: Seen | undefined) => seen?.status === "pass" && seen.unjudged === undefined;
+
+function coveredBy(cases: readonly CaseCoverage[]): LineCoverage["covered"] {
+  if (cases.length === 0) return "open";
+  if (cases.every((one) => judgedPass(one.device))) return "device";
+  if (cases.every((one) => judgedPass(one.local))) return "local";
+  return cases.every((one) => one.local?.status === "pass" || one.device?.status === "pass") ? "unjudged" : "open";
 }
 
 /** Map each line of `qaList` to the cases of the matrix in `matrixDir` that serve it, with each case's latest result in `local` and `device` reports. */
@@ -153,7 +174,10 @@ export function coverage(qaList: readonly QaLine[], matrixDir: string, local: re
     const there = ranOnDevice.get(id);
     return { id, ...(here === undefined ? {} : { local: here }), ...(there === undefined ? {} : { device: there }) };
   };
-  const lines = qaList.map((line) => ({ section: line.section, line: line.line, cases: matrix.cases.filter((one) => serves(line, one)).map((one) => seen(one.id)) }));
+  const lines = qaList.map((line) => {
+    const cases = matrix.cases.filter((one) => serves(line, one)).map((one) => seen(one.id));
+    return { section: line.section, line: line.line, cases, covered: coveredBy(cases) };
+  });
   const specStories = rootDir === undefined ? undefined : summarizeSpecStories(rootDir);
   return {
     lines,
@@ -173,13 +197,16 @@ const when = (at: number) => {
 
 const said = (where: string, seen: Seen | undefined) => (seen === undefined
   ? `${where} never`
-  : `${where} ${seen.status}${seen.unmet ? ` (${String(seen.unmet)} setup unmet)` : ""} ${when(seen.at)}${seen.alphaVersion === undefined ? "" : ` Alpha ${seen.alphaVersion}`}`);
+  : `${where} ${seen.status}${seen.unjudged === undefined ? "" : " (state unjudged)"}${seen.unmet ? ` (${String(seen.unmet)} setup unmet)` : ""} ${when(seen.at)}${seen.alphaVersion === undefined ? "" : ` Alpha ${seen.alphaVersion}`}`);
 
-/** `found` for a person: each section, its lines with how many of their cases passed (✓ every case on the device, ~ every case locally), and each case's latest local and device result. */
+/** `found` for a person: each section, its lines marked as covered (✓ device, ~ local, ◦ only with some state unjudged, • open) with how many of their cases passed, and each case's latest local and device result. */
 export function coverageLines(found: Coverage): string[] {
   const width = Math.max(0, ...found.lines.flatMap((line) => line.cases.map((one) => one.id.length)));
-  const mark = (cases: readonly CaseCoverage[]) => (cases.every((one) => one.device?.status === "pass") ? "✓" : cases.every((one) => one.local?.status === "pass") ? "~" : "•");
-  const passed = (cases: readonly CaseCoverage[], where: "local" | "device") => `${String(cases.filter((one) => one[where]?.status === "pass").length)}/${String(cases.length)}`;
+  const marks = { device: "✓", local: "~", unjudged: "◦", open: "•" } as const;
+  const passed = (cases: readonly CaseCoverage[], where: "local" | "device") => {
+    const open = cases.filter((one) => one[where]?.status === "pass" && !judgedPass(one[where])).length;
+    return `${String(cases.filter((one) => judgedPass(one[where])).length)}/${String(cases.length)}${open === 0 ? "" : ` +${String(open)} state unjudged`}`;
+  };
   const out: string[] = [];
   let section = "";
   for (const line of found.lines) {
@@ -187,15 +214,16 @@ export function coverageLines(found: Coverage): string[] {
       out.push(`${section === "" ? "" : "\n"}## ${line.section}`);
       section = line.section;
     }
-    out.push(line.cases.length === 0 ? `✗ ${line.line}  (no matrix case)` : `${mark(line.cases)} ${line.line}  (local ${passed(line.cases, "local")}, device ${passed(line.cases, "device")})`);
+    out.push(line.cases.length === 0 ? `✗ ${line.line}  (no matrix case)` : `${marks[line.covered]} ${line.line}  (local ${passed(line.cases, "local")}, device ${passed(line.cases, "device")})`);
     for (const one of line.cases) out.push(`    ${one.id.padEnd(width)}  ${said("local", one.local)} · ${said("device", one.device)}`);
   }
   const all = [...new Map(found.lines.flatMap((line) => line.cases.map((one) => [one.id, one] as const))).values()];
   const lines = found.lines.filter((line) => line.cases.length > 0);
+  const every = (where: "local" | "device") => lines.filter((line) => line.cases.every((one) => judgedPass(one[where]))).length;
   out.push(
     "",
-    `${String(found.lines.length)} lines: ${String(lines.filter((line) => line.cases.every((one) => one.local?.status === "pass")).length)} pass every case locally, ${String(lines.filter((line) => line.cases.every((one) => one.device?.status === "pass")).length)} on the device; ${String(found.uncovered.length)} have no case`,
-    `${String(all.length)} cases: ${String(all.filter((one) => one.local === undefined).length)} never run locally, ${String(all.filter((one) => one.device === undefined).length)} never on the device; from ${String(found.reports.local)} local and ${String(found.reports.device)} device reports`,
+    `${String(found.lines.length)} lines: ${String(every("local"))} pass every case locally, ${String(every("device"))} on the device, each with the state judged; ${String(lines.filter((line) => line.covered === "unjudged").length)} pass only with some state left to a person; ${String(found.uncovered.length)} have no case`,
+    `${String(all.length)} cases: ${String(all.filter((one) => one.local === undefined).length)} never run locally, ${String(all.filter((one) => one.device === undefined).length)} never on the device; ${String(all.filter((one) => one.local?.unjudged !== undefined).length)} local and ${String(all.filter((one) => one.device?.unjudged !== undefined).length)} device passes left the state unjudged; from ${String(found.reports.local)} local and ${String(found.reports.device)} device reports`,
     ...(found.unlisted.length === 0 ? [] : [`cases serving no line: ${found.unlisted.join(", ")}`]),
     ...(found.specStories === undefined || found.specStories.total === 0 ? [] : specStoryCoverageLines(found.specStories)),
     ...found.problems.map((problem) => `problem: ${problem}`),

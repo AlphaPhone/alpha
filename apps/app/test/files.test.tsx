@@ -933,8 +933,8 @@ describe("Files on a phone", () => {
 
     const panel = () => until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
     const fromHome = async () => {
-      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0 && s.assistant === "Bar");
-      await press("Open conversation");
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+      if (alpha.runtime.runSync(Effect.flatMap(Shell, (m) => m.get())).assistant !== "Sheet") await press("Open conversation");
       await panel();
     };
     const send = async (id: string, text: string, operation: typeof filter | typeof allPdfs | typeof openNotes | typeof firstShown) => {

@@ -219,7 +219,7 @@ describe("Home on a phone", () => {
     expect(tiles()).toEqual(alphaApps.filter((tile) => tile !== "view:Slack"));
   });
 
-  it.each([false, true])("Opens an app or Apps beside the landscape Ask sheet with coarse pointer %s (spec/app/home/index.md, \"An Alpha tile beside the landscape Ask sheet opens its app and lowers Ask Alpha to rest\"; spec/app/shell/index.md, \"Apps can open beside the landscape Ask sheet and Close leaves Ask open\")", async (coarse) => {
+  it.each([false, true])("Opens an app or Apps beside the landscape Ask sheet with coarse pointer %s (spec/app/home/index.md, \"An Alpha tile beside the landscape Ask sheet opens its app beside that sheet\"; spec/app/shell/index.md, \"Apps can open beside the landscape Ask sheet and Close leaves Ask open\")", async (coarse) => {
     const pointer = window.matchMedia("(pointer: coarse)");
     Object.defineProperty(pointer, "matches", { configurable: true, value: coarse });
     const originalMatch = window.matchMedia.bind(window);
@@ -342,21 +342,19 @@ describe("Home on a phone", () => {
     await press("Open conversation");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
     await press("Notes");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Notes" && state.assistant === "Bar");
-    expect(document.querySelector("[data-alpha-detent=sheet]")).toBeNull();
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Notes" && state.assistant === "Sheet");
+    expect(chat()).not.toBeNull();
 
-    // spec/app/home/cards.md, "A Workflows or Brief card beside the landscape Ask sheet opens Workflows from the same Home visit"
+    // spec/app/home/cards.md, "A Workflows or Brief card beside the landscape Ask sheet opens Workflows from the same Home visit"; spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"
     await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
-    await press("Open conversation");
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Sheet");
     const workflow = () => [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")]
       .find((card) => card.textContent?.startsWith("Desk check"));
     await vi.waitFor(() => expect(workflow()?.disabled).toBe(false));
     expect(workflow()?.closest("[inert]")).toBeNull();
     await drawn(() => workflow()?.click());
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Workflows" && state.assistant === "Bar");
-    expect(chat()).toBeNull();
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Workflows" && state.assistant === "Sheet");
+    expect(chat()).not.toBeNull();
     await vi.waitFor(() => expect(button("Add to Workflows")).toBeDefined());
     expect(world.workflows.admissions).toEqual([]);
   });
@@ -955,7 +953,7 @@ describe("Home in a browser", () => {
     held("Notes");
     expect((await homes.runPromise(Home.Machine.use((m) => m.get()))).editing).toBe(false);
 
-    // spec/app/home/index.md, "A tap on one of Alpha's own tiles on bare Home asks the shell to open that app, never while Home is being edited"
+    // spec/app/home/index.md, "A tap on one of Alpha's own tiles on Home, bare or under Ask Alpha's sheet, asks the shell to open that app, never while Home is being edited"
     await press("Notes");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Notes");
   });

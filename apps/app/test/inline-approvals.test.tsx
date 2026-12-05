@@ -102,7 +102,8 @@ describe("Inline chat approvals in Ask Alpha", () => {
     const { alpha } = await askNewContact(world, review, "Add Owen Park 415-555-0199", false);
 
     await press("Edit");
-    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Adding" && state.sheet.names === 1 && state.sheet.phones === 1);
+    // spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"
+    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Proposed" && state.sheet.names === 1 && state.sheet.phones === 1);
     expect(document.querySelector('form[aria-label="New contact"] h1')?.textContent).toBe("New contact");
     expect(document.querySelector("textarea[aria-label='Notes']")?.className).toContain("resize-none");
   });

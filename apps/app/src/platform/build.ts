@@ -7,7 +7,7 @@ export const allowsTestOrigin = (): boolean => import.meta.env.DEV || allowsTest
 /** Whether the page was opened with the explicit `?tools=1` query, which alone admits nothing (spec/app/platform/index.md). */
 export const toolsAsked = (): boolean => new URLSearchParams(globalThis.location?.search ?? "").get("tools") === "1";
 
-/** The version this build of Alpha was made as (vite.config.ts names it), or empty where the build names none. */
+/** The version this build of Alpha was made as (vite.config.ts names it), or empty where the build names none. @throws {never} */
 export function appVersion(): string {
   const named: unknown = import.meta.env.VITE_ALPHA_VERSION;
   return typeof named === "string" ? named : "";

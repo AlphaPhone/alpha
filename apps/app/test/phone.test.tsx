@@ -816,6 +816,27 @@ describe("The call strip on an Alpha image", () => {
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
     expect([await issued() - before, document.body.textContent?.includes("Talk is unavailable"), world.voice.startLiveCaptureCalls]).toEqual([0, false, 0]);
 
+    // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": a failure asked from the bar during a call goes once a later ask from the bar is answered.
+    const chat = assistant.runtime(alpha);
+    const failureRow = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id='failure']");
+    const askFromBar = async (text: string, ticket: number) => {
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+      await fill("Call or ask", text);
+      await vi.waitFor(() => expect(button("Ask Alpha")).toBeDefined());
+      await press("Ask Alpha");
+      await until(alpha, chat, Conversation, (s) => s.turn.send.id === ticket && s.turn.reply === "Complete");
+    };
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    await askFromBar("Who is on this call?", 1);
+    await drawn(() => vi.waitFor(() => expect([failureRow() !== null, Boolean(button("Try again"))]).toEqual([true, true])));
+    world.ask.refusal = undefined;
+    await hardware("back");
+    await askFromBar("Remind me to call back later", 2);
+    await drawn(() => vi.waitFor(() => expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null])));
+    expect(world.ask.said).toEqual(["Who is on this call?", "Remind me to call back later"]);
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+
     // spec/app/phone/call.md, "Return and End act only on the call the bar shows, and End is asked once"
     await drawn(() => {
       const bar = topStrip()?.querySelector('button[aria-label^="Return to call, On call"]');

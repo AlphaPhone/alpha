@@ -20,7 +20,6 @@
     "@elizaos/plugin-calendar-client": "link:../../.eliza/packages/plugin-calendar-client",
     "@elizaos/plugin-notes": "link:../../.eliza/packages/plugin-notes",
     "@elizaos/plugin-notes-client": "link:../../.eliza/packages/plugin-notes-client",
-    "@elizaos/plugin-telegram-client": "link:../../.eliza/packages/plugin-telegram-client",
     "@repo/deployment": "workspace:*",
     "@repo/eliza-harness": "workspace:*",
     "@repo/launcher-records": "workspace:*",
