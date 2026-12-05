@@ -451,6 +451,7 @@ const NativeScreen = Schema.Struct({
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
   controls: ScreenDescription.fields.controls,
+  text: Schema.optionalKey(ScreenDescription.fields.text),
   actionable: Schema.optionalKey(Schema.Array(Schema.Int)),
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))

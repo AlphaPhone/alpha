@@ -164,7 +164,8 @@ final class AlphaNativeScreen {
                     if (control.action() != null) actionable.put(index);
                     index++;
                 }
-                return new JSONObject().put("screen", described(offer).put("lease", id).put("actionable", actionable));
+                return new JSONObject().put("screen", described(offer).put("lease", id)
+                    .put("actionable", actionable).put("text", offer.text()));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
