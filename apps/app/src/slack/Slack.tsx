@@ -402,6 +402,11 @@ function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: Sla
   );
 }
 
+function awaitingReview(draft: SlackDraftView, dismissed: ReadonlySet<string>): boolean {
+  return !dismissed.has(draft.id)
+    && (draft.phase === "open" || draft.phase === "posting" || draft.phase === "unconfirmed" || draft.phase === "not_sent");
+}
+
 function Drafts({ runtime, drafts, dismissed, onDismiss, className }: {
   runtime: SlackRuntime;
   drafts: readonly SlackDraftView[];
@@ -411,10 +416,7 @@ function Drafts({ runtime, drafts, dismissed, onDismiss, className }: {
 }) {
   const [edited, setEdited] = useState<Readonly<Record<string, string>>>({});
   const [approving, setApproving] = useState<ReadonlySet<string>>(() => new Set());
-  const waitingDrafts = drafts.filter((draft) =>
-    !dismissed.has(draft.id)
-    && (draft.phase === "open" || draft.phase === "posting" || draft.phase === "unconfirmed" || draft.phase === "not_sent")
-  );
+  const waitingDrafts = drafts.filter((draft) => awaitingReview(draft, dismissed));
   if (waitingDrafts.length === 0) return null;
   return (
     <div className={className === undefined ? "flex flex-col gap-2" : `flex flex-col gap-2 ${className}`}>
@@ -651,8 +653,12 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
   const messages = isThread ? shown.replies : shown.messages;
   const loading = isThread ? screen.repliesLoading : screen.historyLoading;
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
-  const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
+  const canSend = desk.can({ type: "send" });
+  const sendable = draft.trim() !== "" && (editing !== undefined || canSend);
   const [profile, setProfile] = useState<SlackUserView | undefined>(undefined);
+  const thinDraft = account !== undefined && open !== undefined && !isThread && editing === undefined
+    && !infoOpen && !attachOpen && profile === undefined && canSend
+    && !shown.drafts.some((draft) => awaitingReview(draft, dismissed));
   const directory = directoryOf(shown, desk);
   const dmPeer = open !== undefined && "peer" in open && typeof open.peer === "string" ? directoryUserOf(directory, open.peer) : undefined;
   const conversationKey = `${open?.id ?? ""}:${screen.thread}`;
@@ -802,9 +808,10 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
       <CopyToast message={toast} />
       <ChatComposer
         unified
+        thinDraftLayer={thinDraft ? "slack-composer" : undefined}
         onSwapTarget={openAlpha}
         targetAvatar={{ name: title }}
-        onAttach={!editing && desk.can({ type: "send" }) ? () => setAttachOpen(true) : undefined}
+        onAttach={!editing && canSend ? () => setAttachOpen(true) : undefined}
         attachLabel="Attach media"
         value={draft}
         placeholder={isThread ? "Reply..." : "Message"}
@@ -1244,7 +1251,7 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   if (shown.screen.channel > 0) {
     return (
       <Conversation
-        key={`${shown.screen.workspace}:${shown.screen.channel}:${shown.screen.thread}`}
+        key={`${desk.accountShown()?.accountId ?? ""}:${shown.screen.workspace}:${shown.screen.channel}:${shown.screen.thread}`}
         runtime={runtime}
         desk={desk}
         shown={shown}

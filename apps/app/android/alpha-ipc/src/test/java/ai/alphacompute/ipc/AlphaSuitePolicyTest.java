@@ -107,6 +107,23 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(contacts, edit, reviewJson.replace("contacts-new", "contacts-edit")));
     }
 
+    @Test public void reviewedMessageDraftMatchesOnlyThePublicComposerField() {
+        var policy = AlphaSuitePolicy.defaults();
+        var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
+        String offer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"slack-composer","revision":8,
+             "controls":[{"role":"field","label":"Message","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        assertNotNull(ThinNotesObservation.offer(slack, offer));
+        assertNotNull(ThinNotesObservation.offer(telegram, offer.replace("slack", "telegram")));
+        assertNull(ThinNotesObservation.offer(telegram, offer.replace("\"view\":\"slack\"", "\"view\":\"telegram\"")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("slack-composer", "slack-sections")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("\"role\":\"field\"", "\"role\":\"button\"")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("\"label\":\"Message\"", "\"label\":\"Private channel\"")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("\"consequence\":\"destructive\",", "")));
+    }
+
     @Test public void defaultsContainCoreAndAllEighteenViews() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         assertEquals(19, policy.allRules().size());

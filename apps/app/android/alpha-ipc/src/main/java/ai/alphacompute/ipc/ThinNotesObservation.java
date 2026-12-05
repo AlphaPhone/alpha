@@ -97,7 +97,7 @@ public final class ThinNotesObservation {
                 String id = control.opt(ID) instanceof String value ? value : null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
-                    || (notesEditor(profile, layer) && requiredReview == null)
+                    || ((notesEditor(profile, layer) || messageComposer(profile, layer)) && requiredReview == null)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
@@ -110,6 +110,9 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (messageComposer(profile, layer)) {
+            return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
+        }
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
         return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
@@ -117,6 +120,13 @@ public final class ThinNotesObservation {
 
     private static boolean notesEditor(Profile profile, String layer) {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
+    }
+
+    private static boolean messageComposer(Profile profile, String layer) {
+        if (profile == null || !APP_ACTION.equals(profile.carrier())) return false;
+        String view = profile.app().id();
+        return ("slack".equals(view) && "slack-composer".equals(layer))
+            || ("telegram".equals(view) && "telegram-composer".equals(layer));
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {

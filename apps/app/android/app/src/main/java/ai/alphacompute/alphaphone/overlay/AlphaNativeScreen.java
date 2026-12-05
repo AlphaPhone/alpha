@@ -278,14 +278,16 @@ final class AlphaNativeScreen {
             return new Operation(id, control, value);
         }
 
-        String noteDraftReviewTitle() {
+        String draftReviewTitle() {
             return (value == null ? "Press" : "Fill") + " “" + control.label() + "”";
         }
 
-        String noteDraftReviewDetail() {
-            String label = "Notes";
-            return value == null ? label + "\n\nGoing back can save changes to the note."
-                : (value.isEmpty() ? "Clear the field." : value) + "\n\n" + label + "\n\nThis edit can be saved automatically.";
+        String draftReviewDetail(String app) {
+            if (value == null) return "Notes\n\nGoing back can save changes to the note.";
+            String text = value.isEmpty() ? "Clear the field." : value;
+            if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
+            String label = "slack".equals(app) ? "Slack" : "Telegram";
+            return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
         }
     }
 
@@ -532,18 +534,19 @@ final class AlphaNativeScreen {
         });
     }
 
-    boolean reviewsNoteDraft(Operation operation) {
+    String reviewedDraftApp(Operation operation) {
         Lease offered = lease;
-        if (operation == null || offered == null || !hasLease(operation.lease())) return false;
+        if (operation == null || offered == null || !hasLease(operation.lease())) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         Control control = operation.control();
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
-            return false;
+            return null;
         }
         OfferedAction action = offered.offer().actions().get(control);
         return action != null && action.controlId() != null && !action.disabled()
             && (operation.value() == null || ThinNotesObservation.acceptsInput(
-                profile, offered.offer().layer(), control.role(), control.label(), operation.value()));
+                profile, offered.offer().layer(), control.role(), control.label(), operation.value()))
+            ? offered.offer().view() : null;
     }
 
     void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview,

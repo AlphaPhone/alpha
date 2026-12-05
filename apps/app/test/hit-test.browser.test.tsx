@@ -1034,7 +1034,8 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
-  it('Uses thin messaging tabs (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Uses thin messaging tabs and drafts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
     await page.viewport(390, 844);
     for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
       const disconnected = { ...scene(), phone: true };
@@ -1049,6 +1050,7 @@ describe("Browser hit-test", () => {
     tg.status = { ...tg.status, user: tg.me, auth: { ...tg.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 } };
     const chat = "user:82", title = "Fixture confidential contact";
     tg.chats = [{ chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 }];
+    tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
     const telegramApp = await openOver(fakeWorld(telegram), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
     const contact = page.getByRole("button", { name: new RegExp(title) });
     await expect.element(contact).toBeVisible();
@@ -1059,7 +1061,42 @@ describe("Browser hit-test", () => {
     await expect.element(contact).not.toBeInTheDocument();
     await actThin("All");
     await expect.element(contact).toBeVisible();
+    await contact.click();
+    const telegramField = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect.element(telegramField).toBeVisible();
+    expect(JSON.stringify(thinBridge()?.read())).not.toContain("Telegram history stays private");
+    const previous = "Unsent original";
+    const replacement = "Reviewed local draft";
+    const draftId = async (field: typeof telegramField, layer: string, privateText: string) => {
+      await field.fill(previous);
+      const offer = thinOffer();
+      expect(offer).toMatchObject({ layer, controls: [{ role: "field", label: "Message", consequence: "destructive", id: expect.any(String) }] });
+      const id = offer?.controls[0]?.id ?? "";
+      expect(JSON.stringify(offer)).not.toContain(privateText);
+      expect(JSON.stringify(offer)).not.toContain(previous);
+      expect(thinBridge()?.perform(id, replacement)).toBe("refused");
+      await expect.element(field).toHaveValue(previous);
+      expect(thinBridge()?.perform(id, replacement, true)).toBe("applied");
+      await expect.element(field).toHaveValue(replacement);
+      expect(thinBridge()?.perform(id, "Replay", true)).toBe("refused");
+      expect(JSON.stringify(thinOffer())).not.toContain(replacement);
+      const changed = thinOffer()?.controls[0]?.id;
+      expect(changed).toBeDefined();
+      await field.fill("Owner revised the draft");
+      expect(thinBridge()?.perform(changed ?? "", replacement, true)).toBe("refused");
+      await expect.element(field).toHaveValue("Owner revised the draft");
+      const current = thinOffer()?.controls[0]?.id;
+      expect(current).toBeDefined();
+      return current ?? "";
+    };
+    const telegramDraft = await draftId(telegramField, "telegram-composer", title);
+    await page.getByText("Telegram history stays private", { exact: true }).click();
+    await page.getByRole("menuitem", { name: "Reply", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "Cancel reply", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    expect(thinBridge()?.perform(telegramDraft, "An old draft", true)).toBe("refused");
     expect(tg.sent).toEqual([]);
+    expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["Telegram history stays private"]);
     await telegramApp.close();
 
     const slack = { ...scene(), phone: true };
@@ -1079,6 +1116,15 @@ describe("Browser hit-test", () => {
     await expect.element(channel).not.toBeInTheDocument();
     await actThin("Channels");
     await expect.element(channel).toBeVisible();
+    await channel.click();
+    const slackField = page.getByRole("textbox", { name: "Message #fixture-confidential-channel", exact: true });
+    await expect.element(slackField).toBeVisible();
+    const slackDraft = await draftId(slackField, "slack-composer", "fixture-confidential-channel");
+    await page.getByRole("button", { name: "Back to conversations", exact: true }).click();
+    await expect.element(channel).toBeVisible();
+    await channel.click();
+    await expect.element(slackField).toHaveValue("");
+    expect(thinBridge()?.perform(slackDraft, "An old draft", true)).toBe("refused");
     expect(slack.slack.posted).toEqual([]);
   }, 30_000);
 
