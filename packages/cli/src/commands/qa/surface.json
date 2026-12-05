@@ -338,6 +338,7 @@
     {"id":"reminders.open","area":"reminders","kind":"open","what":"Open Reminders","cases":["clock-reminders.open-reminders","screen.open-reminders"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.see","area":"reminders","kind":"see","what":"What is on Reminders, as the agent reads it","cases":["screen.see-reminders"],"journeys":[]},
     {"id":"reminders.sort-filter","area":"reminders","kind":"button","what":"Press Sort and filter","cases":["screen.open-reminders-list","screen.press-sort-filter"],"journeys":["reminders.test.tsx"]},
+    {"id":"reminders.standalone-quick-add","area":"reminders","kind":"flow","what":"Fill the current Quick add reminder draft and choose Today or Tomorrow in the same standalone list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"reminders.standalone-sort","area":"reminders","kind":"button","what":"Choose an inactive sort order and return to the same standalone Reminders list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"reminders.completed-filter","area":"reminders","kind":"flow","what":"Show and hide completed reminders in the same standalone list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"reminders.smart-list-navigation","area":"reminders","kind":"flow","what":"Open each standalone smart list and return to the overview","cases":[],"journeys":["hit-test.browser.test.tsx"]},

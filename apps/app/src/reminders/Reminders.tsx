@@ -41,6 +41,7 @@ import { memo, type RefCallback, useCallback, useDeferredValue, useMemo, useRef,
 import { type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type Reminders as RemindersState, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Alpha, Resident, Shown } from "../runtime/ui.tsx";
 import { useStore, useTimed } from "../runtime/ui.tsx";
@@ -216,14 +217,16 @@ function QuickAddBar({
   nowMs,
   defaultDate,
   canCreate,
+  listReady,
   onAdd,
 }: {
   readonly nowMs: number;
   readonly defaultDate: string | null;
   readonly canCreate: boolean;
+  readonly listReady?: string;
   readonly onAdd: (title: string, dueDate: string | null) => Promise<boolean>;
 }) {
-  const [title, setTitle] = useState("");
+  const [draft, setDraft] = useState({ title: "", revision: 0 });
   const [preset, setPreset] = useState<"default" | "today" | "tomorrow">("default");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -231,15 +234,31 @@ function QuickAddBar({
   const todayStr = presets.today;
   const tomorrowStr = presets.tomorrow;
   const resolvedDue = preset === "today" ? todayStr : preset === "tomorrow" ? tomorrowStr : defaultDate;
+  const thin = canCreate && !submitting ? listReady : undefined;
+  const changeTitle = (title: string) => setDraft(({ revision }) => ({ title, revision: revision + 1 }));
+  const bindTitle = (input: HTMLInputElement | null) => {
+    if (input === null || thin === undefined) return;
+    return bindScreenFill(input, (title) => {
+      const list = input.closest<HTMLElement>("[data-alpha-thin-layer='reminders-items']");
+      if (list === null) return undefined;
+      const rendered = (expectedTitle: string, revision: number) => list.isConnected && list.contains(input)
+        && list.dataset.alphaThinReady === thin && !submittingRef.current
+        && input.value === expectedTitle && input.dataset.alphaDraftRevision === String(revision);
+      return rendered(draft.title, draft.revision) ? {
+        apply: () => changeTitle(title),
+        confirmed: () => rendered(title, draft.revision + 1),
+      } : undefined;
+    });
+  };
 
   async function submit() {
-    const trimmed = title.trim();
+    const trimmed = draft.title.trim();
     if (submittingRef.current || !canCreate || trimmed === "") return;
     submittingRef.current = true;
     setSubmitting(true);
     try {
       if (await onAdd(trimmed, resolvedDue)) {
-        setTitle("");
+        changeTitle("");
         setPreset("default");
       }
     } finally {
@@ -252,20 +271,26 @@ function QuickAddBar({
     <div className="flex flex-col gap-2 rounded-tile border border-border bg-card p-3">
       <div className="flex items-center gap-2">
         <Input
+          ref={thin === undefined ? undefined : bindTitle}
           aria-label="Quick add reminder"
+          data-alpha-thin-control={thin === undefined ? undefined : ""}
+          data-alpha-draft-revision={thin === undefined ? undefined : draft.revision}
+          data-screen-value-withheld=""
           disabled={!canCreate}
-          value={title}
+          value={draft.title}
           placeholder="New reminder…"
-          onChange={(event) => setTitle(event.target.value)}
+          onChange={(event) => changeTitle(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") void submit(); }}
         />
-        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || submitting || title.trim() === ""} onClick={() => { void submit(); }}>
+        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || submitting || draft.title.trim() === ""} onClick={() => { void submit(); }}>
           Add
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Chip disabled={!canCreate} pressed={preset === "today"} onPressedChange={(on) => setPreset(on ? "today" : "default")}>Today</Chip>
-        <Chip disabled={!canCreate} pressed={preset === "tomorrow"} onPressedChange={(on) => setPreset(on ? "tomorrow" : "default")}>Tomorrow</Chip>
+        <Chip data-alpha-thin-control={thin === undefined ? undefined : ""} disabled={!canCreate}
+          pressed={preset === "today"} onPressedChange={(on) => setPreset(on ? "today" : "default")}>Today</Chip>
+        <Chip data-alpha-thin-control={thin === undefined ? undefined : ""} disabled={!canCreate}
+          pressed={preset === "tomorrow"} onPressedChange={(on) => setPreset(on ? "tomorrow" : "default")}>Tomorrow</Chip>
       </div>
     </div>
   );
@@ -421,6 +446,7 @@ function RemindersDetail({
   listNames,
   completedCount,
   defaultQuickDue,
+  quickListReady,
   nowMs,
   canCreateItem,
   canClearCompleted,
@@ -442,6 +468,7 @@ function RemindersDetail({
   readonly listNames: ReadonlyMap<string, string>;
   readonly completedCount: number;
   readonly defaultQuickDue: string | null;
+  readonly quickListReady?: string;
   readonly nowMs: number;
   readonly canCreateItem: boolean;
   readonly canClearCompleted: boolean;
@@ -459,7 +486,7 @@ function RemindersDetail({
   return (
     <>
       {!isCompletedView ? (
-        <QuickAddBar nowMs={nowMs} defaultDate={defaultQuickDue} canCreate={canCreateItem} onAdd={onQuickAdd} />
+        <QuickAddBar nowMs={nowMs} defaultDate={defaultQuickDue} canCreate={canCreateItem} listReady={quickListReady} onAdd={onQuickAdd} />
       ) : completedCount > 0 ? (
         <div className="flex justify-end">
           <Button type="button" variant="secondary" size="sm" className="min-h-11" disabled={!canClearCompleted} onClick={onClearCompleted}>
@@ -820,8 +847,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       : activeList?.name ?? "Reminders";
   const completedCriteria = { ...state.filter, showCompleted: !state.filter.showCompleted };
   const toggleCompleted = { type: "setFilter", criteria: completedCriteria } as const;
-  const sortableList = activeView.tag === "CustomList" ? store.specIdForList(activeListId) === activeView.listId
-    : activeView.tag === "Smart" && activeView.view === "AllView";
+  const shownCustomList = activeView.tag === "CustomList" && activeList !== undefined && store.specIdForList(activeList.id) === activeView.listId;
+  const sortableList = shownCustomList || (activeView.tag === "Smart" && activeView.view === "AllView");
   const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && !listDialog.open && deletingList === null && !confirmClear;
   const readiness = ordinaryList ? listMark(state) : undefined;
   const thinSortFilter = readiness !== undefined && sortableList && can(toggleCompleted)
@@ -1002,6 +1029,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
               listNames={listNames}
               completedCount={counts.CompletedView}
               defaultQuickDue={defaultQuickDue}
+              quickListReady={activeView.tag === "Smart" || shownCustomList ? readiness : undefined}
               nowMs={nowMs}
               canCreateItem={canCreateItem}
               canClearCompleted={canClearCompleted}
