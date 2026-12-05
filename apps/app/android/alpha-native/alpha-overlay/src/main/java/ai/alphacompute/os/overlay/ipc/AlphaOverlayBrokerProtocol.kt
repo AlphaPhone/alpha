@@ -43,6 +43,14 @@ object AlphaOverlayBrokerProtocol {
     const val DEFAULT_STOP_REASON: String = "kill_switch"
     const val INLINE_BODY_LIMIT_BYTES: Int = 65_536
 
+    /** System host / shell / self packages that should never be surfaced as foreground reading targets. */
+    private val IGNORED_CONTEXT_PACKAGES: Set<String> = setOf(
+        "ai.alphacompute.os.overlay",
+        "com.android.shell",
+        "com.android.systemui",
+        "android",
+    )
+
     /** One framed `IAlphaAgentBroker.request(...)` call payload. */
     data class BrokerRequestFrame(
         val callId: String,
@@ -250,7 +258,7 @@ object AlphaOverlayBrokerProtocol {
         }
 
         val cleanPkg = packageName?.trim().orEmpty()
-        if (cleanPkg.isEmpty() || cleanPkg == "ai.alphacompute.os.overlay") return null
+        if (cleanPkg.isEmpty() || cleanPkg in IGNORED_CONTEXT_PACKAGES) return null
 
         val label = appLabel?.trim().orEmpty().ifEmpty { humanizePackageName(cleanPkg) }
         val usesFunctions = availableAppFunctions > 0
