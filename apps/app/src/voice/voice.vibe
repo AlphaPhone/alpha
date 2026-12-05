@@ -786,12 +786,15 @@ effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpen
     clientMessageId: result.clientMessageId, conversationId: recordId, pageTicket: pageTicket ?? 0,
     actionResults: result.reply.actionResults,
   }, atSource, stillTalking)
-  if (readReply.reply !== undefined && chat !== undefined && chats !== undefined && pageTicket !== undefined
-    && (try chats.get()).chosen === conversation && (try chats.get()).page.ticket === pageTicket) {
-    chat.messageNumber(readReply.reply.messageId)
-    chat.append(pageTicket, conversation, { id: readReply.reply.messageId, mine: false, text: readReply.reply.text })
+  for (const answered of readReply.replies) {
+    if (chat !== undefined && chats !== undefined && pageTicket !== undefined
+      && (try chats.get()).chosen === conversation && (try chats.get()).page.ticket === pageTicket) {
+      chat.messageNumber(answered.messageId)
+      chat.append(pageTicket, conversation, { id: answered.messageId, mine: false, text: answered.text })
+    }
   }
-  const readReport = readReply.reply?.text ?? readReply.note
+  const reported = [...readReply.replies.map(({ text }) => text), ...readReply.notes]
+  const readReport = reported.length === 0 ? undefined : reported.join("\n\n")
   return { pageOpened, readRan: readReply.ran, ...(readReport === undefined ? {} : { readReport }) }
 }
 

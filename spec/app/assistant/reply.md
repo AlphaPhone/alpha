@@ -20,17 +20,18 @@ keeps are here, beside the reply they precede.
 
 Lengths count UTF-16 units. A reply starts planning when its turn is
 posted; every frame names the turn it belongs to, and a frame of another
-turn is refused.
+turn is refused. It also holds how many steps the agent last listed for
+its turn.
 
 ```quint
 type Status = Idle | Planning | Streaming | Working | Settled | Interrupted | Ignored
 type Reply = {
   turn: int, status: Status, shown: int, provisional: bool, spoken: int,
-  acks: int, ackUnits: int, final: int, stopped: bool,
+  acks: int, ackUnits: int, final: int, stopped: bool, steps: int,
 }
 
 pure val initial: Reply = {
-  turn: 0, status: Idle, shown: 0, provisional: false, spoken: 0, acks: 0, ackUnits: 0, final: 0, stopped: false,
+  turn: 0, status: Idle, shown: 0, provisional: false, spoken: 0, acks: 0, ackUnits: 0, final: 0, stopped: false, steps: 0,
 }
 
 pure val ackLimit = 120
@@ -122,6 +123,43 @@ pure def lawAnAcknowledgmentAfterAToolIsRefused(r: Reply, units: int): bool =
 
 pure def lawTextBeforeTheFirstToolIsNeverAnAcknowledgment(units: int): bool =
   toolStarts(token(begin(initial, 1), 1, units, false), 1).acks == 0
+```
+
+### Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done
+
+A request of several parts runs several steps: "text Sam I'm late, move
+my three o'clock and remind me to buy milk" is three. While the turn
+works, the agent's stream tells the whole list of its steps so far each
+time one starts or ends, each with the app it uses and whether it is
+running, done, waiting for the owner's approval, or not done. The list
+shows under the label at the foot of the conversation once the turn has
+two steps, so the owner sees how far it has come ("2 of 3 done") and
+which step did not work; one step shows as its label alone, as before.
+Each list replaces the last: the stream tells a turn's lists in order, and
+one can be shorter when the agent takes back a step that was only advice to
+itself and tries again. A list of another turn is refused. The list shows
+while the reply is being written, and goes once it ends: the stored reply
+tells, part by part, what was done, what was found and what could not be
+done, and a new turn starts with none.
+
+```quint
+pure def canShowSteps(r: Reply, turn: int, told: int): bool = live(r) and turn == r.turn and told >= 0
+
+pure def showSteps(r: Reply, turn: int, told: int): Reply = { ...r, status: if (r.status == Planning) Working else r.status, steps: told }
+
+pure val toldValues = Set(0, 1, 2, 5)
+
+pure def lawANewTurnShowsNoSteps(r: Reply, turn: int): bool = canBegin(r, turn) implies begin(r, turn).steps == 0
+
+pure def lawAListOfAnotherTurnIsRefused(r: Reply, turn: int, told: int): bool = turn != r.turn implies not(canShowSteps(r, turn, told))
+
+pure def lawTheListShownIsTheLastTold(r: Reply, told: int): bool = canShowSteps(r, r.turn, told) implies showSteps(r, r.turn, told).steps == told
+
+pure def listedSteps(r: Reply): int = if (live(r)) r.steps else 0
+
+pure def lawAnEndedTurnShowsNoSteps(r: Reply): bool = not(live(r)) implies listedSteps(r) == 0
+
+pure def sometimesSeveralStepsShow(r: Reply): bool = r.status == Working and r.steps >= 2
 ```
 
 ### The settled reply is the whole final answer, shown and spoken, never the acknowledgment

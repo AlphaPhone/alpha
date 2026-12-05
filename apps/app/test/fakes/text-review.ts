@@ -166,8 +166,9 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
         if (review.workflow !== undefined && !review.workflow.offered()) return Response.json({ proposals: [] });
         const payload = { ...proposal.payload, ...(review.workflow === undefined ? {} : { workflow: review.workflow.binding }) };
         const execution = ["executing", "reconciliation_required", "done"].includes(proposal.state) ? { attemptId } : undefined;
-        const others = review.others.map((one) => ["executing", "reconciliation_required", "done"].includes(one.state) ? { ...one, execution: { attemptId } } : one);
-        return Response.json({ proposals: [{ ...proposal, payload, execution, ...(review.readOrigin === undefined ? {} : { readReplyOrigin: review.readOrigin }) }, ...others] });
+        const origin = review.readOrigin === undefined ? {} : { readReplyOrigin: review.readOrigin };
+        const others = review.others.map((one) => ({ ...one, ...origin, ...(["executing", "reconciliation_required", "done"].includes(one.state) ? { execution: { attemptId } } : {}) }));
+        return Response.json({ proposals: [{ ...proposal, payload, execution, ...origin }, ...others] });
       };
       return review.proposalsGate === undefined ? listed() : review.proposalsGate.then(listed);
     }
@@ -199,14 +200,13 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
         if (target === proposal) review.workflow?.answered?.();
         return Response.json({ digest: target.digest, proposal: target });
       }
-      if (target !== proposal) return reject(409);
       const origin = review.readOrigin;
-      if (step === "read-completion" && proposal.state === "done" && origin !== undefined && body.version === origin.version
-        && body.proposalId === proposal.id && body.attemptId === attemptId && body.requestId === origin.requestId
+      if (step === "read-completion" && target.state === "done" && origin !== undefined && body.version === origin.version
+        && body.proposalId === target.id && body.attemptId === attemptId && body.requestId === origin.requestId
         && body.conversationId === origin.conversationId && body.inReplyTo === origin.inReplyTo
-        && review.journal.get(proposal.id)?.acknowledged === true) {
+        && review.journal.get(target.id)?.acknowledged === true) {
         review.completions.push(body);
-        return Response.json({ reply: { ...origin, messageId: `${proposal.id}-answer`, text: "The reviewed read answered the original request." } });
+        return Response.json({ reply: { ...origin, messageId: `${target.id}-answer`, text: "The reviewed read answered the original request." } });
       }
       return reject(409);
     });

@@ -52,6 +52,14 @@ const lines = () => [...document.querySelectorAll("section[aria-label='Ask Alpha
 /** Whether the foot of the conversation shows the dots of a reply being written. */
 const replying = () => document.querySelector("section[aria-label='Ask Alpha'] [role=status][aria-label='Replying']") !== null;
 /** The text of the reply being written, if any shows. */
+/** The turn's step list under the reply: its accessible name, and each step as its shape's name and its label. */
+const stepsShown = () => {
+  const list = document.querySelector("section[aria-label='Ask Alpha'] ol[aria-label$='steps finished']");
+  return list === null ? undefined : {
+    name: list.getAttribute("aria-label"),
+    steps: [...list.querySelectorAll("li")].map((step) => `${step.querySelector("[role=img]")?.getAttribute("aria-label") ?? ""} ${step.textContent}`),
+  };
+};
 const writingReply = () => document.querySelector("section[aria-label='Ask Alpha'] [data-alpha-message-id='reply']")?.textContent ?? undefined;
 const rows = (list: string) => document.querySelector(`section[aria-label='${list}'] > div`)?.children.length ?? 0;
 
@@ -798,7 +806,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 
   // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
-  it("Understand why a reply did not finish: each step the agent marked untold shows Alpha's notice under its reply, from the stored reply's announcement, its last frame, a resend and history, and a reply with no text that marks nothing still leaves no bubble (spec/app/assistant/reply.md, \"Story: Understand why a reply did not finish\")", async () => {
+  it("Understand why a reply did not finish: each step the agent marked untold shows Alpha's notice under its reply, from the stored reply's announcement, its last frame, a resend and history, and a reply with no text that marks nothing still leaves no bubble (spec/app/assistant/reply.md, \"Story: Understand why a reply did not finish\"; spec/app/assistant/reply.md, \"Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done\")", async () => {
     const world = { ...scene(), phone };
     const { alpha, runtime } = await openAssistantWithPreferences(world);
     const bubbles = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] article")].map((line) => line.textContent ?? "");
@@ -813,6 +821,14 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     world.ask.nextReplyProvisional = true;
     world.ask.nextReplySettledAs = "";
     world.ask.nextActions = () => [{ action: "CALENDAR", data: { actionName: "CALENDAR" } }, untoldStep("BOOK_TABLE")];
+    const calendar = { name: "CALENDAR", label: "Using Calendar" } as const;
+    const booking = { name: "BOOK_TABLE", label: "Working" } as const;
+    world.ask.nextSteps = [
+      [{ ...calendar, status: "running" }],
+      [{ ...calendar, status: "done" }, { ...booking, status: "running" }],
+      [{ ...calendar, status: "done" }],
+      [{ ...calendar, status: "done" }, { ...booking, status: "not_done" }],
+    ];
     world.ask.holdReady = ready.promise;
     world.ask.holdDoneAfterReady = done.promise;
     try {
@@ -821,6 +837,9 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement draws the notice at once, and the provisional text it settled away from never shows.
       ready.resolve();
       await vi.waitFor(() => expect(writingReply()).toBe("Book table did not complete"));
+      // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done": a step the agent took back leaves the list until it tries again, and both steps show with the one that did not work.
+      await until(alpha, runtime, Reply, (s) => s.steps === 2);
+      await vi.waitFor(() => expect(stepsShown()).toEqual({ name: "2 of 2 steps finished", steps: ["Done Using Calendar", "Not done Working"] }));
     } finally {
       ready.resolve();
       done.resolve();

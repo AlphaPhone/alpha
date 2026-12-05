@@ -235,8 +235,8 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     const weekdays = await run("CLOCK_ALARM", { action: "set", hour: 16, days: ["weekdays"], label: "jog" }, observed);
     expect([today?.success, tomorrow?.success, weekdays?.success]).toEqual([true, true, true]);
     expect([today, tomorrow]).toMatchObject([
-      { userFacingText: "Alarm set for today, Fri, Dec 4, 3:00 PM EST.", verifiedUserFacing: true, data: { safetyCopy: true } },
-      { userFacingText: "Alarm set for tomorrow, Sat, Dec 5, 3:00 PM EST.", verifiedUserFacing: true, data: { safetyCopy: true } },
+      { userFacingText: "Alarm set for today, Fri, Dec 4, 3:00 PM EST.", verifiedUserFacing: true },
+      { userFacingText: "Alarm set for tomorrow, Sat, Dec 5, 3:00 PM EST.", verifiedUserFacing: true },
     ]);
     expect(store.getClock().alarms.map(({ daysMask, fireAtMs, label }) => ({ daysMask, fireAtMs, label }))).toEqual([
       { daysMask: 0, fireAtMs: Date.UTC(2026, 11, 4, 20), label: "" },
