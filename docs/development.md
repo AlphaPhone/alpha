@@ -655,6 +655,7 @@ before restoring the exact withdrawn pointer or making an owner recovery decisio
 
 **Existing pilot phones.** Test-key pilot phones continue to read `os-pilot`.
 Their explicit standalone workflow accepts a compatible signed pilot archive.
+A production enrollment embeds the stable manifest plus GitHub and its two release-asset hosts. The compiler and signer check those values in the compiled updater APK.
 Production uses `os-stable` and requires a versioned main release with its green
 CI marker. A pre-versioned launcher publication such as v1294 needs a newer
 main release to start a production Pixel build.

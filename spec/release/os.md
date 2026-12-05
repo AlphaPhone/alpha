@@ -52,7 +52,7 @@ type Os = {
 
 pure val pinned: Profile = {
   manifest: "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json",
-  hosts: "github.com release-assets.githubusercontent.com objects.githubusercontent.com storage.googleapis.com",
+  hosts: "github.com release-assets.githubusercontent.com objects.githubusercontent.com",
   product: "alpha_stallion_phone", device: "stallion",
   certificate: "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
   avb: "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { stableOsManifest } from "./channel.ts";
+import { stableOsManifest } from "../pixel-stable.ts";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
 

@@ -1700,6 +1700,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     verifiedBoot: { publicKeySha256: avb }, artifacts: { ota: { sha256: otaSha256 } },
   });
   write(directory, "aosp/pixel10a-ota-channel.json", {
+    product, device, otaCertificateSha256: certificate, avbPublicKeySha256: avb, downgradeAllowed: false,
     recovery: { knownGoodRelease: { buildFingerprint: fingerprint(1), otaSha256, recordFile: knownGood.file } },
     drills: { signedUpdate: "passed", interruptedUpdate: "passed", compatibleRollback: "passed", stockRecovery: "passed" },
   });
@@ -1718,7 +1719,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const approvalFile = write(directory, "aosp/pixel10a-enrollment.json", approval);
   expect(reviewedPixelEnrollment(directory)).toEqual({
     qualificationSha256: digestOf(readFileSync(approvalFile)), productMakefileSha256: approval.productMakefileSha256,
-    manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, certificateSha256: certificate,
+    manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"], certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
   expect(() => reviewedPixelQualification(directory)).toThrow("pixel10a-qualification.json");
@@ -1735,7 +1736,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const privateFile = write(directory, "aosp/pixel10a-qualification.json", privateApproval);
   expect(reviewedPixelQualification(directory)).toEqual({
     qualificationSha256: digestOf(readFileSync(privateFile)), productMakefileSha256: approval.productMakefileSha256,
-    manifestFile: join(directory, baselineManifest.file), manifestUrl, certificateSha256: certificate,
+    manifestFile: join(directory, baselineManifest.file), manifestUrl, hosts: [new URL(manifestUrl).hostname], certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
   const publishedRelease = evidenceFile("applied-public-update", {

@@ -1,6 +1,10 @@
 // spec/release/os.md, "Story: Publish a signed OS update"
 import { isDeepStrictEqual } from "node:util";
 
+export const stableOsTag = "os-stable";
+export const stableOsManifest = "https://github.com/AlphaPhone/alpha/releases/download/" + stableOsTag + "/alpha-os-update.json";
+export const stableOsHosts: readonly string[] = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+
 export type PixelPublication = {
   readonly manifest: Readonly<Record<string, unknown>>;
   readonly pins: Readonly<Record<string, unknown>>;

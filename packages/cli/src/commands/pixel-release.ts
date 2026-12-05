@@ -6,11 +6,11 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
+import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, type PixelReleaseMapping } from "./pixel-release-mapping.ts";
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
-const releaseManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
 const productName = "alpha_stallion_phone";
 const deviceName = "stallion";
 const workRoot = "/srv/alpha-release";
@@ -377,6 +377,12 @@ async function verifyUpdaterEnrollment(archive: string, work: string, guest: Gue
       };
       if (valueOf("manifest") !== approval.manifestUrl || valueOf("ota_certificate") !== approval.certificateSha256) {
         throw new Error("The compiled Pixel updater has different channel or certificate pins");
+      }
+      const arrays = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:array\/os_update_hosts: <bag>[^\r\n]*\r?\n[ \t]*Parent=[^\r\n]*, Count=([0-9]+)\r?\n((?:[ \t]*#[^\r\n]*(?:\r?\n|$))*)/gm)];
+      const hosts = [...(arrays[0]?.[2] ?? "").matchAll(/^[ \t]*#[0-9]+ \(Key=0x[0-9a-f]+\): \(string(?:8|16)\) "([a-z0-9.-]+)"\r?$/gm)].map(row => row[1]).sort();
+      const expectedHosts = guest.purpose === "qualification" ? [new URL(approval.manifestUrl).hostname] : stableOsHosts;
+      if (arrays.length !== 1 || Number(arrays[0]?.[1]) !== expectedHosts.length || hosts.join() !== [...expectedHosts].sort().join()) {
+        throw new Error("The compiled Pixel updater has a different download host list");
       }
       const owner = valueOf("owner_certificate");
       const der = Buffer.from(owner ?? "", "base64");

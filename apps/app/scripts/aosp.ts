@@ -42,7 +42,6 @@ const PRODUCTS: Readonly<Record<Target, string>> = { Cuttlefish: "aosp/cuttlefis
 const RELEASE = "aosp/pixel10a-release.json";
 const CHANNEL = "aosp/pixel10a-ota-channel.json";
 const KEY_MANIFEST = "aosp/signing/alpha-key-manifest.json";
-const ENROLLMENT = "aosp/pilot-system-update-enrollment.json";
 const RELEASE_SIGNER = "aosp/signing/release-signer.json";
 const SUITE_REGISTRY = "android/suite/apps.json";
 const SUITE_CONTROL_BRIDGE_DIR = "aosp/control-bridge";
@@ -521,22 +520,13 @@ const keys = (argv: readonly string[]) => Effect.gen(function* () {
 const enroll = (argv: readonly string[]) => Effect.gen(function* () {
   const found = yield* attempt(() => flags(argv, { valued: ["checkout", "certificate", "product-makefile-sha256", "receipt", "purpose"], switches: ["execute"] }));
   const [checkout = "", certificate = "", productMakefileSha256 = "", receipt = ""] = yield* attempt(() => required(found, "checkout", "certificate", "product-makefile-sha256", "receipt"));
-  if (found.values.purpose === "qualification") {
-    const reviewed = yield* attempt(() => reviewedPixelQualification(app));
-    if (productMakefileSha256 !== reviewed.productMakefileSha256) {
-      return yield* new UsageError({ message: "The Pixel qualification applies to a different staged product makefile" });
-    }
-    const channel = { manifestUrl: reviewed.manifestUrl, hosts: [new URL(reviewed.manifestUrl).hostname], product: Os.pinned.product,
-      device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
-    return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate, productMakefileSha256, receipt, execute: found.switches.has("execute") });
+  if (found.values.purpose !== undefined && found.values.purpose !== "qualification") return yield* new UsageError({ message: "--purpose accepts qualification" });
+  const reviewed = yield* attempt(() => found.values.purpose === "qualification" ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app));
+  if (productMakefileSha256 !== reviewed.productMakefileSha256) {
+    return yield* new UsageError({ message: "The Pixel enrollment applies to a different staged product makefile" });
   }
-  if (found.values.purpose !== undefined) return yield* new UsageError({ message: "--purpose accepts qualification" });
-  const profile = yield* attempt(() => enrolledProfile());
-  if (!Os.isPinned(profile)) {
-    return yield* new UsageError({ message: `${ENROLLMENT} does not match the OS spec's pinned profile` });
-  }
-  const pilot = (yield* attempt(() => json(ENROLLMENT))) as { readonly manifestUrl: string; readonly hosts: readonly string[]; readonly product: string; readonly device: string; readonly otaCertificateSha256: string };
-  const channel = { manifestUrl: pilot.manifestUrl, hosts: pilot.hosts, product: pilot.product, device: pilot.device, otaCertificateSha256: pilot.otaCertificateSha256 };
+  const channel = { manifestUrl: reviewed.manifestUrl, hosts: reviewed.hosts, product: Os.pinned.product,
+    device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
   return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate, productMakefileSha256, receipt, execute: found.switches.has("execute") });
 });
 
@@ -548,14 +538,13 @@ const DRILLS: Readonly<Record<string, Os.Drill>> = {
   "signed-update": "SignedUpdate", "interrupted-update": "InterruptedUpdate", "compatible-rollback": "CompatibleRollback", "stock-recovery": "StockRecovery",
 };
 
-/** The profile the image's enrolment stages: the pilot enrolment's manifest, hosts, product, device and certificate, with the channel's verified-boot key. */
-function enrolledProfile(): Os.Profile {
-  const pilot = json(ENROLLMENT) as { readonly manifestUrl: string; readonly hosts: readonly string[]; readonly product: string; readonly device: string; readonly otaCertificateSha256: string; readonly rotatePlatformOrAVBKeys: boolean; readonly wipeData: boolean };
-  const channel = json(CHANNEL) as { readonly avbPublicKeySha256: string; readonly downgradeAllowed: boolean };
-  return {
-    manifest: pilot.manifestUrl, hosts: pilot.hosts.join(" "), product: pilot.product, device: pilot.device,
-    certificate: pilot.otaCertificateSha256, avb: channel.avbPublicKeySha256, rotate: pilot.rotatePlatformOrAVBKeys, wipe: pilot.wipeData, downgrade: channel.downgradeAllowed,
-  };
+/** Binds the public updater profile to the actual product channel and enrolled signing identities. */
+function enrolledProfile(root: string = app): Os.Profile {
+  const channel = Schema.decodeUnknownSync(Schema.Struct({ product: Schema.String, device: Schema.String,
+    otaCertificateSha256: Schema.String, avbPublicKeySha256: Schema.String, downgradeAllowed: Schema.Boolean,
+  }))(JSON.parse(readFileSync(join(root, CHANNEL), "utf8")));
+  return { ...Os.pinned, product: channel.product, device: channel.device, certificate: channel.otaCertificateSha256,
+    avb: channel.avbPublicKeySha256, downgrade: channel.downgradeAllowed };
 }
 
 function parseBuildDate(raw: unknown, file: string): number {
@@ -634,7 +623,10 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   const raw: unknown = JSON.parse(bytes.toString("utf8"));
   const qualification = purpose === "qualification" ? readQualificationApproval(raw) : undefined;
   const approval = qualification ?? readEnrollmentApproval(raw);
-  const manifestUrl = qualification === undefined ? Os.pinned.manifest : privateQualificationManifest(qualification.manifestUrl);
+  const profile = enrolledProfile(root);
+  if (!Os.isPinned(profile)) throw new UsageError({ message: "The configured Pixel product/channel signing identities differ from the production OS profile" });
+  const manifestUrl = qualification === undefined ? profile.manifest : privateQualificationManifest(qualification.manifestUrl);
+  const hosts = qualification === undefined ? profile.hosts.split(" ") : [new URL(manifestUrl).hostname];
   const evidenceNames = Object.keys(approval.evidence);
   const requiredEvidence = qualification === undefined ? [...Object.keys(GATES), ...Object.keys(DRILLS)] : Object.keys(DRILLS);
   if (evidenceNames.length !== requiredEvidence.length || !requiredEvidence.every((name) => Object.hasOwn(approval.evidence, name))) {
@@ -714,7 +706,7 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   if (sourceLock.sourceLock.sha256 !== approval.sourceLockSha256) throw new UsageError({ message: "The Pixel enrollment applies to a different source lock" });
   return {
     qualificationSha256: createHash("sha256").update(bytes).digest("hex"), productMakefileSha256: approval.productMakefileSha256,
-    manifestFile, manifestUrl, certificateSha256: Os.pinned.certificate,
+    manifestFile, manifestUrl, hosts, certificateSha256: profile.certificate,
     publishRun: approval.publication.run, publishAttempt: approval.publication.attempt, publishCommit: approval.publication.commit,
   };
 }

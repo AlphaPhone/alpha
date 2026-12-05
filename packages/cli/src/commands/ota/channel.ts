@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
+import { stableOsHosts, stableOsManifest } from "../pixel-stable.ts";
 
 export type ChannelKind = "launcher" | "os" | "all";
 
@@ -423,8 +424,9 @@ async function verifyOsChannel(options: {
   const enrollment = loadJsonObject(path.join(options.rootDir, "apps/app/aosp/pilot-system-update-enrollment.json"));
   const expectedProduct = typeof enrollment?.product === "string" ? enrollment.product : "alpha_stallion_phone";
   const expectedDevice = typeof enrollment?.device === "string" ? enrollment.device : "stallion";
-  const rawHosts = Array.isArray(enrollment?.hosts) ? enrollment.hosts.filter((h): h is string => typeof h === "string") : [];
-  const allowedHosts = options.ca === undefined && rawHosts.length > 0
+  const stable = options.manifestUrl === stableOsManifest;
+  const rawHosts = stable ? stableOsHosts : Array.isArray(enrollment?.hosts) ? enrollment.hosts.filter((h): h is string => typeof h === "string") : [];
+  const allowedHosts = (stable || options.ca === undefined) && rawHosts.length > 0
     ? new Set(rawHosts.map((host) => host.toLowerCase()))
     : undefined;
   const loaded = await fetchManifestJson({
@@ -480,9 +482,6 @@ async function verifyOsChannel(options: {
 
 /** The public launcher manifest every release build of Alpha reads. */
 export const launcherManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
-
-/** The stable manifest used for production release-key images. */
-export const stableOsManifest = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
 
 /** Selects the existing pilot only for a handset that is enrolled in that channel. */
 export function osManifestUrl(rootDir: string, installed?: string | null): string {

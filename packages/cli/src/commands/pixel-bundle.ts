@@ -6,7 +6,7 @@ import { copyFile, mkdtemp, readFile, rm, stat, statfs, truncate, writeFile } fr
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { publishStable, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { publishStable, stableOsHosts, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
 import { defineCommand } from "../runner.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "./pixel-release.ts";
 
@@ -221,7 +221,7 @@ async function anonymous(tag: string, file: File) {
   const signal = AbortSignal.timeout(45 * 60_000);
   for (let hop = 0; hop <= 3; hop++) {
     if (url.protocol !== "https:" || url.port || url.username || url.password ||
-        !["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(url.hostname)) throw new Error("Unapproved GitHub download redirect");
+        !stableOsHosts.includes(url.hostname)) throw new Error("Unapproved GitHub download redirect");
     const response = await fetch(url, { redirect: "manual", signal });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const next = response.headers.get("location");
@@ -374,7 +374,6 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   return { tag: published.tag, verified: expected.map(f => f.name), ota: index.ota };
 }
 
-const stableTag = "os-stable";
 const pointerName = "alpha-os-update.json";
 const formatManifest = (value: Json) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
 
