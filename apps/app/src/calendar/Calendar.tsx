@@ -39,6 +39,7 @@ import {
 } from "../../gen/app__calendar__writing.ts";
 import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/app__calendar__deletions.ts";
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
@@ -372,6 +373,10 @@ function axisHours(first: number, last: number): ReadonlyArray<{ hour: number; l
   }));
 }
 
+function drawnDay({ owner, anchor, today }: Pick<View.Calendar, "owner" | "anchor" | "today">): string {
+  return JSON.stringify([owner, anchor, today]);
+}
+
 /** Calendar: the anchored day from the phone's calendar and the agent's, an event, its form, and the agent's card. */
 export function Calendar({ runtime, alpha }: CalendarProps) {
   const view = useView(runtime);
@@ -393,6 +398,18 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
     return () => observer.disconnect();
   }, []);
   const restoreFocus = useCallback(() => dateButtonRef.current?.focus({ preventScroll: true }), []);
+  const currentDay = s && drawnDay(s);
+  const todayDay = s && drawnDay({ owner: s.owner, anchor: today, today });
+  const todayButtonRef = useCallback((element: HTMLButtonElement | null) => {
+    if (!element || currentDay === undefined || todayDay === undefined) return;
+    return thinScreenDestination(element, () => {
+      const day = element.closest("[data-alpha-thin-layer='calendar-day']");
+      const week = day?.querySelector("[data-alpha-calendar-week]");
+      if (!day || !week || week.getAttribute("data-alpha-thin-ready") !== currentDay) return undefined;
+      return (shown) => shown === day && shown.querySelector("[data-alpha-calendar-week]") === week
+        && week.getAttribute("data-alpha-thin-ready") === todayDay;
+    });
+  }, [currentDay, todayDay]);
   const [searchRound, setSearchRound] = useState(0);
   const reminderRecords = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (found) => found.store)), [runtime]);
   const local = useStore(reminderRecords);
@@ -425,12 +442,18 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const room = Math.min(width, layout?.canvasWidth ?? width);
   const count = !listing && !largeAgenda && s.wide ? daysFor(room, layout?.textScale ?? 100) : 1;
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
+  const thinToday = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
   return (
     <div ref={surface} data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
       <div className="relative shrink-0">
         <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} titleLayer={month ? undefined : "calendar-date"} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
-          {month ? null : view.can({ type: "goToday" }) ? <CalendarHeaderAction aria-label="Today" onClick={send({ type: "goToday" })}><CalendarDays aria-hidden /></CalendarHeaderAction> : null}
+          {!month && view.can({ type: "goToday" }) ? (
+            <CalendarHeaderAction aria-label="Today" ref={thinToday ? todayButtonRef : undefined}
+              data-alpha-thin-control={thinToday ? "calendar-day" : undefined} onClick={send({ type: "goToday" })}>
+              <CalendarDays aria-hidden />
+            </CalendarHeaderAction>
+          ) : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
             <CalendarHeaderAction aria-label="Search events" data-alpha-thin-control={searching ? undefined : "calendar-search"} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
           ) : null}
@@ -559,7 +582,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   };
   return (
     <>
-      <CalendarWeekStrip days={week} />
+      <CalendarWeekStrip days={week} data-alpha-thin-ready={drawnDay(s)} />
       {invites.length > 0 && !month ? (
         <div data-alpha-calendar-invites="" className="flex shrink-0 flex-col gap-2 px-4 pb-2">
           {invites.map((row) => <Invite key={row.id} runtime={runtime} row={row} today={s.today} onOpen={openRow(row)} />)}
