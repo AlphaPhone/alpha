@@ -1726,7 +1726,11 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const stock = readFileSync(place(`aosp/signing/stallion/${firmware}`));
     const include = `--include_descriptors_from_image vendor/alphaphone/brand/image-features/verified-boot/${firmware}`;
     const board = { ...admitted, [firmwareEntry]: stock, "META/misc_info.txt": `${misc}avb_vbmeta_args=--rollback_index 1791158400 ${include}\n` };
-    await Effect.runPromise(admitPixelTargetFiles(zipped(directory, "stock-firmware", board)));
+    const enrolled = zipped(directory, "stock-firmware", {
+      ...board, "META/apkcerts.txt": "", "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`,
+    });
+    await Effect.runPromise(admitPixelTargetFiles(enrolled));
+    expect((await osBuildOf(enrolled, plan, pin, target)).build).toMatchObject({ abUpdate: true, hooks: false });
     for (const [name, entries] of [
       ["missing-firmware", { ...admitted, "META/misc_info.txt": board["META/misc_info.txt"] }],
       ["unreferenced-firmware", { ...admitted, [firmwareEntry]: stock }],

@@ -18,8 +18,9 @@ export async function admitPixelArchiveLayout(zip: string, names: readonly strin
       || !admittedPixelToolArguments(root[0], root[1]) || !root[1].split(/\s+/).includes(firmwareFlag)) {
       throw new Error("the Pixel firmware descriptors must come from the enrolled RADIO file in the top-level vbmeta arguments");
     }
-    if (names.includes("META/fastboot-info.txt") && execFileSync("unzip", ["-p", "-UU", zip, "META/fastboot-info.txt"], { encoding: "utf8", maxBuffer: 1 << 20 }).split(/\r?\n/).some((line) => line.split("#")[0]?.includes(firmwareFile))) {
-      throw new Error("the Pixel firmware descriptor file must not be flashed");
+    if (names.includes("META/fastboot-info.txt")) {
+      const fastboot = execFileSync("unzip", ["-p", "-UU", zip, "META/fastboot-info.txt"], { encoding: "utf8", maxBuffer: 1 << 20 });
+      if (fastboot.split(/\r?\n/).some((line) => line.split("#")[0]?.includes(firmwareFile))) throw new Error("the Pixel firmware descriptor file must not be flashed");
     }
     const enrolled = readFileSync(new URL(`../aosp/signing/stallion/${firmwareFile}`, import.meta.url));
     const local = lstatSync(firmwareSource, { throwIfNoEntry: false });
