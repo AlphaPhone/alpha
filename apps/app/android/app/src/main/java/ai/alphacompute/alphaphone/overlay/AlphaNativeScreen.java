@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -40,6 +41,8 @@ final class AlphaNativeScreen {
     private static final long LEASE_DURATION_MS = 120_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
+    private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
+    private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return name.toLowerCase(Locale.ROOT); }
@@ -51,7 +54,7 @@ final class AlphaNativeScreen {
         new Control("button", "Recents"), new Control("button", "Contacts"), new Control("button", "Keypad"),
         new Control("field", "Search contacts & places"));
     private static final List<App> APPS = List.of(
-        new App(new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity"),
+        new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
                 "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
                     new Control("button", "Single column view"), new Control("button", "Grid view")),
@@ -146,13 +149,15 @@ final class AlphaNativeScreen {
         }
 
         private static boolean admitted(App app, String layer, Control control) {
-            return control != null && app.layers().getOrDefault(layer, Set.of()).contains(control);
+            return control != null && (app.layers().getOrDefault(layer, Set.of()).contains(control)
+                || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
+                    && "field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches()));
         }
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
             if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer)) return "destructive";
-            if (!"ai.alphacompute.native.notes".equals(owner)) return null;
+            if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("field".equals(control.role())) return "outward";
                 if ("Back".equals(control.label())) return "destructive";

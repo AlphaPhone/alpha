@@ -217,10 +217,21 @@ class NotesLogicTest {
         val saved = persistence.loadAll().single { it.id == noteId }
         assertEquals("Prototype note" to body, saved.title to saved.body)
 
+        store.convertBodyToChecklist(noteId)
+        val checklist = persistence.loadAll().single { it.id == noteId }.checklist
+        placed = setOf(NotesScreenControl.BACK, NotesScreenControl.ChecklistField(checklist[1].id))
+        val drawnChecklist = requireNotNull(offer())
+        assertEquals(setOf("Back", "Checklist item 2"), drawnChecklist.targets.map { it.label }.toSet())
+        assertTrue(perform(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("Pack the adapter")))
+        val settled = persistence.loadAll().single { it.id == noteId }
+        assertEquals(listOf("A locally saved example", "Pack the adapter"), settled.checklist.map { it.text })
+        placed = setOf(NotesScreenControl.BACK, NotesScreenControl.ChecklistField(checklist[0].id))
+        assertFalse(perform(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("Retired checklist field")))
+
         val registeredBack = requireNotNull(offer())
         assertTrue(perform(registeredBack.id("Back"), ScreenInput.Press))
         assertNull(store.uiState.value.editingNoteId)
-        assertEquals(saved, persistence.loadAll().single { it.id == noteId })
+        assertEquals(settled, persistence.loadAll().single { it.id == noteId })
         placed = setOf(NotesScreenControl.NEW_NOTE)
         assertTrue(perform(requireNotNull(offer()).id("New note"), ScreenInput.Press))
         val blankId = requireNotNull(store.uiState.value.editingNoteId)

@@ -515,7 +515,8 @@ native surface that provides no app-owned screen description. On the native
 Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers its search, layout and
 New note controls. The editor offers visible Title, Note, Back and More
-options controls. New note and the two autosaving fields require review.
+options controls, along with numbered fields for the visible checklist
+items. New note and the autosaving fields require review.
 Back also requires review because closing a blank note can remove it.
 More options opens the owner menu. While that menu or the Ask Alpha
 analysis covers the editor, the offer is withdrawn. The offer shares no
