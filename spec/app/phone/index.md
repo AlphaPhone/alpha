@@ -328,6 +328,12 @@ The keypad distinguishes a blank, a partial number and a number Android can
 accept. Android classifies a complete number independently of the contact lookup.
 The owner can also edit or paste the number directly.
 
+On the standalone keypad, when Phone knows no call is live, Ask Alpha can
+press a digit or Delete digit. A press settles when that keystroke is
+reflected in the current draft. The screen offer keeps the number and
+matched contact private. Call and the other dial controls remain with
+the owner.
+
 ```quint
 pure def judged(digits: int, typed: Typed, s: Phone): Moved =
   val lookup = R::ask(s.lookup)
