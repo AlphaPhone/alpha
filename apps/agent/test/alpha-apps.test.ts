@@ -1568,8 +1568,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           launchBackend: "none",
           environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
         });
+        const ownerRequest = "Press Single column view";
+        const hostNote = [
+          "Note from the agent host, not the person:",
+          'Answer "what do you see" from the screen description.',
+          "Reference context. ".repeat(250),
+          "controls: button Single column view",
+        ].join("\n");
         const turn = {
-          prompt: "Press Single column view. The screen lists Single column view as a button.",
+          messages: [{ role: "user", content: `${ownerRequest}\n\n${hostNote}` }],
           tools: [
             { name: "DEVICE_CONTROL", parameters: { type: "object", description: "External app operation ".repeat(100) } },
             { name: "PROPOSE_DEVICE_ACTION", description: "Enrolled device action. ".repeat(100), parameters: proposalParameters },
@@ -1598,10 +1605,22 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { type: "function", function: { name: "REPLY", parameters: { type: "object" } } },
         ];
         expect(requests.map(({ tools }) => tools)).toEqual([fittedTools, fittedTools]);
+        for (const { messages } of requests) {
+          const content = JSON.stringify(messages);
+          expect(content).toContain("controls: button Single column view");
+          expect(messages).toEqual([{ role: "user", content: expect.stringMatching(
+            /^Press Single column view[\s\S]*Current owner request:\nPress Single column view$/,
+          ) }]);
+          expect(content.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS + 100);
+        }
         expect(deliveredCalls).toMatchObject([
           [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
           [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
         ]);
+        const prose = await controller.generate({ ...turn, toolChoice: "none" });
+        expect(requests[2]).not.toHaveProperty("tools");
+        expect(prose).toMatchObject({ toolCalls: [], finishReason: "stop" });
+        expect(deliveredCalls).toHaveLength(2);
       },
     );
   });
