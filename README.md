@@ -90,6 +90,38 @@ and never one as proof of another. Historical references to the pre-migration
 tree point at Alpha `develop` at
 [`bd70db55b2b`](https://github.com/eliza-research/alpha/tree/bd70db55b2b3cab4c6f0ec2f4faa28edfa83979a).
 
+### Screen awareness
+
+Ask Alpha describes visible, labeled controls in Alpha's launcher renderer
+from the view in front. A named press or fill uses that view's own handler
+and expires when the observed visit changes. The screen story defines
+the rules for withheld views, secrets and owner review.
+[Screen awareness story](spec/app/assistant/context.md#story-let-my-agent-see-the-screen-in-front-and-work-its-controls)
+
+The shared launcher composer can stay inside an ordinary menu, sheet,
+dialog or choice list that offers it. The browser journeys exercise Notes,
+Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
+`pnpm cli qa surface` lists which capabilities have journeys and model
+matrix cases. A model matrix run needs a model or a queued inference
+fixture that generates the expected tool calls. The default scripted
+provider echoes an unconfigured request.
+[QA surface inventory](packages/cli/src/commands/qa/surface.json)
+
+On Android, the standalone Compose Notes list offers **Search your notes**
+and its layout button through the elected Assistant's Direct Actions
+session. The launcher Assistant can perform those controls, and AlphaCore's
+floating Assistant carries their description when **See screen** is on.
+Both apps verify the other app's signer and bind each request to the
+foreground activity. The emulator proof uses a matching debug signer and
+checks the rendered result after a fill and press. The Core test reads the
+resulting context from the on-device resident with the emulator offline.
+[Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
+
+Other standalone surfaces need app-owned control offers and installed APK
+journeys. Core needs a native UI path into the existing Eliza device-action
+client to execute named actions with owner review and receipts. Protected
+system and owner-only surfaces are tested for refusal.
+
 ### The public site
 
 `pnpm all @repo/site#build` generates the site's spec and the design system's
