@@ -182,7 +182,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           {owner({ type: "selectAgain" }) && <Button size="sm" className="mt-3" onClick={() => tell({ type: "selectAgain" })}>Select again</Button>}
         </div>
         <FilesCard
-          withheld={privateFile}
+          screen={privateFile ? "withheld" : "draft"}
           open={renaming}
           onOpenChange={(open) => { if (!open) setRename(undefined); }}
           title="Rename"
@@ -215,7 +215,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             />
           </form>
         </FilesCard>
-        <FilesCard withheld={privateFile} open={detailsOpen} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
+        <FilesCard screen={privateFile ? "withheld" : undefined} open={detailsOpen} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
           <dl aria-label="File details" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
             <dt className="text-muted-foreground">Type</dt><dd className="wrap-anywhere">{kind}</dd>
             {bytes !== undefined && <><dt className="text-muted-foreground">Size</dt><dd className="wrap-anywhere">{bytes >= 1024 ? `${sized(bytes)} (${bytes.toLocaleString()} bytes)` : sized(bytes)}</dd></>}

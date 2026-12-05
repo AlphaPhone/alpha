@@ -505,6 +505,7 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
         <div className="mt-4.5 flex justify-end"><button type="button" className={filesCardCancel} onClick={() => { if (owner({ type: "closeDetails" })) tell({ type: "closeDetails" }); }}>Close</button></div>
       </FilesCard>
       <FilesCard
+        screen="draft"
         open={naming !== undefined}
         onOpenChange={(open) => { if (!open) setNaming(undefined); }}
         title={naming?.work === "Rename" ? "Rename" : "New folder"}
