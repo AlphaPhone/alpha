@@ -148,6 +148,9 @@ final class AlphaNativeScreen {
             }
             ThinNotesObservation.Offer offer = ThinNotesObservation.offer(profile, extras.getString(ThinNotesObservation.OFFER));
             if (offer == null) return null;
+            if (offer.readOnlyTitle() != null) {
+                return new Offer(app.view(), offer.layer(), offer.revision(), Map.of(), offer.readOnlyTitle());
+            }
             Map<String, String> review = ThinNotesObservation.reviewOffer(profile, offer, extras.getString(ThinNotesObservation.REVIEW_OFFER));
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             for (ThinNotesObservation.Control control : offer.controls()) {
@@ -239,7 +242,7 @@ final class AlphaNativeScreen {
     private static JSONObject metadata(Offer offer) throws JSONException {
         JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
         return new JSONObject().put("observation", observation)
-            .put("screen", described(offer).put("text", offer.text()).put("truncated", offer.actions().isEmpty()));
+            .put("screen", described(offer).put("text", offer.text()).put("truncated", offer.actions().isEmpty() && "notes".equals(offer.view())));
     }
 
     private record Operation(String lease, Control control, String value) {

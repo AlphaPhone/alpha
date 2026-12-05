@@ -530,7 +530,7 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-  it('Works thin naming drafts (spec/app/files/index.md, "Story: Change my files")', async () => {
+  it('Works thin naming drafts (spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
     await page.viewport(390, 844);
     const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
       const dialog = page.getByRole("dialog", { name: heading, exact: true });
@@ -568,6 +568,16 @@ describe("Browser hit-test", () => {
     }
     await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Rename notes.txt", exact: true })).toBeVisible();
+    await actThin("File actions");
+    const fileActions = page.getByRole("menu", { name: "File actions", exact: true });
+    await expect.element(fileActions.getByRole("menuitem", { name: "Details", exact: true })).toBeVisible();
+    const menuOffer = thinOffer();
+    expect(menuOffer).toMatchObject({ view: "files", layer: "files-preview-options", controls: [] });
+    expect(JSON.stringify(menuOffer)).not.toContain("notes.txt");
+    expect(JSON.stringify(menuOffer)).not.toContain("Weekend document");
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(fileActions).not.toBeInTheDocument();
     await actThin("Rename notes.txt");
     await checkDraft("Rename", "files-rename", "Rename", "revised-notes.txt");
     expect(paths()).toEqual(original);

@@ -169,7 +169,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const removed = controls.pop();
         if (removed?.id) handles.delete(removed.id);
       }
-      const offer = controls.length > 0 ? candidate : undefined;
+      const offer = controls.length > 0 || displayed.layer === "files-preview-options" ? candidate : undefined;
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
