@@ -26,7 +26,7 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Save video copy"));
     }
 
-    @Test public void exposesOnlyTheFixedTitleOfTheReadOnlyFileActionsMenu() {
+    @Test public void admitsFixedFileMenuTitlesAndTheirControls() {
         var policy = AlphaSuitePolicy.defaults();
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
@@ -35,11 +35,26 @@ public final class AlphaSuitePolicyTest {
             """;
         var parsed = ThinNotesObservation.offer(files, offered);
         assertNotNull(parsed);
-        assertEquals("File actions", parsed.readOnlyTitle());
+        assertEquals("File actions", parsed.publicTitle());
         assertTrue(parsed.controls().isEmpty());
         assertNull(ThinNotesObservation.offer(files, offered.replace("files-preview-options", "files-library")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(files, offered.replace("\"controls\":[]", "\"controls\":[],\"title\":\"notes.txt\"")));
+
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String actions = offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Details\",\"id\":\"" + handle + "\"}]");
+        var menu = ThinNotesObservation.offer(files, actions);
+        assertNotNull(menu);
+        assertEquals("File actions", menu.publicTitle());
+        assertEquals(handle, menu.controls().getFirst().id());
+
+        String details = actions.replace("files-preview-options", "files-preview-details").replace("\"Details\"", "\"Close details\"");
+        var card = ThinNotesObservation.offer(files, details);
+        assertNotNull(card);
+        assertEquals("File details", card.publicTitle());
+        assertEquals(handle, card.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, offered.replace("files-preview-options", "files-preview-details")));
+        assertNull(ThinNotesObservation.offer(files, details.replace("Close details", "Share")));
     }
 
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {

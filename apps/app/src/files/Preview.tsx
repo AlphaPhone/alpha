@@ -100,6 +100,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const facts = file !== undefined && showsFileFacts(state, file.key, file.revision) ? file : undefined;
   const showDetails = facts !== undefined;
   const detailsOpen = showDetails && details?.viewer === state.viewer && details.revision === state.revision;
+  const thinDetails = !privateFile && showDetails ? "files-preview-details" : undefined;
   const ownFile = file !== undefined && recent.state.shown.origin === "InFolder" && files?.ready === true;
   const move = { type: "actOnStoredFile", operation: "MoveFile", name: "", stored: ownFile } as const;
   const trash = { type: "actOnStoredFile", operation: "TrashFile", name: "", stored: ownFile } as const;
@@ -131,6 +132,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   return (
     <section ref={focusOnOpen} role="dialog" aria-label="Preview" tabIndex={-1} data-alpha-subview="files-preview"
       data-alpha-thin-layer={privateFile ? undefined : "files-preview"}
+      data-alpha-thin-ready={thinDetails === undefined ? undefined : JSON.stringify([state.viewer, state.revision])}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.contains(event.target as Node) || !owner({ type: "close" })) return;
         event.stopPropagation();
@@ -152,7 +154,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
                 {openElsewhere && <MenuItem className={actionRow} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{isAndroidNative() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
                 {showRename && !renameTitle && <MenuItem className={actionRow} data-alpha-thin-control="files-rename" onSelect={startRename}><Pencil />Rename</MenuItem>}
                 {forget && <MenuItem className={actionRow} onSelect={() => tell({ type: "forget" })}><X />Forget</MenuItem>}
-                {showDetails && <MenuItem className={actionRow} onSelect={() => setDetails({ viewer: state.viewer, revision: state.revision })}><Info />Details</MenuItem>}
+                {showDetails && <MenuItem className={actionRow} data-alpha-thin-control={thinDetails} onSelect={() => setDetails({ viewer: state.viewer, revision: state.revision })}><Info />Details</MenuItem>}
                 {owner(trash) && <MenuItem className={actionRow} onSelect={() => tell(trash)}><Trash2 />Delete</MenuItem>}
               </MenuContent>
             </Menu>
@@ -218,14 +220,14 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             />
           </form>
         </FilesCard>
-        <FilesCard screen={privateFile ? "withheld" : undefined} open={detailsOpen} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
+        <FilesCard screen={privateFile ? "withheld" : undefined} open={detailsOpen} thinReadOnlyLayer={thinDetails} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
           <dl aria-label="File details" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
             <dt className="text-muted-foreground">Type</dt><dd className="wrap-anywhere">{kind}</dd>
             {bytes !== undefined && <><dt className="text-muted-foreground">Size</dt><dd className="wrap-anywhere">{bytes >= 1024 ? `${sized(bytes)} (${bytes.toLocaleString()} bytes)` : sized(bytes)}</dd></>}
             {modified !== undefined && <><dt className="text-muted-foreground">Modified</dt><dd className="wrap-anywhere"><time dateTime={modified.toISOString()}>{fully.format(modified)}</time></dd></>}
             {location !== undefined && <><dt className="text-muted-foreground">Location</dt><dd className="wrap-anywhere">{location}</dd></>}
           </dl>
-          <div className="mt-4.5 flex justify-end"><button type="button" aria-label="Close details" className={filesCardCancel} onClick={() => setDetails(undefined)}>Close</button></div>
+          <div className="mt-4.5 flex justify-end"><button type="button" aria-label="Close details" data-alpha-thin-control={thinDetails === undefined ? undefined : "files-preview"} className={filesCardCancel} onClick={() => setDetails(undefined)}>Close</button></div>
         </FilesCard>
     </section>
   );

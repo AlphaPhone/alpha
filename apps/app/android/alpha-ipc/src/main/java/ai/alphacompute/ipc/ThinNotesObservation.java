@@ -37,7 +37,7 @@ public final class ThinNotesObservation {
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled) {}
-    public record Offer(long revision, String layer, List<Control> controls, String readOnlyTitle) {}
+    public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
     public record PreparedReview(String nonce, String title, String detail) {}
     public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
 
@@ -80,10 +80,11 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
-            boolean readOnly = controls.length() == 0;
-            String readOnlyTitle = readOnly && "files".equals(profile.app().id()) && "files-preview-options".equals(layer)
-                ? "File actions" : null;
-            if (readOnly && readOnlyTitle == null) return null;
+            boolean files = "files".equals(profile.app().id());
+            boolean fileActions = files && "files-preview-options".equals(layer);
+            boolean fileDetails = files && "files-preview-details".equals(layer);
+            if (controls.length() == 0 && !fileActions) return null;
+            String publicTitle = fileActions ? "File actions" : fileDetails ? "File details" : null;
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
@@ -92,6 +93,7 @@ public final class ThinNotesObservation {
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
                     || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
+                if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
@@ -103,7 +105,7 @@ public final class ThinNotesObservation {
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
-            return new Offer(revision.longValue(), layer, List.copyOf(allowed), readOnlyTitle);
+            return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
         }

@@ -643,16 +643,30 @@ describe("Browser hit-test", () => {
     }
     await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Rename notes.txt", exact: true })).toBeVisible();
+    const providerCalls = library.files.calls.length;
     await actThin("File actions");
     const fileActions = page.getByRole("menu", { name: "File actions", exact: true });
     await expect.element(fileActions.getByRole("menuitem", { name: "Details", exact: true })).toBeVisible();
     const menuOffer = thinOffer();
-    expect(menuOffer).toMatchObject({ view: "files", layer: "files-preview-options", controls: [] });
-    expect(JSON.stringify(menuOffer)).not.toContain("notes.txt");
-    expect(JSON.stringify(menuOffer)).not.toContain("Weekend document");
-    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
-    await userEvent.keyboard("{Escape}");
+    expect(menuOffer).toMatchObject({ view: "files", layer: "files-preview-options", controls: [
+      expect.objectContaining({ label: "Details", role: "button", id: expect.any(String) }),
+    ] });
+    await actThin("Details");
     await expect.element(fileActions).not.toBeInTheDocument();
+    const details = page.getByRole("dialog", { name: "notes.txt", exact: true });
+    await expect.element(details.getByText("Internal storage › Documents", { exact: true })).toBeVisible();
+    const detailsOffer = thinOffer();
+    expect(detailsOffer).toMatchObject({ view: "files", layer: "files-preview-details", controls: [
+      expect.objectContaining({ label: "Close details", role: "button", id: expect.any(String) }),
+    ] });
+    const wire = JSON.stringify([menuOffer, detailsOffer]);
+    for (const privateValue of ["notes.txt", "Weekend document", "Internal storage", "Documents"]) expect(wire).not.toContain(privateValue);
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    await actThin("Close details");
+    await expect.element(details).not.toBeInTheDocument();
+    await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("files-preview");
+    expect(library.files.calls.slice(providerCalls)).toEqual([]);
     await actThin("Rename notes.txt");
     await checkDraft("Rename", "files-rename", "Rename", "revised-notes.txt");
     expect(paths()).toEqual(original);
