@@ -41,5 +41,6 @@ infra/pixel-release/.terraform/
 infra/pixel-release/*.tfstate*
 infra/pixel-release/*.tfplan
 captures/
+!/emulators/captures/
 __pycache__/
 gha-creds-*.json
