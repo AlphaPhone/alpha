@@ -290,6 +290,7 @@
     {"id":"messages.help","area":"messages","kind":"help","what":"Explain sending a text","cases":["help.send-text","help.delete-text","help.send-photo-text"],"journeys":[]},
     {"id":"telegram.open","area":"telegram","kind":"open","what":"Open Telegram","cases":["chat-apps.telegram-open","screen.open-telegram"],"journeys":["telegram.test.tsx"]},
     {"id":"telegram.see","area":"telegram","kind":"see","what":"What is on Telegram, as the agent reads it","cases":["screen.see-telegram"],"journeys":[]},
+    {"id":"telegram.standalone-chat-back","area":"telegram","kind":"button","what":"Return from an ordinary chat with an empty draft to the same Telegram list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"telegram.send","area":"telegram","kind":"crud-create","resource":"telegram message","what":"Send a message after a review","cases":["chat-apps.telegram-send"],"journeys":["telegram.test.tsx"]},
     {"id":"telegram.today","area":"telegram","kind":"crud-read","resource":"telegram message","what":"Say who messaged me today","cases":["chat-apps.telegram-today"],"journeys":[]},
     {"id":"telegram.summarize","area":"telegram","kind":"crud-read","resource":"telegram message","what":"Summarize a chat","cases":["chat-apps.telegram-summarize"],"journeys":[]},

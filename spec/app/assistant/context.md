@@ -562,10 +562,13 @@ The packaged Slack and Telegram apps can offer Message in the ordinary
 composer of the conversation open on the phone. Filling it replaces the
 unsent text through the field's own handler after review of the exact
 value. Review ends if the account, conversation, draft, or foreground
-visit changes. The offer carries only the field label. Account and
-conversation names, message history, typed values, thread and reply
-composers, edits, attachments, in-flight sends, and review panels stay on
-the phone.
+visit changes. Telegram also offers Back to chats when the owner opened
+that conversation from the current chat list and its draft is empty.
+It settles when the same account's list and its original filter are drawn
+again. The account and list identity used to check the return stays in
+memory. The offers use fixed control labels. Account and conversation
+names, message history, typed values, thread and reply composers, edits,
+attachments, in-flight sends, and review panels stay on the phone.
 Packaged Maps can describe the open place card as Place details and offer
 Close place when it returns to Maps browse or search. A card that can
 rename its place can offer Rename place and, in the resulting form, Place

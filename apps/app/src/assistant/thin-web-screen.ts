@@ -148,6 +148,11 @@ function messageField({ control, element }: SeenControl): boolean {
   return control.role === "field" && element instanceof HTMLTextAreaElement && element.placeholder === "Message";
 }
 
+function composerControl(view: string, seen: SeenControl): boolean {
+  return messageField(seen) || (view === "telegram" && seen.control.role === "button" && seen.control.label === "Back to chats"
+    && seen.element.getAttribute(controlMarker) === "telegram-chat-filters" && destinations.has(seen.element));
+}
+
 function draftValues(displayed: Displayed): string {
   return JSON.stringify(displayed.controls.flatMap(({ control, element }) =>
     control.role === "field" && (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
@@ -194,14 +199,16 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const displayed = current();
       if (!displayed) return null;
       const messageComposer = isMessageComposer(wireView, displayed.layer);
-      if (messageComposer && (displayed.controls.length !== 1 || !displayed.controls.every(messageField))) return null;
+      if (messageComposer && (displayed.controls.length > (wireView === "telegram" ? 2 : 1)
+        || displayed.controls.filter(messageField).length !== 1 || !displayed.controls.every((seen) => composerControl(wireView, seen)))) return null;
       const labels = wireView === "notes" ? legacyNotesLabels(displayed) : undefined;
       const handles = new Map<string, Target>();
       const review = new Map<string, ReviewTarget>();
       const controls = displayed.controls.map((seen): OfferedControl => {
         const { role, disabled } = seen.control;
-        const label = messageComposer ? "Message" : seen.control.label;
-        const reviewed = messageComposer ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
+        const draftField = messageComposer && messageField(seen);
+        const label = draftField ? "Message" : seen.control.label;
+        const reviewed = draftField ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
         const consequence = reviewed ?? seen.control.consequence;
         const action = actionOf(seen);
         const id = action ? host.crypto.randomUUID() : undefined;
@@ -236,7 +243,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const live = screen?.controls.find(({ element }) => element === target.seen.element);
       const action = live && actionOf(live);
       if (!screen || !live || !action || !sameVisit(screen, capture)
-        || (isMessageComposer(wireView, screen.layer) && !messageField(live))
+        || (isMessageComposer(wireView, screen.layer) && !composerControl(wireView, live))
         || (target.ownerReview && draftValues(screen) !== capture.draft)
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
