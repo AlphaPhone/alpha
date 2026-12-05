@@ -1,4 +1,5 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
+import { ScreenDescription } from "@elizaos/agent"
 import type { View } from "../../gen/app__shell.ts"
 import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
 import { parseView } from "../surface.ts"
@@ -449,11 +450,8 @@ const NativeScreen = Schema.Struct({
   layer: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,79}$/u)),
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
-  controls: Schema.Array(Schema.Struct({
-    role: Schema.Literals(["field", "button"]),
-    label: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} &]{0,119}$/u)),
-    consequence: Schema.optionalKey(Schema.Literals(["outward", "destructive"])),
-  })),
+  controls: ScreenDescription.fields.controls,
+  actionable: Schema.optionalKey(Schema.Array(Schema.Int)),
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
@@ -469,7 +467,7 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const screen = offered.value.screen
   return screen.revision > 0 && parseView(screen.view)?.toLowerCase() === screen.view
     && screen.layer.startsWith(`${screen.view}-`) && screen.controls.length > 0
-    && screen.controls.length <= 16 ? screen : undefined
+    && screen.actionable?.some((index) => index < 0 || index >= screen.controls.length) !== true ? screen : undefined
 }
 
 /** Asks the Android Assistant to run one control, leaving an unconfirmed result unknown. */

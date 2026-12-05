@@ -512,12 +512,15 @@ Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
 native surface that provides no app-owned screen description. On the native
-Notes list, the elected Alpha assistant and Notes verify each other's app
-identity and signer. Notes offers the search and layout controls by their
-visible names, without any search value, note content or editor controls. The
-offering is bound to the current activity and displayed list. Leaving the
-screen, changing the displayed list or acting once retires it. The native
-Phone app uses the same signed foreground offer for its Recents, Contacts,
+Notes list and editor, the elected Alpha assistant and Notes verify each
+other's app identity and signer. The list offers its search, layout and
+New note controls. The editor offers visible Title, Note, Back and More
+options controls. New note and the two autosaving fields require review.
+Back also requires review because closing a blank note can remove it.
+More options opens the owner menu. While that menu or the Ask Alpha
+analysis covers the editor, the offer is withdrawn. The offer shares no
+stored note text or field values. Leaving the screen, changing the shown
+view or acting once retires the offer. The native Phone app uses the same signed foreground offer for its Recents, Contacts,
 and Keypad navigation buttons, and its labeled search field where drawn.
 Contact records, call and keypad contents, search values, and the app's
 call and owner-review surfaces stay on the phone. Native Messages offers
@@ -540,8 +543,14 @@ in that scope. The labels, roles, disabled state and consequence come
 from the drawn controls. A consequential or disabled control can be
 described, but the offer carries no action for it. This also lets
 Workflows change draft filters and apply them together, and Inbox choose
-which mailbox folder to show. An open review or sensitive surface
-withholds its controls and content.
+which mailbox folder to show. The elected Assistant carries these
+observations from the actual app and can dispatch a named field, button,
+tab, toggle, link or option only when that exact displayed control offers
+an action. An open review or sensitive surface withholds its controls and
+content. The native Alpha OS Settings hub offers its visible Phone Use &
+APK Control, Notification summaries, Sandboxed Google Play, and Themes &
+navigation links as navigation buttons. Settings authorization stays at
+the owner surface.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. The same

@@ -79,7 +79,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record OfferedAction(DirectAction action, String controlId, String consequence) {
+    private record OfferedAction(DirectAction action, String controlId, String consequence, boolean disabled) {
         Bundle arguments(String value) {
             Bundle result = new Bundle();
             if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
@@ -109,7 +109,7 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
-                byControl.put(control, new OfferedAction(action, null, consequence(app, place, control)));
+                byControl.put(control, new OfferedAction(action, null, consequence(app, place, control), false));
                 revision = version;
                 layer = place;
             }
@@ -131,7 +131,8 @@ final class AlphaNativeScreen {
             if (offer == null) return null;
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             for (ThinNotesObservation.Control control : offer.controls()) {
-                byControl.put(new Control(control.role(), control.label()), new OfferedAction(action, control.id(), null));
+                byControl.put(new Control(control.role(), control.label()), new OfferedAction(
+                    control.id() == null ? null : action, control.id(), control.consequence(), control.disabled()));
             }
             return new Offer(app.view(), offer.layer(), offer.revision(), byControl, text);
         }
@@ -157,7 +158,13 @@ final class AlphaNativeScreen {
     private record Lease(Target target, String id, long expires, Offer offer) {
         JSONObject reply() {
             try {
-                return new JSONObject().put("screen", described(offer).put("lease", id));
+                JSONArray actionable = new JSONArray();
+                int index = 0;
+                for (OfferedAction control : offer.actions().values()) {
+                    if (control.action() != null) actionable.put(index);
+                    index++;
+                }
+                return new JSONObject().put("screen", described(offer).put("lease", id).put("actionable", actionable));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
@@ -171,8 +178,11 @@ final class AlphaNativeScreen {
         JSONArray controls = new JSONArray();
         for (Map.Entry<Control, OfferedAction> entry : offer.actions().entrySet()) {
             Control control = entry.getKey();
-            controls.put(new JSONObject().put("role", control.role()).put("label", control.label())
-                .put("consequence", entry.getValue().consequence()));
+            OfferedAction action = entry.getValue();
+            JSONObject description = new JSONObject().put("role", control.role()).put("label", control.label())
+                .put("consequence", action.consequence());
+            if (action.disabled()) description.put("disabled", true);
+            controls.put(description);
         }
         return new JSONObject().put("view", offer.view()).put("layer", offer.layer())
             .put("revision", offer.revision()).put("controls", controls);
@@ -185,6 +195,11 @@ final class AlphaNativeScreen {
     }
 
     private record Operation(String lease, Control control, String value) {
+        boolean names(Control candidate) {
+            return control.label().equals(candidate.label())
+                && ("field".equals(control.role()) == "field".equals(candidate.role()));
+        }
+
         static Operation parse(JSONObject input) {
             Control control = Control.parse(input.opt("role"), input.opt("label"));
             if (control == null || !(input.opt("lease") instanceof String id) || id.length() != 36) return null;
@@ -375,8 +390,9 @@ final class AlphaNativeScreen {
             return;
         }
         lease = null;
-        OfferedAction action = offered.offer().actions().get(operation.control());
-        if (action == null) {
+        OfferedAction action = offered.offer().actions().entrySet().stream()
+            .filter(entry -> operation.names(entry.getKey())).map(Map.Entry::getValue).findFirst().orElse(null);
+        if (action == null || action.action() == null || action.disabled()) {
             reply.accept(false);
             return;
         }
