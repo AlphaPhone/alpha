@@ -4296,12 +4296,12 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "5a8fd1dc7d46",
+        "76278fae041a",
         "0f521049b52a",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "1b2c292a7a20",
+        "c08249e72500",
         "431690944116",
         "ac00b0552619"
       ],
@@ -5532,7 +5532,7 @@
         "f572a25ad185"
       ],
       "Story: Open, pick and close tabs / Closing a tab closes its native tab, shows another open tab if it was the one shown, and leaves one new tab when it was the last": [
-        "68d3112db9e6",
+        "78ec7da39716",
         "8a7cad17597d",
         "f572a25ad185"
       ],
@@ -21553,7 +21553,7 @@
         "7e6773ee7ac1"
       ],
       "## Story: Keep a sheet or a dialog above the phone": [
-        "e7482e322ced"
+        "585c896eaaf0"
       ],
       "Story: Keep a sheet or a dialog above the phone / The layers are the sheets, menus and dialogs open now, from the bottom, the holds on the phone, and the screens with a step of their own": [
         "b6e1dd367e09",
@@ -21561,7 +21561,7 @@
       ],
       "Story: Keep a sheet or a dialog above the phone / What the simulator tries": [
         "e3b0c44298fc",
-        "6e4ee28dc7d3"
+        "a9503a5e1c1b"
       ],
       "Story: Keep a sheet or a dialog above the phone / A layer opens on top, once, and closes by its id with its area": [
         "07dfb3844f9c",
@@ -21573,9 +21573,9 @@
         "3b1ccb095546",
         "735fa5e1ee27"
       ],
-      "Story: Keep a sheet or a dialog above the phone / A press on Ask Alpha closes a sheet on top that leaves Ask Alpha usable": [
-        "e3b0c44298fc",
-        "d781d17a6bd4",
+      "Story: Keep a sheet or a dialog above the phone / Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable": [
+        "b591390c540c",
+        "70074a624c0a",
         "9b4c8bf084e8"
       ],
       "Story: Keep a sheet or a dialog above the phone / Home closes every layer, unless the phone is held": [
