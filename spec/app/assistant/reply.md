@@ -154,9 +154,9 @@ pure def lawAListOfAnotherTurnIsRefused(r: Reply, turn: int, told: int): bool = 
 
 pure def lawTheListShownIsTheLastTold(r: Reply, told: int): bool = canShowSteps(r, r.turn, told) implies showSteps(r, r.turn, told).steps == told
 
-pure def stepsShown(r: Reply): int = if (live(r)) r.steps else 0
+pure def listedSteps(r: Reply): int = if (live(r)) r.steps else 0
 
-pure def lawAnEndedTurnShowsNoSteps(r: Reply): bool = not(live(r)) implies stepsShown(r) == 0
+pure def lawAnEndedTurnShowsNoSteps(r: Reply): bool = not(live(r)) implies listedSteps(r) == 0
 
 pure def sometimesSeveralStepsShow(r: Reply): bool = r.status == Working and r.steps >= 2
 ```
