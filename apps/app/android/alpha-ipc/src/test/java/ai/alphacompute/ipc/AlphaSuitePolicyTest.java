@@ -26,6 +26,22 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Save video copy"));
     }
 
+    @Test public void exposesOnlyTheFixedTitleOfTheReadOnlyFileActionsMenu() {
+        var policy = AlphaSuitePolicy.defaults();
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"files-preview-options","revision":8,"controls":[]}
+            """;
+        var parsed = ThinNotesObservation.offer(files, offered);
+        assertNotNull(parsed);
+        assertEquals("File actions", parsed.readOnlyTitle());
+        assertTrue(parsed.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(files, offered.replace("files-preview-options", "files-library")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"controls\":[]", "\"controls\":[],\"title\":\"notes.txt\"")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

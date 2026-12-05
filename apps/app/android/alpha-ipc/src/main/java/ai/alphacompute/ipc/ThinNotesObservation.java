@@ -37,7 +37,7 @@ public final class ThinNotesObservation {
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled) {}
-    public record Offer(long revision, String layer, List<Control> controls) {}
+    public record Offer(long revision, String layer, List<Control> controls, String readOnlyTitle) {}
     public record PreparedReview(String nonce, String title, String detail) {}
     public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
 
@@ -79,7 +79,11 @@ public final class ThinNotesObservation {
                 || revision.longValue() <= 0 || revision.longValue() > 9_007_199_254_740_991L
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
-            if (controls == null || controls.length() == 0 || controls.length() > 60) return null;
+            if (controls == null || controls.length() > 60) return null;
+            boolean readOnly = controls.length() == 0;
+            String readOnlyTitle = readOnly && "files".equals(profile.app().id()) && "files-preview-options".equals(layer)
+                ? "File actions" : null;
+            if (readOnly && readOnlyTitle == null) return null;
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
@@ -99,7 +103,7 @@ public final class ThinNotesObservation {
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
-            return new Offer(revision.longValue(), layer, List.copyOf(allowed));
+            return new Offer(revision.longValue(), layer, List.copyOf(allowed), readOnlyTitle);
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
         }

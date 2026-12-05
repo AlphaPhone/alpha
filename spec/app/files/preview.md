@@ -23,6 +23,10 @@ of its lines to a card, each line with its number beside it; every card is
 headed with the file's name, and each after the first with the name and
 "(continued)". A PDF shows one page at a time with "Page x of y" below it.
 
+When the foreground File actions menu in packaged Files offers no controls
+to Ask Alpha, it still reports the fixed menu name with an empty control list.
+File names, paths and contents stay on the phone.
+
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
 Viewers are numbered as they open; no viewer is showing when the number is
