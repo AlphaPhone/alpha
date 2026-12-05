@@ -298,7 +298,8 @@ export const phoneCamera = Layer.effect(CameraPort, effect {
         return grantOf(reply?.camera ?? "")
       }
       const reply = tryPromise(() => camera().requestPermissions()) catch () => undefined
-      return grantOf(reply?.microphone ?? "")
+      const checked = tryPromise(() => camera().checkPermissions()) catch () => reply
+      return grantOf(checked?.microphone ?? "")
     },
     start: (ticket: number, lens: Lens, aspect: Aspect) => Semaphore.withPermit(turn, effect {
       if (latest >= ticket) return undefined

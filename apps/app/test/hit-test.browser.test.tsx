@@ -987,6 +987,36 @@ describe("Browser hit-test", () => {
     expect([camera.camera.photos, camera.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 
+  it('Returns to the thin Camera viewfinder after the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    const reply = Promise.withResolvers<never>();
+    let prompts = 0;
+    world.camera.microphone = "prompt";
+    world.camera.microphonePrompt = () => { prompts += 1; return reply.promise; };
+    const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
+    const cameraRuntime = camera.runtime(alpha);
+    await until(alpha, cameraRuntime, Camera, (state) => state.phase === "Ready");
+    const before = await cameraRuntime.runPromise(Camera.use((machine) => machine.get()));
+    const video = page.getByRole("radio", { name: "Video mode", exact: true });
+    const alert = page.getByRole("alert", { name: "Mic off", exact: true });
+    await video.click();
+    await expect.element(alert).toBeVisible();
+    await alert.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect.poll(() => prompts).toBe(1);
+    await expect.element(alert).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+
+    world.camera.microphone = "granted";
+    reply.reject(new Error("Missing the following permissions in AndroidManifest.xml:\nandroid.permission.WRITE_EXTERNAL_STORAGE"));
+    await expect.element(alert).not.toBeInTheDocument();
+    expect(thinOffer()).toMatchObject({ view: "camera", layer: "camera-mode" });
+    await actThin("Photo mode");
+    await actThin("Video mode");
+    const after = await cameraRuntime.runPromise(Camera.use((machine) => machine.get()));
+    expect([after.visit, after.preview, after.mic.grant, prompts, world.camera.savedVideos]).toEqual([before.visit, before.preview, "Granted", 1, []]);
+  }, 30_000);
+
   // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/settings/licences.md, "Story: Read the licences"
   it('Navigates thin Photos and Settings (spec/app/photos/index.md, "Story: Browse the library")', async () => {
     await page.viewport(390, 844);
