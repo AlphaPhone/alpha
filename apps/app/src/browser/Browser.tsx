@@ -285,16 +285,21 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       return current() ? (anchor) => current() && root.contains(anchor) : undefined;
     });
   };
-  const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address" | "Switcher" | "Menu", finding = false) => {
-    if (browserRoot.current !== root || root.dataset.alphaThinReady !== loadedVisit) return undefined;
+  const currentTabVisit = (root: HTMLElement, layer: State["layer"]) => {
+    if (browserRoot.current !== root) return undefined;
     const [current, sharing] = runtime.runSync(Effect.all([
       Effect.flatMap(Machine, (tabs) => tabs.get()), Effect.flatMap(ShareMachine, (share) => share.get()),
     ]));
     const shown = page.runSync(Effect.flatMap(PageMachine, (model) => model.get()));
     const ready = !sharing.handoff.showing && review.held === undefined && current.selected === tab && current.layer === layer && current.erasing === "Kept"
-      && shown.load === state.load && shown.phase === "Shown" && shown.secure && shown.finding === finding
-      && tabHost.session.current(captured, idOf(current.selected));
+      && shown.load === state.load && !current.privates.includes(tab);
     return ready ? { tabs: current, page: shown } : undefined;
+  };
+  const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: State["layer"], finding = false) => {
+    if (root.dataset.alphaThinReady !== loadedVisit) return undefined;
+    const current = currentTabVisit(root, layer);
+    return current?.page.phase === "Shown" && current.page.secure && current.page.finding === finding
+      && tabHost.session.current(captured, tabId) ? current : undefined;
   };
   const bindMenuClose = (button: HTMLButtonElement | null) => {
     if (button === null || loadedPage === undefined) return;
@@ -328,17 +333,24 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     });
   };
   const bindAddressClear = (button: HTMLButtonElement | null) => {
-    if (button === null || addressPage === undefined || draft.text === "") return;
+    if (button === null || (addressPage === undefined && !thinBlank) || draft.text === "") return;
     return thinScreenDestination(button, () => {
       const root = browserRoot.current;
       const input = button.form?.querySelector<HTMLInputElement>("input[data-screen-value-withheld]");
       const editor = button.closest<HTMLElement>("[data-alpha-draft-revision]");
       if (root === null || !input || editor === null) return undefined;
+      const current = () => {
+        if (addressPage !== undefined) return currentLoadedVisit(root, addressPage, "Address") !== undefined;
+        const info = tabHost.web === undefined ? tabHost.session.info(tabId) : tabHost.web.info(tabId);
+        return editor.dataset.alphaBrowserAddressTab === String(tab) && currentTabVisit(root, "Address")?.page.phase === "Blank"
+          && info?.url === undefined && tabHost.session.pageBinding(tabId) === undefined;
+      };
+      const destination = addressPage === undefined ? editor : root;
       const rendered = (revision: number, text: string) => root.contains(editor) && editor.contains(button)
         && button.form?.contains(input) === true && editor.dataset.alphaDraftRevision === String(revision)
-        && input.value === text && currentLoadedVisit(root, addressPage, "Address") !== undefined;
+        && input.value === text && current();
       return rendered(draft.revision, draft.text)
-        ? (anchor) => anchor === root && rendered(draft.revision + 1, "") : undefined;
+        ? (anchor) => anchor === destination && rendered(draft.revision + 1, "") : undefined;
     });
   };
   const bindNewTab = (button: HTMLButtonElement | null) => {
@@ -418,7 +430,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
           ? <BrowserAddressBar leading={leading} value={draft.text}
-              thinAddress={thinBlank ? { returnTo: "browser-blank", tab }
+              thinAddress={thinBlank ? { returnTo: "browser-blank", tab, revision: draft.revision, clearRef: bindAddressClear }
                 : addressPage !== undefined && loadedVisit !== undefined ? {
                     returnTo: "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField, clearRef: bindAddressClear,
                     cancelRef: (element) => bindAddressDestination(element, addressPage, "Address"),

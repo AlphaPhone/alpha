@@ -218,27 +218,30 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, page.formatted("activity", activityBack + ",{\"role\":\"button\",\"label\":\"Private journal contact\"}")));
     }
 
-    @Test public void admitsTheLoadedBrowserAddressDraftWithoutItsValueOrSubmission() {
+    @Test public void admitsBrowserAddressDraftsWithoutTheirValueOrSubmission() {
         var policy = AlphaSuitePolicy.defaults();
         var browser = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(browser.app(), ThinNotesObservation.ACTION);
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
-        String offered = """
-            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-loaded-address","revision":8,
+        String draftOffer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"%s","revision":8,
              "controls":[{"role":"field","label":"Address","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
                          {"role":"button","label":"Clear address","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"},
                          {"role":"button","label":"Cancel editing","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
             """;
-        var address = ThinNotesObservation.offer(browser, offered);
-        assertNotNull(address);
-        assertEquals("Edit address", address.publicTitle());
-        assertEquals(List.of("Address", "Clear address", "Cancel editing"), address.controls().stream().map(ThinNotesObservation.Control::label).toList());
-        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
-        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
-        assertNull(ThinNotesObservation.offer(browser, offered.replace("Cancel editing", "Go")));
-        assertNull(ThinNotesObservation.offer(browser, offered.replace("Clear address", "Clear browsing data")));
-        assertNull(ThinNotesObservation.offer(browser, offered.replace("\"role\":\"field\"", "\"role\":\"button\"")));
-        assertNull(ThinNotesObservation.offer(browser, offered.replace("\"label\":\"Address\"", "\"label\":\"Address\",\"value\":\"https://example.test/private\"")));
+        for (String layer : List.of("browser-address", "browser-loaded-address")) {
+            String offered = draftOffer.formatted(layer);
+            var address = ThinNotesObservation.offer(browser, offered);
+            assertNotNull(address);
+            assertEquals("Edit address", address.publicTitle());
+            assertEquals(List.of("Address", "Clear address", "Cancel editing"), address.controls().stream().map(ThinNotesObservation.Control::label).toList());
+            assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+            assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
+            assertNull(ThinNotesObservation.offer(browser, offered.replace("Cancel editing", "Go")));
+            assertNull(ThinNotesObservation.offer(browser, offered.replace("Clear address", "Clear browsing data")));
+            assertNull(ThinNotesObservation.offer(browser, offered.replace("\"role\":\"field\"", "\"role\":\"button\"")));
+            assertNull(ThinNotesObservation.offer(browser, offered.replace("\"label\":\"Address\"", "\"label\":\"Address\",\"value\":\"https://example.test/private\"")));
+        }
     }
 
     @Test public void admitsOnlyThePublicBrowserNavigationControls() {

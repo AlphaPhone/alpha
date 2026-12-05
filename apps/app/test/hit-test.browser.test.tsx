@@ -2475,11 +2475,31 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to page", "New tab"]);
     await actThin("New tab");
     const address = page.getByRole("textbox", { name: "Address", exact: true });
+    const clearAddress = page.getByRole("button", { name: "Clear address", exact: true });
+    const visits = () => [...world.browser.tabs.values()].map(({ id, navigation, history }) => ({ id, navigation, history: [...history] }));
     await expect.element(address).toHaveValue("");
     await actThin("Address", "https://example.org/");
     await expect.element(address).toHaveValue("https://example.org/");
-    expect(JSON.stringify(thinOffer())).not.toContain("https://example.org/");
-    expect(thinOffer()?.controls.some(({ label }) => label === "Clear address")).toBe(false);
+    const blankOffer = thinOffer();
+    await clearAddress.click();
+    await expect.element(address).toHaveValue("");
+    expect(blankOffer).toMatchObject({ view: "browser", layer: "browser-address", controls: [
+      { role: "field", label: "Address", id: expect.any(String) },
+      { role: "button", label: "Clear address", id: expect.any(String) },
+      { role: "button", label: "Cancel editing", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(blankOffer)).not.toContain("https://example.org/");
+    await actThin("Address", "Private new-tab draft");
+    const staleBlankClear = thinOffer()?.controls.find(({ label }) => label === "Clear address")?.id ?? "";
+    expect(staleBlankClear).not.toBe("");
+    await address.fill("Owner's new-tab draft");
+    expect(thinBridge()?.perform(staleBlankClear)).toBe("refused");
+    await expect.element(address).toHaveValue("Owner's new-tab draft");
+    const blankBeforeClear = visits();
+    await actThin("Clear address");
+    await expect.element(address).toHaveValue("");
+    expect(thinOffer()?.controls.find(({ label }) => label === "Clear address")).toEqual({ role: "button", label: "Clear address" });
+    expect(visits()).toEqual(blankBeforeClear);
     await actThin("Cancel editing");
     await expect.element(page.getByRole("button", { name: "Tabs, 2 open", exact: true })).toBeVisible();
     await expect.element(field).toHaveValue("");
@@ -2491,10 +2511,8 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     await expect.poll(() => world.browser.shown?.id).toBeDefined();
     const loadedTab = world.browser.shown?.id;
-    const visits = () => [...world.browser.tabs.values()].map(({ id, navigation, history }) => ({ id, navigation, history: [...history] }));
     const before = visits();
     const editAddress = page.getByRole("button", { name: /^Edit address .*example\.com/u });
-    const clearAddress = page.getByRole("button", { name: "Clear address", exact: true });
     const cancelAddress = page.getByRole("button", { name: "Cancel editing", exact: true });
     const editOffer = thinOffer()?.controls.find(({ label }) => label === "Edit address");
     await editAddress.click();
