@@ -143,10 +143,12 @@ filled First name, Last name, Phone, Email and Notes on a synthetic
 existing contact before Cancel restored the original contact. Other
 journeys exercised the Workflows description draft, reviewed Notes fields,
 Camera Photo flash with microphone access denied, and Photos preview
-filters. In native Phone, Ask Alpha opened a new contact draft, filled
-Label (optional), and cancelled the draft. Ask Alpha filled and applied the
-Files filter, and the search found the synthetic Downloads file. Next page
-and Previous page rendered pages 2 and 1 of the same three-page PDF. In
+filters. In standalone Calendar, it opened the month chooser, moved from
+December 2026 to January 2027 and back, then closed the chooser on the
+original selected day. In native Phone, Ask Alpha opened a new contact
+draft, filled Label (optional), and cancelled the draft. Ask Alpha filled and
+applied the Files filter, and the search found the synthetic Downloads file.
+Next page and Previous page rendered pages 2 and 1 of the same three-page PDF. In
 Messages, Ask Alpha opened search, filled Search conversations and returned
 to the list. In Settings it described Sound, opened and described Battery and
 Notifications, and returned from each page to General. In Browser,
