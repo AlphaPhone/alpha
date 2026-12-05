@@ -128,8 +128,11 @@ screen renderer. Each task still needs an installed foreground test. The
 standalone thin APKs package views from that renderer in separate activities.
 To list the 18 thin packages, their application IDs and their build tasks, run
 `node apps/app/android/suite/build-thin.ts --all --dry-run --json`. The
-Compose Notes APK has a separate identity from the thin Notes APK. Compose
-Assistant, Phone, Messages and OS Overlay each need their own control offers.
+thin Notes APK reports its visible list header and buttons to Core through
+a read-only contract. The Chromium journey covers the live renderer, open
+menu and private folder draft. Installed thin APK verification is separate.
+Compose Assistant, Phone, Messages and OS Overlay each need their own control
+offers.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
 
