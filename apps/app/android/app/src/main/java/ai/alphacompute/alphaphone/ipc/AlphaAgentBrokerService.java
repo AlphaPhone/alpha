@@ -121,7 +121,7 @@ public final class AlphaAgentBrokerService extends Service {
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_UNAUTHORIZED, "Caller signature rejected");
                 return;
             }
-            if (!policy.isAgentRouteAllowed(callingPkg, path)) {
+            if (!policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)) {
                 closeQuietly(bodyFd);
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Route not permitted for " + callingPkg);
                 return;
@@ -243,6 +243,10 @@ public final class AlphaAgentBrokerService extends Service {
         super.onCreate();
         policy = AlphaSuitePolicyLoader.load(this);
         ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService.ensureResidentAgentStarted(this);
+        if (ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS) {
+            ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController.shared(this);
+            ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService.start(this);
+        }
     }
 
     @Override public IBinder onBind(Intent intent) {

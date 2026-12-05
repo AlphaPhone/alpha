@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -112,6 +113,10 @@ fun AssistantScreen(
         if (activeTurns.isNotEmpty()) {
             listState.animateScrollToItem(activeTurns.lastIndex)
         }
+    }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
     }
 
     ModalNavigationDrawer(

@@ -130,6 +130,18 @@ class AlphaOverlayAgentClient(
         return (stopResult?.status in 200..299) || (interruptResult?.status in 200..299)
     }
 
+    /**
+     * Dispatches owner resume-after-takeover over Binder (`POST /api/alpha/control/lease` with
+     * `resumeTakeover=true`). Returns true only when the resident agent accepted resume.
+     */
+    suspend fun sendControlResume(
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    ): Boolean {
+        val frame = AlphaOverlayBrokerProtocol.buildControlResumeRequest(nextCallId("resume"))
+        val response = executeRequest(frame, timeoutMs) ?: return false
+        return response.status in 200..299
+    }
+
     /** Polls `GET /api/alpha/notifications/status` over Binder; returns null when broker is absent. */
     suspend fun fetchNotificationsStatus(
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,

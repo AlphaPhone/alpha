@@ -494,7 +494,7 @@ def published_launcher_attempt(release):
     return attempt
 
 
-def queue_pixel(publication):
+def queue_pixel(publication, identity_poll=2, identity_window=120):
     require(positive_id(publication), "Invalid launcher publication run")
     release = gh_json(f"repos/{REPOSITORY}/actions/runs/{publication}")
     require(release["id"] == int(publication) and release["event"] == "workflow_dispatch"
@@ -527,9 +527,9 @@ def queue_pixel(publication):
             run = {}
         pending = pixel_identity_pending(run, run_id, title)
         if pending:
-            require(run.get("status") != "completed" and time.monotonic() - started < 120,
+            require(run.get("status") != "completed" and time.monotonic() - started < identity_window,
                     f"GitHub did not confirm Pixel workflow {run_id} identity: {', '.join(pending)}")
-            time.sleep(2)
+            time.sleep(identity_poll)
             continue
         jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs")
         admitted = [j for j in jobs if j["name"] == "admit" and j["conclusion"] == "success"]
