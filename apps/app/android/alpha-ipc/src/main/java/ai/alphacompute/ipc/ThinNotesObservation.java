@@ -37,7 +37,7 @@ public final class ThinNotesObservation {
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled) {}
-    public record Offer(long revision, String layer, List<Control> controls, String readOnlyTitle) {}
+    public record Offer(long revision, String layer, List<Control> controls, String title) {}
     public record PreparedReview(String nonce, String title, String detail) {}
     public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
 
@@ -80,10 +80,14 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
-            boolean readOnly = controls.length() == 0;
-            String readOnlyTitle = readOnly && "files".equals(profile.app().id()) && "files-preview-options".equals(layer)
-                ? "File actions" : null;
-            if (readOnly && readOnlyTitle == null) return null;
+            boolean filesMenu = controls.length() == 0 && "files".equals(profile.app().id()) && "files-preview-options".equals(layer);
+            if (controls.length() == 0 && !filesMenu) return null;
+            String title = switch (layer) {
+                case "files-preview-options" -> filesMenu ? "File actions" : null;
+                case "maps-place" -> "Place details";
+                case "maps-place-name" -> "Rename place";
+                default -> null;
+            };
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
@@ -98,18 +102,22 @@ public final class ThinNotesObservation {
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || ((notesEditor(profile, layer) || messageComposer(profile, layer)) && requiredReview == null)
+                    || !mapsPlaceControl(profile, layer, role, label)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
-            return new Offer(revision.longValue(), layer, List.copyOf(allowed), readOnlyTitle);
+            return new Offer(revision.longValue(), layer, List.copyOf(allowed), title);
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
         }
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {
+            return "destructive";
+        }
         if (messageComposer(profile, layer)) {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
@@ -129,10 +137,23 @@ public final class ThinNotesObservation {
             || ("telegram".equals(view) && "telegram-composer".equals(layer));
     }
 
+    private static boolean maps(Profile profile) {
+        return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+    }
+
+    private static boolean mapsPlaceControl(Profile profile, String layer, String role, String label) {
+        return switch (layer) {
+            case "maps-place" -> maps(profile) && "button".equals(role) && ("Rename place".equals(label) || "Close place".equals(label));
+            case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
+                || ("button".equals(role) && "Cancel".equals(label)));
+            default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label));
+        };
+    }
+
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
-        int limit = editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
+        int limit = editor && "Place name".equals(label) ? 300 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit
             && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
     }

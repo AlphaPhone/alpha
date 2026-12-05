@@ -82,11 +82,17 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" = "notes";
+  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" = "notes";
   let notesEditor = false;
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
-  let messageDraft = "";
+  const draftThrough = {
+    slack: { label: "Message", layer: "slack-composer", noun: "message" },
+    telegram: { label: "Message", layer: "telegram-composer", noun: "message" },
+    maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
+  } as const;
+  const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" ? draftThrough[view] : undefined;
+  let draft = "";
   let prompts = false;
   const draftName = "Reviewed Core folder";
   const prepared: string[] = [];
@@ -124,31 +130,34 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       };
     },
     AlphaOverlayHost: () => ({
-      getNativeScreen: async () => ({ screen: view === "files" ? {
-        view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
-        controls: [{ role: "button", label: "Create", consequence: "outward" }],
-      } : view === "workflows" ? {
-        view: "workflows", layer: "workflows-filters", revision: actions.length + 1, lease, actionable: [0],
-        controls: [
-          { role: "option", label: "Prompts" },
-          { role: "option", label: "All types" },
-        ],
-      } : view === "slack" || view === "telegram" ? {
-        view, layer: `${view}-composer`, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
-        controls: [{ role: "field", label: "Message", value: messageDraft, consequence: "destructive" }],
-      } : notesEditor ? {
-        view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
-        controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
-      } : {
-        view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
-        controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
-      } }),
+      getNativeScreen: async () => {
+        const activeDraft = currentDraft();
+        return { screen: view === "files" ? {
+          view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
+          controls: [{ role: "button", label: "Create", consequence: "outward" }],
+        } : view === "workflows" ? {
+          view: "workflows", layer: "workflows-filters", revision: actions.length + 1, lease, actionable: [0],
+          controls: [
+            { role: "option", label: "Prompts" },
+            { role: "option", label: "All types" },
+          ],
+        } : activeDraft ? {
+          view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
+          controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
+        } : notesEditor ? {
+          view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
+          controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
+        } : {
+          view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
+          controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
+        } };
+      },
       performNativeScreenAction: async (asked: { lease: string; role: string; label: string; value?: string }) => {
         if (asked.lease !== lease) return { applied: false };
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
-        else if ((view === "slack" || view === "telegram") && asked.role === "field" && asked.label === "Message" && asked.value !== undefined) messageDraft = asked.value;
+        else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
         else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
@@ -250,26 +259,27 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
-    for (const app of ["slack", "telegram"] as const) {
+    for (const app of ["slack", "telegram", "maps"] as const) {
       view = app;
       card = undefined;
       const previous = `Private ${app} draft`;
-      messageDraft = previous;
-      const value = `Reviewed ${app} reply`;
-      const request = `Fill the Message with ${value}`;
+      draft = previous;
+      const { label, layer, noun } = draftThrough[app];
+      const value = `Reviewed ${app} draft`;
+      const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
-      await prompt(app, request, { type: "screen_fill", label: "Message", value });
-      const exact = { lease, role: "field", label: "Message", value };
-      await onScreen(() => expect(card).toMatchObject({ id: app, title: "Fill “Message”", action: exact }), 60_000);
-      expect(messageDraft).toBe(previous);
+      await prompt(app, request, { type: "screen_fill", label, value });
+      const exact = { lease, role: "field", label, value };
+      await onScreen(() => expect(card).toMatchObject({ id: app, title: `Fill “${label}”`, action: exact }), 60_000);
+      expect(draft).toBe(previous);
       expect(actions).toHaveLength(count);
       approve?.({ approved: true });
       await onScreen(() => expect(replies.find(({ id, kind }) => id === app && kind === "finished")?.text)
-        .toBe("Filled the message draft."), 60_000);
+        .toBe(`Filled the ${noun} draft.`), 60_000);
       expect(actions.at(-1)).toEqual(exact);
-      expect(messageDraft).toBe(value);
+      expect(draft).toBe(value);
       const turn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
-      expect(turn?.asked).toContain(`${app}-composer`);
+      expect(turn?.asked).toContain(layer);
       expect(turn?.asked).not.toContain(previous);
     }
   } finally {

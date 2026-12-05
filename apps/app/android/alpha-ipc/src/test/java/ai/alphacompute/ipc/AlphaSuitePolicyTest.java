@@ -35,7 +35,7 @@ public final class AlphaSuitePolicyTest {
             """;
         var parsed = ThinNotesObservation.offer(files, offered);
         assertNotNull(parsed);
-        assertEquals("File actions", parsed.readOnlyTitle());
+        assertEquals("File actions", parsed.title());
         assertTrue(parsed.controls().isEmpty());
         assertNull(ThinNotesObservation.offer(files, offered.replace("files-preview-options", "files-library")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
@@ -122,6 +122,30 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"role\":\"field\"", "\"role\":\"button\"")));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"label\":\"Message\"", "\"label\":\"Private channel\"")));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"consequence\":\"destructive\",", "")));
+    }
+
+    @Test public void mapsPlaceNameReviewBelongsToTheCurrentMapsDraft() {
+        var policy = AlphaSuitePolicy.defaults();
+        var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String layer = "maps-place-name";
+        String offer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-place-name","revision":8,
+             "controls":[{"role":"field","label":"Place name","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Cancel","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var parsed = ThinNotesObservation.offer(maps, offer);
+        assertNotNull(parsed);
+        assertEquals("Rename place", parsed.title());
+        assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(maps, layer, "field", "Place name"));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(maps, layer, "button", "Cancel"));
+        assertNull(ThinNotesObservation.offer(files, offer.replace("\"view\":\"maps\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(maps, offer.replace(layer, "maps-search")));
+        assertNull(ThinNotesObservation.offer(maps, offer.replace("\"role\":\"field\"", "\"role\":\"button\"")));
+        assertNull(ThinNotesObservation.offer(maps, offer.replace("Cancel", "Apply place name")));
+        assertNull(ThinNotesObservation.offer(maps, offer.replace("\"consequence\":\"destructive\",", "")));
+        assertTrue(ThinNotesObservation.acceptsInput(maps, layer, "field", "Place name", "a".repeat(300)));
+        assertFalse(ThinNotesObservation.acceptsInput(maps, layer, "field", "Place name", "a".repeat(301)));
     }
 
     @Test public void defaultsContainCoreAndAllEighteenViews() {
