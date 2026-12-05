@@ -1428,6 +1428,9 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
     const previousOffer = { ...offer, versionCode: phone.version, sha256: phone.apk, apkUrl: apkUrl(phone.version) };
     const enrolled = readBack({ adb, offer: previousOffer, unattended: true }).observed;
     const sameOffer = readBack({ adb, offer, unattended: true }).observed;
+    phone.version = 120;
+    phone.apk = digest("alpha 120");
+    const lagging = readBack({ adb, offer: previousOffer, unattended: true }).observed;
     Object.assign(phone, { version: 122, apk: offer.sha256, initiator: PACKAGE });
     // spec/release/index.md, "A phone updated itself only when it kept its install, runs the offered version with the offered APK's exact bytes, Alpha started the install, and Home and the offer did not change"
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: true, readback: { sameInstall: true, advanced: true, exact: true, selfInitiated: true, homeKept: true, offerKept: true } });
@@ -1464,6 +1467,8 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
     installer.sessions = session;
     expect(result()).toMatchObject({ passed: true, readback: { offerKept: false }, unattended: { method: "Automatic", sessionId: "1017067044", confirmation: "WithoutConfirmation" } });
     expect(readBack({ adb, offer, before: sameOffer, unattended: true }).passed).toBe(true);
+    expect(readBack({ adb, offer, before: lagging, unattended: true }).passed).toBe(true);
+    expect(readBack({ adb, offer, before: { ...enrolled, sha256: digest("different bytes of previous version") }, unattended: true }).passed).toBe(false);
     expect(readBack({ adb, offer, before: enrolled }).passed).toBe(false);
     expect(readBack({ adb, offer, before: before.observed, unattended: true }).unattended?.method).toBe("Indeterminate");
     installer.sessions = session.replace("mPermissionsManuallyAccepted=false", "mPermissionsManuallyAccepted=true");

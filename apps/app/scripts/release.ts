@@ -1583,13 +1583,16 @@ function installEvidence(before: Observed, offer: Offer, readback: Readback, use
   const prefix = `alpha-update://${PACKAGE}/${offer.versionCode}/${offer.sha256}/${offer.signerSha256}/`;
   const purpose = referrer.startsWith(prefix) && /^\d+\/intent(\/automatic)?$/.exec(referrer.slice(prefix.length));
   const accepted = value("mPermissionsManuallyAccepted");
-  const previousPublicApk = before.offer?.versionCode === before.versionCode && before.offer.sha256 === before.sha256
-    && before.offer.signerSha256 === offer.signerSha256 && kept(before.offer.apkUrl, before.versionCode);
+  const previous = before.offer;
+  const previousPublicOffer = previous && Number.isSafeInteger(previous.versionCode) && previous.versionCode < offer.versionCode
+    && (before.versionCode < previous.versionCode || (before.versionCode === previous.versionCode && before.sha256 === previous.sha256))
+    && /^[0-9a-f]{64}$/.test(previous.sha256) && Number.isSafeInteger(previous.sizeBytes) && previous.sizeBytes > 0 && previous.sizeBytes <= maxApkBytes
+    && previous.signerSha256 === offer.signerSha256 && kept(previous.apkUrl, previous.versionCode);
   const requested = !purpose ? "Indeterminate" : purpose[1] ? "Automatic" : "Manual";
   const confirmation = accepted === "true" ? "OwnerConfirmed" : accepted === "false" ? "WithoutConfirmation" : "ConfirmationUnknown";
   const requireUserAction = value("requireUserAction");
   if (!requireUserAction || !["NOT_REQUIRED", "REQUIRED", "UNSPECIFIED"].includes(requireUserAction)) return unknown;
-  const method = Channel.observedInstallMethod(readback, previousPublicApk, true, requested, confirmation, requireUserAction === "NOT_REQUIRED");
+  const method = Channel.observedInstallMethod(readback, previousPublicOffer, true, requested, confirmation, requireUserAction === "NOT_REQUIRED");
   return { method, sessionId: session.id, requested, confirmation, requireUserAction, referrer,
     createdMillis: Number(value("createdMillis")), committedMillis: Number(value("committedMillis")) };
 }
