@@ -524,10 +524,11 @@ pure def sometimesUnknown(r: Request): bool = r.ending == Unsure and r.ask == Ch
 A read shares the open conversation's last twenty messages, the open
 voicemail with the transcript made of it, or the open contact's name,
 numbers and addresses. With nothing open, or with what is open not yet
-read, the agent is told none is selected. A read of the open conversation
-or voicemail that the agent proposes with nothing open still reaches the
-owner, as a card saying to open one first, which they can only decline. A
-read asks the phone nothing new and changes nothing. The agent may also open the keypad filled in with
+read, the agent is told none is selected, except in one case: when the
+owner typed the request and the agent proposes a read of a conversation or
+voicemail with none of that kind open, the owner sees a card saying to open
+one first, which they can only decline, and the agent is told it was
+declined. A read asks the phone nothing new and changes nothing. The agent may also open the keypad filled in with
 a number, as a number handed to [Phone](../phone/), or Contacts on a
 search, learning only whether a contact matched: only the owner's tap then
 calls or changes anything. The keypad, empty or filled in, and the new-contact

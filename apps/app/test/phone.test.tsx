@@ -615,7 +615,7 @@ describe("Phone on an Alpha image", () => {
     expect([document.body.textContent?.includes("Open a voicemail in Phone to share it."), button("Approve")]).toEqual([true, undefined]);
     await press("Decline");
     await vi.waitFor(() => expect(review.rejections).toEqual([review.proposal.id]));
-    review.proposal.state = "pending";
+    review.proposal = { ...review.proposal, id: "reviewed-open-voicemail", state: "pending" };
     await pressVoicemailRow();
     await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.carrierText && state.audio.status === "Loaded");
     await ask("Please read the voicemail I have open.");

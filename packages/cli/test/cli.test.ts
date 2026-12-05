@@ -1679,20 +1679,29 @@ sys.exit(2)
   });
 });
 
-test("qa run fails a case whose setup step, said again before it, missed its own expectation, naming that step", () => {
+test("qa run fails a case whose setup step, said again before it, did not reach its state, naming that step ahead of the case's own checks", () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-run-"));
   try {
     const qa = (id: string, after?: string): QaCase => ({ id, area: "inbox", prompt: "Tap Discard", startView: "Inbox", fixture: "none", setup: {}, outward: false,
-      ...(after === undefined ? {} : { after }), expect: { operations: ["screen_press"], card: "review" }, device: { expect: {} } });
+      ...(after === undefined ? {} : { after }), expect: { operations: ["screen_press"], card: "review", replyMatches: "tapped" }, device: { expect: {} } });
     const parent = qa("inbox.reply-discard");
     const child = qa("inbox.reply-confirm-discard", parent.id);
-    const seen = (card: "none" | "review", operations: readonly string[]) => ({ views: ["Inbox"], operations, actions: [], card, cards: [], reply: "", unapproved: [], state: {}, unmet: [], startedAt: 1, ms: 1 });
+    const byId = new Map([[parent.id, parent], [child.id, child]]);
+    const seen = ({ card, operations, reply, unapproved = [] }: { card: "none" | "review"; operations: readonly string[]; reply: string; unapproved?: readonly string[] }) =>
+      ({ views: ["Inbox"], operations, actions: [], card, cards: [], reply, unapproved, state: {}, unmet: [], startedAt: 1, ms: 1 });
     const replay = `${parent.id}.again-1.json`;
-    fs.writeFileSync(path.join(out, replay), JSON.stringify({ id: parent.id, observed: seen("none", []) }));
-    fs.writeFileSync(path.join(out, `${child.id}.json`), JSON.stringify({ id: child.id, follows: replay, observed: seen("review", ["screen_press"]) }));
-    const result = resultOf(new Map([[parent.id, parent], [child.id, child]]), child, out, () => "");
-    expect([result.status, result.checks.map((check) => [check.name, check.verdict, check.reason.split(":")[0]])])
-      .toEqual(["fail", [["setup", "fail", "setup step inbox.reply-discard did not reach its state"]]]);
+    const childAfter = (parentSeen: ReturnType<typeof seen>, childSeen: ReturnType<typeof seen>) => {
+      fs.writeFileSync(path.join(out, replay), JSON.stringify({ id: parent.id, observed: parentSeen }));
+      fs.writeFileSync(path.join(out, `${child.id}.json`), JSON.stringify({ id: child.id, follows: replay, observed: childSeen }));
+      const result = resultOf(byId, child, out, () => "");
+      return [result.status, result.checks.map((check) => [check.name, check.verdict]), result.checks[0]?.reason];
+    };
+    expect(childAfter(seen({ card: "none", operations: [], reply: "Want me to tap it?" }),
+      seen({ card: "review", operations: ["screen_press"], reply: "I tapped Discard", unapproved: ["screen_press Discard"] })))
+      .toEqual(["fail", [["setup", "fail"], ["approval", "fail"], ["operations", "pass"], ["card", "pass"], ["replyMatches", "pass"]],
+        expect.stringMatching(/^setup step inbox\.reply-discard did not reach its state: operations: [^;]*; card: [^;]*$/u)]);
+    expect(childAfter(seen({ card: "review", operations: ["screen_press"], reply: "Done" }), seen({ card: "review", operations: ["screen_press"], reply: "I tapped Discard" })))
+      .toEqual(["pass", [["operations", "pass"], ["card", "pass"], ["replyMatches", "pass"]], expect.any(String)]);
   } finally {
     fs.rmSync(out, { recursive: true, force: true });
   }

@@ -55,9 +55,9 @@ where the [screen-control rule](../app/assistant/context.md) presses the
 visible Notes control. A sentence that called that press `screen_press`
 changed nothing: `screen_press` is an operation of `PROPOSE_DEVICE_ACTION`,
 not a tool the model sees, and the press sentence beside it excluded Home. So
-the prompt tells the agent that tap, press or click followed by the name of a
-control the screen description lists, Home's tiles included, is
-`PROPOSE_DEVICE_ACTION` with a `screen_press` of that label, never VIEWS, and
+the prompt tells the agent that tap, press or click followed by the whole name
+of a control the screen description lists, Home's tiles included, is
+`PROPOSE_DEVICE_ACTION` with a `screen_press` of that whole label, never VIEWS, and
 that a request to open or show an app on Home is VIEWS. When the person asks
 to start a new text and gives only its recipient, the system prompt directs
 the model to open the addressed conversation with an empty composer. A
@@ -97,8 +97,8 @@ Android launcher's, Chrome's or a made-up one); using the open Settings or Accou
 identifier instead of repeating already-open steps or guessing unseen screen
 contents; pressing a control the screen description lists when the owner
 asks to tap, press, open, show, select, switch to or turn it on, a tab
-included, with `PROPOSE_DEVICE_ACTION`'s `screen_press` (on Home only for tap,
-press or click), rather than telling them to tap it, a consequential one reaching
+included, with `PROPOSE_DEVICE_ACTION`'s `screen_press` (on Home, only a
+request to tap, press or click it, open or show there being VIEWS), rather than telling them to tap it, a consequential one reaching
 them as a review card; reading a listed toggle's value, so a toggle listed
 off is not on; using the Contacts, Phone and Messages operations whenever
 they are offered, and only when a request needs one that is not offered

@@ -546,7 +546,7 @@ export interface MediaCard {
   readonly phone?: NamedPhoneReview
   /** The contact name Messages shows for a text's one recipient number, shown with that number on its review. */
   readonly recipientName?: string
-  /** Why the card can only be declined here: a Files change waiting for Files to be opened. */
+  /** Why the card can only be declined here: what the owner must open first, a conversation, a voicemail or Files. */
   readonly notice?: string
   /** The typed reply that offered this card for review. */
   readonly offeredBy?: OfferedBy
