@@ -21,8 +21,11 @@ export type BrowserBarProps = {
   tabs: number;
   /** Opens the address for editing; absent while it cannot be edited. */
   onEdit?: () => void;
-  /** Binds the address button to a loaded standalone Browser visit. */
-  thinEdit?: { readonly visit: string; readonly ref: Ref<HTMLButtonElement> };
+  /** Binds the address button to the current standalone Browser visit. */
+  thinEdit?: { readonly ref: Ref<HTMLButtonElement> } & (
+    | { readonly layer: "browser-address"; readonly visit?: never }
+    | { readonly layer: "browser-loaded-address"; readonly visit: string }
+  );
   /** Stops the page loading; shown only while it loads. */
   onStop?: () => void;
   /** The tab's page before; dimmed and refused while there is none. */
@@ -53,7 +56,7 @@ export function BrowserBar({ leading, host, hint, path = "", secure = false, pri
     <header data-host-chrome="" className="relative z-10 flex h-13 shrink-0 items-center bg-background pr-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:h-14 in-data-[alpha-launcher]:gap-0.5 in-data-[alpha-launcher]:pr-1.5 in-data-[alpha-launcher]:pl-1.5">
       <div className="flex shrink-0 in-data-[alpha-launcher]:hidden [&>button]:size-13 [&>button]:rounded-lg">{leading}</div>
       <button ref={thinEdit?.ref} type="button" onClick={onEdit} disabled={onEdit === undefined}
-        data-alpha-thin-control={thinEdit === undefined ? undefined : "browser-loaded-address"}
+        data-alpha-thin-control={thinEdit?.layer}
         data-screen-label={thinEdit === undefined ? undefined : "Edit address"} data-alpha-thin-ready={thinEdit?.visit}
         className={cn(focusRing, "mx-0.5 flex h-11 min-w-0 flex-1 items-center rounded-full bg-secondary px-3.5 text-sm")}>
         <span className="sr-only">Edit address</span>

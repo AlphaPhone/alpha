@@ -2752,23 +2752,57 @@ describe("Browser hit-test", () => {
     const privateTitle = "Fixture private tab title";
     const privateContent = "Fixture private tab content";
     const bookmark = { url: "https://archive.example/saved-fixture?from=owner", title: "Saved private reference" };
+    world.browser.saved = { history: [], tabs: [], cur: "" };
     world.browser.bookmarks = [bookmark];
     world.browser.pages = new Map([
       [loadedUrl, { title: loadedTitle, markup: `<article>${loadedContent}</article>` }],
       [privateUrl, { title: privateTitle, markup: `<article>${privateContent}</article>` }],
     ]);
-    await openOver(fakeWorld(world), only("view:Browser", "notice"), { world, surface: { mode: "app", view: "Browser" } });
+    const restoration = Promise.withResolvers<void>();
+    world.browser.holdRestore = restoration.promise;
+    const blankEdit = page.getByRole("button", { name: /^Edit address Search/u });
+    const address = page.getByRole("textbox", { name: "Address", exact: true });
+    try {
+      await openOver(fakeWorld(world), only("view:Browser", "notice"), { world, surface: { mode: "app", view: "Browser" } });
+      await expect.element(blankEdit).toBeEnabled();
+      await expect.poll(() => world.browser.calls, { timeout: 4_000 }).toContain("browsingState");
+      await expect.poll(() => thinOffer()?.layer).toBe("browser-blank");
+      expect(thinOffer()?.controls.some(({ label }) => label === "Edit address")).not.toBe(true);
+    } finally {
+      restoration.resolve();
+      delete world.browser.holdRestore;
+    }
+    await actThin("Edit address");
+    await expect.element(address).toHaveValue("");
+    const addressTab = () => address.element().closest("header")?.getAttribute("data-alpha-browser-address-tab");
+    const originalBlankTab = addressTab();
+    expect(originalBlankTab).toBeTruthy();
+    await actThin("Cancel editing");
+    await expect.element(blankEdit).toBeEnabled();
+    const previousBlankEdit = thinOffer()?.controls.find(({ label }) => label === "Edit address")?.id ?? "";
+    expect(previousBlankEdit).not.toBe("");
+    await blankEdit.click();
+    await expect.element(address).toHaveValue("");
+    expect(addressTab()).toBe(originalBlankTab);
+    await page.getByRole("button", { name: "Cancel editing", exact: true }).click();
+    await expect.element(blankEdit).toBeEnabled();
+    expect(thinBridge()?.perform(previousBlankEdit)).toBe("refused");
+    expect([world.browser.tabs.size, world.browser.shown]).toEqual([0, undefined]);
     const field = page.getByRole("searchbox", { name: "Search Google or type a URL", exact: true });
     await expect.element(field).toBeVisible();
     await actThin("Search Google or type a URL", "private local draft");
     await expect.element(field).toHaveValue("private local draft");
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Tabs, 1 open", "Search Google or type a URL"]);
+    await actThin("Edit address");
+    await expect.element(address).toHaveValue("");
+    expect(addressTab()).toBe(originalBlankTab);
+    await actThin("Cancel editing");
+    await expect.element(field).toHaveValue("private local draft");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Edit address", "Tabs, 1 open", "Search Google or type a URL"]);
     expect(JSON.stringify(thinOffer())).not.toContain("private local draft");
     expect([...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual([]);
     await actThin("Tabs, 1 open");
     expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to page", "New tab"]);
     await actThin("New tab");
-    const address = page.getByRole("textbox", { name: "Address", exact: true });
     const clearAddress = page.getByRole("button", { name: "Clear address", exact: true });
     const visits = () => [...world.browser.tabs.values()].map(({ id, navigation, history }) => ({ id, navigation, history: [...history] }));
     await expect.element(address).toHaveValue("");
