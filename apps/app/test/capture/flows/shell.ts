@@ -3,10 +3,28 @@ import { note, prepared } from "../../fakes/notes.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
 
 /** Home's own layer, as a person can reach it. */
-const homeOf = (page: Page) => page.locator("[data-alpha-home-layer]:not([inert])");
+export const homeOf = (page: Page) => page.locator("[data-alpha-home-layer]:not([inert])");
+
+export async function homeAgain(page: Page, press: Capture["press"]) {
+  await press("home");
+  await homeOf(page).first().waitFor();
+}
+
+export async function openApps(page: Page, wait = true) {
+  await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Apps" });
+  if (wait) await drawer.waitFor();
+  return drawer;
+}
+
+export async function raiseTextAsk(page: Page, onPhone: Capture["onPhone"], pause: number) {
+  await onPhone(textAsk);
+  await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor();
+  await page.waitForTimeout(pause);
+}
 
 /** A finger's touch along `points`, sent as the touchscreen sends it. */
-async function touch(page: Page, points: readonly (readonly [number, number])[]) {
+export async function touch(page: Page, points: readonly (readonly [number, number])[]) {
   const session = await page.context().newCDPSession(page);
   const [first, ...rest] = points;
   if (first === undefined) return;
@@ -29,12 +47,12 @@ async function held(page: Page, from: readonly [number, number], down: number) {
 }
 
 /** A finger held on `target` long enough for Home to take it as a long press. */
-async function hold(page: Page, target: Locator) {
+export async function hold(page: Page, target: Locator, duration = 1300) {
   const box = await target.boundingBox();
   if (box === null) throw new Error("nothing to hold");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  await page.waitForTimeout(1300);
+  await page.waitForTimeout(duration);
   await page.mouse.up();
 }
 
@@ -44,6 +62,12 @@ async function display(page: Page, open: (app: string) => Promise<void>) {
   await page.getByRole("button", { name: /^General/ }).first().click();
   await page.getByRole("button", { name: /^Display/ }).first().click();
   await page.getByRole("group", { name: "Text size" }).waitFor();
+}
+
+async function chooseSize(page: Page, open: Capture["open"], percent: string, scale: string) {
+  await display(page, open);
+  await page.getByRole("button", { name: `${percent} percent` }).click();
+  await scaled(page, scale);
 }
 
 /** Android's own font scale over the page, as its WebView applies it: `factor` times the browser's usual sizes. */
@@ -59,10 +83,47 @@ async function scaled(page: Page, scale: string) {
     .catch(async () => { throw new Error(`text measured ${await measured()}, not ${scale}`); });
 }
 
+async function androidDouble(page: Page, open: Capture["open"]) {
+  await chooseSize(page, open, "100", "1");
+  await androidLarger(page, 2);
+  await scaled(page, "2");
+}
+
+async function deleteReview(page: Page) {
+  await page.getByRole("button", { name: /Design review/ }).first().click();
+  await page.getByRole("button", { name: "Event actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Keep it" }).waitFor();
+}
+
+async function openNote(page: Page, open: Capture["open"]) {
+  await open("Notes");
+  await page.getByRole("button", { name: /Enclave launch/ }).first().click();
+}
+
 /** Alpha is the phone's launcher: Android holds its Home role for it. */
-function asLauncher(world: PhoneWorld) {
+export function asLauncher(world: PhoneWorld) {
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
 }
+
+export const asksAlpha = (world: PhoneWorld) => {
+  world.settings.textAsk = { ticket: 0, canReturn: true, returned: [] };
+};
+
+export const textAsk = (world: PhoneWorld) => {
+  if (world.settings.textAsk) world.settings.textAsk.ticket = 10;
+  window.dispatchEvent(new CustomEvent("alpha-text-ask", { detail: {} }));
+};
+
+export const updateReady = (world: PhoneWorld) => {
+  world.update.state = { pending: true, phase: "preparing", activationId: "a1", bridgeId: "b1" };
+  (world.update as unknown as { tell: (event: string) => void }).tell("alphaUpdateReady");
+};
+
+export const updateSettled = (world: PhoneWorld) => {
+  world.update.state = { activationId: "a1", bridgeId: "b1", outcome: "canceled", resume: true, idle: true };
+  (world.update as unknown as { tell: (event: string) => void }).tell("alphaUpdateSettled");
+};
 
 /** The agent's next reply: `words`, with the navigation its turn ran to `view`, as eliza's agent lists it on its done frame. */
 export function agentOpens(capture: Capture, view: string, words: string) {
@@ -107,7 +168,7 @@ export async function away(page: Page) {
 }
 
 /** `flow`, begun only once Home has drawn Ask Alpha's bar, so that a slow first page is not taken for a missing control. */
-const steady = (flow: Flow): Flow => ({
+export const steady = (flow: Flow): Flow => ({
   ...flow,
   async run(capture) {
     if (flow.from !== "launch") await capture.page.getByRole("button", { name: "Open conversation" }).waitFor({ timeout: 240_000 });
@@ -138,8 +199,7 @@ export const shell: AreaFlows = {
         await press("back");
         await page.waitForTimeout(800);
         await shot("Back to Phone");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await shot("Home in one step");
         await page.getByRole("button", { name: "Open conversation" }).click();
         await page.waitForTimeout(600);
@@ -172,19 +232,16 @@ export const shell: AreaFlows = {
           await page.waitForTimeout(1000);
           if (await page.getByRole("button", { name: "Back", exact: true }).isVisible()) throw new Error(`${app} draws Back: Alpha was not taken for the launcher`);
           await shot(`${app} on the launcher, no Back drawn`);
-          await press("home");
-          await homeOf(page).first().waitFor();
+          await homeAgain(page, press);
         }
         for (const app of ["Inbox", "Calendar", "Files", "Photos", "Messages", "Contacts"]) {
           await page.locator(`[data-home-tile="view:${app}"]`).click();
           await page.waitForTimeout(1500);
           const drawn = await page.getByRole("button", { name: "Back", exact: true }).first().isVisible();
           await shot(`${app} on the launcher, ${drawn ? "Back drawn" : "no Back drawn"}`);
-          await press("home");
-          await homeOf(page).first().waitFor();
+          await homeAgain(page, press);
         }
-        await open("Notes");
-        await page.getByRole("button", { name: /Enclave launch/ }).first().click();
+        await openNote(page, open);
         await page.waitForTimeout(800);
         await shot("a page inside Notes keeps its Back");
         await press("back");
@@ -243,19 +300,12 @@ export const shell: AreaFlows = {
       id: "text-ask-agent",
       title: "The agent navigates during Android's Ask Alpha visit, which keeps its full screen",
       stories: ['spec/app/shell/index.md, "Story: Move between Home and the apps"', 'spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"'],
-      phone: (world) => {
-        world.settings.textAsk = { ticket: 0, canReturn: true, returned: [] };
-      },
+      phone: asksAlpha,
       async run(capture) {
         const { page, shot, open, onPhone } = capture;
         await open("Notes");
         await page.waitForTimeout(800);
-        await onPhone((world) => {
-          if (world.settings.textAsk) world.settings.textAsk.ticket = 10;
-          window.dispatchEvent(new CustomEvent("alpha-text-ask", { detail: {} }));
-        });
-        await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor();
-        await page.waitForTimeout(600);
+        await raiseTextAsk(page, onPhone, 600);
         agentOpens(capture, "Calendar", "Opening Calendar.");
         await tell(page, "Open my calendar");
         await shot("the agent was asked to open Calendar: the visit keeps its full screen");
@@ -320,8 +370,7 @@ export const shell: AreaFlows = {
         await page.keyboard.press("Enter");
         await page.waitForTimeout(1000);
         await shot("the new screen's title takes focus");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await homeOf(page).getByRole("button", { name: "Apps", exact: true }).focus();
         await page.keyboard.press("Enter");
         await page.getByRole("dialog", { name: "Apps" }).waitFor();
@@ -412,10 +461,7 @@ export const shell: AreaFlows = {
         await shot("the switch flipped");
         await press("home");
         await open("Calendar");
-        await page.getByRole("button", { name: /Design review/ }).first().click();
-        await page.getByRole("button", { name: "Event actions" }).click();
-        await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
-        await page.getByRole("button", { name: "Keep it" }).waitFor();
+        await deleteReview(page);
         await shot("the review's Delete earns feedback; the menu's Delete only opened it");
         await page.getByRole("button", { name: "Delete", exact: true }).click();
         await page.waitForTimeout(800);
@@ -473,11 +519,7 @@ export const shell: AreaFlows = {
         await page.waitForTimeout(1000);
         await shot("Settings at 150%");
         await press("home");
-        await display(page, open);
-        await page.getByRole("button", { name: "100 percent" }).click();
-        await scaled(page, "1");
-        await androidLarger(page, 2);
-        await scaled(page, "2");
+        await androidDouble(page, open);
         await shot("Display at 200%: Android's size over Alpha's 100%");
         await press("home");
         await shot("Home at 200%");
@@ -526,8 +568,7 @@ export const shell: AreaFlows = {
           await page.keyboard.press("Enter");
           await page.waitForTimeout(1800);
           await shot(`${app} at 200%`);
-          await press("home");
-          await homeOf(page).first().waitFor();
+          await homeAgain(page, press);
           await page.waitForTimeout(400);
         }
       },
@@ -553,18 +594,11 @@ export const shell: AreaFlows = {
           await press("back");
           await page.waitForTimeout(600);
         };
-        await display(page, open);
-        await page.getByRole("button", { name: "150 percent" }).click();
-        await scaled(page, "1.5");
+        await chooseSize(page, open, "150", "1.5");
         await press("home");
         await asked("150%");
-        await display(page, open);
-        await page.getByRole("button", { name: "100 percent" }).click();
-        await scaled(page, "1");
-        await androidLarger(page, 2);
-        await scaled(page, "2");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await androidDouble(page, open);
+        await homeAgain(page, press);
         await asked("200%");
       },
     },
@@ -581,15 +615,13 @@ export const shell: AreaFlows = {
           await page.locator('[data-alpha-subview="inbox-list"]').getByText("Revised term sheet").first().click();
           await page.waitForTimeout(1500);
           await shot(`${label}: its message open`);
-          await press("home");
-          await homeOf(page).first().waitFor();
+          await homeAgain(page, press);
         };
         const calendar = async (label: string) => {
           await open("Calendar");
           await page.waitForTimeout(1800);
           await shot(label);
-          await press("home");
-          await homeOf(page).first().waitFor();
+          await homeAgain(page, press);
         };
         await inbox("800 points");
         await calendar("800 points: Calendar's day columns");
@@ -608,8 +640,7 @@ export const shell: AreaFlows = {
         await press("back");
         await page.waitForTimeout(1200);
         await shot("1280 points at 150%: Back, Inbox's list alone");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await calendar("1280 points at 150%: Calendar's day as an agenda");
       },
     },
@@ -630,8 +661,7 @@ export const shell: AreaFlows = {
         for (let step = 0; step < 10; step += 1) await page.mouse.wheel(0, 900);
         await page.waitForTimeout(800);
         await shot("scrolled to its end: the last note clear of Ask Alpha");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         for (const app of ["Settings", "Files"]) {
           await open(app);
           await page.waitForTimeout(1200);
@@ -639,11 +669,9 @@ export const shell: AreaFlows = {
           for (let step = 0; step < 8; step += 1) await page.mouse.wheel(0, 900);
           await page.waitForTimeout(600);
           await shot(`the end of ${app} above Ask Alpha`);
-          await press("home");
-          await homeOf(page).first().waitFor();
+          await homeAgain(page, press);
         }
-        await open("Notes");
-        await page.getByRole("button", { name: /Enclave launch/ }).first().click();
+        await openNote(page, open);
         await page.getByRole("button", { name: "More" }).click();
         await page.getByRole("menuitem", { name: "Share" }).click();
         await page.getByRole("button", { name: "Copy text" }).click();
@@ -686,8 +714,7 @@ export const shell: AreaFlows = {
         await tell(page, "Show me the article about keys in the chip");
         await page.waitForTimeout(2000);
         await shot("the agent's page opened in Browser, Ask Alpha lowered to its bar");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await capture.open("Notes");
         await page.getByRole("button", { name: "Open conversation" }).filter({ visible: true }).first().click();
         await page.waitForTimeout(600);
@@ -727,8 +754,7 @@ export const shell: AreaFlows = {
         agentOpens(capture, "Maps", "Opening Maps.");
         await tell(page, "Open Maps");
         await shot("Maps opened beside the sheet, which stays");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await page.getByRole("button", { name: "Open conversation" }).click();
         await page.waitForTimeout(600);
         agentOpens(capture, "home", "You are Home.");
@@ -758,8 +784,7 @@ export const shell: AreaFlows = {
         agentOpensNote(capture, "Here is your grocery list.");
         await tell(page, "Open my grocery list");
         await shot("the saved note the agent opened: lowered to the bar, the note in sight");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await open("Files");
         await page.waitForTimeout(800);
         await full();
@@ -773,20 +798,12 @@ export const shell: AreaFlows = {
       id: "drawer-ask",
       title: "Ask Alpha raised above the Apps drawer in portrait",
       stories: ['spec/app/shell/index.md, "Story: Move between Home and the apps"'],
-      phone: (world) => {
-        world.settings.textAsk = { ticket: 0, canReturn: true, returned: [] };
-      },
+      phone: asksAlpha,
       async run({ page, shot, onPhone }) {
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await page.getByRole("dialog", { name: "Apps" }).waitFor();
+        await openApps(page);
         await page.waitForTimeout(600);
         await shot("Apps in portrait, over Home and Ask Alpha at rest");
-        await onPhone((world) => {
-          if (world.settings.textAsk) world.settings.textAsk.ticket = 10;
-          window.dispatchEvent(new CustomEvent("alpha-text-ask", { detail: {} }));
-        });
-        await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor();
-        await page.waitForTimeout(1000);
+        await raiseTextAsk(page, onPhone, 1000);
         await shot("Android's Ask Alpha raised: Apps is still drawn over it");
         await page.getByRole("button", { name: "Close Ask Alpha" }).click();
         await page.waitForTimeout(1000);
@@ -815,8 +832,7 @@ export const shell: AreaFlows = {
         await press("back");
         await page.waitForTimeout(1200);
         await shot("Back again lowered Ask Alpha over Phone");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await page.locator('[data-home-tile="view:Messages"]').click();
         await page.getByRole("list", { name: "Conversations" }).getByRole("button", { name: "Jordan Park" }).click();
         await page.getByRole("log", { name: "Messages" }).getByRole("button").first().waitFor();
@@ -827,8 +843,7 @@ export const shell: AreaFlows = {
         await page.locator("[data-alpha-phone-number]").waitFor();
         await page.waitForTimeout(1000);
         await shot("Call from a conversation opened Phone: the sheet stays");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await shot("Home leaves every app and closes the sheet at once");
       },
     },
@@ -961,8 +976,7 @@ export const shell: AreaFlows = {
       title: "A menu, a sheet and a dialog above the phone",
       stories: ['spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"'],
       async run({ page, shot, open, press }) {
-        await open("Notes");
-        await page.getByRole("button", { name: /Enclave launch/ }).first().click();
+        await openNote(page, open);
         await page.getByRole("button", { name: "More" }).click();
         await page.getByRole("menuitem").first().waitFor();
         await shot("a menu over the note");
@@ -978,10 +992,7 @@ export const shell: AreaFlows = {
         await shot("Back closed the sheet");
         await press("home");
         await open("Calendar");
-        await page.getByRole("button", { name: /Design review/ }).first().click();
-        await page.getByRole("button", { name: "Event actions" }).click();
-        await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
-        await page.getByRole("button", { name: "Keep it" }).waitFor();
+        await deleteReview(page);
         await shot("a review over the event");
         await press("home");
         await page.waitForTimeout(800);
@@ -1000,23 +1011,16 @@ export const shell: AreaFlows = {
         await press("back");
         await page.waitForTimeout(800);
         await shot("Back took Workflows' own step: its list");
-        await onPhone((world) => {
-          world.update.state = { pending: true, phase: "preparing", activationId: "a1", bridgeId: "b1" };
-          (world.update as unknown as { tell: (event: string) => void }).tell("alphaUpdateReady");
-        });
+        await onPhone(updateReady);
         await page.getByText("Updating Alpha…").waitFor();
         await shot("the phone held for an update");
         await press("back");
         await press("home");
         await page.waitForTimeout(800);
         await shot("held: Back and Home close nothing");
-        await onPhone((world) => {
-          world.update.state = { activationId: "a1", bridgeId: "b1", outcome: "canceled", resume: true, idle: true };
-          (world.update as unknown as { tell: (event: string) => void }).tell("alphaUpdateSettled");
-        });
+        await onPhone(updateSettled);
         await page.getByText("Updating Alpha…").waitFor({ state: "detached" });
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await shot("let go: Home takes Home again");
       },
     },

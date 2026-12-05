@@ -1,10 +1,7 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
 import { pull } from "./home.ts";
-import { away } from "./shell.ts";
-
-/** Home's own layer, as a person can reach it. */
-const homeOf = (page: Page) => page.locator("[data-alpha-home-layer]:not([inert])");
+import { away, homeOf, steady } from "./shell.ts";
 
 /** The toast region, wherever it shows. */
 const toastOf = (page: Page) => page.locator("[data-alpha-toast-region]").filter({ hasText: /\S/ }).first();
@@ -149,14 +146,17 @@ async function settingsRow(page: Page, title: string) {
   await row.click();
 }
 
-/** `flow`, begun only once Home has drawn Ask Alpha's bar, so that a slow first page is not taken for a missing control. */
-const steady = (flow: Flow): Flow => ({
-  ...flow,
-  async run(capture) {
-    if (flow.from !== "launch") await capture.page.getByRole("button", { name: "Open conversation" }).waitFor({ timeout: 240_000 });
-    await flow.run(capture);
-  },
-});
+async function copySharedNote(page: Page, afterMenu?: () => Promise<void>) {
+  const enclave = page.getByRole("button", { name: /Enclave launch/ }).first();
+  const row = await enclave.boundingBox();
+  await enclave.click({ position: { x: 24, y: (row?.height ?? 60) - 6 } });
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: /^Share/ }).waitFor();
+  if (afterMenu !== undefined) await afterMenu();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Copy text" }).click();
+}
 
 export const notices: AreaFlows = {
   area: "notices",
@@ -677,14 +677,7 @@ export const notices: AreaFlows = {
         const enclave = page.getByRole("button", { name: /Enclave launch/ }).first();
         await enclave.waitFor();
         await shot("Calendar's Undo toast over the first row of Notes");
-        const row = await enclave.boundingBox();
-        await enclave.click({ position: { x: 24, y: (row?.height ?? 60) - 6 } });
-        await page.getByRole("button", { name: "More" }).click();
-        await page.getByRole("menuitem", { name: /^Share/ }).waitFor();
-        await shot("the Undo toast over the note's menu, on its Share");
-        await page.keyboard.press("ArrowDown");
-        await page.keyboard.press("Enter");
-        await page.getByRole("button", { name: "Copy text" }).click();
+        await copySharedNote(page, () => shot("the Undo toast over the note's menu, on its Share"));
         await page.waitForTimeout(600);
         await shot("Copied waits behind Calendar's Undo");
         await page.getByRole("button", { name: "Undo" }).click();
@@ -790,14 +783,7 @@ export const notices: AreaFlows = {
         await page.waitForTimeout(1200);
         await shot("Clock refused: its toast waits behind Calendar's Undo");
         await open("Notes");
-        const enclave = page.getByRole("button", { name: /Enclave launch/ }).first();
-        const row = await enclave.boundingBox();
-        await enclave.click({ position: { x: 24, y: (row?.height ?? 60) - 6 } });
-        await page.getByRole("button", { name: "More" }).click();
-        await page.getByRole("menuitem", { name: /^Share/ }).waitFor();
-        await page.keyboard.press("ArrowDown");
-        await page.keyboard.press("Enter");
-        await page.getByRole("button", { name: "Copy text" }).click();
+        await copySharedNote(page);
         await page.waitForTimeout(800);
         await shot("Copied waits too, in Clock's place");
         await undo.click();

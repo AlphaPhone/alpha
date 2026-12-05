@@ -4,6 +4,7 @@ import type { WorkflowsScene } from "../../fakes/workflows.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { DIGEST_MISSED_TEXT } from "@elizaos/plugin-workflow-client";
 import { away, control, draftHeld, draftLetGo, fourWaiting, gate, openChat, pictured, pictures, send, shows, write } from "./assistant.ts";
+import { moveToCards } from "./home.ts";
 
 type Result = NonNullable<WorkflowsScene["hosted"]>["entries"][number];
 
@@ -28,10 +29,7 @@ export async function digestsPanel(capture: Capture) {
 /** Home's row of cards scrolled with a finger's wheel until the latest brief is in sight. */
 async function briefInSight(capture: Capture) {
   const { page } = capture;
-  const row = page.getByRole("region", { name: "Your day" });
-  const box = await row.boundingBox();
-  if (box === null) throw new Error("Home draws no row of cards");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await moveToCards(page);
   for (let step = 0; step < 8; step += 1) {
     await page.mouse.wheel(300, 0);
     await page.waitForTimeout(300);
@@ -140,6 +138,20 @@ async function openResult({ page }: Capture, status: string | RegExp) {
   await page.waitForTimeout(1200);
 }
 
+async function focusSchedule(capture: Capture) {
+  await digestsPanel(capture);
+  await capture.page.getByRole("list", { name: "Digest schedules" }).getByRole("button").first().click();
+  await capture.page.waitForTimeout(1500);
+}
+
+async function unconfirmedAction(capture: Capture, path: string, trigger: string, choice: string) {
+  await focused(capture);
+  await answering(capture, path, 503);
+  await control(capture.page, trigger).click();
+  await confirm(capture.page, choice);
+  await capture.page.waitForTimeout(2500);
+}
+
 /** The agent keeping no schedules and no results yet. */
 const noSchedules = (world: Scene) => {
   world.workflows.hosted = { entries: [], reads: 0, acknowledgements: [] };
@@ -196,9 +208,7 @@ export const digests: AreaFlows = {
         'spec/app/digests/index.md, "Story: Keep digests to their owner and through a restart"',
         'spec/app/digests/index.md, "Story: Receive results without losing or repeating one"',
       ],
-      world(world) {
-        world.workflows.hosted = { entries: [], reads: 0, acknowledgements: [] };
-      },
+      world: noSchedules,
       phone: nativeInbox,
       async run(capture) {
         const { page } = capture;
@@ -456,11 +466,7 @@ export const digests: AreaFlows = {
       world: scheduled,
       async run(capture) {
         const { page } = capture;
-        await focused(capture);
-        await answering(capture, "/run", 503);
-        await control(page, "Run missed digest").click();
-        await confirm(page, "Run now");
-        await page.waitForTimeout(2500);
+        await unconfirmedAction(capture, "/run", "Run missed digest", "Run now");
         await capture.shot("the agent did not confirm whether it ran: Check run");
         await control(page, "Check run").click();
         await page.waitForTimeout(2500);
@@ -479,19 +485,13 @@ export const digests: AreaFlows = {
       world: scheduled,
       async run(capture) {
         const { page } = capture;
-        await focused(capture);
-        await answering(capture, "/api/workflow/hosted/loops", 503);
-        await control(page, "Pause").click();
-        await confirm(page, "Pause");
-        await page.waitForTimeout(2500);
+        await unconfirmedAction(capture, "/api/workflow/hosted/loops", "Pause", "Pause");
         await capture.shot("a pause the agent did not confirm");
         await page.reload();
         await page.waitForTimeout(4000);
         await capture.shot("after a restart the panel is closed, Workflows shown");
         await page.unroute("**/api/workflow/hosted/loops");
-        await digestsPanel(capture);
-        await page.getByRole("list", { name: "Digest schedules" }).getByRole("button").first().click();
-        await page.waitForTimeout(1500);
+        await focusSchedule(capture);
         await capture.shot("the panel again: the schedule as the agent keeps it, the unconfirmed pause not shown");
       },
     },
@@ -503,18 +503,12 @@ export const digests: AreaFlows = {
       world: scheduled,
       async run(capture) {
         const { page } = capture;
-        await focused(capture);
-        await answering(capture, "/run", 503);
-        await control(page, "Run missed digest").click();
-        await confirm(page, "Run now");
-        await page.waitForTimeout(2500);
+        await unconfirmedAction(capture, "/run", "Run missed digest", "Run now");
         await capture.shot("a Run now the agent did not confirm");
         await page.reload();
         await page.waitForTimeout(4000);
         await page.unroute("**/run");
-        await digestsPanel(capture);
-        await page.getByRole("list", { name: "Digest schedules" }).getByRole("button").first().click();
-        await page.waitForTimeout(1500);
+        await focusSchedule(capture);
         await capture.shot("after a restart: no Check run, the missed digest offered again");
       },
     },
@@ -526,11 +520,7 @@ export const digests: AreaFlows = {
       world: scheduled,
       async run(capture) {
         const { page, world } = capture;
-        await focused(capture);
-        await answering(capture, "/api/workflow/hosted/loops", 503);
-        await control(page, "Pause").click();
-        await confirm(page, "Pause");
-        await page.waitForTimeout(2500);
+        await unconfirmedAction(capture, "/api/workflow/hosted/loops", "Pause", "Pause");
         await capture.shot("my schedule, with a pause the agent did not confirm");
         await page.unroute("**/api/workflow/hosted/loops");
         const mine = world.workflows.hosted;
@@ -540,9 +530,7 @@ export const digests: AreaFlows = {
         await capture.shot("Sam's panel: none of my schedules, no change of mine");
         await control(page, "Back").click();
         await signsIn(capture, "agent-owner", mine);
-        await digestsPanel(capture);
-        await page.getByRole("list", { name: "Digest schedules" }).getByRole("button").first().click();
-        await page.waitForTimeout(1500);
+        await focusSchedule(capture);
         await capture.shot("signed in again: my schedule, its change let go");
       },
     },
@@ -853,9 +841,7 @@ export const digests: AreaFlows = {
         'spec/app/digests/index.md, "Story: Keep digests to their owner and through a restart"',
         'spec/app/digests/index.md, "Story: See my digests"',
       ],
-      world(world) {
-        world.workflows.hosted = { entries: [], reads: 0, acknowledgements: [] };
-      },
+      world: noSchedules,
       phone: nativeInbox,
       async run(capture) {
         const { page } = capture;

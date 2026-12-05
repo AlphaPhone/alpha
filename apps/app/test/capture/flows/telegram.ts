@@ -1,4 +1,5 @@
 import type { AreaFlows } from "../flow.ts";
+import { addAndOpenOnPhone } from "./clock.ts";
 
 const story = {
   auth: 'spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"',
@@ -18,24 +19,7 @@ export const telegram: AreaFlows = {
       title: "Telegram on an Alpha phone: added to Home and opened, every request refused unsent (platform.vibe:50, telegram.vibe:390)",
       stories: [story.auth],
       async run({ page, shot }) {
-        const tile = page.locator('[data-home-tile="view:Notes"]');
-        const box = await tile.boundingBox();
-        if (box === null) throw new Error("Home shows no Notes tile");
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        await page.mouse.down();
-        await page.waitForTimeout(900);
-        await page.mouse.up();
-        await page.getByRole("button", { name: "Add to Home" }).click();
-        const sheet = page.getByRole("dialog", { name: "Add to Home" });
-        await sheet.waitFor();
-        await shot("Add to Home offers Telegram");
-        await sheet.getByRole("button", { name: "Telegram", exact: true }).click();
-        await page.keyboard.press("Escape");
-        await page.getByRole("button", { name: "Done" }).click();
-        await shot("Telegram on Home");
-        await page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: /^Telegram/ }).first().click();
-        await page.getByText("Sign in to Telegram").waitFor();
-        await shot("Telegram opened on the phone");
+        await addAndOpenOnPhone(page, shot, "Telegram", "Sign in to Telegram");
         await page.getByRole("button", { name: "Continue" }).click();
         await page.getByRole("textbox", { name: "Phone number", exact: true }).fill("+15550109999");
         await page.getByRole("button", { name: "Send code" }).click();
