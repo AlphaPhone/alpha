@@ -600,7 +600,7 @@ describe("Browser hit-test", () => {
     expect([camera.camera.photos, camera.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 
-  // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
+  // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/settings/licences.md, "Story: Read the licences"
   it('Navigates thin Photos and Settings (spec/app/photos/index.md, "Story: Browse the library")', async () => {
     await page.viewport(390, 844);
     const photos = { ...scene(), phone: true };
@@ -630,6 +630,20 @@ describe("Browser hit-test", () => {
     await expect.element(general).toBeVisible();
     await actThin("Back to Settings");
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+    await actThin("About");
+    await actThin("Licenses");
+    const component = "@antithesishq/bombadil";
+    const licenceSearch = page.getByRole("searchbox", { name: "Search components", exact: true });
+    await expect.element(licenceSearch).toBeVisible();
+    await actThin("Search components", component);
+    await expect.element(licenceSearch).toHaveValue(component);
+    await actThin(component);
+    await expect.element(page.getByRole("heading", { name: "License details", exact: true })).toBeVisible();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to Licenses"]);
+    await actThin("Back to Licenses");
+    await expect.element(licenceSearch).toHaveValue(component);
+    await actThin("Back to About");
+    await actThin("Back to Settings");
   }, 30_000);
 
   // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"

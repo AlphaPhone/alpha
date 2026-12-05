@@ -34,7 +34,7 @@ export type SettingsAboutPageProps = SettingsAndroidProps &
 export function SettingsAboutPage({ alphaVersion, androidVersion, onPhone = true, told, onBack, onOpen, place, onPlace, children }: SettingsAboutPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
   return (
-    <SettingsPage title="About" told={told} onBack={onBack} backLabel="Back to Settings">
+    <SettingsPage title="About" told={told} onBack={onBack} backLabel="Back to Settings" backLayer="settings-top">
       <div className="flex flex-col items-center gap-2.5 px-6 pt-5.5 pb-4.5 text-center">
         <span className="flex size-16 items-center justify-center overflow-hidden rounded-full bg-alpha text-alpha-foreground">
           <Mark aria-hidden className="size-[118%] shrink-0" />
@@ -51,7 +51,7 @@ export function SettingsAboutPage({ alphaVersion, androidVersion, onPhone = true
       ) : null}
       <ListGroup>
         {onPhone ? <SettingsNavRow title="Agent activity" icon={<Clock />} onOpen={onOpen && (() => onOpen("activity"))} {...at(0)} /> : null}
-        <SettingsNavRow title="Licenses" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("licences"))} {...at(1)} />
+        <SettingsNavRow title="Licenses" data-alpha-thin-control="settings-licences" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("licences"))} {...at(1)} />
       </ListGroup>
       {children}
     </SettingsPage>

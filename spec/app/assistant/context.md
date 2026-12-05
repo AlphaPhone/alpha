@@ -574,7 +574,8 @@ same visible field. Any Cloud search still requires an account.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event.
 Photos can switch between its Library and Albums. Settings can open
-General and Display and return to their parents through Back.
+General, Display, About, and Licenses, fill Search components, open a
+visible public license and go Back to the same search.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. The same

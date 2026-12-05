@@ -127,7 +127,7 @@ const pageNames: Record<Exclude<Page, "BrowserPasswordsPage" | "CarrierInfoPage"
   About: "about", Activity: "activity", Licences: "licences", Developer: "developer", Problems: "problems",
 };
 const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name]) => [name, page])) as Record<SettingsPageName, Page>;
-const thinSettings: Readonly<Partial<Record<Page, string>>> = { Top: "settings-top", General: "settings-general", Display: "settings-display" };
+const thinSettings: Readonly<Partial<Record<Page, string>>> = { Top: "settings-top", General: "settings-general", Display: "settings-display", About: "settings-about" };
 
 const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
   AccountAndPlan: "account-and-plan", GoogleAndEmail: "google-and-email", CalendarAccount: "calendar-account",
