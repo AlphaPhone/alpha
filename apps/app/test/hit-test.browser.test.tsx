@@ -368,6 +368,9 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const photos = { ...scene(), phone: true };
     const photosView = await openOver(fakeWorld(photos), only("view:Photos", "notice"), { world: photos, surface: { mode: "app", view: "Photos" } });
+    await expect.element(page.getByRole("button", { name: "Allow access", exact: true })).toBeVisible();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Allow access")).toBeUndefined();
+    await page.getByRole("button", { name: "Allow access", exact: true }).click();
     await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toBeVisible();
     for (const label of ["Albums", "Library"]) {
       await actThin(label);
