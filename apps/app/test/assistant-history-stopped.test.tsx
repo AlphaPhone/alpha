@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"; spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
 import { Effect } from "effect";
-import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
@@ -13,7 +12,7 @@ import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { Agent } from "../src/platform/index.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, later, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, later, open, press, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -35,11 +34,7 @@ const stored = () => Array.from(document.querySelectorAll("section[aria-label='A
 /** Write `text` in the composer and send it, as the owner does. */
 async function send(alpha: Alpha, runtime: ReturnType<typeof assistant.runtime>, text: string) {
   await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free" && !s.unsettled);
-  act(() => {
-    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
-    if (!box) throw new Error("no composer");
-    typeInto(box, text);
-  });
+  await fill("Message Alpha", text);
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");
 }

@@ -68,10 +68,19 @@ it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts
   });
   const shaw = () => people().find(({ id }) => id === "42");
   const testUser = () => people().find(({ displayName }) => displayName === nameOnly);
-  const receiptFor = (operation: DeviceOperation) => [...journal.values()].findLast((entry) => entry.operation === JSON.stringify(operation));
-  const hasReceipt = (operation: DeviceOperation, result: unknown) => onScreen(() => {
-    expect(receiptFor(operation)).toMatchObject({ acknowledged: true, evidence: { result } });
-  });
+  const seenReceipts = new Set<string>();
+  const unseenReceipt = (operation: DeviceOperation) => [...journal.entries()]
+    .findLast(([id, entry]) => !seenReceipts.has(id) && entry.operation === JSON.stringify(operation));
+  const receiptFor = (operation: DeviceOperation) => unseenReceipt(operation)?.[1];
+  const hasReceipt = async (operation: DeviceOperation, result: unknown) => {
+    let matchedId: string | undefined;
+    await onScreen(() => {
+      const matched = unseenReceipt(operation);
+      expect(matched?.[1]).toMatchObject({ acknowledged: true, evidence: { result } });
+      matchedId = matched?.[0];
+    });
+    if (matchedId !== undefined) seenReceipts.add(matchedId);
+  };
   const say = async (prompt: string, operation: DeviceOperation) => {
     await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, prompt);
     await mine.script({ kind: "text", parts: ["[answer] Check the contact on your phone."] }, prompt);
@@ -89,9 +98,14 @@ it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts
   const goHome = () => bareHome(alpha);
 
   const formShows = () => [input("First name")?.value, input("Last name")?.value, document.querySelector<HTMLInputElement>('input[type="tel"]')?.value];
+  const editNewContact = async () => {
+    await onScreen(() => expect(document.querySelector("[data-alpha-contact-create]")).not.toBeNull());
+    await press("Edit");
+  };
   await raiseConversation(alpha, runtime);
   const unsaved = { type: "contact_create", contact: { displayName: nameOnly } } satisfies DeviceOperation;
   const unsavedTurn = await say("Add a contact named Test User", unsaved);
+  await editNewContact();
   await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Proposed" && state.sheet.names === 1 && state.sheet.phones === 0);
   await hasReceipt(unsaved, { kind: "contact-draft", status: "opened" });
   await finishTurn(alpha, runtime, unsavedTurn);
@@ -99,6 +113,7 @@ it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts
   await raiseConversation(alpha, runtime);
   const numbered = { type: "contact_create", contact: { displayName: nameOnly, phoneNumbers: [draftNumber] } } satisfies DeviceOperation;
   const numberedTurn = await say(`Create a new contact for Test User with phone number ${draftNumber}`, numbered);
+  await editNewContact();
   await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Proposed" && state.sheet.names === 1 && state.sheet.phones === 1);
   await hasReceipt(numbered, { kind: "contact-draft", status: "opened" });
   await finishTurn(alpha, runtime, numberedTurn);
@@ -109,6 +124,7 @@ it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts
   await raiseConversation(alpha, runtime);
   const held = { type: "contact_create", contact: { phoneNumbers: [oldNumber] } } satisfies DeviceOperation;
   const heldTurn = await say(`Add a contact for ${oldNumber}`, held);
+  await editNewContact();
   await hasReceipt(held, { kind: "contact-draft", status: "draft-open" });
   await finishTurn(alpha, runtime, heldTurn);
   expect(formShows()).toEqual(["Test", "Userson", draftNumber]);
