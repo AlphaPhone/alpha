@@ -345,11 +345,11 @@ jobs:
             root="$base/$commit12"
             snapshot=$(mktemp -d "$RUNNER_TEMP/eliza-pinned.XXXXXXXX")
             git -C "$snapshot" init --quiet --initial-branch=pinned
-            git -C "$snapshot" fetch --quiet --no-tags --depth=1 "file://$root" "$commit:refs/heads/pinned"
+            git -C "$snapshot" fetch --quiet --no-tags --depth=1 "file://$root" "$commit"
+            git -C "$snapshot" reset --quiet --mixed FETCH_HEAD
             test "$(git -C "$snapshot" rev-parse HEAD)" = "$commit"
             git -C "$snapshot" fsck --full --no-dangling
             git -C "$snapshot" remote add origin "$(jq -er .remote eliza.lock.json)"
-            git -C "$snapshot" reset --quiet --mixed HEAD
             mv -- "$root/.git" "$snapshot/previous.git"
             mv -- "$snapshot/.git" "$root/.git"
             rm -rf -- "$snapshot" \
