@@ -1,7 +1,7 @@
 {
   "format": ["typescript", "tsx", "javascript", "css"],
   "formatsExts": { "typescript": ["ts", "mts", "vibe", "vibex"] },
-  "ignore": [".worktrees/**", ".muse/worktrees/**", "vibestack/examples/**", "**/test/fixtures/**", "apps/app/test/capture/flows/**", "prototype/**", "**/dist/**", "**/node_modules/**"],
+  "ignore": [".worktrees/**", ".muse/worktrees/**", "vibestack/examples/**", "**/test/fixtures/**", "prototype/**", "**/dist/**", "**/node_modules/**"],
   "threshold": 0,
   "reporters": ["console"]
 }
