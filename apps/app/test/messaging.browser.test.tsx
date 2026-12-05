@@ -191,13 +191,37 @@ describe("Messaging E2E", () => {
     });
     world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Alpha HQ", userId: "U1", userName: "nubs" }];
     world.slack.conversations.set("T1", [
-      slackConv("C1", { name: "general", title: "general", unread: 2, mentions: 1 }),
+      slackConv("C1", { name: "general", title: "general", unread: 2, mentions: 1, topic: "Core release coordination" }),
       slackConv("C2", { kind: "private", name: "release-ops", title: "release-ops", muted: true }),
       slackConv("D1", { kind: "direct", name: "nubs", title: "nubs (you)" }),
-      slackConv("D2", { kind: "direct", name: "ana", title: "Ana Lima", unread: 1 }),
+      slackConv("D2", { kind: "direct", name: "ana", title: "Ana Lima", unread: 1, peer: "U2", peerImage: `data:image/jpeg;base64,${photo.base64}` }),
     ]);
     world.slack.users.set("T1", [{ id: "U2", name: "ana", realName: "Ana Lima", image: `data:image/jpeg;base64,${photo.base64}` }]);
     world.slack.messages.set("T1/C1", [
+      slackMsg(`${nowSec - 30}.000100`, "Release fallback", {
+        blocks: [
+          { type: "header", text: "Deploy Checklist" },
+          { type: "section", text: "All *checks* green on `develop`.", fields: ["*Build*\nv1398", "*Target*\nPixel 10a"] },
+          {
+            type: "actions",
+            elements: [
+              { type: "button", actionId: "view-pr", text: "View PR", url: "https://github.com/AlphaPhone/alpha", style: "primary" },
+            ],
+          },
+        ],
+        attachments: [
+          {
+            color: "good",
+            serviceName: "Alpha CI",
+            title: "Verify Suite Green",
+            titleLink: "https://github.com/AlphaPhone/alpha",
+            text: "5 of 5 parallel shards passed cleanly.",
+          },
+        ],
+        files: [
+          { id: "F1", name: "release-notes.pdf", title: "Release Notes", fileType: "pdf", size: 65536 },
+        ],
+      }),
       slackMsg(`${nowSec - 60}.000100`, "Shipped *bold*, _italic_, and `pnpm test` cleanly.\n&gt; Zero centered gutters left!", {
         reactions: [{ name: "fire", count: 2, mine: true }],
         replyCount: 3,
@@ -261,11 +285,22 @@ describe("Messaging E2E", () => {
 
     await page.getByRole("button", { name: /^Slack( \d+ unread)?$/ }).click();
     await expect.element(page.getByRole("button", { name: "Switch workspace, Alpha HQ" })).toBeVisible();
+    await expect.poll(() => button(/^Ana Lima/)?.querySelector<HTMLImageElement>("img")?.naturalWidth ?? 0).toBe(16);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 
     await page.getByRole("button", { name: /^#general/ }).click();
+    await expect.element(page.getByText("Core release coordination")).toBeVisible();
     await expect.element(page.getByText("Zero centered gutters left!")).toBeVisible();
+    await expect.element(page.getByText("Deploy Checklist")).toBeVisible();
+    await expect.element(page.getByText("Verify Suite Green")).toBeVisible();
+    await expect.element(page.getByText("Release Notes")).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+
+    const slackInput = page.getByRole("textbox", { name: "Message #general" });
+    await slackInput.fill("/sh");
+    await expect.element(page.getByRole("listbox", { name: "Slack slash commands" })).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+    await slackInput.fill("");
 
     const slackComposer = document.querySelector<HTMLElement>("[data-alpha-unified-composer]")!;
     const slackAttach = page.getByRole("button", { name: "Attach media" });
