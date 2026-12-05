@@ -317,6 +317,7 @@ function RemindersOverview({
   canCreateList,
   canRenameList,
   canDeleteList,
+  thinSmartList,
   onOpenSmart,
   onOpenCustomList,
   onNewList,
@@ -330,6 +331,7 @@ function RemindersOverview({
   readonly canCreateList: boolean;
   readonly canRenameList: (list: ReminderListRecord) => boolean;
   readonly canDeleteList: (list: ReminderListRecord) => boolean;
+  readonly thinSmartList: (view: SmartView) => { readonly "data-alpha-thin-control": "reminders-items"; readonly "data-alpha-thin-ready": string } | undefined;
   readonly onOpenSmart: (view: SmartView) => void;
   readonly onOpenCustomList: (list: ReminderListRecord) => void;
   readonly onNewList: () => void;
@@ -343,6 +345,8 @@ function RemindersOverview({
           <button
             key={tile.view}
             type="button"
+            data-screen-label={tile.label}
+            {...thinSmartList(tile.view)}
             onClick={() => onOpenSmart(tile.view)}
             className={cn(
               focusRing,
@@ -618,6 +622,7 @@ function RemindersHeader({
   searching,
   activeTitle,
   canLeave,
+  thinBack,
   canCreateItem,
   canClearCompleted,
   thinFilter,
@@ -636,6 +641,7 @@ function RemindersHeader({
   readonly searching: boolean;
   readonly activeTitle: string;
   readonly canLeave: boolean;
+  readonly thinBack?: string;
   readonly canCreateItem: boolean;
   readonly canClearCompleted: boolean;
   readonly thinFilter?: ThinCompletedFilter;
@@ -666,7 +672,8 @@ function RemindersHeader({
             variant="ghost"
             size="icon"
             aria-label="Back"
-            data-alpha-thin-control="reminders-lists"
+            data-alpha-thin-control={thinBack === undefined ? undefined : "reminders-lists"}
+            data-alpha-thin-ready={thinBack}
             className="rounded-lg"
             disabled={!canLeave}
             onClick={onLeave}
@@ -802,9 +809,13 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const toggleCompleted = { type: "setFilter", criteria: completedCriteria } as const;
   const filtersCompleted = activeView.tag === "CustomList" ? store.specIdForList(activeListId) === activeView.listId
     : activeView.tag === "Smart" && activeView.view === "AllView";
-  const filterMark = (filter: typeof state.filter) => JSON.stringify([state.owner, activeView, state.sort, filter]);
-  const thinFilter = state.front && filtersCompleted && can(toggleCompleted) && !state.searchOpen && !searching && !searchingShown
-    && !listDialog.open && deletingList === null && !confirmClear ? completedFilterOffer(filterMark(state.filter), filterMark(completedCriteria)) : undefined;
+  const listMark = (view: typeof activeView, filter = state.filter) => JSON.stringify([state.owner, view, state.sort, filter]);
+  const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && !listDialog.open && deletingList === null && !confirmClear;
+  const readiness = ordinaryList ? listMark(activeView) : undefined;
+  const thinFilter = readiness !== undefined && filtersCompleted && can(toggleCompleted)
+    ? completedFilterOffer(readiness, listMark(activeView, completedCriteria)) : undefined;
+  const thinSmartList = (view: SmartView) => readiness !== undefined && !drilledIn && can({ type: "selectSmartView", view })
+    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ tag: "Smart", view }) } : undefined;
 
   const canCreateList = can({ type: "createList" });
   const canClearCompleted = can({ type: "clearCompleted" });
@@ -888,7 +899,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
 
   return (
     <>
-      <section aria-label="Reminders" data-alpha-thin-layer={listLayer} data-alpha-thin-ready={thinFilter?.mark}
+      <section aria-label="Reminders" data-alpha-thin-layer={listLayer} data-alpha-thin-ready={readiness}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
         <RemindersHeader
           alpha={alpha}
@@ -896,6 +907,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           searching={searching}
           activeTitle={activeTitle}
           canLeave={can({ type: "showLists" })}
+          thinBack={readiness !== undefined && drilledIn ? listMark({ tag: "Overview" }) : undefined}
           canCreateItem={canCreateItem}
           canClearCompleted={state.view.tag === "Smart" && state.view.view === "CompletedView" && counts.CompletedView > 0 && canClearCompleted}
           thinFilter={thinFilter}
@@ -958,6 +970,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
               canCreateList={canCreateList}
               canRenameList={canRenameListRecord}
               canDeleteList={canDeleteListRecord}
+              thinSmartList={thinSmartList}
               onOpenSmart={openSmart}
               onOpenCustomList={openCustomList}
               onNewList={() => setListDialog({ open: true, editing: null })}

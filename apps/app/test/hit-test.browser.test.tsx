@@ -1070,6 +1070,25 @@ describe("Browser hit-test", () => {
     await expect.element(openDraft).toBeEnabled();
     await expect.poll(() => thinOffer()?.layer).toBe("reminders-lists");
     expect(JSON.stringify(thinOffer())).not.toContain(privateList);
+
+    // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"
+    const smartViews = ["Today", "Scheduled", "All", "Overdue", "Completed"] as const;
+    const overview = page.getByRole("region", { name: "Smart lists", exact: true });
+    const viewHandles = () => thinOffer()?.controls.filter(({ label }) => smartViews.some((view) => view === label));
+    await expect.poll(() => viewHandles()?.length).toBe(smartViews.length);
+    expect(viewHandles()?.map(({ role, label, id }) => ({ role, label, actionable: id !== undefined })))
+      .toEqual(smartViews.map((label) => ({ role: "button", label, actionable: true })));
+    const staleScheduled = viewHandles()?.find(({ label }) => label === "Scheduled")?.id ?? "";
+    await overview.getByRole("button", { name: /^\d+ Today$/u }).click();
+    await expect.element(page.getByRole("heading", { name: "Today", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(staleScheduled)).toBe("refused");
+    await actThin("Back");
+    for (const view of ["Today", "Scheduled", "Overdue"]) {
+      await actThin(view);
+      await expect.element(page.getByRole("heading", { name: view, exact: true })).toBeVisible();
+      await actThin("Back");
+      await expect.element(overview).toBeVisible();
+    }
     await actThin("New reminder");
 
     const form = page.getByRole("main", { name: "New reminder", exact: true });
@@ -1170,7 +1189,8 @@ describe("Browser hit-test", () => {
 
     await actThin("Back");
     expect(thinOffer()?.layer).toBe("reminders-lists");
-    await page.getByRole("button", { name: /^\d+ All$/u }).click();
+    await expect.element(page.getByRole("button", { name: /^\d+ All$/u })).toBeVisible();
+    await actThin("All");
     await actThin("Sort and filter");
     await actThin("Show completed");
     await expect.element(doneItem).toBeVisible();
@@ -1178,7 +1198,8 @@ describe("Browser hit-test", () => {
     await actThin("Hide completed");
     await expect.element(doneItem).not.toBeInTheDocument();
     await actThin("Back");
-    await page.getByRole("button", { name: "1 Completed", exact: true }).click();
+    await actThin("Completed");
+    await expect.element(page.getByRole("heading", { name: "Completed", exact: true })).toBeVisible();
     await sortTrigger.click();
     await expect.element(sortMenu.getByRole("menuitem", { name: "Clear completed", exact: true })).toBeVisible();
     expect(thinOffer()?.controls.some(({ label }) => label === "Clear completed")).not.toBe(true);
