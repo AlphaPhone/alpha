@@ -323,6 +323,7 @@
     {"id":"reminders.open","area":"reminders","kind":"open","what":"Open Reminders","cases":["clock-reminders.open-reminders","screen.open-reminders"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.see","area":"reminders","kind":"see","what":"What is on Reminders, as the agent reads it","cases":["screen.see-reminders"],"journeys":[]},
     {"id":"reminders.sort-filter","area":"reminders","kind":"button","what":"Press Sort and filter","cases":["screen.open-reminders-list","screen.press-sort-filter"],"journeys":["reminders.test.tsx"]},
+    {"id":"reminders.completed-filter","area":"reminders","kind":"flow","what":"Show and hide completed reminders in the same standalone list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"reminders.search","area":"reminders","kind":"field","what":"Search, filter and sort","cases":["clock-reminders.search-type"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.read","area":"reminders","kind":"crud-read","resource":"reminder","what":"Say my reminders for a day, none, or a deleted one","cases":["clock-reminders.reminders-today","clock-reminders.reminders-today-none","clock-reminders.reminders-thursday","clock-reminders.reminder-cat-gone","clock-reminders.reminder-dog-gone"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.new-blank","area":"reminders","kind":"crud-create","resource":"reminder","what":"Open a blank new reminder","cases":["clock-reminders.reminder-new-blank"],"journeys":["reminders.test.tsx"]},

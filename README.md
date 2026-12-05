@@ -132,10 +132,9 @@ they replace the prior view.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
 
-All 18 companion APKs built from `6c23fe2d7c` passed signature and manifest
-checks. Copies signed for the isolated Android 35 lab each installed and
-brought their activity to the foreground. The Android IPC unit tests also
-passed at that revision.
+All 18 companion APKs built from `3d3f22a0b9` passed signature and manifest
+checks. In the isolated Android 35 lab, each installed APK matched its
+lab-signed copy and its activity rendered the expected app in the foreground.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
@@ -146,12 +145,10 @@ journeys exercised the Workflows description draft, reviewed Notes fields,
 Camera Photo flash with microphone access denied, and Photos preview
 filters. In native Phone, Ask Alpha opened a new contact draft, filled
 Label (optional), and cancelled the draft. Ask Alpha filled and applied the
-Files filter and the completed
-search found the synthetic Downloads file. It also used Next page and
-Previous page in Files to render pages 2 and 1 of the same three-page PDF.
-In the installed Messages app,
-Ask Alpha opened search, filled Search conversations and returned to the
-list. In Settings it described Sound, opened and described Battery and
+Files filter, and the search found the synthetic Downloads file. Next page
+and Previous page rendered pages 2 and 1 of the same three-page PDF. In
+Messages, Ask Alpha opened search, filled Search conversations and returned
+to the list. In Settings it described Sound, opened and described Battery and
 Notifications, and returned from each page to General. In Browser,
 it opened Menu and Library, selected History and returned to the same
 loaded HTTPS page. The resident received the menu and Library control
