@@ -577,7 +577,8 @@ same visible field. Any Cloud search still requires an account.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event.
 Photos can switch between its Library and Albums. Settings can open
-General and Display and return to their parents through Back. The packaged
+General, Display, About, and Licenses, fill Search components, open a
+visible public license and go Back to the same search. The packaged
 Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. Browser can fill an address without
@@ -595,8 +596,8 @@ the sheet or turning See screen off ends that permission. The launcher and
 Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
-settled outcome before the phone sends a receipt. Core shows the settled
-outcome as its answer once a press or fill is settled.
+settled outcome before the phone sends a receipt. Core reports that
+outcome in its answer.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
