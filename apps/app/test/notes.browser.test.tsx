@@ -95,7 +95,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(note).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);
   await later(alpha, 1_000);
-  await expect.poll(() => world.notes.notes.filter((row) => row.title === "Screen draft title").map(({ body }) => body)).toEqual([body]);
+  await expect.poll(() => world.notes.notes.filter((row) => row.title === "Screen draft title").map(({ body }) => body)).toEqual([`\n${body}`]);
   const returnId = offered("Back to notes")?.id ?? "";
   expect(host.alphaThinScreen?.perform(returnId)).toBe("refused");
   await expect.element(note).toBeVisible();
@@ -104,5 +104,8 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(read()?.offer?.layer).toBe("notes-list");
   expect(host.alphaThinScreen?.perform(returnId, undefined, true)).toBe("refused");
   expect(world.notes.notes).toHaveLength(originalCount + 1);
+  await page.getByRole("button", { name: "Open Screen draft title", exact: true }).click();
+  await expect.element(note).toHaveValue(body);
+  expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words/u);
   await close();
 });
