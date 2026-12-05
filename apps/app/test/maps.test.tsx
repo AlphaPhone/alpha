@@ -1289,9 +1289,62 @@ describe("Maps in a browser", () => {
     await later(other.alpha, 2_500);
     await vi.waitFor(() => expect(signedOut.maps.coverageReads).toBe(1));
     signedOut.signedIn = false;
+    const signedOutReads = signedOut.accountReads;
     await showMaps(other.alpha);
     await until(other.alpha, maps.runtime(other.alpha), Screen, (s) => s.link.known && s.link.account === 0);
-    expect(signedOut.maps.tiles).toEqual([]);
+    expect([signedOut.maps.tiles, signedOut.accountReads - signedOutReads, signedOut.maps.coverageReads]).toEqual([[], 0, 1]);
+    await closeAll();
+
+    const drawsRaster = (world: ReturnType<typeof scene>) => {
+      if (!world.maps.coverage.available) throw new Error("expected available coverage");
+      world.maps.coverage = {
+        ...world.maps.coverage,
+        capabilities: { ...world.maps.coverage.capabilities, map: true },
+        tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Test" },
+      };
+    };
+    const expiredOn = async (world: ReturnType<typeof scene>) => {
+      drawsRaster(world);
+      const running = await open(world, withMaps);
+      await later(running.alpha, 2_500);
+      await vi.waitFor(() => expect(world.maps.coverageReads).toBe(1));
+      await later(running.alpha, 610_000);
+      return { alpha: running.alpha, runtime: maps.runtime(running.alpha) };
+    };
+    const askedSince = (world: ReturnType<typeof scene>) => {
+      const from = [world.accountReads, world.maps.coverageReads, world.maps.tiles.length];
+      return () => [world.accountReads - from[0], world.maps.coverageReads - from[1], world.maps.tiles.length - from[2]];
+    };
+
+    const expired = { ...scene(), phone: true };
+    const late = await expiredOn(expired);
+    const lateAsked = askedSince(expired);
+    const held = Promise.withResolvers<void>();
+    expired.accountAnswer = held.promise;
+    expired.maps.coverageAnswer = held.promise;
+    expired.maps.tileAnswer = held.promise;
+    await showMaps(late.alpha);
+    await vi.waitFor(() => expect(lateAsked()).toEqual([1, 1, 1]));
+    held.resolve();
+    await until(late.alpha, late.runtime, Screen, (s) => s.link.provider !== 0 && s.link.basemap === "Cloud");
+    expect([lateAsked(), expired.maps.tiles.at(-1)]).toEqual([[1, 1, 1], "3/1/2"]);
+    await closeAll();
+
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": a spent allowance named to the first tile asked at the opening holds Maps, and the next opening's first tile is refused without asking Cloud
+    const spent = { ...scene(), phone: true };
+    const broke = await expiredOn(spent);
+    spent.maps.tilesAllowanceUntil = spent.now + 86_400_000;
+    const firstAsked = askedSince(spent);
+    await showMaps(broke.alpha);
+    await until(broke.alpha, broke.runtime, Screen, (s) => s.link.coverage.status === "Failed" && s.link.wait === "AllowanceSpent" && s.link.held > 0);
+    expect(firstAsked()).toEqual([1, 1, 1]);
+    await hardware("home");
+    await until(broke.alpha, broke.alpha.runtime, Shell, (s) => s.trail.length === 0);
+    const againAsked = askedSince(spent);
+    const failedRead = (await broke.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.coverage.ticket;
+    await showMaps(broke.alpha);
+    await until(broke.alpha, broke.runtime, Screen, (s) => s.link.coverage.ticket > failedRead && s.link.coverage.status === "Failed" && s.link.provider === 0 && s.link.held > 0);
+    expect(againAsked()).toEqual([1, 1, 0]);
   });
 
   it(`Keeps the world map usable when old Cloud tiles return 402, retries Google tiles, and keeps search available (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge")`, async () => {

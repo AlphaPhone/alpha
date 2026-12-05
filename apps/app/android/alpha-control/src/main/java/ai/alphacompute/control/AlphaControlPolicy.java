@@ -191,6 +191,12 @@ public final class AlphaControlPolicy {
         return opType != null
             && !"app_launch_package".equals(opType)
             && !"app_open_url".equals(opType)
-            && !"app_functions_discover".equals(opType);
+            && !"app_functions_discover".equals(opType)
+            && !"virtual_display_create".equals(opType)
+            && !"virtual_display_release".equals(opType)
+            && !"virtual_display_launch".equals(opType)
+            && !"profile_preview".equals(opType)
+            && !"profile_apply".equals(opType)
+            && !"profile_restore".equals(opType);
     }
 }

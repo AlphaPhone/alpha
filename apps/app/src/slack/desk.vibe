@@ -335,10 +335,12 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
     case "ReadSlackHistory": {
       const id = ctx.channels.id(fx.channel)
       if (id === undefined) return
-      const read = ctx.client.history(account, id) catch () => undefined
-      const info = ctx.client.info(account, id) catch () => undefined
+      const [read, info] = try Effect.all([
+        effect { return ctx.client.history(account, id) catch () => undefined },
+        effect { return ctx.client.info(account, id) catch () => undefined },
+      ], { concurrency: "unbounded" })
       if (ctx.shown.get().screen.historyTicket !== fx.ticket) return
-      try ctx.show({ messages: read?.messages ?? [], older: read?.nextCursor, open: info ?? ctx.shown.get().conversations.find((conversation) => conversation.id === id), replies: [], told: undefined })
+      try ctx.show({ messages: read?.messages ?? [], older: read?.nextCursor, open: info ?? ctx.shown.get().conversations.find((conversation) => conversation.id === id), told: undefined })
       try ctx.carry(try ctx.sent({ type: "historyAnswered", ticket: fx.ticket }))
       return
     }
@@ -410,6 +412,7 @@ effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined
 effect function openSlackNotice(
   desk: SlackDesk.Shape,
   syncAccounts: () => (SyncedAccounts | undefined)!!,
+  acted: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!,
   carry: (out: readonly SlackScreenEffect[]) => void!!,
   link: NoticeLinkFor<"Slack">,
 ): void!! {
@@ -432,14 +435,16 @@ effect function openSlackNotice(
     return
   }
   const target = desk.numberOf("workspace", link.workspace)
-  if (pending.length > 0 && desk.shown.get().screen.workspace === target) try carry(pending)
+  const collected: SlackScreenEffect[] = []
+  if (pending.length > 0 && desk.shown.get().screen.workspace === target) collected.push(...pending)
   const steps: readonly SlackScreenEvent[] = [
     { type: "closeConversation" },
     { type: "chooseWorkspace", workspace: target },
     { type: "openConversation", channel: desk.numberOf("channel", link.channel) },
     ...(link.thread === undefined ? [] : [{ type: "openThread", thread: desk.numberOf("thread", link.thread) } as const]),
   ]
-  for (const step of steps) if (desk.can(step)) try desk.act(step)
+  for (const step of steps) if (desk.can(step)) collected.push(...(try acted(step)))
+  try Effect.forEach(collected, (fx) => carry([fx]), { concurrency: "unbounded" })
 }
 
 /** Upload a staged photo or file to the active Slack channel or thread via the resident agent. */
@@ -589,13 +594,17 @@ const made = effect {
 
   const retired: MessagingSlot = "messaging-sessions:slack:v2"
   if (retired === retiredSlackSignIn) (try Vault).remove(retired) catch () => undefined
+  effect function acted(event: SlackScreenEvent): readonly SlackScreenEffect[]!! {
+    if (shown.get().trouble !== undefined) try show({ trouble: undefined })
+    if (event.type === "closeConversation") client.front() catch () => undefined
+    return try sent(event)
+  }
+
   const desk: SlackDesk.Shape = {
     shown,
     can: (event) => slackScreenEnabled(shown.get().screen, event),
     effect act(event) {
-      if (shown.get().trouble !== undefined) try show({ trouble: undefined })
-      if (event.type === "closeConversation") client.front() catch () => undefined
-      try carry(try sent(event))
+      try carry(try acted(event))
     },
     numberOf: (kind, id) => numbers[kind].of(id),
     numberShown: (kind, id) => numbers[kind].known(id),
@@ -725,7 +734,7 @@ const made = effect {
     },
     look,
     reload,
-    openNotice: (link) => openSlackNotice(desk, syncAccounts, carry, link),
+    openNotice: (link) => openSlackNotice(desk, syncAccounts, acted, carry, link),
     leave: () => Effect.ignore(client.front()),
   }
   return desk

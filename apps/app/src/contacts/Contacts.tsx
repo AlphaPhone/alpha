@@ -1,5 +1,5 @@
 // spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/contacts/index.md, "Story: Give Alpha access to my contacts"; spec/app/contacts/index.md, "Story: Look at one contact"; spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/contacts/index.md, "Story: Delete a contact"; spec/app/contacts/index.md, "Story: Know what happened to my change"
-import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, EmptyState, Input, ListGroup, ListRow, Spinner, Tabs, TabsContent, Textarea, cn } from "@repo/ui";
+import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, EmptyState, Input, ListGroup, ListRow, Spinner, Tabs, TabsContent, Textarea, cn, dockClearance } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_NUMBER, type ContactDetail } from "@elizaos/os-bridges";
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
@@ -139,7 +139,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const content = (
     <section aria-label="Contacts" className="flex min-h-0 flex-1 flex-col">
       <Layers>
-        <Under covered={state.opened || editing}>
+        <Under covered={state.opened || editing} className={dockClearance}>
           {!phoneTabs && header}
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
@@ -346,7 +346,7 @@ function Editor({ runtime }: ContactsProps) {
           <h1 className="min-w-0 flex-1 truncate font-display text-surface font-light">{title}</h1>
           <Button type="submit" size="sm" aria-label="Save" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave}><Check className="size-4" />Save</Button>
         </div>
-        <div className="flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4 pb-4">
+        <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
           {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
           <Input className={nameField} aria-label="First name" placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />

@@ -1178,8 +1178,8 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(new Set(javaBlocked)).toEqual(BLOCKED_PACKAGES);
   });
 
-  // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active lease on a clear unblocked screen, binding the exact live snapshot for every UI operation"
-  // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay"
+  // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+  // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
   it("drives a Firefox control lease end-to-end and enforces stale-snapshot, protected-screen, budget, and kill-switch rules", async () => {
     const clock = 10_000;
     const coordinator = new AlphaControlCoordinator();

@@ -9,6 +9,7 @@ import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, readySerials } from "../qa/d
 import { list, record, text } from "../qa/device-data.ts";
 import { inHeavySlot, insideHeavy, ran } from "../qa/shell.ts";
 import { alphaPid, type Devtools, type DevtoolsEvent, evaluate, openDevtools, shown } from "./devtools.ts";
+import { gesturesFrom, pan } from "./pan.ts";
 import { ALPHA_FILES, apkOnlyChanges, clearTree, notDebugBuild, type Pushed, pushedTrees, pushTree, restartAlpha, runningAgent } from "./phone.ts";
 
 /** One line the page logged, threw or had the WebView report. */
@@ -229,7 +230,7 @@ async function restarted(adb: Adb, pushed: boolean): Promise<CommandResult> {
   return { ok: false, data, message: `Restarted Alpha, and its agent runs ${running.script}. ${serviceRefusal}` };
 }
 
-const subcommands = ["logs", "console", "eval", "reload", "shot", "web", "serve", "agent"] as const;
+const subcommands = ["logs", "console", "eval", "reload", "shot", "pan", "web", "serve", "agent"] as const;
 
 /**
  * The phone loop: read what Alpha on a phone logs, prints and shows, and put a page or agent built from this tree on a
@@ -238,7 +239,7 @@ const subcommands = ["logs", "console", "eval", "reload", "shot", "web", "serve"
 export const deviceCommand = defineCommand({
   name: "device",
   summary: "Read Alpha's logs, console and screen on a phone, and push or serve this tree's page, or push its agent, to a debug build",
-  usage: "pnpm cli device <logs|console|eval <expression>|reload|shot|web [--watch]|serve|agent> [--serial SERIAL] [--clear] [--json]",
+  usage: "pnpm cli device <logs|console|eval <expression>|reload|shot|pan [--launch PACKAGE] [--gestures left,right,…]|web [--watch]|serve|agent> [--serial SERIAL] [--clear] [--json]",
   flags: {
     serial: { kind: "string", description: "adb serial of the phone (default: the one ready device)" },
     lines: { kind: "string", description: "logs: how many lines of logcat and of the agent log (default 200)" },
@@ -246,6 +247,9 @@ export const deviceCommand = defineCommand({
     out: { kind: "string", description: "shot: the PNG to write (default: a new file in the system temp directory)" },
     watch: { kind: "boolean", description: "web: build and push again whenever the app's or a package's source changes" },
     clear: { kind: "boolean", description: "web, serve, agent: remove the pushed page, server or agent, so Alpha takes the APK's own again" },
+    launch: { kind: "string", description: "pan: the package to open first, such as com.google.android.apps.maps (default: measure the app in front)" },
+    gestures: { kind: "string", description: "pan: the moves to make, a comma list of left, right, up, down, zoom-in (default left,left,right,right,up,down,zoom-in)" },
+    label: { kind: "string", description: "pan: the name to report for the app measured" },
   },
   run: async ({ flags, positionals }, ctx) => {
     const [sub, ...rest] = positionals;
@@ -268,6 +272,10 @@ export const deviceCommand = defineCommand({
       await adb.capture("screencap -p", file);
       const bytes = fs.statSync(file).size;
       return { ok: true, data: { serial: adb.serial, file, bytes }, lines: [`${file} (${String(bytes)} bytes)`] };
+    }
+    if (sub === "pan") {
+      const chosen = gesturesFrom(flags.gestures);
+      return typeof chosen === "string" ? { ok: false, exitCode: 2, message: chosen } : pan(adb, chosen, flags.launch, flags.label);
     }
     const kind: Pushed = sub === "web" ? "web" : sub === "serve" ? "server" : "agent";
     const refused = await notDebugBuild(adb, kind);

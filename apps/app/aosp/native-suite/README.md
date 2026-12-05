@@ -35,7 +35,7 @@ background agent and Phase 1 OS bridges over Binder IPC.
 ## Coexistence With Phase 1 Modules
 
 Enable `--with-native-ui` alongside `--full-alpha-next` (or any explicit subset of Phase 1 modules:
-`control-bridge`, `notification-assistant`, `sandboxed-play`, `launcher3`, `themes`):
+`control-bridge`, `sandboxed-play`, `launcher3`, `themes`):
 
 ```bash
 pnpm --filter @repo/app aosp suite validate --full-alpha-next --with-native-ui
@@ -46,7 +46,7 @@ When `--with-native-ui` is enabled during staging:
 - The native dialer Soong module is named `AlphaNativePhone` (`ai.alphacompute.native.phone`) so
   it never collides with the existing `/product/priv-app/AlphaPhone` launcher (`ai.alphacompute.alphaphone`)
   even when coexisting, while keeping all Phase 1 platform bridges (`control-bridge`,
-  `notification-assistant`, `sandboxed-play`, `launcher3`, `themes`) intact.
+  `sandboxed-play`, `launcher3`, `themes`) intact.
 - Default OS roles (`ASSISTANT`, `DIALER`, `SMS`, `NOTES`) resolve to the native Kotlin/Compose
   application IDs (`ai.alphacompute.native.*`), and legacy thin WebView wrappers (`phone`,
   `messages`, `notes`) are omitted to prevent duplicate `Dialer` / `messaging` Soong overrides.

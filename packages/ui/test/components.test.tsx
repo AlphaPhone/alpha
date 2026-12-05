@@ -79,6 +79,7 @@ import { Avatar } from "../src/components/Avatar.tsx";
 import { AttachMediaSheet } from "../src/components/messaging/AttachMediaSheet.tsx";
 import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
+import { ChatList } from "../src/components/messaging/ChatList.tsx";
 import { ChatTimeline } from "../src/components/messaging/ChatTimeline.tsx";
 import { ConversationRow } from "../src/components/messaging/ConversationRow.tsx";
 import { formatDateDivider, formatListTime } from "../src/components/messaging/formatTime.ts";
@@ -993,5 +994,92 @@ describe("UI component contracts", () => {
     expect(submitBtn).toBeDefined();
     act(() => { submitBtn!.click(); });
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("supports edge-to-edge Telegram chat list rows and broadcast channel cards with photo-only media and keyboard/tap action sheets", () => {
+    const onSelect = vi.fn();
+    const onForward = vi.fn();
+    const onReact = vi.fn();
+    const listHost = render(
+      <ChatList
+        aria-label="Telegram chats"
+        dividers
+        edgeToEdge
+        avatarSize="large"
+        entries={[
+          { id: "chat:1", title: "Design Systems", kind: "group", muted: true, time: "Thu", preview: "Tightened gutters" },
+        ]}
+        onSelect={onSelect}
+      />,
+    );
+    const listBtn = listHost.querySelector<HTMLButtonElement>("button");
+    expect(listBtn).not.toBeNull();
+    expect(listBtn!.querySelector('[role="img"][aria-label="Design Systems"]')).not.toBeNull();
+    expect(listBtn!.querySelector('[role="img"][aria-label="Muted"]')).not.toBeNull();
+    expect(listBtn!.textContent).toContain("Design Systems");
+    expect(listBtn!.textContent).toContain("Tightened gutters");
+    act(() => { listBtn!.click(); });
+    expect(onSelect).toHaveBeenCalledWith("chat:1");
+
+    const channelHost = render(
+      <ChatTimeline
+        layout="channel"
+        actionPresentation="sheet"
+        messages={[
+          {
+            id: 42,
+            sender: "Alpha Releases",
+            own: false,
+            showAvatar: true,
+            showSender: true,
+            time: "02:25 PM",
+            body: "",
+            mediaBleed: true,
+            media: <button type="button" aria-label="Open Photo"><img alt="Photo" src="data:image/jpeg;base64,AA==" /></button>,
+            edited: false,
+            reactions: [],
+            canReply: false,
+            canCopy: false,
+            canForward: true,
+            canPin: false,
+            canReact: true,
+            canEdit: false,
+            canRemove: false,
+          },
+        ]}
+        onReply={noop}
+        onForward={onForward}
+        onReact={onReact}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const article = channelHost.querySelector<HTMLElement>('[data-message-id="42"]');
+    expect(article).not.toBeNull();
+    expect(article!.querySelector('[role="img"][aria-label="Alpha Releases"]')).toBeNull();
+    expect(article!.querySelector('button[aria-label="Open Photo"]')).not.toBeNull();
+    expect(article!.textContent).toContain("02:25 PM");
+
+    const trigger = article!.querySelector<HTMLButtonElement>('button[aria-label="Message actions"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger!.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(trigger!.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      trigger!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(trigger!.getAttribute("aria-expanded")).toBe("true");
+    const fireReaction = document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="React with Fire"]');
+    expect(fireReaction).not.toBeNull();
+    act(() => { fireReaction!.click(); });
+    expect(onReact).toHaveBeenCalledWith(42, "\u{1F525}", true);
+
+    const card = article!.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]');
+    expect(card).not.toBeNull();
+    act(() => { card!.click(); });
+    const forwardItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Forward");
+    expect(forwardItem).toBeDefined();
+    act(() => { forwardItem!.click(); });
+    expect(onForward).toHaveBeenCalledWith(42);
   });
 });

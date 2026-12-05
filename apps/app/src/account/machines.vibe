@@ -303,14 +303,25 @@ const resumeBillingVisit = started(effect {
   })
 }, "billing resume watcher")
 
-/** Read the available plans and invoices when the owner opens Billing. */
+/** Read the available plans, invoices, and referral when the owner opens Billing while signed in and online. */
 export effect function openBillingOffers() {
   const session = try Session.Machine
   const billing = try Billing.Machine
   const signIn = Session.currentSignIn(try session.get())
+  if (signIn <= 0) return
+  const ctx = try Effect.context<never>()
+  const shelf = Context.getOption(ctx, AccountShelf)
+  if (Option.isSome(shelf) && !(try shelf.value.online())) return
   const current = try billing.get()
   if (Billing.canAskOffers(current, signIn)) {
     try contained(billing.send({ type: "askOffers", signIn }), "reading billing offers")
+  }
+  const codes = Context.getOption(ctx, Codes.Machine)
+  if (Option.isSome(codes)) {
+    const codeState = try codes.value.get()
+    if (codeState.referral.status === "Idle" && Codes.canReadReferral(codeState, signIn)) {
+      try contained(codes.value.send({ type: "readReferral", signIn }), "reading billing referral")
+    }
   }
 }
 
@@ -455,9 +466,13 @@ effect function redeemGiftCode(attempt: number, rawCode: string): Codes.Event!!C
   }
 }
 
-effect function readOwnReferral(check: number): Codes.Event!!(Cloud | AccountShelf) {
-  const cloud = try Cloud
+effect function readOwnReferral(check: number): Codes.Event!!(Cloud | AccountShelf | Session.Machine) {
+  const session = try Session.Machine
   const shelf = try AccountShelf
+  if (Session.currentSignIn(try session.get()) <= 0 || !(try shelf.online())) {
+    return { type: "referralRead", ticket: check, ok: false } satisfies Codes.Event
+  }
+  const cloud = try Cloud
   return effect {
     const ref = try timeout(tryPromise(() => cloud.client.referral()), "10 seconds")
     try shelf.update((now) => ({ ...now, referral: ref }))
@@ -493,22 +508,5 @@ function carryCodes(fx: Codes.Effect): Job<Codes.Event, CodesPorts, []> {
   }
 }
 
-const autoLoadReferral = started(effect {
-  const session = try Session.Machine
-  const codes = try Codes.Machine
-  const triggers = Stream.merge(Stream.as(session.changes, undefined), Stream.as(codes.changes, undefined))
-  try Stream.runForEach(triggers, effect () => {
-    const signIn = Session.currentSignIn(try session.get())
-    if (signIn <= 0) return
-    const current = try codes.get()
-    if (current.referral.status === "Idle" && Codes.canReadReferral(current, signIn)) {
-      try contained(codes.send({ type: "readReferral", signIn }), "auto load referral")
-    }
-  })
-}, "referral auto loader")
-
 /** Gift/promo code redemption and referral sharing/application machine. */
-export const codesMachine = together(
-  reacting(Codes, { keep: 1, open: [{ type: "restart" }], carry: carryCodes }),
-  autoLoadReferral,
-)
+export const codesMachine = reacting(Codes, { keep: 1, open: [{ type: "restart" }], carry: carryCodes })

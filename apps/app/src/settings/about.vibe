@@ -160,7 +160,7 @@ export function reportOf(input: { readonly at: number; readonly native: boolean;
   const hashes: Record<string, unknown> = typeof facts.runtimeHashes === "object" && facts.runtimeHashes !== null ? { ...facts.runtimeHashes } : {}
   const app = appVersion() || "development"
   const mode = import.meta.env.MODE
-  const version = input.phone.readings.find((reading) => reading.fact === "Versions")?.value
+  const version = input.phone.readings.find((reading) => reading.fact === "Versions")?.value.replace(/\s+\(\d+\)$/, "")
   return {
     format: "alpha-diagnostics/v1",
     generatedAt: new Date(input.at).toISOString(),

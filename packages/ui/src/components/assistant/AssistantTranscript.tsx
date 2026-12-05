@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, memo, useCallback, use, useRef } from "react";
+import { type ComponentProps, type ReactNode, memo, useCallback, use, useRef, useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { EmptyState } from "../EmptyState.tsx";
@@ -113,9 +113,21 @@ const MessageRows = memo(function MessageRows({ messages, hold }: { messages: re
  * (45f6bed30 phone.css:1), so the sheet around it never stretches with the finger.
  * @model spec/app/assistant/chats.md
  */
-export function AssistantTranscript({ messages, messagesAfterLater, send, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
+/** Smooth top-edge fade height in pixels once scrolled past the top, preventing hard mid-line clipping under the header. */
+function topEdgeFade(viewport: HTMLElement): number {
+  if (viewport.scrollHeight <= viewport.clientHeight || viewport.scrollTop <= 0) return 0;
+  const ratio = Math.min(1, viewport.scrollTop / 24);
+  return Math.round(24 * ratio * ratio * (3 - 2 * ratio));
+}
+
+export function AssistantTranscript({ messages, messagesAfterLater, send, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, style, onScroll, ...props }: AssistantTranscriptProps) {
   const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0, sendId: send?.id, visible });
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const [topFade, setTopFade] = useState(0);
+  const updateFade = useCallback((viewport: HTMLElement) => {
+    const next = topEdgeFade(viewport);
+    setTopFade((prev) => (prev === next ? prev : next));
+  }, []);
   const page = position?.page;
   const around = position?.around;
   const placed = useCallback((content: HTMLDivElement | null) => {
@@ -147,7 +159,10 @@ export function AssistantTranscript({ messages, messagesAfterLater, send, holdMe
       reading.drawnTop = undefined;
     }
     reading.sendId = send?.id;
-    const follow = () => followEnd(viewport, reading);
+    const follow = () => {
+      followEnd(viewport, reading);
+      updateFade(viewport);
+    };
     follow();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(follow);
@@ -155,7 +170,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, send, holdMe
     observer.observe(content);
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, as v119 did (45f6bed30 model.js:5561-5576), so a size the observer never sees still keeps the end
-  }, [around, page, status, visible, send, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn]);
+  }, [around, page, status, visible, send, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn, updateFade]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;
     const viewport = content?.parentElement;
@@ -180,14 +195,17 @@ export function AssistantTranscript({ messages, messagesAfterLater, send, holdMe
       </>
     );
   };
+  const mask = topFade > 0 ? `linear-gradient(to bottom, transparent 0, black ${topFade}px, black 100%)` : undefined;
   return (
     <div
       role="log"
       aria-label="Conversation"
       tabIndex={0}
-      className={cn(focusRing, "min-h-0 touch-pan-y overflow-y-auto overscroll-contain px-5 pt-2 pb-3.5 select-text focus-visible:-outline-offset-focus", className)}
+      style={mask ? { maskImage: mask, WebkitMaskImage: mask, maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat", ...style } : style}
+      className={cn(focusRing, "min-h-0 touch-pan-y overflow-y-auto overscroll-contain px-5 pt-3 pb-3.5 select-text focus-visible:-outline-offset-focus", className)}
       onScroll={(event) => {
         const viewport = event.currentTarget;
+        updateFade(viewport);
         const reading = scrollRef.current;
         if (visible && status === "loaded") {
           const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);

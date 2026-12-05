@@ -20,6 +20,8 @@ export type StartupAccessPanelProps = {
   place?: { step: number; count: number };
   /** Whether the current permission is confirmed ready. */
   continueReady?: boolean;
+  /** Whether the current permission and every remaining step are already satisfied. */
+  allReady?: boolean;
   /** Android's Location rationale includes Alpha chat. */
   native?: boolean;
   /** What the last press or answer said. */
@@ -74,7 +76,7 @@ export function useStartupPanel(onEscape: () => void) {
  * asked carrying its action, Continue and Skip, or Done. It stands over Home, which is held still beneath it.
  * @model spec/app/startup/access.md
  */
-export function StartupAccessPanel({ rows, current, review = false, place, continueReady = true, native, notice, onAct, onReview, onContinue, onSkip, onDone }: StartupAccessPanelProps) {
+export function StartupAccessPanel({ rows, current, review = false, place, continueReady = true, allReady = false, native, notice, onAct, onReview, onContinue, onSkip, onDone }: StartupAccessPanelProps) {
   const said = notice ? notices[notice] : undefined;
   const activeIndex = !review && current ? rows.findIndex((row) => row.access === current) : -1;
   const { headingRef, content } = useStartupPanel(() => {
@@ -88,13 +90,13 @@ export function StartupAccessPanel({ rows, current, review = false, place, conti
           {place ? (
             <div className="mb-4 flex flex-col items-center gap-2.5">
               <p role="status" className="text-center text-sm leading-chat font-medium text-muted-foreground tabular-nums">
-                Step {place.step} of {place.count}
+                {allReady ? "Ready to continue" : `Step ${place.step} of ${place.count}`}
               </p>
               <div aria-hidden data-alpha-access-progress="" className="flex w-full max-w-44 items-center gap-1.5">
                 {Array.from({ length: place.count }, (_, index) => {
                   const stepNumber = index + 1;
-                  const active = stepNumber === place.step;
-                  const completed = stepNumber < place.step;
+                  const active = !allReady && stepNumber === place.step;
+                  const completed = allReady || stepNumber < place.step;
                   return (
                     <span
                       key={stepNumber}
@@ -102,7 +104,7 @@ export function StartupAccessPanel({ rows, current, review = false, place, conti
                         active
                           ? "h-1.5 flex-[1.6] rounded-full bg-alpha transition-all"
                           : completed
-                            ? "h-1.5 flex-1 rounded-full bg-alpha/35 transition-all"
+                            ? allReady ? "h-1.5 flex-1 rounded-full bg-alpha transition-all" : "h-1.5 flex-1 rounded-full bg-alpha/35 transition-all"
                             : "h-1.5 flex-1 rounded-full bg-border transition-all"
                       }
                     />
@@ -133,7 +135,7 @@ export function StartupAccessPanel({ rows, current, review = false, place, conti
               <>
                 <Button className={`${startupMainAction} aria-disabled:pointer-events-auto aria-disabled:opacity-45`}
                   aria-disabled={!continueReady || undefined} disabled={!onContinue} onClick={onContinue}>Continue</Button>
-                {onSkip ? <Button variant="ghost" size="icon" className="w-auto px-4 text-sm font-normal text-muted-foreground" onClick={onSkip}>Skip</Button> : null}
+                {onSkip && !allReady ? <Button variant="ghost" size="icon" className="w-auto px-4 text-sm font-normal text-muted-foreground" onClick={onSkip}>Skip</Button> : null}
               </>
             )}
           </div>
