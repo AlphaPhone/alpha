@@ -659,6 +659,11 @@ pure def restart(s: Editor): Editor =
 
 ### The owner restores the draft offered, read against the event as it now is, or discards it
 
+An existing event draft resumed over Calendar keeps its named screen
+controls while the current event still matches the draft. Back returns to
+the Calendar view beneath it. An open event detail remains the return
+destination when the owner edited from there.
+
 ```quint
 pure def canRestore(s: Editor, revision: int): bool = s.banner == Available and revision >= s.revision
 

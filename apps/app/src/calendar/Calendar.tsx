@@ -1280,9 +1280,13 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     setFields(next);
     void runtime.runPromise(typed(next, edit));
   };
-  const editingRow = e.form === "EditEvent" && e.target > 0 ? (shown.find(e.target) ?? shown.lastSeen(e.target)) : undefined;
-  const returnsToEvent = editingRow !== undefined && view.state?.open === editingRow.id && shown.find(editingRow.id) !== undefined;
-  const thinEdit = returnsToEvent && e.owner === viewOwner && editingRow?.revision === e.revision
+  const editingEvent = e.form === "EditEvent" && e.target > 0;
+  const currentRow = editingEvent ? shown.find(e.target) : undefined;
+  const editingRow = currentRow ?? (editingEvent ? shown.lastSeen(e.target) : undefined);
+  const returnsToEvent = currentRow !== undefined && view.state?.open === currentRow.id;
+  const returnsToCalendar = view.state?.open === 0 && view.state.reminder === 0
+    && (view.state.overlay === "NoOverlay" || view.state.overlay === "Search");
+  const thinEdit = (returnsToEvent || returnsToCalendar) && e.owner === viewOwner && currentRow?.revision === e.revision
     && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
   const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? "calendar-new-event" : undefined;
   const peopleScope = editorLayer === undefined ? undefined : {
@@ -1402,7 +1406,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   return (
     <CalendarFormPage className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
       data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : undefined} data-alpha-thin-ready={peopleScope?.ready}
-      backLayer={!thinDraft ? undefined : thinEdit ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
+      backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
       {noAccess ? (

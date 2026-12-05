@@ -1540,6 +1540,12 @@ describe("Browser hit-test", () => {
     await expect.element(heading).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
     await expect.element(titleField).toHaveValue(changedTitle);
+    const resumed = activity();
+    await useCalendarPeople("calendar-edit-event");
+    expect(activity()).toEqual(resumed);
+    await actThin("Back to calendar");
+    await expect.element(form).not.toBeInTheDocument();
+    expect(thinOffer()).toMatchObject({ view: "calendar", layer: "calendar-day" });
     expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
     expect(world.calendar.phoneEvents).toEqual([event]);
   }, 30_000);
