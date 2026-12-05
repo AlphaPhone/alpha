@@ -45,12 +45,14 @@ import {
 } from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
 import { Bell, BellOff, ChevronDown, Copy, Ellipsis, FileText, Hash, Image, Info, Lock, LogOut, MessageSquare, Plus, SquarePen, Users } from "lucide-react";
-import { type ChangeEvent, memo, useCallback, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
-import { CopyToast, backButton, messagingClockNow, openMessagingAlpha, useCopyToast } from "../messaging/back.tsx";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { SlackDesk, type SlackPerson, type SlackShown, type SlackUploadOutcome, sectionCounts } from "./desk.vibe";
 import {
   formatSlackSearchChannel,
@@ -632,14 +634,23 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
   );
 });
 
-function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
+function slackListVisit({ screen, joining, trouble }: SlackShown, account: ReturnType<Desk["accountShown"]>): string | undefined {
+  return account !== undefined && !joining && trouble === undefined && screen.workspace !== 0
+    && screen.query === "" && !screen.listing && screen.listTicket !== 0
+    ? JSON.stringify([account.accountId, account.teamId, account.userId, screen.workspace, screen.section, screen.listTicket])
+    : undefined;
+}
+
+function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: {
   runtime: SlackRuntime;
   desk: Desk;
   shown: SlackShown;
   dismissed: ReadonlySet<string>;
   onDismiss: (id: string) => void;
+  thinList?: string;
 }) {
   const [draft, setDraft] = useState("");
+  const draftField = useRef<HTMLTextAreaElement>(null);
   const [editing, setEditing] = useState<Editing | undefined>(undefined);
   const [infoOpen, setInfoOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -653,12 +664,42 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
   const messages = isThread ? shown.replies : shown.messages;
   const loading = isThread ? screen.repliesLoading : screen.historyLoading;
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
+  const canClose = desk.can(closing);
   const canSend = desk.can({ type: "send" });
   const sendable = draft.trim() !== "" && (editing !== undefined || canSend);
   const [profile, setProfile] = useState<SlackUserView | undefined>(undefined);
   const thinDraft = account !== undefined && open !== undefined && !isThread && editing === undefined
     && !infoOpen && !attachOpen && profile === undefined && canSend
     && !shown.drafts.some((draft) => awaitingReview(draft, dismissed));
+  const offersBack = thinList !== undefined && thinDraft && draft === "" && canClose && !screen.historyLoading
+    && shown.conversations.some(({ id }) => id === open?.id);
+  const bindBack = (button: HTMLButtonElement | null) => {
+    if (button === null || thinList === undefined) return;
+    return thinScreenDestination(button, () => {
+      const source = button.closest("[data-alpha-slack-conversation]");
+      const parent = source?.closest("[data-alpha-view='Slack']");
+      const current = desk.shown.get();
+      const view = current.screen;
+      const field = draftField.current;
+      if (!source || !parent || !field || !source.contains(field) || field.value !== "" || !desk.can(closing)
+        || slackListVisit(current, desk.accountShown()) !== thinList || current.open?.id !== open?.id
+        || view.channel !== screen.channel || view.historyTicket !== screen.historyTicket || view.historyLoading || view.thread !== 0
+        || view.sending !== 0 || current.drafts.some((draft) => awaitingReview(draft, dismissed))) return undefined;
+      return (anchor) => {
+        const restored = desk.shown.get();
+        return anchor.closest("[data-alpha-view='Slack']") === parent && !source.isConnected
+          && hasMessagingListVisit(anchor.closest("[data-alpha-slack-list]"), thinList)
+          && restored.screen.channel === 0 && slackListVisit(restored, desk.accountShown()) === thinList;
+      };
+    }, JSON.stringify([thinList, screen.channel, screen.historyTicket]));
+  };
+  const close = () => {
+    const field = draftField.current;
+    const text = field?.value;
+    setEditing(undefined);
+    run(runtime, (d) => d.act(closing, isThread ? undefined : () => field === draftField.current && field?.value === text
+      && (!offersBack || field?.closest("[data-alpha-slack-conversation]")?.querySelector("[data-alpha-thin-control='slack-sections']") != null)));
+  };
   const directory = directoryOf(shown, desk);
   const dmPeer = open !== undefined && "peer" in open && typeof open.peer === "string" ? directoryUserOf(directory, open.peer) : undefined;
   const conversationKey = `${open?.id ?? ""}:${screen.thread}`;
@@ -698,12 +739,14 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
   return (
     <div
       data-alpha-slack-conversation
+      data-alpha-thin-layer={thinDraft ? "slack-composer" : undefined}
       className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
       <AppHeader
         title={isThread ? `Thread · ${title}` : title}
         detail
-        leading={desk.can(closing) ? backButton(() => { setEditing(undefined); run(runtime, (d) => d.act(closing)); }, isThread ? "Back to channel" : "Back to conversations") : undefined}
+        leading={canClose ? backButton(close, isThread ? "Back to channel" : "Back to conversations",
+          offersBack ? { layer: "slack-sections", bind: bindBack } : undefined) : undefined}
         titleControl={!isThread && open !== undefined ? (
           <button
             type="button"
@@ -808,7 +851,8 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
       <CopyToast message={toast} />
       <ChatComposer
         unified
-        thinDraftLayer={thinDraft ? "slack-composer" : undefined}
+        thinDraft={thinDraft}
+        fieldRef={draftField}
         onSwapTarget={openAlpha}
         targetAvatar={{ name: title }}
         onAttach={!editing && canSend ? () => setAttachOpen(true) : undefined}
@@ -1009,14 +1053,16 @@ function WorkspacesSheet({
   );
 }
 
-function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
+function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinList }: {
   runtime: SlackRuntime;
   desk: Desk;
   shown: SlackShown;
   dismissed: ReadonlySet<string>;
   onDismiss: (id: string) => void;
   onBack?: (() => void) | undefined;
+  thinList?: string;
 }) {
+  const bindList = useMessagingListVisit(thinList);
   const [switching, setSwitching] = useState(false);
   const [writing, setWriting] = useState(false);
   const [leaving, setLeaving] = useState<string | undefined>(undefined);
@@ -1066,6 +1112,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
   }, [runtime, desk]);
   return (
     <Screen
+      ref={bindList}
       as="div"
       title={teamLabel}
       leading={backButton(onBack)}
@@ -1236,6 +1283,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
  */
 export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   const { desk, shown } = useDesk(runtime);
+  const thinList = use(StandaloneView) === "Slack" ? slackListVisit(shown, desk.accountShown()) : undefined;
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const dismissDraft = useCallback((id: string) => {
     setDismissed((current) => (current.has(id) ? current : new Set(current).add(id)));
@@ -1257,8 +1305,9 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
         shown={shown}
         dismissed={dismissed}
         onDismiss={dismissDraft}
+        thinList={thinList}
       />
     );
   }
-  return <Workspace key={shown.screen.workspace} runtime={runtime} desk={desk} shown={shown} dismissed={dismissed} onDismiss={dismissDraft} onBack={onBack} />;
+  return <Workspace key={shown.screen.workspace} runtime={runtime} desk={desk} shown={shown} dismissed={dismissed} onDismiss={dismissDraft} onBack={onBack} thinList={thinList} />;
 }

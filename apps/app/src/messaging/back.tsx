@@ -20,6 +20,22 @@ export function backButton(onBack: (() => void) | undefined, label = "Back", thi
     data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
 }
 
+const listVisits = new WeakMap<Element, string>();
+
+/** Records the current list visit on its mounted element without putting identity into markup. */
+export function useMessagingListVisit(visit: string | undefined): RefCallback<HTMLDivElement> {
+  return useCallback((element: HTMLDivElement | null) => {
+    if (element === null || visit === undefined) return;
+    listVisits.set(element, visit);
+    return () => { if (listVisits.get(element) === visit) listVisits.delete(element); };
+  }, [visit]);
+}
+
+/** The visible list belongs to the expected owner and route of the conversation just closed. */
+export function hasMessagingListVisit(element: Element | null, visit: string): boolean {
+  return element !== null && listVisits.get(element) === visit;
+}
+
 /** Reads the app's Time service when mounted, falling back to `fallbackMs` in isolated runtimes without a clock. */
 export function messagingClockNow(runtime: Pick<MessagingAlphaRuntime, "runSync">, fallbackMs = 0): number {
   const fromClock = runtime.runSync(

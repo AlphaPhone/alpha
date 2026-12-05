@@ -98,7 +98,7 @@ export function sectionCounts(shown: SlackShown, accountId: string | undefined):
 export service SlackDesk {
   readonly shown: Shelf<SlackShown>
   can(event: SlackScreenEvent): boolean
-  act(event: SlackScreenEvent): void!!
+  act(event: SlackScreenEvent, stillOpen?: () => boolean): void!!
   /** The screen's number for the workspace, conversation or thread the agent names `id`, given it now if it has none. */
   numberOf(kind: "workspace" | "channel" | "thread", id: string): number
   /** The screen's number for a workspace, conversation or thread already shown, which every one is numbered as it is: what a screen draws with. */
@@ -594,17 +594,24 @@ const made = effect {
 
   const retired: MessagingSlot = "messaging-sessions:slack:v2"
   if (retired === retiredSlackSignIn) (try Vault).remove(retired) catch () => undefined
-  effect function acted(event: SlackScreenEvent): readonly SlackScreenEffect[]!! {
+  effect function acted(event: SlackScreenEvent, stillOpen?: () => boolean): readonly SlackScreenEffect[]!! {
     if (shown.get().trouble !== undefined) try show({ trouble: undefined })
-    if (event.type === "closeConversation") client.front() catch () => undefined
+    if (event.type === "closeConversation") {
+      const before = shown.get().screen
+      if (stillOpen?.() === false) return []
+      client.front() catch () => undefined
+      const after = shown.get().screen
+      if (after.workspace !== before.workspace || after.channel !== before.channel || after.thread !== before.thread
+        || after.historyTicket !== before.historyTicket || stillOpen?.() === false) return []
+    }
     return try sent(event)
   }
 
   const desk: SlackDesk.Shape = {
     shown,
     can: (event) => slackScreenEnabled(shown.get().screen, event),
-    effect act(event) {
-      try carry(try acted(event))
+    effect act(event, stillOpen) {
+      try carry(try acted(event, stillOpen))
     },
     numberOf: (kind, id) => numbers[kind].of(id),
     numberShown: (kind, id) => numbers[kind].known(id),

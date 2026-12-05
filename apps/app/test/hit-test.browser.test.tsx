@@ -2355,10 +2355,15 @@ describe("Browser hit-test", () => {
 
     const slack = { ...scene(), phone: true };
     const workspace = "Fixture confidential workspace";
-    slack.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: workspace, userId: "U1", userName: "fixtureOwner" }];
-    slack.slack.conversations.set("T1", [{
+    const slackAccount = "T724311", slackOwner = "U724392";
+    slack.slack.accounts = [{ accountId: slackAccount, teamId: slackAccount, teamName: workspace, userId: slackOwner, userName: "fixtureOwner" }];
+    slack.slack.conversations.set(slackAccount, [{
       id: "C1", kind: "channel", name: "fixture-confidential-channel", title: "fixture-confidential-channel",
-      latestTs: "1700000100.000100", lastRead: "", counted: true, unread: 2, unreadAtLeast: false, mentions: 1, threadReplies: 0, muted: false,
+      latestTs: "1700000100.000100", lastRead: "", counted: true, unread: 2, unreadAtLeast: false, mentions: 1, threadReplies: 1, muted: false,
+    }]);
+    slack.slack.messages.set(`${slackAccount}/C1`, [{
+      ts: "1700000100.000100", user: "U2", userName: "ana", text: "Slack history stays private", replyCount: 1,
+      latestReply: "1700000101.000100", reactions: [], edited: false, own: false,
     }]);
     await openOver(fakeWorld(slack), only("view:Slack", "notice"), { world: slack, surface: { mode: "app", view: "Slack" } });
     const channel = page.getByRole("button", { name: /fixture-confidential-channel/ });
@@ -2373,12 +2378,55 @@ describe("Browser hit-test", () => {
     await channel.click();
     const slackField = page.getByRole("textbox", { name: "Message #fixture-confidential-channel", exact: true });
     await expect.element(slackField).toBeVisible();
+    const slackBack = page.getByRole("button", { name: "Back to conversations", exact: true });
+    await expect.element(slackBack).toBeEnabled();
+    await expect.element(page.getByText("Slack history stays private", { exact: true })).toBeVisible();
+    const slackConversation = thinBridge()?.read();
+    expect(slackConversation?.offer).toMatchObject({ view: "slack", layer: "slack-composer", controls: [
+      { role: "button", label: "Back to conversations", id: expect.any(String) },
+      { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(slackConversation)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Attach media|T724311|U724392/u);
+    const slackBackId = slackConversation?.offer?.controls[0]?.id ?? "";
+    await slackField.fill(" ");
+    expect(thinBridge()?.perform(slackBackId)).toBe("refused");
+    await expect.element(slackField).toHaveValue(" ");
     const slackDraft = await draftId(slackField, "slack-composer", "fixture-confidential-channel");
-    await page.getByRole("button", { name: "Back to conversations", exact: true }).click();
+    await slackBack.click();
     await expect.element(channel).toBeVisible();
     await channel.click();
     await expect.element(slackField).toHaveValue("");
+    await expect.element(page.getByText("Slack history stays private", { exact: true })).toBeVisible();
     expect(thinBridge()?.perform(slackDraft, "An old draft", true)).toBe("refused");
+    const beforeThread = thinOffer()?.controls.find(({ label }) => label === "Back to conversations")?.id;
+    expect(beforeThread).toBeDefined();
+    await page.getByRole("button", { name: /^1 reply(?: |$)/u }).click();
+    const threadBack = page.getByRole("button", { name: "Back to channel", exact: true });
+    await expect.element(threadBack).toBeEnabled();
+    expect(thinBridge()?.perform(beforeThread ?? "")).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await threadBack.click();
+    const closeStarted = Promise.withResolvers<void>();
+    const releaseClose = Promise.withResolvers<void>();
+    slack.slack.holdFrontReset = () => { closeStarted.resolve(); return releaseClose.promise; };
+    const delayedBack = thinOffer()?.controls.find(({ label }) => label === "Back to conversations")?.id ?? "";
+    try {
+      expect(thinBridge()?.perform(delayedBack)).toBe("pending");
+      await closeStarted.promise;
+      await slackField.fill("Owner typed while closing");
+    } finally {
+      delete slack.slack.holdFrontReset;
+      releaseClose.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(delayedBack), { timeout: 4_000 }).toBe("uncertain");
+    await expect.element(slackField).toHaveValue("Owner typed while closing");
+    await slackField.fill("");
+    await actThin("Back to conversations");
+    await expect.element(channel).toBeVisible();
+    await expect.element(page.getByRole("tab", { name: "Channels", exact: true })).toHaveAttribute("aria-selected", "true");
+    const slackList = channel.element().closest("[data-alpha-slack-list]");
+    expect(slackList).not.toBeNull();
+    expect(Array.from(slackList?.attributes ?? [], ({ value }) => value).join(" ")).not.toMatch(/T724311|U724392/u);
     expect(slack.slack.posted).toEqual([]);
   }, 30_000);
 

@@ -148,9 +148,15 @@ function messageField({ control, element }: SeenControl): boolean {
   return control.role === "field" && element instanceof HTMLTextAreaElement && element.placeholder === "Message";
 }
 
+const composerBacks = new Map([
+  ["telegram", { label: "Back to chats", layer: "telegram-chat-filters" }],
+  ["slack", { label: "Back to conversations", layer: "slack-sections" }],
+]);
+
 function composerControl(view: string, seen: SeenControl): boolean {
-  return messageField(seen) || (view === "telegram" && seen.control.role === "button" && seen.control.label === "Back to chats"
-    && seen.element.getAttribute(controlMarker) === "telegram-chat-filters" && destinations.has(seen.element));
+  const back = composerBacks.get(view);
+  return messageField(seen) || (back !== undefined && seen.control.role === "button" && seen.control.label === back.label
+    && seen.element.getAttribute(controlMarker) === back.layer && destinations.has(seen.element));
 }
 
 function draftValues(displayed: Displayed): string {
@@ -199,7 +205,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const displayed = current();
       if (!displayed) return null;
       const messageComposer = isMessageComposer(wireView, displayed.layer);
-      if (messageComposer && (displayed.controls.length > (wireView === "telegram" ? 2 : 1)
+      if (messageComposer && (displayed.controls.length > 2
         || displayed.controls.filter(messageField).length !== 1 || !displayed.controls.every((seen) => composerControl(wireView, seen)))) return null;
       const labels = wireView === "notes" ? legacyNotesLabels(displayed) : undefined;
       const handles = new Map<string, Target>();

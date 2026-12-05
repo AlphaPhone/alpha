@@ -54,7 +54,7 @@ import { type ReactNode, memo, use, useCallback, useMemo, useState } from "react
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { sized } from "../files/entries.vibe";
-import { CopyToast, backButton, messagingClockNow, openMessagingAlpha, useCopyToast } from "../messaging/back.tsx";
+import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
 import { saveBrowserCopy } from "../platform/index.vibe";
 import { useStore } from "../runtime/ui.tsx";
@@ -496,8 +496,6 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
   );
 }
 
-const telegramListVisits = new WeakMap<Element, string>();
-
 function telegramListVisit({ status, list: { state } }: TelegramShown): string | undefined {
   return status?.auth.stage === "Authenticated" && status.user !== undefined && state.list.status === "Loaded" && state.selected.query === ""
     ? JSON.stringify([status.user.id, status.auth.account, status.auth.credentialRev, state.selected.tab, state.selected.folderId, state.list.ticket])
@@ -507,11 +505,7 @@ function telegramListVisit({ status, list: { state } }: TelegramShown): string |
 function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined; onSignOut: () => void; thinList?: string;
 }) {
-  const bindList = useCallback((element: HTMLDivElement | null) => {
-    if (element === null || thinList === undefined) return;
-    telegramListVisits.set(element, thinList);
-    return () => { if (telegramListVisits.get(element) === thinList) telegramListVisits.delete(element); };
-  }, [thinList]);
+  const bindList = useMessagingListVisit(thinList);
   const [query, setQuery] = useState("");
   const [finding, setFinding] = useState(false);
   const [editingMe, setEditingMe] = useState(false);
@@ -1183,7 +1177,7 @@ function ChatFooter({
   return (
     <ChatComposer
       unified
-      thinDraftLayer={thinDraft ? "parent" : undefined}
+      thinDraft={thinDraft}
       onSwapTarget={onOpenAlpha}
       onAttach={onOpenAttach}
       attachLabel="Attach media"
@@ -1536,7 +1530,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList }: {
         const restored = desk.shown.get();
         const list = anchor.closest("[data-alpha-telegram-list]");
         return anchor.closest("[data-alpha-view='Telegram']") === parent && !source.isConnected
-          && list !== null && telegramListVisits.get(list) === thinList
+          && hasMessagingListVisit(list, thinList)
           && restored.conversation.state.chat === "" && telegramListVisit(restored) === thinList;
       };
     }, JSON.stringify([thinList, state.chat, state.read.ticket]));
