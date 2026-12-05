@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "a3e536192f7c",
+        "e985ed6a0a64",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -8466,7 +8466,7 @@
         "b7433267b95a"
       ],
       "Story: Let the agent read what I have open / The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it": [
-        "42ac31b41fe6",
+        "c488e9d718c0",
         "b0c9c18401d0"
       ],
       "Story: Let the agent read what I have open / The latest text's sender is named by its number alone, and the whole number only where the agent asked for it": [
@@ -13647,7 +13647,7 @@
         "e77300cbc3f8"
       ],
       "Story: Serve Maps through my cloud account / Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them": [
-        "d509abcc286f",
+        "56117f858e29",
         "a1134ec38d47"
       ],
       "Story: Serve Maps through my cloud account / Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account": [
