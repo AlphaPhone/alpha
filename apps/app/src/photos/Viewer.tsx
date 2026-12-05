@@ -134,13 +134,14 @@ interface Props {
   readonly albumNamesFor: (itemId: string) => readonly string[];
   readonly onBack: () => void;
   readonly backToCamera: boolean;
+  readonly gridBack?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> };
   readonly onAddToAlbum?: () => void;
   readonly onRecover?: () => void;
   readonly onDelete?: () => void;
 }
 
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
-export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, backToCamera, onAddToAlbum, onRecover, onDelete }: Props) {
+export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
   const positionId = useId();
   const [decodedClip, setDecodedClip] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
@@ -299,6 +300,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const offersStillOpening = thinStill === "photos-still-viewer" && chrome && decodedSource;
   const stillReady = stillEditReady ? stillPreview(state.preview.revision, state.edit.look) : offersStillOpening ? stillOriginal : undefined;
   const stillCancel = thinStill === "photos-still-editor" && allows({ type: "cancelEdit" });
+  const returnGrid = (thinStill === "photos-still-viewer" || thinClip === "photos-clip-viewer") && chrome && !state.info
+    && !state.secure && state.openedBy === "Owner" && state.origin === "LibraryItem" && allows({ type: "close" }) ? gridBack : undefined;
   const rotate = { type: "rotate" } satisfies Event;
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
@@ -329,8 +332,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
       <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
-        <Button variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
-          data-alpha-thin-control={thinEditReady && allows({ type: "cancelEdit" }) ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : undefined}
+        <Button ref={returnGrid?.bind} variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
+          data-alpha-thin-control={thinEditReady && allows({ type: "cancelEdit" }) ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : returnGrid?.layer}
           data-alpha-thin-ready={stillCancel ? stillOriginal : undefined}
           onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
         {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">

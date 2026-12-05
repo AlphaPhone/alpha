@@ -15,6 +15,7 @@ import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__v
 import type { Shell } from "../../gen/app__shell.ts";
 import { shallow, useStore, type Shown, type Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Catalog } from "./catalog.vibe";
 import { cameraBehind } from "./area.vibe";
 import { MediaGrid, startOfDay } from "./Grid.tsx";
@@ -192,7 +193,7 @@ function PhotosSectionTabs({
   readonly onOpenMemory: () => void;
 }) {
   return (
-    <div role="tablist" aria-label="Photos sections" data-alpha-thin-layer={memoryOpen ? undefined : "photos-sections"} className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
+    <div role="tablist" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
       {([{ tab: "Library", icon: <Images /> }, { tab: "Albums", icon: <Folder /> }] as const).map(({ tab, icon }) => (
         <button
           key={tab}
@@ -297,6 +298,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const agent = useAgent(runtime);
   const scan = useScan(runtime);
   const photoGraph = useMemoryGraph(runtime);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [origin, setOrigin] = useState<{ readonly grid: HTMLDivElement; readonly tab: Tab; readonly album: number }>();
   const scanInputRef = useRef<HTMLInputElement>(null);
   const scanPicker = useCallback((node: HTMLInputElement | null) => {
     scanInputRef.current = node;
@@ -326,6 +329,14 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const secure = state?.secure === true;
   const { talk, binTalk, open, startSelect, startWith, more, resize } = useGridActions({ library, trash, viewer, inTrash, selection, ids, secure, secureItems: state?.only ?? noPhotos });
+  const tab = state?.tab;
+  const albumNumber = state?.album;
+  const openFromGrid = useCallback((photo: number) => {
+    const grid = gridRef.current;
+    setOrigin(tab !== undefined && albumNumber !== undefined && grid?.hasAttribute("data-alpha-photos-return")
+      ? { grid, tab, album: albumNumber } : undefined);
+    open(photo);
+  }, [albumNumber, open, tab]);
   if (library.cause || viewer.cause || trash.cause) return <Alert variant="destructive" className="m-4">Photos unavailable</Alert>;
   if (!state || !bin) return <section aria-label="Photos" aria-busy className={cn("relative flex min-h-0 flex-1 flex-col bg-background", launcherTop)}>
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
@@ -426,6 +437,22 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   </AppHeader>;
   const canConfirmForever = binOwner({ type: "confirmForever" });
   const latest = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
+  const sections = !selection && !inTrash && !album && hasSections;
+  const sectionsLayer = sections && !memoryOpen ? "photos-sections" : undefined;
+  const gridReady = state.visible && state.library.status === "Loaded" && rows.length > 0
+    && (state.tab === "Library" ? state.album === 0 : album !== undefined)
+    && !secure && !state.locked && !selection && !inTrash && !memoryOpen && !state.choosingImage
+    && !scan.state?.open && agent.state?.stage !== "Shown" && dialog === "NoDialog" && state.cameraAlbum === 0;
+  const gridLayer = gridReady ? sectionsLayer ?? (album ? "photos-album-grid" : "photos-library-grid") : undefined;
+  const gridBack = gridLayer && origin && index >= 0 && origin.tab === state.tab && origin.album === state.album
+    ? {
+      layer: gridLayer,
+      bind: (button: HTMLButtonElement | null) => button === null ? undefined : thinScreenDestination(button, () => {
+        if (gridRef.current !== origin.grid) return undefined;
+        return (anchor) => anchor === origin.grid && gridRef.current === origin.grid
+          && anchor.getAttribute("data-alpha-photos-return") === gridLayer;
+      }),
+    } : undefined;
   return (
     <section aria-label="Photos" className="relative flex min-h-0 flex-1 flex-col bg-background">
       {!browser && <Input ref={scanPicker} type="file" accept={imageTypes} className="hidden" onChange={(event) => {
@@ -437,9 +464,11 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       {browser && state.choosingImage && <ImageChoice key={state.imageChoice} runtime={runtime} choice={state.imageChoice} canScan={canScan}
         close={() => talk({ type: "closeImageChoice", choice: state.imageChoice })} focusTools={() => toolsRef.current?.focus({ preventScroll: true })} />}
       <Scan runtime={runtime} alpha={alpha} />
-      <div key={album ? `album-${state.album}` : "photos"} inert={opened !== 0} aria-hidden={opened !== 0 || undefined} className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list">
+      <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
+        className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
+        data-alpha-thin-layer={gridLayer ?? sectionsLayer} data-alpha-photos-return={gridLayer}>
         {header}
-        {!selection && !inTrash && !album && hasSections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
+        {sections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
         {memoryOpen ? <PhotoGraphPanel runtime={runtime} /> : <>
         {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts.map(({ label, event }) => (
           <Button key={label} variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4" onClick={() => talk(event)}>
@@ -475,7 +504,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         </div>}
         {!albumList && (rows.length > 0 || canMore) &&
           <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={resize} selection={selection ? selectedSet : undefined} grouped={!album && !inTrash}
-            day={startOfDay(latest)} now={inTrash ? latest : undefined} open={open} start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
+            day={startOfDay(latest)} now={inTrash ? latest : undefined} open={openFromGrid} start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
         {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35" icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
         {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked && !inTrash ? "Unlock the phone, then reopen Photos" : "Couldn’t load"}>
@@ -496,7 +525,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           <span className="max-h-28 overflow-y-auto">{request.items.map((number) => content.rows.get(number)?.item.name ?? "Photo").join(" · ")}</span>
         </span>}
       </ConfirmDialog>
-      <MediaViewer runtime={runtime} onBack={() => { void alpha.back(); }} backToCamera={backToCamera} stillScreenAllowed={!state.secure && !state.locked}
+      <MediaViewer runtime={runtime} onBack={() => { void alpha.back(); }} backToCamera={backToCamera} gridBack={gridBack} stillScreenAllowed={!state.secure && !state.locked}
         albumNamesFor={(id) => [...content.albums.values()].filter((entry) => entry.owned?.memberIds.some((member) => member === id) === true).map((entry) => entry.title)}
         row={content.rows.get(opened)} before={index > 0 ? ids[index - 1] : undefined} after={index >= 0 ? ids[index + 1] : undefined} inTrash={inTrash}
         onAddToAlbum={!inTrash && state.shelf.write.outcome !== "Sent" && (offPageCamera ? canAddCamera && owner(cameraAlbum) : canStart && ids.includes(opened))

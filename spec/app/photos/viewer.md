@@ -198,6 +198,10 @@ When the owner has opened the last capture from Camera, Back returns along
 the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
 
+For an ordinary photo or video the owner opened in standalone Photos,
+Ask Alpha can press Back from photo when its Library or album grid is still
+mounted. The press is confirmed when that exact grid is showing again.
+
 ```quint
 pure def cameraBack(s: Viewer): bool =
   s.visible and s.open != 0 and s.origin == CameraCapture and not(s.cropping or s.editing or s.info)
