@@ -2200,6 +2200,31 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: /^Private event on today's date,/ })).toBeVisible();
     await expect.element(today).not.toBeInTheDocument();
     expect(JSON.stringify(thinOffer())).not.toContain("Private event on today's date");
+
+    await actThin("Choose date: November");
+    await actThin("Next month");
+    await actThin("Monday December 28");
+    const weekOffer = thinOffer();
+    const tuesday = "Tuesday, December 29, 2026";
+    const thursday = "Thursday, December 31, 2026";
+    const friday = "Friday, January 1, 2027";
+    const issuedDays = weekOffer?.controls.filter(({ label }) => [tuesday, thursday, friday].includes(label));
+    expect(issuedDays).toEqual([tuesday, thursday, friday].map((label) => ({ role: "button", label, id: expect.any(String) })));
+    expect(weekOffer?.controls.find(({ label }) => label === "Monday, December 28, 2026")).toBeUndefined();
+    expect(new Set(issuedDays?.map(({ id }) => id)).size).toBe(3);
+    await actThin(thursday);
+    await expect.element(week.getByRole("button", { name: "T 31", exact: true })).toHaveAttribute("aria-current", "date");
+    await actThin(friday);
+    await expect.element(week.getByRole("button", { name: "F 1", exact: true })).toHaveAttribute("aria-current", "date");
+
+    const staleWeekDay = thinOffer()?.controls.find(({ label }) => label === tuesday)?.id ?? "";
+    expect(staleWeekDay).not.toBe("");
+    await page.getByRole("button", { name: "Choose date: January 2027", exact: true }).click();
+    await chooser.getByRole("button", { name: "Friday January 8", exact: true }).click();
+    await expect.element(week.getByRole("button", { name: "F 8", exact: true })).toHaveAttribute("aria-current", "date");
+    expect(thinBridge()?.perform(staleWeekDay)).toBe("refused");
+    await actThin("Thursday, January 7, 2027");
+    await expect.element(week.getByRole("button", { name: "T 7", exact: true })).toHaveAttribute("aria-current", "date");
     expect(world.calendar.phoneEvents.map(({ id }) => id)).toEqual(["date-proof", "today-proof"]);
     expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
   }, 30_000);

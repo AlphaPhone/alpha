@@ -377,6 +377,22 @@ function drawnDay({ owner, anchor, today }: Pick<View.Calendar, "owner" | "ancho
   return JSON.stringify([owner, anchor, today]);
 }
 
+function bindDrawnDay(element: HTMLButtonElement | null, { current, target, label }: {
+  readonly current: string;
+  readonly target: string;
+  readonly label: string;
+}) {
+  if (!element) return undefined;
+  return thinScreenDestination(element, () => {
+    const day = element.closest("[data-alpha-thin-layer='calendar-day']");
+    const week = day?.querySelector("[data-alpha-calendar-week]");
+    if (!day || !week || week.getAttribute("data-alpha-thin-ready") !== current) return undefined;
+    return (shown) => shown === day && shown.querySelector("[data-alpha-calendar-week]") === week
+      && week.getAttribute("data-alpha-thin-ready") === target
+      && week.querySelector("[aria-current='date']")?.getAttribute("data-screen-label") === label;
+  });
+}
+
 /** Calendar: the anchored day from the phone's calendar and the agent's, an event, its form, and the agent's card. */
 export function Calendar({ runtime, alpha }: CalendarProps) {
   const view = useView(runtime);
@@ -401,15 +417,9 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const currentDay = s && drawnDay(s);
   const todayDay = s && drawnDay({ owner: s.owner, anchor: today, today });
   const todayButtonRef = useCallback((element: HTMLButtonElement | null) => {
-    if (!element || currentDay === undefined || todayDay === undefined) return;
-    return thinScreenDestination(element, () => {
-      const day = element.closest("[data-alpha-thin-layer='calendar-day']");
-      const week = day?.querySelector("[data-alpha-calendar-week]");
-      if (!day || !week || week.getAttribute("data-alpha-thin-ready") !== currentDay) return undefined;
-      return (shown) => shown === day && shown.querySelector("[data-alpha-calendar-week]") === week
-        && week.getAttribute("data-alpha-thin-ready") === todayDay;
-    });
-  }, [currentDay, todayDay]);
+    if (currentDay === undefined || todayDay === undefined) return;
+    return bindDrawnDay(element, { current: currentDay, target: todayDay, label: fullDate.format(dateOf(today)) });
+  }, [currentDay, todayDay, today]);
   const [searchRound, setSearchRound] = useState(0);
   const reminderRecords = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (found) => found.store)), [runtime]);
   const local = useStore(reminderRecords);
@@ -442,15 +452,15 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const room = Math.min(width, layout?.canvasWidth ?? width);
   const count = !listing && !largeAgenda && s.wide ? daysFor(room, layout?.textScale ?? 100) : 1;
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
-  const thinToday = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
+  const thinDays = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
   return (
     <div ref={surface} data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
       <div className="relative shrink-0">
         <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} titleLayer={month ? undefined : "calendar-date"} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
           {!month && view.can({ type: "goToday" }) ? (
-            <CalendarHeaderAction aria-label="Today" ref={thinToday ? todayButtonRef : undefined}
-              data-alpha-thin-control={thinToday ? "calendar-day" : undefined} onClick={send({ type: "goToday" })}>
+            <CalendarHeaderAction aria-label="Today" ref={thinDays ? todayButtonRef : undefined}
+              data-alpha-thin-control={thinDays ? "calendar-day" : undefined} onClick={send({ type: "goToday" })}>
               <CalendarDays aria-hidden />
             </CalendarHeaderAction>
           ) : null}
@@ -484,7 +494,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         <Drafts runtime={runtime} day={s.anchor} />
         <Proposal runtime={runtime} />
         <ShownDays runtime={runtime} schedule={schedule} invites={invites} count={count} largeAgenda={largeAgenda} disconnected={disconnected} free={free}
-          dayReminders={dayReminders} month={month} />
+          dayReminders={dayReminders} month={month} thinDays={thinDays} />
       </div>
       {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} /> : null}
       <Calendars runtime={runtime} />
@@ -498,7 +508,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
 
 // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
 /** The days under the header: the week strip, invitations, all-day events, and the timeline, the day's agenda or the schedule. Drawn again only when what they show changes, never for the form or a page over them. */
-const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, largeAgenda, disconnected, free, dayReminders, month }: CalendarProps & {
+const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, largeAgenda, disconnected, free, dayReminders, month, thinDays }: CalendarProps & {
   schedule: ReadonlyArray<OnDays>;
   invites: ReadonlyArray<Row>;
   count: number;
@@ -507,8 +517,27 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   free: boolean;
   dayReminders: number;
   month: boolean;
+  thinDays: boolean;
 }) {
   const { state: s, send: sendView } = useView(runtime);
+  const owner = s?.owner ?? 0;
+  const anchor = s?.anchor ?? 0;
+  const today = s?.today ?? 0;
+  const weekDates = useMemo(() => {
+    const current = drawnDay({ owner, anchor, today });
+    const first = weekStart(anchor);
+    return Array.from({ length: 7 }, (_, at) => {
+      const day = first + at;
+      const date = dateOf(day);
+      const label = fullDate.format(date);
+      const target = drawnDay({ owner, anchor: day, today });
+      return {
+        key: day, letter: narrowDay.format(date), date: date.getDate(), label: longDate.format(date), screenLabel: label,
+        today: day === today, selected: day === anchor,
+        bind: (element: HTMLButtonElement | null) => bindDrawnDay(element, { current, target, label }),
+      };
+    });
+  }, [owner, anchor, today]);
   if (!s) return null;
   if (s.overlay === "Search") return null;
   const send = (event: View.Event) => () => void sendView(event);
@@ -524,11 +553,12 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     );
   }
   const now = s.readAt > 0 ? hoursInto(s.readAt, s.today) : undefined;
-  const week = Array.from({ length: 7 }, (_, at) => weekStart(s.anchor) + at).map((day) => ({
-    key: day, letter: narrowDay.format(dateOf(day)), date: dateOf(day).getDate(), label: longDate.format(dateOf(day)),
-    today: day === s.today, selected: day === s.anchor, busy: busyOn(schedule, day),
-    onPick: View.enabled(s, { type: "pickDay", day }) ? send({ type: "pickDay", day }) : undefined,
-  }));
+  const week = weekDates.map(({ bind, screenLabel, ...date }) => {
+    const event = { type: "pickDay", day: date.key } as const;
+    const onPick = View.enabled(s, event) ? send(event) : undefined;
+    const thin = thinDays ? { label: screenLabel, press: onPick ? { layer: "calendar-day", ref: bind } : undefined } : undefined;
+    return { ...date, busy: busyOn(schedule, date.key), onPick, thin };
+  });
   const block = (row: CalendarRow, day: number, placed: { start: number; length: number; lane: number; lanes: number }, columns = 1): CalendarBlock => ({
     key: calendarRowKey(row), title: row.title || "Untitled event", sub: "record" in row ? undefined : row.place || (row.video ? "Video call" : ""), time: clock(Math.max(row.begin, dayStart(day))),
     label: `${row.title || "Untitled event"}, ${clock(row.begin)}`, ...placed,
