@@ -441,7 +441,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
-    <section aria-label="Maps" data-alpha-thin-layer={!disclosing && !signedOut ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined} className="relative isolate flex flex-1 flex-col overflow-hidden">
+    <section aria-label="Maps" data-alpha-thin-layer={!disclosing ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined} className="relative isolate flex flex-1 flex-col overflow-hidden">
       {googleMapMissing ? (
         <div role="status" className="absolute inset-0 grid place-items-center bg-background p-6 text-center text-sm text-muted-foreground">
           Map unavailable

@@ -514,7 +514,7 @@ describe("Browser hit-test", () => {
 
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
-    await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
+    const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
     const disclosure = page.getByRole("button", { name: "Continue", exact: true });
     await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
@@ -525,6 +525,21 @@ describe("Browser hit-test", () => {
     await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
     await actThin("Search");
     await fillThin({ label: "Search Maps", value: "coffee", layer: "maps-search", role: "searchbox" });
+    await mapsView.close();
+
+    const signedOut = { ...scene(), phone: true, signedIn: false };
+    await openOver(fakeWorld(signedOut), only("view:Maps", "notice"), { world: signedOut, surface: { mode: "app", view: "Maps" } });
+    await expect.element(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    const locationDisclosure = page.getByRole("button", { name: "Continue", exact: true });
+    await expect.poll(() => locationDisclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
+    if (locationDisclosure.query() !== null) {
+      expect(thinOffer()).toBeUndefined();
+      await locationDisclosure.click();
+    }
+    expect(thinOffer()?.controls.some(({ label }) => label === "Sign in" || label === "My location")).toBe(false);
+    await actThin("Search");
+    await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
+    expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
   }, 30_000);
 
   // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"

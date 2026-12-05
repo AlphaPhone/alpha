@@ -569,6 +569,8 @@ Creating or saving the list is consequential.
 Contacts can name the parts of an open new-contact draft without sharing
 their values, and saving is consequential. Calendar and Maps can offer
 their open search fields without attaching the search query to the turn.
+When Maps needs the owner to sign in, its search draft still offers the
+same visible field. Any Cloud search still requires an account.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event.
 Photos can switch between its Library and Albums. Settings can open
