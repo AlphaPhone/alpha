@@ -349,7 +349,11 @@ jobs:
             "$root"/packages/*/gen/traces \
             "$root/node_modules/.cache" "$root"/packages/*/node_modules/.cache
           test "$(git -C "$root" rev-parse --verify 'HEAD^{commit}')" = "$commit"
-          git -C "$root" merge-base --is-ancestor "$commit" "refs/remotes/origin/$branch"
+          ref="refs/remotes/origin/$branch"
+          if ! git -C "$root" merge-base --is-ancestor "$commit" "$ref"; then
+            git -C "$root" fetch --quiet --refetch --filter=blob:none --no-tags origin "+refs/heads/$branch:$ref"
+            git -C "$root" merge-base --is-ancestor "$commit" "$ref"
+          fi
           git -C "$root" diff --quiet --exit-code "$commit" --
           du -sh "$base" || true
       - name: Save trimmed pinned Eliza checkout cache

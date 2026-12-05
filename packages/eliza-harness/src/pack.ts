@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Schema } from "effect";
-import { alone, alphaCacheDir, checkout, hasCommit, headCommit, repository, run } from "./checkout.ts";
+import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run } from "./checkout.ts";
 
 /**
  * A private clone of the pinned eliza that the agent pack is built from, as Alpha's old phone build prepared its own
@@ -88,21 +88,7 @@ async function prepare(root: string, commit: string, plugins: readonly string[])
   if (packReady(plugins, commit)) return;
   const shared = checkout().root;
   const source = process.env.ALPHA_ELIZA_SOURCE ?? (fs.existsSync(path.join(shared, ".git")) ? shared : undefined);
-  const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as { remote: string; branch: string };
-  if (!fs.existsSync(path.join(root, ".git"))) {
-    fs.rmSync(root, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(root), { recursive: true });
-    await run(path.dirname(root), "git", "clone", "-q", "--no-checkout", ...(source === undefined ? ["--branch", lock.branch, lock.remote] : ["--shared", source]), root);
-  }
-  if (!hasCommit(root, commit)) {
-    const fetchSource = source ?? lock.remote;
-    try {
-      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, commit);
-    } catch {
-      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, lock.branch);
-    }
-  }
-  await run(root, "git", "checkout", "-q", "--detach", commit);
+  await checkoutSource({ root, commit }, source);
   const before = stamped(root);
   if (before.commit !== commit) {
     seedSpecCache(shared, root);
