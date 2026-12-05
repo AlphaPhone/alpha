@@ -160,6 +160,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
             size="sm"
             className="min-h-11 min-w-0 rounded-full px-0"
             aria-label="New timer"
+            data-alpha-thin-control="clock-timer-draft"
             disabled={!canOpenCustom}
             onClick={openCustomPage}
           >
@@ -170,7 +171,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
 
       {items.length === 0 ? (
         <EmptyState icon={<TimerIcon aria-hidden />} title="No timers">
-          <Button className="rounded-full px-5" disabled={!canOpenCustom} onClick={openCustomPage}>
+          <Button className="rounded-full px-5" data-alpha-thin-control="clock-timer-draft" disabled={!canOpenCustom} onClick={openCustomPage}>
             <Plus aria-hidden className="size-4.5" />
             New timer
           </Button>

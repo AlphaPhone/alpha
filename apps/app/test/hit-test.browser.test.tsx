@@ -367,6 +367,47 @@ describe("Browser hit-test", () => {
     expect(world.clock.alarms).toEqual([]);
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Works the custom timer draft in the packaged Clock view (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    await actThin("Timers");
+    const opener = page.getByRole("button", { name: "New timer", exact: true });
+    await expect.element(opener).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ view: "clock", layer: "clock-timers", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "button", label: "New timer", id: expect.any(String) }),
+    ]) });
+    await actThin("New timer");
+    await expect.element(page.getByRole("heading", { name: "New timer", exact: true })).toBeVisible();
+    const fields = [["Timer hours", "1"], ["Timer minutes", "7"], ["Timer seconds", "8"], ["Timer label", "Tea"]] as const;
+    for (const [label, value] of fields) {
+      await actThin(label, value);
+      await expect.element(page.getByRole("textbox", { name: label, exact: true })).toHaveValue(value);
+    }
+    const draft = thinOffer();
+    expect(draft).toMatchObject({ view: "clock", layer: "clock-timer-draft", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "button", label: "Start", consequence: "outward" }),
+    ]) });
+    expect(draft?.controls.find(({ label }) => label === "Start")?.id).toBeUndefined();
+    expect(JSON.stringify(draft)).not.toContain("Tea");
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    await expect.element(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
+
+    const back = page.getByRole("button", { name: "Back to timers", exact: true });
+    const staleLabel = thinOffer()?.controls.find(({ label }) => label === "Timer label")?.id ?? "";
+    await back.click();
+    await opener.click();
+    const label = page.getByRole("textbox", { name: "Timer label", exact: true });
+    await expect.element(label).toHaveValue("");
+    expect(thinBridge()?.perform(staleLabel, "Old timer")).toBe("refused");
+    await expect.element(label).toHaveValue("");
+    await actThin("Back to timers");
+    await expect.element(opener).toBeVisible();
+    expect(thinOffer()?.layer).toBe("clock-timers");
+    expect(world.clock.timers).toEqual([]);
+  }, 30_000);
+
   // spec/app/inbox/index.md, "Story: See my mail"
   it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     await page.viewport(390, 844);

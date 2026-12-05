@@ -66,9 +66,10 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
     <Screen
       title="New timer"
       detail
+      data-alpha-thin-layer={saving ? undefined : "clock-timer-draft"}
       className="in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))] in-data-[alpha-launcher]:[&>header]:min-h-14 in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:pr-4"
-      leading={<Button variant="ghost" size="icon" aria-label="Back to timers" className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" disabled={!canClose} onClick={close}><ChevronLeft aria-hidden /></Button>}
-      actions={<Button size="sm" disabled={!canCreate || saving} onClick={start}>Start</Button>}
+      leading={<Button variant="ghost" size="icon" aria-label="Back to timers" data-alpha-thin-control="clock-timers" className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" disabled={!canClose} onClick={close}><ChevronLeft aria-hidden /></Button>}
+      actions={<Button size="sm" data-consequence="outward" data-alpha-thin-control="" disabled={!canCreate || saving} onClick={start}>Start</Button>}
     >
       <div className="grid grid-cols-3 gap-3 pt-2">
         {fields.map((field) => (
@@ -77,6 +78,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
             <Input
               id={field.id}
               aria-label={`Timer ${field.label.toLowerCase()}`}
+              data-alpha-thin-control=""
               inputMode="numeric"
               value={field.value}
               onChange={(e) => field.set(e.target.value)}
@@ -84,7 +86,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
           </div>
         ))}
       </div>
-      <Input id="timer-label" aria-label="Timer label" placeholder="Label" maxLength={120} value={label} onChange={(e) => setLabel(e.target.value)} />
+      <Input id="timer-label" aria-label="Timer label" data-alpha-thin-control="" placeholder="Label" maxLength={120} value={label} onChange={(e) => setLabel(e.target.value)} />
     </Screen>
   );
 }
