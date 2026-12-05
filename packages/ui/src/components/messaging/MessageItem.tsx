@@ -321,7 +321,7 @@ function ReplyQuote({ replyTo, inverted }: { replyTo: MessageReplyQuote; inverte
         )}
       />
       <span className={cn("truncate text-xs leading-tight font-semibold", inverted ? "text-primary-foreground" : "text-primary")}>{replyTo.sender}</span>
-      <span className={cn("line-clamp-1 text-xs leading-snug", inverted ? "text-primary-foreground/85" : "text-muted-foreground")}>{replyTo.excerpt}</span>
+      <span className={cn("line-clamp-1 text-xs leading-snug", inverted ? "text-primary-foreground/85" : "text-foreground/70")}>{replyTo.excerpt}</span>
     </>
   );
   const base = cn(
