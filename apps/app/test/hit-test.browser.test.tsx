@@ -1074,7 +1074,16 @@ describe("Browser hit-test", () => {
     if (!maya?.notes || !originalPhone) throw new Error("Expected a writable contact with notes and a phone number");
     const originalNotes = maya.notes;
     const originalEmail = "contact-fixture@example.test";
+    const customLabel = "Private clinic";
+    const customNumber = "+14155550177";
+    maya.phoneNumbers.push({ number: customNumber, type: `custom:${customLabel}` });
     maya.emailAddresses.push({ address: originalEmail, type: "home" });
+    const ambiguous = {
+      ...maya, id: "9", displayName: "Rowan Ellis", givenName: "Rowan", familyName: "Ellis",
+      phoneNumbers: [{ number: "+14155550131", type: "work" }, { number: "+14155550132", type: "work" }],
+      emailAddresses: [{ address: "rowan-team@example.test", type: "work" }, { address: "rowan-office@example.test", type: "work" }],
+    };
+    world.telephony.people.push(ambiguous);
     const saved = () => world.telephony.people.filter(({ displayName }) => displayName === "Thalia Fixture");
     const contactView = await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
     await expect.element(page.getByRole("button", { name: "New contact", exact: true })).toBeVisible();
@@ -1158,29 +1167,75 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(retiredEdit ?? "")).toBe("refused");
     await backToContacts.click();
     await page.getByRole("button", { name: "Ben Ortiz", exact: true }).click();
-    await expect.element(page.getByRole("heading", { name: "Ben Ortiz", exact: true })).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
+    const ben = page.getByRole("heading", { name: "Ben Ortiz", exact: true });
+    await expect.element(ben).toBeVisible();
+    await actThin("Edit contact");
+    await expect.element(first).toHaveValue("Ben");
+    await expect.element(notes).not.toBeInTheDocument();
+    await actThin("First name", "Benn");
+    await expect.element(first).toHaveValue("Benn");
+    await actThin("Cancel");
+    await expect.element(ben).toBeVisible();
     await backToContacts.click();
     await mayaRow.click();
     await expect.element(mayaCard).toBeVisible();
     expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Edit contact"]);
     await actThin("Edit contact");
     await expect.element(notes).toHaveValue(originalNotes);
+    const last = page.getByRole("textbox", { name: "Last name", exact: true });
+    const phoneField = page.getByRole("textbox", { name: "Phone", exact: true });
+    const emailField = page.getByRole("textbox", { name: "Email", exact: true });
+    const fields = [
+      { label: "First name", input: first, saved: maya.givenName, draft: "Inez" },
+      { label: "Last name", input: last, saved: maya.familyName, draft: "Parker" },
+      { label: "Phone", input: phoneField, saved: originalPhone, draft: "+14155550162" },
+      { label: "Email", input: emailField, saved: originalEmail, draft: "draft-contact@example.test" },
+    ];
+    for (const { input, saved } of fields) await expect.element(input).toHaveValue(saved);
+    await expect.element(page.getByRole("textbox", { name: `${customLabel} phone`, exact: true })).toHaveValue(customNumber);
+    const fieldsOffer = thinOffer();
+    for (const { label } of fields) {
+      expect(fieldsOffer?.controls.find((control) => control.label === label)?.id, label).toBeTypeOf("string");
+    }
+    const retiredName = fieldsOffer?.controls.find(({ label }) => label === "First name")?.id ?? "";
+    const ownerName = "Lina";
+    await first.fill(ownerName);
+    await expect.element(first).toHaveValue(ownerName);
+    expect(thinBridge()?.perform(retiredName, "Obsolete")).toBe("refused");
+    await expect.element(first).toHaveValue(ownerName);
+    for (const { label, input, draft } of fields) {
+      await actThin(label, draft);
+      await expect.element(input).toHaveValue(draft);
+    }
+    const draftsOffer = thinOffer();
     notes.element().scrollIntoView({ block: "center" });
     const draftNotes = "Local draft note for the fixture";
     await actThin("Notes", draftNotes);
     await expect.element(notes).toHaveValue(draftNotes);
     const offer = thinBridge()?.read();
-    expect(offer?.offer?.controls.map(({ label }) => label)).toEqual(["Cancel", "Notes"]);
+    expect(offer?.offer?.controls.map(({ label }) => label)).toEqual(expect.arrayContaining(["Cancel", "Notes"]));
+    expect(offer?.offer?.controls.some(({ label }) => /^(?:Save|Add|Remove|Share|Call|Message|Delete)\b/u.test(label))).toBe(false);
     expect(offer?.reviewOffer).toBeUndefined();
-    const wire = JSON.stringify([detailOffer, editorOffer, offer]);
-    for (const value of [maya.givenName, maya.familyName, originalPhone, originalEmail, originalNotes, draftNotes]) {
+    const wire = JSON.stringify([detailOffer, editorOffer, fieldsOffer, draftsOffer, offer]);
+    for (const value of [customLabel, customNumber, ownerName, originalNotes, draftNotes, ...fields.flatMap(({ saved, draft }) => [saved, draft])]) {
       expect(wire).not.toContain(value);
     }
     await actThin("Cancel");
     await expect.element(mayaCard).toBeVisible();
     await expect.element(page.getByText(originalNotes, { exact: true })).toBeVisible();
     await expect.element(page.getByText(draftNotes, { exact: true })).not.toBeInTheDocument();
+    await backToContacts.click();
+    await page.getByRole("button", { name: ambiguous.displayName, exact: true }).click();
+    const ambiguousCard = page.getByRole("heading", { name: ambiguous.displayName, exact: true });
+    await expect.element(ambiguousCard).toBeVisible();
+    await actThin("Edit contact");
+    const duplicateLabels = page.getByRole("form", { name: "Edit contact", exact: true });
+    await expect.element(duplicateLabels).toBeVisible();
+    expect([...duplicateLabels.element().querySelectorAll('input[aria-label^="Work "]')].map((input) => input.getAttribute("aria-label")))
+      .toEqual(["Work phone", "Work phone", "Work email", "Work email"]);
+    expect(thinOffer()?.controls.some(({ label }) => label.startsWith("Work "))).toBe(false);
+    await actThin("Cancel");
+    await expect.element(ambiguousCard).toBeVisible();
     expect([world.telephony.people, world.telephony.editors, world.telephony.placed, world.telephony.sent]).toEqual([providerBefore, [], [], []]);
     await contactView.close();
 

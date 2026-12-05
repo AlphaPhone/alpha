@@ -451,10 +451,12 @@ pure def sometimesNotesUnavailable(s: Contacts): bool = shown(s) and not(s.held.
 A contact is not opened for changes while a change to the address book is
 being written.
 
-On the current writable contact that exposes Notes, Ask Alpha can open the
-local Edit form, fill Notes, and Cancel back to the same contact. The offer
-uses those fixed labels and withholds all contact and draft values. A write
-still requires the owner's Save.
+In standalone Contacts, Ask Alpha can open the local Edit form of the
+current writable contact, fill First name and Last name, and fill the
+default Phone or Email field when that label names one field. Notes can be
+filled where the form offers it. A change by the owner ends the current
+offer. Cancel returns to the same contact. The offer withholds all contact
+and draft values and custom labels. A write still requires the owner's Save.
 
 ```quint
 pure def canCompose(s: Contacts): bool = readable(s) and s.editable and s.form == Shut and not(s.opened)

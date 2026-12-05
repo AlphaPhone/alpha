@@ -34,6 +34,7 @@ export interface Book {
   readonly card: ContactDetail | undefined
   readonly editBase: ContactDetail | undefined
   readonly form: Form
+  readonly draftRevision: number
   readonly reach: {
     readonly how: Contacts.Reach
     readonly route: number
@@ -48,19 +49,29 @@ export interface Book {
 
 export const blankForm: Form = { givenName: "", familyName: "", phones: [""], emails: [""], notes: "" }
 
-const empty: Book = { rows: [], next: undefined, sought: "", card: undefined, editBase: undefined, form: blankForm, reach: undefined, problem: undefined, refusedWrite: undefined, reviewedSave: undefined }
+type BookChange = Partial<Omit<Book, "draftRevision">>
+
+const empty: Book = { rows: [], next: undefined, sought: "", card: undefined, editBase: undefined, form: blankForm, draftRevision: 0, reach: undefined, problem: undefined, refusedWrite: undefined, reviewedSave: undefined }
 
 /** The contacts behind Contacts' counts. */
 export service Rows {
   get(): Book!!
-  set(change: Partial<Book>): void!!
+  set(change: BookChange): void!!
   /** The same book as a screen reads it, told of each change. */
   readonly book: { readonly snapshot: () => Book; readonly subscribe: (listener: () => void) => () => void }
 }
 
 const rows = Layer.sync(Rows, () => {
   const book = externalStore(empty)
-  return { get: () => sync(() => book.snapshot()), set: (change: Partial<Book>) => sync(() => { book.set({ ...book.snapshot(), ...change }) }), book }
+  return {
+    get: () => sync(() => book.snapshot()),
+    set: (change: BookChange) => sync(() => {
+      const current = book.snapshot()
+      const draftRevision = current.draftRevision + Number(change.form !== undefined && change.form !== current.form)
+      book.set({ ...current, ...change, draftRevision })
+    }),
+    book,
+  }
 })
 
 /** What a contact has, as Contacts counts it: notes are counted only where the phone lets them be read and edited here. */
