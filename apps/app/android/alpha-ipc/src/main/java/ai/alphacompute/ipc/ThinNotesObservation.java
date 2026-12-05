@@ -2,16 +2,29 @@ package ai.alphacompute.ipc;
 
 import android.content.ComponentName;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
-/** The two fixed public list labels a packaged Notes Activity may report to the elected Assistant. */
+/** The public Notes labels and transient screen actions shared by the packaged Activity and the elected Assistant. */
 public final class ThinNotesObservation {
     public static final String PACKAGE = "ai.alphacompute.notes";
     public static final ComponentName COMPONENT = new ComponentName(PACKAGE, "ai.alphacompute.thinapp.ThinAppActivity");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String LABELS = "labels";
+    public static final String OFFER = "offer";
+    public static final String ID = "id";
+    public static final String VALUE = "value";
+    public static final String STATUS = "status";
+    public static final String VIEW = "notes";
+    public static final String PROTOCOL = "ai.alphacompute.screen.v1";
+
+    public record Control(String id, String role, String label) {}
+    public record Offer(long revision, String layer, List<Control> controls) {}
 
     private ThinNotesObservation() {}
 
@@ -31,5 +44,42 @@ public final class ThinNotesObservation {
         } catch (JSONException invalid) {
             return null;
         }
+    }
+
+    public static Offer offer(String encoded) {
+        if (encoded == null || encoded.length() > 1_024) return null;
+        try {
+            JSONObject json = new JSONObject(encoded);
+            if (json.length() != 5 || !PROTOCOL.equals(json.opt("protocol")) || !VIEW.equals(json.opt("view"))
+                || !(json.opt("layer") instanceof String layer) || !(json.opt("revision") instanceof Number revision)
+                || revision.longValue() <= 0 || revision.longValue() > 9_007_199_254_740_991L
+                || revision.doubleValue() != revision.longValue()) return null;
+            JSONArray controls = json.optJSONArray("controls");
+            if (controls == null || controls.length() == 0 || controls.length() > 2) return null;
+            Set<String> ids = new HashSet<>();
+            Set<String> labels = new HashSet<>();
+            List<Control> allowed = new ArrayList<>();
+            for (int index = 0; index < controls.length(); index++) {
+                JSONObject control = controls.optJSONObject(index);
+                if (control == null || control.length() != 3 || !(control.opt(ID) instanceof String id)
+                    || !(control.opt("role") instanceof String role) || !(control.opt("label") instanceof String label)
+                    || id.length() != 36 || !UUID.fromString(id).toString().equals(id) || !ids.add(id) || !labels.add(label)
+                    || !allowed(layer, role, label)) return null;
+                allowed.add(new Control(id, role, label));
+            }
+            return new Offer(revision.longValue(), layer, List.copyOf(allowed));
+        } catch (JSONException | IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static boolean allowed(String layer, String role, String label) {
+        return switch (layer) {
+            case "notes-list" -> "button".equals(role) && "Notes options".equals(label);
+            case "notes-options" -> "button".equals(role) && "New folder".equals(label);
+            case "notes-folder-draft" -> ("field".equals(role) && "Folder name".equals(label))
+                || ("button".equals(role) && "Cancel".equals(label));
+            default -> false;
+        };
     }
 }

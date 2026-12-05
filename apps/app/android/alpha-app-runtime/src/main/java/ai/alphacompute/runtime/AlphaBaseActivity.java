@@ -23,6 +23,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.os.UserManager;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -54,6 +55,7 @@ import org.json.JSONObject;
 public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String TAG = "AlphaThinApp";
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
+    private static final long SCREEN_OFFER_DURATION_MS = 120_000;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -70,9 +72,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile boolean pageLoaded;
     private boolean topResumed;
     private long documentVisit;
+    private long thinScreenRequest;
+    private ThinScreenOffer thinScreenOffer;
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
     private volatile boolean windowFocused;
+
+    private record ThinScreenOffer(VoiceInteractor assistant, WebView page, long visit, long expiry, ThinNotesObservation.Offer offer) {}
 
     private record InsetsState(int top, int bottom, boolean keyboard) {
         void publish(WebView page) {
@@ -152,7 +158,12 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         topResumed = top;
+        leaveScreenVisit();
+    }
+
+    private void leaveScreenVisit() {
         documentVisit += 1;
+        thinScreenOffer = null;
     }
 
     @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
@@ -160,25 +171,87 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         VoiceInteractor assistant = getVoiceInteractor();
         WebView page = bridge == null ? null : bridge.getWebView();
         long visit = documentVisit;
+        long request = ++thinScreenRequest;
+        thinScreenOffer = null;
         if (!observationCurrent(assistant, page, visit, signal)) {
             complete.accept(List.of());
             return;
         }
-        page.evaluateJavascript("typeof window.alphaReadThinNotesList === 'function' ? window.alphaReadThinNotesList() : null", result -> {
-            if (!observationCurrent(assistant, page, visit, signal)) {
+        page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
+            if (request != thinScreenRequest || !observationCurrent(assistant, page, visit, signal)
+                || result == null || result.length() > 2_048) {
                 complete.accept(List.of());
                 return;
             }
-            List<String> labels = ThinNotesObservation.labels(result);
-            if (labels == null) {
+            JSONObject description;
+            try {
+                description = new JSONObject(result);
+            } catch (JSONException invalid) {
                 complete.accept(List.of());
                 return;
             }
+            var labels = description.optJSONArray(ThinNotesObservation.LABELS);
+            var payload = description.optJSONObject(ThinNotesObservation.OFFER);
             Bundle extras = new Bundle();
-            extras.putString(ThinNotesObservation.LABELS, result);
+            if (labels != null && ThinNotesObservation.labels(labels.toString()) != null) {
+                extras.putString(ThinNotesObservation.LABELS, labels.toString());
+            }
+            var offered = payload == null ? null : ThinNotesObservation.offer(payload.toString());
+            if (offered != null) {
+                extras.putString(ThinNotesObservation.OFFER, payload.toString());
+                thinScreenOffer = new ThinScreenOffer(assistant, page, visit, SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered);
+            }
+            if (extras.isEmpty()) {
+                complete.accept(List.of());
+                return;
+            }
             complete.accept(List.of(new DirectAction.Builder(ThinNotesObservation.ACTION)
                 .setLocusId(new LocusId(ThinNotesObservation.ACTION)).setExtras(extras).build()));
         });
+    }
+
+    @Override public void onPerformDirectAction(String actionId, Bundle arguments, CancellationSignal signal, Consumer<Bundle> complete) {
+        var offered = thinScreenOffer;
+        if (!ThinNotesObservation.ACTION.equals(actionId) || offered == null || SystemClock.elapsedRealtime() >= offered.expiry()
+            || !observationCurrent(offered.assistant(), offered.page(), offered.visit(), signal)) {
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        String id;
+        String value;
+        try {
+            id = arguments.getString(ThinNotesObservation.ID);
+            value = arguments.getString(ThinNotesObservation.VALUE);
+            if (arguments.size() != (value == null ? 1 : 2)) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+        } catch (RuntimeException invalid) {
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        var target = offered.offer().controls().stream().filter(control -> control.id().equals(id)).findFirst().orElse(null);
+        if (target == null || "field".equals(target.role()) != (value != null) || (value != null && (value.length() > 40
+            || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)))) {
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        thinScreenOffer = null;
+        String input = value == null ? "" : ", " + JSONObject.quote(value);
+        offered.page().evaluateJavascript("window.alphaThinScreen?.perform(" + JSONObject.quote(id) + input + ") ?? null", result -> {
+            String status = "uncertain";
+            if (observationCurrent(offered.assistant(), offered.page(), offered.visit(), signal)) {
+                if ("\"applied\"".equals(result)) status = "applied";
+                else if ("\"refused\"".equals(result)) status = "refused";
+            }
+            complete.accept(screenResult(status));
+        });
+    }
+
+    private static Bundle screenResult(String status) {
+        Bundle result = new Bundle();
+        result.putString(ThinNotesObservation.STATUS, status);
+        return result;
     }
 
     private boolean observationCurrent(VoiceInteractor assistant, WebView page, long visit, CancellationSignal signal) {
@@ -203,7 +276,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         return "https".equals(origin.getScheme()) && "localhost".equals(origin.getEncodedAuthority())
             && "https".equals(current.getScheme()) && "localhost".equals(current.getEncodedAuthority())
             && lock != null && !lock.isKeyguardLocked() && !lock.isDeviceLocked()
-            && users != null && users.isUserUnlocked() && power != null && power.isInteractive();
+            && users != null && users.isSystemUser() && users.isUserUnlocked() && power != null && power.isInteractive();
     }
 
     @Override public void onResume() {
@@ -214,7 +287,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onPause() {
         resumed = false;
-        documentVisit += 1;
+        leaveScreenVisit();
         windowFocused = false;
         clearForegroundContext();
         super.onPause();
@@ -231,7 +304,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        documentVisit += 1;
+        leaveScreenVisit();
         captureAgentIntent(intent);
         captureViewIntent(intent);
         logLaunchDiagnostics(intent);
@@ -329,7 +402,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         bridge.addWebViewListener(new WebViewListener() {
             @Override public void onPageStarted(WebView page) {
                 pageLoaded = false;
-                documentVisit += 1;
+                leaveScreenVisit();
             }
 
             @Override public void onPageLoaded(WebView page) {

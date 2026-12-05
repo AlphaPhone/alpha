@@ -47,7 +47,7 @@ import { versions } from "./settings/build.ts";
 import { AppBack } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
-import { exposeThinNotesScreen } from "./assistant/thin-notes-screen.ts";
+import { exposeThinWebScreen } from "./assistant/thin-web-screen.ts";
 import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
@@ -496,7 +496,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const entered = send({ type: "openView", view });
-    const stopThinNotes = view === "Notes" ? exposeThinNotesScreen(node) : undefined;
+    const stopThinScreen = exposeThinWebScreen(node, view);
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
       await entered;
@@ -555,7 +555,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
     return () => {
       win?.removeEventListener("alpha-back", onRootBack);
       appFiber.interruptUnsafe();
-      stopThinNotes?.();
+      stopThinScreen?.();
       stopApp();
       stopChrome();
     };
