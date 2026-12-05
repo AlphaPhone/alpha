@@ -49,11 +49,10 @@ final class AlphaNativeScreen {
         String view() { return name.toLowerCase(Locale.ROOT); }
     }
 
-    private static final Set<Control> PHONE_TABS = Set.of(
-        new Control("button", "Recents"), new Control("button", "Contacts"), new Control("button", "Keypad"));
-    private static final Set<Control> PHONE_SEARCH = Set.of(
-        new Control("button", "Recents"), new Control("button", "Contacts"), new Control("button", "Keypad"),
-        new Control("field", "Search contacts & places"));
+    private static final Control PHONE_RECENTS = new Control("button", "Recents");
+    private static final Control PHONE_CONTACTS = new Control("button", "Contacts");
+    private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
+    private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
     private static final List<App> APPS = List.of(
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
@@ -64,7 +63,11 @@ final class AlphaNativeScreen {
                     new Control("button", "Pin note"), new Control("button", "Unpin note"),
                     new Control("button", "Add checklist"), new Control("button", "List item")))),
         new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
-            "Phone", Map.of("phone-recents", PHONE_SEARCH, "phone-contacts", PHONE_SEARCH, "phone-keypad", PHONE_TABS)),
+            "Phone", Map.of(
+                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH),
+                "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "New contact")),
+                "phone-keypad", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD),
+                "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"), new Control("button", "Cancel")))),
         new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),

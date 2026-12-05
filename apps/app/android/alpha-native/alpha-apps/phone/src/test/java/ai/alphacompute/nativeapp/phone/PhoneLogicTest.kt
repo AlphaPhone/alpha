@@ -69,9 +69,15 @@ class PhoneLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun namedSearchAndTabsFollowTheForegroundPhoneViewAndNeverDial() {
-        val provider = FakePhoneSystemProvider()
+    fun namedSearchTabsAndNewContactDraftFollowTheForegroundWithoutWritingOrDialing() {
+        val existing = ContactEntry(id = "system-fixture", name = "Fixture Contact", phoneNumber = "4155550101")
+        val systemContacts = mutableListOf(existing)
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true),
+            contactsList = systemContacts,
+        )
         val store = createStore(provider)
+        store.refreshFromSystemProviders()
         val assistant = Any()
         val actions = ScreenActions<Any, PhoneUiState>(store::phoneScreenSurface)
         fun offer() = actions.offer(assistant, store.uiState.value)
@@ -103,10 +109,34 @@ class PhoneLogicTest {
         assertFalse(perform(contacts.id("Keypad"), ScreenInput.Press))
 
         val ordinaryContacts = requireNotNull(offer())
-        store.setAddContactDialogOpen(true)
-        assertNull(offer())
-        store.setAddContactDialogOpen(false)
+        assertTrue(perform(ordinaryContacts.id("New contact"), ScreenInput.Press))
+        val draft = requireNotNull(offer())
+        val draftControls = setOf("Name" to "field", "Phone" to "field", "Cancel" to "button")
+        assertEquals("phone-new-contact", draft.layer)
+        assertEquals(draftControls, draft.targets.map { it.label to it.role }.toSet())
         assertFalse(perform(ordinaryContacts.id("Keypad"), ScreenInput.Press))
+        assertFalse(perform(draft.id("Name"), ScreenInput.Press))
+        assertTrue(perform(draft.id("Name"), ScreenInput.Fill("Nova Fixture")))
+
+        val named = requireNotNull(offer())
+        assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
+        assertTrue(perform(named.id("Phone"), ScreenInput.Fill("+1 (415) 555-0102")))
+        val filled = requireNotNull(store.uiState.value.newContactDraft)
+        assertEquals("Nova Fixture" to "+1 (415) 555-0102", filled.name to filled.phone)
+        val ready = requireNotNull(offer())
+        assertEquals(draftControls, ready.targets.map { it.label to it.role }.toSet())
+        assertTrue(perform(ready.id("Cancel"), ScreenInput.Press))
+        assertNull(store.uiState.value.newContactDraft)
+
+        assertTrue(perform(requireNotNull(offer()).id("New contact"), ScreenInput.Press))
+        val blank = requireNotNull(store.uiState.value.newContactDraft)
+        val oldBlankOffer = requireNotNull(offer())
+        assertEquals("" to "", blank.name to blank.phone)
+        assertTrue(store.closeNewContactDraft(blank.visit))
+        assertTrue(store.openNewContactDraft())
+        assertFalse(perform(oldBlankOffer.id("Name"), ScreenInput.Fill("Old draft")))
+        assertEquals("", store.uiState.value.newContactDraft?.name)
+        assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
 
         assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
         val keypad = requireNotNull(offer())
@@ -118,6 +148,8 @@ class PhoneLogicTest {
         assertTrue(perform(requireNotNull(offer()).id("Recents"), ScreenInput.Press))
         assertEquals(PhoneTab.RECENTS, store.uiState.value.selectedTab)
         assertEquals("", store.uiState.value.dialInput)
+        assertEquals(listOf(existing), systemContacts)
+        assertEquals(listOf(existing), store.uiState.value.contacts)
         assertTrue(provider.placedNumbers.isEmpty())
     }
 
@@ -189,9 +221,16 @@ class PhoneLogicTest {
         assertEquals(1, store.uiState.value.contacts.size)
         assertEquals("Emulator Contact", store.uiState.value.contacts.single().name)
 
-        store.addContact("Linus Torvalds", "4155559002", role = "Kernel", isFavorite = false)
+        store.selectTab(PhoneTab.CONTACTS)
+        assertTrue(store.openNewContactDraft())
+        val draft = requireNotNull(store.uiState.value.newContactDraft)
+        store.updateNewContactDraft(draft.visit, NewContactField.NAME, "Linus Torvalds")
+        store.updateNewContactDraft(draft.visit, NewContactField.PHONE, "4155559002")
+        store.updateNewContactDraft(draft.visit, NewContactField.LABEL, "Kernel")
+        store.saveNewContactDraft(draft.visit)
+        assertNull(store.uiState.value.newContactDraft)
         assertEquals(2, store.uiState.value.contacts.size)
-        assertTrue(store.uiState.value.contacts.any { it.name == "Linus Torvalds" })
+        assertEquals("Kernel", store.uiState.value.contacts.single { it.name == "Linus Torvalds" }.role)
 
         store.startCall("4155559001")
         assertEquals(listOf("4155559001"), fakeProvider.placedNumbers)
