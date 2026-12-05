@@ -5,7 +5,7 @@ import { type ComponentProps, type ReactNode, use, useCallback, useMemo, useRef,
 import { createPortal } from "react-dom";
 import { Machine as Shell, canGoBack } from "../../gen/app__shell.effect.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
-import { AssistantPlacement, MenuAssistantTarget } from "./menu-assistant.ts";
+import { LayerAssistantTarget } from "./layer-assistant.ts";
 import { Backs } from "./shell.vibe";
 
 export interface ShellLayerHostProps {
@@ -13,8 +13,8 @@ export interface ShellLayerHostProps {
   alpha: Alpha;
   /** The DOM element hosting portals inside the shell frame. */
   portalContainer: HTMLElement | null;
-  /** Whether this renderer can offer its Ask Alpha dock inside an ordinary action menu. */
-  offersMenuAssistant?: boolean;
+  /** Whether this renderer can offer its Ask Alpha dock inside an ordinary layer. */
+  offersLayerAssistant?: boolean;
   children: ReactNode;
 }
 
@@ -22,7 +22,7 @@ export interface ShellLayerHostProps {
  * Contract C2 bridge: connects `@repo/ui`'s `PortalContainerProvider` and `LayerObserverProvider`
  * to shell Back routing (`ui-layer`) without duplicating explicit `Layers.Machine` registrations.
  */
-export function ShellLayerHost({ alpha, portalContainer, offersMenuAssistant = false, children }: ShellLayerHostProps) {
+export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = false, children }: ShellLayerHostProps) {
   const stackRef = useRef<Array<{ readonly id: string; readonly dismiss: () => void; readonly active?: () => boolean }>>([]);
   const [assistantOutlets, setAssistantOutlets] = useState<readonly HTMLDivElement[]>([]);
   const onLayerChange = useCallback((entry: LayerEntry) => {
@@ -63,8 +63,8 @@ export function ShellLayerHost({ alpha, portalContainer, offersMenuAssistant = f
   return (
     <PortalContainerProvider container={portalContainer}>
       <LayerObserverProvider onLayerChange={onLayerChange}>
-        <LayerCompanion value={offersMenuAssistant ? assistantOutlet : undefined}>
-          <MenuAssistantTarget value={offersMenuAssistant ? assistantOutlets.at(-1) : undefined}>{children}</MenuAssistantTarget>
+        <LayerCompanion value={offersLayerAssistant ? assistantOutlet : undefined}>
+          <LayerAssistantTarget value={offersLayerAssistant ? assistantOutlets.at(-1) : undefined}>{children}</LayerAssistantTarget>
         </LayerCompanion>
       </LayerObserverProvider>
     </PortalContainerProvider>
@@ -73,21 +73,19 @@ export function ShellLayerHost({ alpha, portalContainer, offersMenuAssistant = f
 
 /** Keeps one mounted composer while its portal container moves within the foreground renderer. */
 export function AssistantHost({ children, className, ...rest }: ComponentProps<"div">) {
-  const menu = use(MenuAssistantTarget);
+  const layer = use(LayerAssistantTarget);
   const [host] = useState(() => {
     const node = document.createElement("div");
     node.style.display = "contents";
     return node;
   });
   const attach = useCallback((dock: HTMLDivElement | null) => {
-    if (dock) (menu?.isConnected ? menu : dock).append(host);
-  }, [host, menu]);
+    if (dock) (layer?.isConnected ? layer : dock).append(host);
+  }, [host, layer]);
   return <>
     <div ref={attach} className="contents" />
-    {createPortal(<AssistantPlacement value={menu === undefined ? "dock" : "menu"}>
-      <div {...rest} className={menu === undefined ? className : "min-w-0"} data-alpha-assistant-in-menu={menu === undefined ? undefined : ""}>
-        <LayerCompanion value={undefined}>{children}</LayerCompanion>
-      </div>
-    </AssistantPlacement>, host)}
+    {createPortal(<div {...rest} className={layer === undefined ? className : "min-w-0"} data-alpha-assistant-in-layer={layer === undefined ? undefined : ""}>
+      <LayerCompanion value={undefined}>{children}</LayerCompanion>
+    </div>, host)}
   </>;
 }

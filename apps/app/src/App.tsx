@@ -715,7 +715,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
     : canvas?.covered ? { height: canvas.visible } : undefined;
   return (
-    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersMenuAssistant={!assistantHidden && !assistantHeld}>
+    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersLayerAssistant={!assistantHidden && !assistantHeld}>
       <main
         data-alpha-native={phone ? "" : undefined}
         data-alpha-launcher={launcher ? "" : undefined}

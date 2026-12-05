@@ -71,7 +71,7 @@ module page {
         Array.from(record.addedNodes).some(headerIn) || Array.from(record.removedNodes).some(headerIn))) refresh()
     })
     const refresh = () => {
-      const nextDock = assistant?.hidden || assistant?.hasAttribute("data-alpha-assistant-in-menu") ? null : assistant?.querySelector<HTMLElement>("[data-alpha-detent]") ?? null
+      const nextDock = assistant?.hidden || assistant?.hasAttribute("data-alpha-assistant-in-layer") ? null : assistant?.querySelector<HTMLElement>("[data-alpha-detent]") ?? null
       const nextDetent = nextDock?.dataset.alphaDetent
       const matches = nextDetent === "full" ? nextDock?.querySelectorAll<HTMLElement>("header") : page?.querySelectorAll<HTMLElement>(pageHeader)
       const nextHeaders = matches ? Array.from(matches) : []
@@ -92,7 +92,7 @@ module page {
         sizes?.observe(page)
         changes?.observe(page, { childList: true, subtree: true })
       }
-      if (assistant) changes?.observe(assistant, { childList: true, attributes: true, attributeFilter: ["hidden", "data-alpha-assistant-in-menu"] })
+      if (assistant) changes?.observe(assistant, { childList: true, attributes: true, attributeFilter: ["hidden", "data-alpha-assistant-in-layer"] })
       for (const header of headers) sizes?.observe(header)
       if (dock) {
         sizes?.observe(dock)
