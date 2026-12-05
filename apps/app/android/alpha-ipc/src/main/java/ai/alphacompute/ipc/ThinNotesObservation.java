@@ -88,6 +88,7 @@ public final class ThinNotesObservation {
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
+            boolean browserAddress = "browser-loaded-address".equals(layer);
             boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
             String settingsTitle = SETTINGS_GENERAL_CHILD_TITLES.get(layer);
@@ -95,6 +96,7 @@ public final class ThinNotesObservation {
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             if (fileFilter && !files) return null;
+            if (browserAddress && (!"browser".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() > 2)) return null;
             if (photoAlbum && (!photos || controls.length() != 0)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (runHistory && (!workflows || controls.length() != 0)) return null;
@@ -111,6 +113,7 @@ public final class ThinNotesObservation {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
+                case "browser-loaded-address" -> "Edit address";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "photos-album-grid" -> "Photo album";
@@ -129,6 +132,8 @@ public final class ThinNotesObservation {
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
                     && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
+                if (browserAddress && !("field".equals(role) && "Address".equals(label))
+                    && !("button".equals(role) && "Cancel editing".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));

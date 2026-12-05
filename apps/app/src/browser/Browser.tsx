@@ -1,21 +1,22 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
 import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
-import { sensitiveReadingUrl } from "@elizaos/os-bridges";
+import { type BrowserPageBinding, sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
 import { use, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { canCancelErase, canConfirmErase, canOpenTab } from "../../gen/app__browser.ts";
 import type { Browser as State } from "../../gen/app__browser.ts";
 import { useMachine } from "../../gen/app__browser.react.ts";
-import type { Machine } from "../../gen/app__browser.effect.vibe";
+import { Machine } from "../../gen/app__browser.effect.vibe";
 import { addressHint, showsTheLock, verdict } from "../../gen/app__browser__address.ts";
+import { Machine as PageMachine } from "../../gen/app__browser__address.effect.vibe";
 import type { Kind } from "../../gen/app__browser__shared.ts";
 import { useMachine as usePage } from "../../gen/app__browser__address.react.ts";
 import { Machine as LibraryMachine } from "../../gen/app__browser__library.effect.vibe";
 import { useMachine as useLibrary } from "../../gen/app__browser__library.react.ts";
 import { useMachine as useReader } from "../../gen/app__browser__reading.react.ts";
 import type { Machine as ReaderMachine } from "../../gen/app__browser__reading.effect.vibe";
-import type { Machine as ShareMachine } from "../../gen/app__browser__share.effect.vibe";
+import { Machine as ShareMachine } from "../../gen/app__browser__share.effect.vibe";
 import type { Machine as SiteMachine } from "../../gen/app__browser__site.effect.vibe";
 import { useMachine as useShare } from "../../gen/app__browser__share.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
@@ -25,6 +26,7 @@ import { type BrowserDownloadsHandoff, SafariExtension, TabHost } from "../platf
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { desktopPreview } from "../shell/index.vibe";
 import { StandaloneView } from "../surface.ts";
@@ -143,8 +145,12 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const libraryRows = runtime.runSync(LibraryRows);
   useSyncExternalStore(pages.subscribe, pages.version, pages.version);
   const bookmarks = useSyncExternalStore(libraryRows.subscribe, libraryRows.snapshot, libraryRows.snapshot);
-  const [typed, setTyped] = useState("");
+  const [draft, setDraft] = useState<{ readonly text: string; readonly revision: number; readonly page: BrowserPageBinding | undefined }>({ text: "", revision: 0, page: undefined });
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
+  const changeDraft = (text: string) => {
+    setDraft((current) => ({ ...current, text, revision: current.revision + 1 }));
+    setRefusal(undefined);
+  };
   const [finding, setFinding] = useState("");
   const browserRoot = useRef<HTMLDivElement>(null);
   const { review } = runtime.runSync(PageReading);
@@ -191,7 +197,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   };
   const edit = () => {
     setRefusal(undefined);
-    setTyped(shownAddress ?? "");
+    setDraft((current) => ({ text: shownAddress ?? "", revision: current.revision + 1, page: loadedPage }));
     void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions);
   };
   const others = tabs.open.filter((one) => one !== tab);
@@ -245,25 +251,58 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const thinSearch = thinBlank && tabs.layer === "Uncovered";
   const loadedControls = !screenWithheld && !state.finding && tabs.erasing === "Kept"
     && state.phase === "Shown" && state.secure && shownAddress !== undefined && nativePage?.navigation !== undefined;
+  const tabId = idOf(tab);
+  const loadedPage = standalone && hasLibrary && loadedControls && share.state?.handoff.showing !== true
+    && reviewed === undefined && readingPage === undefined
+    ? tabHost.session.pageBinding(tabId, { https: true }) : undefined;
+  const addressPage = editing && loadedPage !== undefined && draft.page !== undefined && tabHost.session.current(draft.page, tabId)
+    ? draft.page : undefined;
   const libraryInFront = standalone && tabs.layer === "Library" && library.state?.confirming === false
     && reviewed === undefined && readingPage === undefined;
   const loadedLayer = !loadedControls ? undefined
     : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher"
+      : addressPage !== undefined ? "browser-loaded-address"
       : libraryInFront ? "browser-library" : undefined;
-  const tabId = idOf(tab);
-  const menuPage = standalone && hasLibrary && loadedControls && share.state?.handoff.showing !== true
-    && reviewed === undefined && readingPage === undefined
-    ? tabHost.session.pageBinding(tabId, { https: true }) : undefined;
-  const menuInFront = menuPage !== undefined && tabs.layer === "Menu" && browser.can({ type: "cover", layer: "Library" });
+  const menuInFront = loadedPage !== undefined && tabs.layer === "Menu" && browser.can({ type: "cover", layer: "Library" });
   const loadedVisit = loadedLayer === undefined && !menuInFront ? undefined : JSON.stringify([tab, state.load, nativePage?.navigation]);
   const bindMenuDestination = (element: HTMLButtonElement | null) => {
-    if (element === null || menuPage === undefined || loadedVisit === undefined) return undefined;
+    if (element === null || loadedPage === undefined || loadedVisit === undefined) return undefined;
     return thinScreenDestination(element, () => {
       const root = browserRoot.current;
       if (root === null) return undefined;
       const current = () => browserRoot.current === root && root.dataset.alphaThinReady === loadedVisit
-        && tabHost.session.current(menuPage, tabId);
+        && tabHost.session.current(loadedPage, tabId);
       return current() ? (anchor) => current() && root.contains(anchor) : undefined;
+    });
+  };
+  const currentAddressPage = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address") => {
+    if (browserRoot.current !== root || root.dataset.alphaThinReady !== loadedVisit) return false;
+    const [current, sharing] = runtime.runSync(Effect.all([
+      Effect.flatMap(Machine, (tabs) => tabs.get()), Effect.flatMap(ShareMachine, (share) => share.get()),
+    ]));
+    const shown = page.runSync(Effect.flatMap(PageMachine, (model) => model.get()));
+    return !sharing.handoff.showing && review.held === undefined && current.selected === tab && current.layer === layer && current.erasing === "Kept"
+      && shown.load === state.load && shown.phase === "Shown" && shown.secure && !shown.finding
+      && tabHost.session.current(captured, idOf(current.selected));
+  };
+  const bindAddressDestination = (element: HTMLButtonElement | null, captured: BrowserPageBinding, from: "Uncovered" | "Address") => {
+    if (element === null) return;
+    return thinScreenDestination(element, () => {
+      const root = browserRoot.current;
+      if (root === null || !currentAddressPage(root, captured, from)) return undefined;
+      const to = from === "Uncovered" ? "Address" : "Uncovered";
+      return (anchor) => anchor === root && currentAddressPage(root, captured, to);
+    });
+  };
+  const bindAddressField = (input: HTMLInputElement | null) => {
+    if (input === null || addressPage === undefined) return;
+    return bindScreenFill(input, (text) => {
+      const root = browserRoot.current;
+      if (root === null || input.value !== draft.text || !currentAddressPage(root, addressPage, "Address")) return undefined;
+      return {
+        apply: () => changeDraft(text),
+        confirmed: () => input.value === text && currentAddressPage(root, addressPage, "Address"),
+      };
     });
   };
   const offered: (BrowserMenuItem | false)[] = [
@@ -283,7 +322,13 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
-          ? <BrowserAddressBar leading={leading} value={typed} thinAddress={thinBlank} onValueChange={(value) => { setTyped(value); setRefusal(undefined); }} onSubmit={() => submit(typed, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
+          ? <BrowserAddressBar leading={leading} value={draft.text}
+              thinAddress={thinBlank ? { returnTo: "browser-blank" }
+                : addressPage !== undefined && loadedVisit !== undefined ? {
+                    returnTo: "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField,
+                    cancelRef: (element) => bindAddressDestination(element, addressPage, "Address"),
+                  } : undefined}
+              onValueChange={changeDraft} onSubmit={() => submit(draft.text, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
           : <BrowserBar
               leading={leading}
               host={host}
@@ -293,13 +338,15 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
               private={privateTab}
               tabs={tabs.open.length}
               onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
+              thinEdit={loadedPage !== undefined && loadedLayer === "browser-page" && loadedVisit !== undefined
+                ? { visit: loadedVisit, ref: (element) => bindAddressDestination(element, loadedPage, "Uncovered") } : undefined}
               onStop={can({ type: "stop" }) ? () => void send({ type: "stop" }) : undefined}
               onBack={can({ type: "goBack" }) ? () => void send({ type: "goBack" }) : undefined}
               onForward={can({ type: "goForward" }) ? () => void send({ type: "goForward" }) : undefined}
               onTabs={cover("Switcher")}
               thinTabs={thinSearch}
               thinTabsVisit={loadedLayer === "browser-page" ? loadedVisit : undefined}
-              thinMenu={menuPage !== undefined && loadedLayer === "browser-page" ? bindMenuDestination : undefined}
+              thinMenu={loadedPage !== undefined && loadedLayer === "browser-page" ? bindMenuDestination : undefined}
               onMenu={tabs.layer === "Menu" ? uncover : browser.can({ type: "cover", layer: "Menu" }) ? menu : undefined}
             />}
         {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
@@ -327,7 +374,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
           : <BrowserPagePlace key={findShown ? "finding" : "page"} runtime={runtime} />}
       </div>
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-32.5 bg-linear-to-b from-transparent to-background to-70%" />
-      {editing && <AddressChoices runtime={runtime} query={typed} privateTab={privateTab} privateNotice={privateNotice} refusal={state.refused && refusal?.from === "Address" ? refusal.message : undefined} onOpen={submit} />}
+      {editing && <AddressChoices runtime={runtime} query={draft.text} privateTab={privateTab} privateNotice={privateNotice} refusal={state.refused && refusal?.from === "Address" ? refusal.message : undefined} onOpen={submit} />}
       {findShown && (
         <BrowserFindBar value={finding} onValueChange={seek} status={findStatus}
           onPrevious={can({ type: "findNext", forward: false }) ? () => void send({ type: "findNext", forward: false }) : undefined}

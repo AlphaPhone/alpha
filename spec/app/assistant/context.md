@@ -639,9 +639,12 @@ channels and notification collection through the page. Notifications
 opened from App permissions goes back to Privacy.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. Camera can switch between Photo and Video when it has a live
-preview and confirms the mode. Browser can fill an address without
-submitting it and open a new tab from its own blank-tab controls. Loaded
-pages and private browsing withhold their thin offers. Signed-in Telegram
+preview and confirms the mode. Browser can fill a blank tab's address and
+open a new tab through its own controls. On a current normal secure loaded
+tab, Edit address opens the local Address draft and Cancel editing returns
+to the same page. The screen offer withholds original and draft addresses,
+suggestions and page contents. The owner submits the address.
+Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
