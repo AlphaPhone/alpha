@@ -2277,7 +2277,18 @@ describe("Browser hit-test", () => {
     await contact.click();
     const telegramField = page.getByRole("textbox", { name: "Message", exact: true });
     await expect.element(telegramField).toBeVisible();
-    expect(JSON.stringify(thinBridge()?.read())).not.toContain("Telegram history stays private");
+    await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Back to chats", exact: true })).toBeEnabled();
+    const conversation = thinBridge()?.read();
+    expect(conversation?.offer).toMatchObject({ view: "telegram", layer: "telegram-composer", controls: [
+      { role: "button", label: "Back to chats", id: expect.any(String) },
+      { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(conversation)).not.toMatch(/Telegram history stays private|Fixture confidential contact|Attach media/u);
+    const priorBack = conversation?.offer?.controls.find(({ label }) => label === "Back to chats")?.id ?? "";
+    await telegramField.fill("Owner is still writing");
+    expect(thinBridge()?.perform(priorBack)).toBe("refused");
+    await expect.element(telegramField).toHaveValue("Owner is still writing");
     const previous = "Unsent original";
     const replacement = "Reviewed local draft";
     const draftId = async (field: typeof telegramField, layer: string, privateText: string) => {
@@ -2308,6 +2319,12 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Cancel reply", exact: true })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
     expect(thinBridge()?.perform(telegramDraft, "An old draft", true)).toBe("refused");
+    await page.getByRole("button", { name: "Cancel reply", exact: true }).click();
+    await telegramField.fill("");
+    await actThin("Back to chats");
+    await expect.element(contact).toBeVisible();
+    await expect.element(page.getByRole("tab", { name: "All", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect.element(telegramField).not.toBeInTheDocument();
     expect(tg.sent).toEqual([]);
     expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["Telegram history stays private"]);
     await telegramApp.close();

@@ -1,7 +1,7 @@
 import { Button, Toast, ToastRegion } from "@repo/ui";
 import { Effect } from "effect";
 import { ChevronLeft } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { type RefCallback, useCallback, useRef, useState } from "react";
 import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.vibe";
 import { openAlphaOverlay } from "../platform/index.vibe";
 import { Time } from "../runtime/index.vibe";
@@ -15,8 +15,9 @@ export interface MessagingAlphaRuntime {
 }
 
 /** The header's way back in Telegram and Slack, named `label`, drawn only while there is somewhere to go back to. */
-export function backButton(onBack: (() => void) | undefined, label = "Back") {
-  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
+export function backButton(onBack: (() => void) | undefined, label = "Back", thin?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> }) {
+  return onBack ? <Button ref={thin?.bind} variant="ghost" size="icon" aria-label={label}
+    data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
 }
 
 /** Reads the app's Time service when mounted, falling back to `fallbackMs` in isolated runtimes without a clock. */

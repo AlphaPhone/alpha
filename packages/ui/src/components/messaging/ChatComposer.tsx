@@ -95,8 +95,8 @@ export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChan
   onFocusField?: () => void;
   /** Ref forwarded to the underlying `Textarea`. */
   fieldRef?: Ref<HTMLTextAreaElement>;
-  /** The standalone chat scope that can offer its ordinary message field after review. */
-  thinDraftLayer?: "slack-composer" | "telegram-composer";
+  /** Offers the ordinary message field after review, within this composer or its marked parent. */
+  thinDraftLayer?: "slack-composer" | "parent";
   /**
    * Renders as the single unified floating dock pill (matching Alpha's Messages bar) and hides the resting Ask Alpha
    * pill underneath while keeping open Ask Alpha sheets visible.
@@ -150,7 +150,7 @@ export function ChatComposer({
     <div
       ref={unified ? coversDock : undefined}
       data-alpha-unified-composer={unified ? "" : undefined}
-      data-alpha-thin-layer={draftLayer}
+      data-alpha-thin-layer={draftLayer === "parent" ? undefined : draftLayer}
       className={cn(
         "flex shrink-0 flex-col gap-2 bg-background",
         unified

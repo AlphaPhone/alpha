@@ -421,10 +421,12 @@ public final class AlphaSuitePolicyTest {
         var policy = AlphaSuitePolicy.defaults();
         var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
         var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
-        String offer = """
+        String composer = """
             {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"slack-composer","revision":8,
-             "controls":[{"role":"field","label":"Message","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+             "controls":[%s]}
             """;
+        String field = "{\"role\":\"field\",\"label\":\"Message\",\"consequence\":\"destructive\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}";
+        String offer = composer.formatted(field);
         assertNotNull(ThinNotesObservation.offer(slack, offer));
         assertNotNull(ThinNotesObservation.offer(telegram, offer.replace("slack", "telegram")));
         assertNull(ThinNotesObservation.offer(telegram, offer.replace("\"view\":\"slack\"", "\"view\":\"telegram\"")));
@@ -432,6 +434,19 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"role\":\"field\"", "\"role\":\"button\"")));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"label\":\"Message\"", "\"label\":\"Private channel\"")));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"consequence\":\"destructive\",", "")));
+        String back = "{\"role\":\"button\",\"label\":\"Back to chats\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}";
+        String withBack = composer.formatted(field + "," + back);
+        String telegramOffer = withBack.replace("slack", "telegram");
+        var parsed = ThinNotesObservation.offer(telegram, telegramOffer);
+        assertNotNull(parsed);
+        assertEquals(List.of("Message", "Back to chats"), parsed.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals("destructive", parsed.controls().get(0).consequence());
+        assertNull(parsed.controls().get(1).consequence());
+        assertNull(ThinNotesObservation.offer(slack, withBack));
+        assertNull(ThinNotesObservation.offer(telegram, telegramOffer.replace("Back to chats", "Send")));
+        assertNull(ThinNotesObservation.offer(telegram, telegramOffer.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(telegram, composer.replace("slack", "telegram").formatted(back)));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(telegram.app(), ThinNotesObservation.ACTION), telegramOffer));
     }
 
     @Test public void mapsPlaceNameReviewBelongsToTheCurrentMapsDraft() {
