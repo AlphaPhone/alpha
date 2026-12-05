@@ -446,7 +446,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           </Button>
         ))}
         {!inTrash && state.filter !== "Everything" && owner(clearFilter) &&
-          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(clearFilter)}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
+          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" clearConsequence="none" onClear={() => talk(clearFilter)}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
         {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
         {!inTrash && dialog === "NoDialog" && albumOutcome && <Alert className="mx-4 mb-2">{albumOutcome}</Alert>}
         {albumList && <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos">

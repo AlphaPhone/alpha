@@ -159,8 +159,5 @@ export { withInboxReads } from "./inbox.vibe";
 /** @public Used by the generated host entry with the resident Slack module. */
 export { withSlackActions } from "./slack.vibe";
 
-/** @public Used by the generated host entry with the resident Telegram module. */
-export { withTelegramActions } from "./telegram.vibe";
-
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";

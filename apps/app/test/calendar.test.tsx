@@ -1723,6 +1723,9 @@ describe("on a phone", () => {
     // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": v119 45f6bed30 prototype/model.js:5822-5830 kept a request's card open until it was answered or replaced; Back and leaving Calendar leave it waiting
     await openCalendar(alpha);
     await until(alpha, agent, View, (s) => s.front);
+    // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app": the card's sheet stays over Calendar, so Back lowers it before it leaves Calendar.
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
     await hardware("back");
     await until(alpha, agent, View, (s) => !s.front);
     await drawn(() => {});
@@ -2514,6 +2517,32 @@ describe("the agent on a phone", () => {
       kind: "refused", code: NOT_DISPATCHED, result: { kind: "calendar-draft", status: "unavailable" },
     });
     expect([localStorage.getItem(slot), button("Save event")]).toEqual([unreadable, undefined]);
+  });
+
+  it("Delete an event I named with nothing open (spec/app/calendar/sharing.md, \"An event the owner named with nothing open is the one event Calendar shows under that title, opened before it is changed or deleted\")", async () => {
+    const { world, alpha, runtime } = await onGrantedPhone();
+    const call = (id: string) => ({ proposalId: id, operationId: id, attemptId: 1 });
+    const approved = { current: () => Promise.resolve(true) };
+
+    expect(await executeMedia(alpha, { type: "calendar_named", action: "delete", name: "Dentist appointment" }, call("named-none"), approved)).toEqual({
+      kind: "applied", result: { version: 1, kind: "calendar_named", action: "delete", name: "Dentist appointment", basis: "no-match" },
+    });
+    expect(world.calendar.reviewed).toEqual([]);
+
+    world.calendar.review = "cancelled";
+    await executeMedia(alpha, { type: "calendar_named", action: "delete", name: "gym" }, call("named-gym"), approved);
+    await until(alpha, runtime, View, (s) => s.open !== 0 && s.detail === "Showing");
+    expect(world.calendar.reviewed).toEqual(["calendar_delete named-gym"]);
+
+    // spec/app/calendar/sharing.md, "An event the owner named with nothing open is the one event Calendar shows under that title, opened before it is changed or deleted": a deletion offered after a read of tomorrow deletes tomorrow's Gym, never today's.
+    world.calendar.phoneEvents.push({ id: "p2", calendarId: "local", title: "Gym", begin: world.at(1, 18), end: world.at(1, 19), allDay: false, recurring: false });
+    const tomorrow = new Date(world.at(1, 18));
+    const tomorrowsGym = { type: "calendar_named", action: "delete", name: "Gym", date: `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`, time: "18:00" } as const;
+    expect(await executeMedia(alpha, tomorrowsGym, call("named-gym-today-open"), approved)).toEqual({ kind: "refused", code: "name_differs" });
+    await hardware("back");
+    await until(alpha, runtime, View, (s) => s.open === 0);
+    await executeMedia(alpha, tomorrowsGym, call("named-gym-tomorrow"), approved);
+    expect([world.calendar.reviewed, subjectNow().event?.id]).toEqual([["calendar_delete named-gym", "calendar_delete named-gym-tomorrow"], "p2"]);
   });
 
   it("Choose the calendars and see the answer before it is shared (spec/app/calendar/sharing.md, \"Story: Choose the calendars and see the answer before it is shared\"; spec/app/calendar/sharing.md, \"Story: Offer the agent only the Calendar actions this phone runs\")", async () => {

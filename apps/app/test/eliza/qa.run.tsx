@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
@@ -11,8 +12,10 @@ import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
+import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
 import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { Talk } from "../../src/assistant/talk.vibe";
+import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
@@ -20,8 +23,8 @@ import type { Alpha } from "../../src/runtime/area.tsx";
 import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
 import type { Scene } from "../fakes/scene.ts";
 import { type Exchange, forward } from "./forward.ts";
-import { seed, seededWorld, unmetOf } from "./qa/fixture.ts";
-import { answeredJson, changes, operationTypes, plainOf, proposalOperationTypes, turnOf } from "./qa/observe.ts";
+import { agentAsked, seed, seededWorld, unmetOf } from "./qa/fixture.ts";
+import { answeredJson, changes, operationTypes, plainOf, proposalOperationTypes, receiptsOf, turnOf } from "./qa/observe.ts";
 import { said, servicesAt, type StartedAgent } from "./qa/services.ts";
 import { phoneWorld } from "./world.vibe";
 
@@ -79,21 +82,62 @@ const finished = (id: string, file: string) => fs.appendFileSync(path.join(plan.
 /** Whether `element` is drawn for the owner: not under anything inert, hidden or kept from assistive technology. */
 const shown = (element: Element) => element.closest("[inert], [hidden], [aria-hidden='true']") === null;
 
-/** What the screen shows of where the owner is: the tabs and options chosen, the headings, and the controls that are on. */
+/** Why Ask Alpha's composer takes no message now, as it tells a screen reader: `sensitive` on a private screen, `away` while the agent cannot be reached; undefined while it takes one. */
+const composerUnavailable = () => [...document.querySelectorAll("[data-alpha-unavailable]")].find(shown)?.getAttribute("data-alpha-unavailable") ?? undefined;
+
+/** The Slack and Telegram drafts the screen shows for the owner's review, in Ask Alpha or in the app's own view, once each by the draft they hold. */
+function messagingDrafts() {
+  const drafts = new Map<string, SeenCard>();
+  for (const card of document.querySelectorAll("[data-alpha-review]")) {
+    const key = (card.getAttribute("data-alpha-review") ?? "").replace(/^assistant-(?:slack-draft-(?=slack-draft-))?/u, "");
+    const app = /^(slack)-draft-|^(telegram)-proposal-/u.exec(key);
+    if (app === null || !shown(card)) continue;
+    const text = (card.textContent ?? "").trim();
+    drafts.set(key, { operation: `${app[1] ?? app[2]} review`, title: card.getAttribute("aria-label") ?? text.slice(0, 80), detail: text.slice(0, 400), approved: false, ended: "left for the owner's Send" });
+  }
+  return drafts;
+}
+
+/** What the screen shows of where the owner is: the tabs and options chosen, the headings, the controls that are on, and why Ask Alpha takes no message where it takes none. */
 function screen() {
   const names = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).map((element) => named(element).trim()).filter((name) => name !== "");
+  const unavailable = composerUnavailable();
   return {
+    ...(unavailable === undefined ? {} : { unavailable }),
     tabs: names("[role=tab][aria-selected=true], [aria-current=page], [aria-current=true]"),
     headings: names("h1, h2, [role=heading]"),
     on: names("[aria-pressed=true], [aria-checked=true], [role=switch][data-state=checked]"),
     dialogs: names("[role=dialog], [role=alertdialog]").map((name) => name.slice(0, 80)),
+    chips: chipsOf(),
   };
+}
+
+/** The chips each labelled field shows, by the words of their Remove control: the To line of a mail being written holds its addresses. */
+function chipsOf() {
+  const held: Record<string, string[]> = {};
+  for (const remove of document.querySelectorAll("[role=group][aria-label] button[aria-label^='Remove ']")) {
+    if (!shown(remove)) continue;
+    const field = remove.closest("[role=group][aria-label]")?.getAttribute("aria-label") ?? "";
+    (held[field] ??= []).push((remove.getAttribute("aria-label") ?? "").replace(/^Remove (invalid address )?/u, ""));
+  }
+  return held;
+}
+
+/** What the owner sees of `reply`: its words as Ask Alpha draws them, then each Maps card it draws, by the card's own title and lines. */
+function shownOf(reply: string): string {
+  const cards = mapsCardsOf(reply).cards.map((card) => {
+    const holder = document.createElement("div");
+    holder.innerHTML = renderToStaticMarkup(<MapsCardView card={card} settled />);
+    return [...holder.querySelectorAll("*")].filter((element) => element.children.length === 0).map((element) => element.textContent?.trim() ?? "").filter((words) => words !== "").join("\n");
+  });
+  return [replyBlocks(reply).words.trim(), ...cards].filter((words) => words !== "").join("\n");
 }
 
 /** The fake phone as a record: what its plugins hold and what they were asked to do. */
 const phoneOf = (world: Scene) => plainOf({
   telephony: world.telephony, calendar: world.calendar, camera: world.camera, files: world.files, photos: world.photos, maps: world.maps, settings: world.settings,
   launcher: world.launcher, browser: world.browser, reminders: world.reminders, notes: { views: world.notes.views, told: world.notes.told, saved: world.notes.saved }, voice: world.voice, platform: world.platform,
+  update: { checks: world.update.checks.length, installs: world.update.installs.length },
 });
 
 const agentStores = ["/api/alpha/clock", "/api/alpha/reminders", "/api/notes/state", "/api/triggers", "/api/scheduled-tasks?ownerVisibleOnly=1", "/api/approvals"];
@@ -251,6 +295,29 @@ async function write(text: string) {
   });
 }
 
+/** The question Ask Alpha asks before it takes the email open in Inbox into the chat, while it is shown. */
+const mailShare = () => [...document.querySelectorAll<HTMLElement>("[role=alertdialog]")].find((dialog) => shown(dialog) && named(dialog).startsWith("Share this email with Alpha?"));
+
+/**
+ * Where Send raised Ask Alpha's question to share the email open in Inbox instead of starting the turn, answer it as the
+ * owner's tap of Add to chat does, record it as a review the owner approved, and press Send again with the email attached.
+ */
+async function shareMail(started: () => boolean, cards: SeenCard[]) {
+  const asked = await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const dialog = mailShare();
+    if (dialog === undefined && !started()) throw new Error("Send started no turn and asked nothing");
+    return dialog;
+  }, { timeout: 20_000, interval: 200 }).catch(() => undefined);
+  if (asked === undefined) return;
+  const add = [...asked.querySelectorAll<HTMLButtonElement>("button")].find((found) => named(found) === "Add to chat");
+  if (add === undefined) throw new Error("the question to share the email offers no Add to chat");
+  cards.push({ operation: "mail share", title: "Share this email with Alpha?", detail: (asked.textContent ?? "").slice(0, 400), approved: true, ended: "added to chat" });
+  await drawn(() => add.click());
+  await vi.waitFor(() => expect([button("Remove Mail") !== undefined, button("Send")?.disabled]).toEqual([true, false]), { timeout: 20_000 });
+  await press("Send");
+}
+
 /** A completed phone command's two messages, as the current conversation actually holds them. */
 async function latestPhoneReply(chat: Chat, prompt: string) {
   return chat.runPromise(Effect.gen(function* () {
@@ -296,11 +363,18 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     if (world.notes.tape.state === "recording") world.notes.rollover(5_000);
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
+    const messagingBefore = new Set(messagingDrafts().keys());
     await write(one.prompt);
-    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false), { timeout: 20_000 });
-    await press("Send");
+    const kept = await vi.waitFor(() => {
+      if (composerUnavailable() === "sensitive") return true;
+      expect(button("Send")?.disabled).toBe(false);
+      return false;
+    }, { timeout: 20_000 });
+    if (!kept) await press("Send");
     const stream = () => heard.slice(mark).find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
-    if (one.replySource === "phone") {
+    if (!kept && one.replySource !== "phone") await shareMail(() => stream() !== undefined, cards);
+    if (kept) await drawn(() => undefined);
+    else if (one.replySource === "phone") {
       phoneReply = await vi.waitFor(async () => {
         await drawn(() => undefined);
         const fresh = await latestPhoneReply(chat, one.prompt);
@@ -334,6 +408,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }
       await quiet(heard, 15_000);
     }
+    cards.push(...[...messagingDrafts()].flatMap(([key, seen]) => messagingBefore.has(key) ? [] : [seen]));
     const receipts = [...repliedDeviceActions(turn?.actions ?? [])].flatMap(([id, action]) =>
       action === "Direct" ? [`/api/client-devices/proposals/${id}/receipt`] : []);
     if (receipts.length > 0) {
@@ -357,13 +432,16 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
   const front = shell.trail.at(-1) ?? "Home";
   const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;
+  const reply = [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n");
   const observed = {
     views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
     operations: [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])],
     actions: [...new Set((turn?.actions ?? []).map((result) => result.action))],
     card: cards.length > 0 || board.emailDrafts.some((draft) => !draftsBefore.has(draft.id) && draft.status !== "opened" && draft.status !== "dismissed") ? "review" : "none",
     cards,
-    reply: [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n"),
+    reply,
+    shown: shownOf(reply),
+    receipts: receiptsOf(exchanges),
     ...(turn?.failureKind ?? board.failure?.kind) === undefined ? {} : { failureKind: String(turn?.failureKind ?? board.failure?.kind) },
     ...(error ?? turn?.error) === undefined ? {} : { error: error ?? turn?.error },
     unapproved,
@@ -434,8 +512,7 @@ for (const cases of plan.conversations) {
     let page: Page;
     const setupUnmet: string[] = [];
     try {
-      const useGmail = cases.some((one) => one.setup.gmail === true);
-      agent = await services.agent(useGmail ? { gmail: true } : undefined);
+      agent = await services.agent(agentAsked(cases.map((one) => one.setup)));
       started.push(agent);
       const direct = agent;
       const activeKey = agent.key ?? services.key;
@@ -444,7 +521,7 @@ for (const cases of plan.conversations) {
       const mailForward = activeKey.mailBroker === undefined
         ? undefined
         : { origin: new URL(activeKey.mailBroker.url).origin, token: activeKey.mailBroker.token };
-      for (const one of cases) setupUnmet.push(...await seed(world, (route, body) => said(`${direct.origin}${route}`, { token: direct.token, body }), one));
+      for (const one of cases) setupUnmet.push(...await seed(world, (route, body, method) => said(`${direct.origin}${route}`, { token: direct.token, body, method }), one));
       const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, activeKey.token, cloudHeard, mailForward) }), mounts);
       const chat = assistant.runtime(alpha);
       await within(90_000, "Ask Alpha becoming ready", until(alpha, chat, Conversation, (state) => state.ready));

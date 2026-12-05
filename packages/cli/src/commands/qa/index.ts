@@ -131,9 +131,9 @@ export const qaCommand = defineCommand({
         jobs, timeoutSeconds,
       }, (line) => ctx.io.writeErr(`${line}\n`));
       if ("refused" in report) return { ok: false, exitCode: 2, message: report.refused };
-      const { pass, fail, error, skipped } = report.counts;
-      const summary = `${pass} passed, ${fail} failed, ${error} could not run, ${skipped} skipped of ${report.results.length} on model ${report.model} in ${Math.round(report.ms / 1000)} s; report ${path.join(report.out, "report.json")}`;
-      return fail + error === 0 ? { ok: true, data: report.results, lines: [summary] } : { ok: false, message: summary, data: report.results };
+      const { pass, fail, error, skipped, "needs-setup": unset } = report.counts;
+      const summary = `${pass} passed (${report.unjudged} of them with the state left to a person), ${fail} failed, ${unset} need setup, ${error} could not run, ${skipped} skipped of ${report.results.length} on model ${report.model} in ${Math.round(report.ms / 1000)} s; report ${path.join(report.out, "report.json")}`;
+      return fail + error + unset === 0 ? { ok: true, data: report.results, lines: [summary] } : { ok: false, message: summary, data: report.results };
     }
     return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": plan, stories, status, record, clean, run, rebuild, services, device, tasks, voice, lint, coverage or surface`, exitCode: 2 };
   },

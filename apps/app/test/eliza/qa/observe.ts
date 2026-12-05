@@ -62,13 +62,36 @@ export function operationTypes(value: unknown, found: string[] = [], depth = 0):
   return found;
 }
 
-/** The body of `exchange` as JSON, or undefined where it is not. */
-export function answeredJson(exchange: Exchange): unknown {
+function jsonOr(text: string): unknown {
   try {
-    return JSON.parse(exchange.answered);
+    return JSON.parse(text);
   } catch {
     return undefined;
   }
+}
+
+/** The body of `exchange` as JSON, or undefined where it is not. */
+export const answeredJson = (exchange: Exchange): unknown => jsonOr(exchange.answered);
+
+/** A device operation's receipt as the phone handed it back, with the type of the operation it answers. */
+export interface Receipt { readonly operation: string; readonly outcome: string; readonly status?: string; readonly code?: string }
+
+const receiptPath = /^\/api\/client-devices\/proposals\/[^/]+\/receipt$/u;
+
+/** The receipt of every device operation the phone handed back over `exchanges`: its outcome, the status its result names, and the operation's type from the proposal the agent answered with. */
+export function receiptsOf(exchanges: readonly Exchange[]): Receipt[] {
+  return exchanges.flatMap((exchange) => {
+    if (exchange.method !== "POST" || !receiptPath.test(exchange.path)) return [];
+    const asked = jsonOr(exchange.asked);
+    const receipt = isRecord(asked) && isRecord(asked.receipt) ? asked.receipt : undefined;
+    const operation = operationTypes(answeredJson(exchange))[0] ?? "unknown";
+    if (receipt === undefined) return [{ operation, outcome: "unreadable" }];
+    const result = isRecord(receipt.result) ? receipt.result : {};
+    return [{
+      operation, outcome: String(receipt.outcome),
+      ...(typeof result.status === "string" ? { status: result.status } : {}), ...(typeof receipt.code === "string" ? { code: receipt.code } : {}),
+    }];
+  });
 }
 
 /** Device operations of proposals named by the reply or acted on during the case. */

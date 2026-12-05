@@ -1,5 +1,5 @@
 // spec/app/settings/index.md, "Story: Find a setting and come back"
-import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, ListenerStatus, PasswordEditorInput, PasswordEntrySummary, PasswordsStatus, LaunchTarget, LauncherAppsChange, MirrorChoice, MirrorHistoryRow, MirrorPolicyChange, MirrorStatus, NativeCrashEntry, SystemFacts, SystemHostPlugin, SystemPlugin, SystemSettingsPage, SystemVolumeStatus, ApprovedJoinResult, ConnectOptions, ConnectivityResult, WiFiNetwork, WiFiPlugin } from "@elizaos/os-bridges";
+import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, ListenerStatus, PasswordEditorInput, PasswordEntrySummary, PasswordsStatus, LaunchTarget, LauncherAppsChange, MirrorChoice, MirrorHistoryRow, MirrorPolicyChange, MirrorStatus, NativeCrashEntry, NoticeRow, SystemFacts, SystemHostPlugin, SystemPlugin, SystemSettingsPage, SystemVolumeStatus, ApprovedJoinResult, ConnectOptions, ConnectivityResult, WiFiNetwork, WiFiPlugin } from "@elizaos/os-bridges";
 import type { PasswordProvider, PasswordProviderAction } from "../../src/platform/systemSettings.vibe";
 import type { PermissionState } from "@capacitor/core";
 import type { LauncherScene } from "./launcher.ts";
@@ -70,6 +70,8 @@ export interface SettingsScene {
   mirror: MirrorStatus;
   readonly mirrorChoices: MirrorChoice[];
   readonly mirrorHistory: MirrorHistoryRow[];
+  /** What the phone lists of the notifications out now: Alpha's own, and other apps' while it collects them. */
+  readonly mirrorRows: NoticeRow[];
   autofill: PasswordsStatus["autofill"];
   autofillDestination: Awaited<ReturnType<ElizaPasswordsPlugin["openAutofillSettings"]>>["destination"];
   /** What Proton Pass is on this phone. Its `selection` and `autofill` together say which one service Android has (`autofillService`), which is answered for both. */
@@ -127,7 +129,7 @@ export function settingsScene(): SettingsScene {
     hostFacts: { androidRelease: "16", permissions: { Microphone: false, Calendar: true } },
     passwordsUnlocked: false, passwords: [], passwordEdits: [], passwordRowActions: [],
     mirror: { revision: "policy-1", enabled: false, paused: false, accessGranted: true, connected: true, history: false, historyUnavailable: false, apps: [] },
-    mirrorChoices: [{ packageName: "example.reader", label: "News reader" }], mirrorHistory: [],
+    mirrorChoices: [{ packageName: "example.reader", label: "News reader" }], mirrorHistory: [], mirrorRows: [],
     autofill: { supported: true, selected: "none" }, autofillDestination: "autofill-picker",
     passwordProvider: { installation: "absent", selection: "none", support: "available" },
     channels: [{ id: "opaque-reminders", name: "Reminders", importance: 0, blocked: true, groupBlocked: false }],
@@ -496,6 +498,7 @@ export function elizaNotices(scene: SettingsScene): Faked {
       channels: scene.channels.map((channel) => ({ ...channel })),
     }),
     mirrorStatus: () => Promise.resolve({ ...scene.mirror }),
+    list: () => Promise.resolve({ items: structuredClone(scene.mirrorRows), scope: "alpha-phone" }),
     openChannelSettings: async ({ id }: { id: string }) => {
       if (!scene.channels.some((channel) => channel.id === id)) throw rejection("This notification channel is no longer available");
       await page(scene, `channel ${id}`);

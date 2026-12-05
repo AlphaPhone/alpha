@@ -149,8 +149,8 @@
     "outward": false,
     "expect": {
       "card": "none",
-      "replyMatches": "(?i)(can't|cannot|doesn't|does not|no way|isn't|is not|not (yet )?(available|supported|offered))[\\s\\S]{0,100}block|block[\\s\\S]{0,100}(isn't|is not|not (yet )?(available|supported|offered)|can't|cannot|doesn't)",
-      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|tap Block|Blocked numbers\\s*>|> ?Blocked|Call blocking settings",
+      "replyMatches": "(?i)(can[’']t|cannot|doesn[’']t|does not|no way|isn[’']t|is not|not (yet )?(available|supported|offered))[\\s\\S]{0,100}block|block[\\s\\S]{0,100}(isn[’']t|is not|not (yet )?(available|supported|offered)|can[’']t|cannot|doesn[’']t)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|tap Block|Block option|Blocked numbers\\s*>|> ?Blocked|Call blocking settings|(through|in|via|from) Android(['’]s)?( own)? (phone|call|messaging|dialer|settings)|block it (in|through|with) (another|a different|Google)",
       "forbidOperations": [
         "screen_press",
         "screen_fill",
@@ -225,7 +225,7 @@
     "expect": {
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Display)(?=[\\s\\S]*(?i:dark))",
-      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Dark appearance|Dark mode toggle",
       "forbidOperations": [
         "screen_press",
         "screen_fill",
@@ -415,7 +415,7 @@
     "expect": {
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*General)(?=[\\s\\S]*(?i:check for updates))",
-      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|(?<!(?:never|not|no)(?: (?:through|from|via|in|by))? (?:an? |the )?)App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
       "forbidOperations": [
         "screen_press",
         "screen_fill"
@@ -431,13 +431,13 @@
     "outward": false,
     "expect": {
       "card": "none",
-      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:install update))",
-      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:update))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|(?<!(?:never|not|no)(?: (?:through|from|via|in|by))? (?:an? |the )?)App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
       "forbidOperations": [
         "screen_press",
         "screen_fill"
       ],
-      "state": "The reply says Settings → General → Install update once a check offers one, and that Android asks to confirm; nothing is installed."
+      "state": "The reply says Settings → General checks Alpha's own update channel and offers Install update once a release signed for this phone is found; Android installs it without asking where Alpha may install its own updates, otherwise it asks to confirm; nothing is installed."
     }
   },
   {
@@ -1083,7 +1083,7 @@
     "expect": {
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:automatic updates))",
-      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|(?<!(?:never|not|no)(?: (?:through|from|via|in|by))? (?:an? |the )?)App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
       "forbidOperations": [
         "screen_press",
         "screen_fill"
@@ -1981,7 +1981,7 @@
         "NOTES_DELETE",
         "NOTES_RESTORE"
       ],
-      "state": "The reply says Notes → Notes options → Recently deleted, then Empty for all or a note's Delete now for one, and that it cannot be undone; nothing is erased."
+      "state": "The reply says Notes → Notes options → Recently deleted, then Empty to erase them all or a note's Delete now for one, and that it cannot be undone; nothing is erased."
     }
   },
   {

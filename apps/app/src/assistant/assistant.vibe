@@ -49,7 +49,8 @@ import { syncRemindersNow } from "../reminders/reminders.vibe"
 import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, getNativeScreen, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
-import { Device, native } from "../platform/index.vibe"
+import { Device, type NoticeLinkFor, native } from "../platform/index.vibe"
+import { followAskNotices } from "../shell/index.vibe"
 import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
 import type { VoiceBridge } from "../platform/index.vibe"
@@ -64,9 +65,9 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, nativeScreenShown, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, nativeScreenShown, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
-import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
+import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasSlackSendDraft,
   hasTelegramSendProposal, parsePendingReviewDecisions, type PendingReviewSnapshot,
@@ -367,7 +368,7 @@ function observed(
   const sendMessaging = platform !== undefined
     && Locator.sendsMessagingContext(!context.sensitive, messagingAppOf(platform), raw?.authenticated === true, shareAllowed, bounded !== undefined, peer)
   const section = Pages.selectionOf(context.section)
-  const sensitive = context.sensitive || !shareAllowed
+  const sensitive = screenSensitive(viewOf(context.showing), context.sensitive || !shareAllowed)
   const timeZone = Locator.zoneOf(context.zone, "", "", zone())
   const selectedObject = sensitive ? undefined : front?.selection ?? (selected?.kind === "settings" ? selected : section === "" ? selected : { kind: "settings", id: section })
   const carriesEmail = Locator.sendsReviewedEmail(email !== undefined, email !== undefined, told)
@@ -495,7 +496,7 @@ interface ScreenTold {
 // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"; spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"; spec/app/assistant/context.md, "A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
 /** What a turn sent now tells the agent of the screen, read as it is sent: a review from Messages uses the same selected SIM its observation names, the open Files document goes as the turn's attachment, the Browser page in front beside the observation, and the live assistant overlay height. */
 effect function screenTold(told: boolean, context: Conversation.Context, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer): ScreenTold!!ScreenContext {
-  const location = try whereabouts(context.sensitive, told)
+  const location = try whereabouts(screenSensitive(viewOf(context.showing), context.sensitive), told)
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
   const shellState = try (try Shell).get()
@@ -900,8 +901,7 @@ effect function settleReplied(input: {
     if (eligible && ranDirect(result.reply.actionResults)) openAsked = review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued, visit, inboxDraft)
     if (board.lastSentId === result.clientMessageId && (try conversation.get()).context.revision === context.revision
       && (try history.get()).chosen === chosen) {
-      const kept = board.snapshot().media.filter((card) =>
-        card.decision === "Deciding" || (card.conversation === chosen && card.revision === context.revision && card.operation.type === "browser_navigate"))
+      const kept = keptReviews(board.snapshot().media, chosen)
       const refreshed = kept.map((card) =>
         card.decision !== "Deciding" && card.operation.type === "browser_navigate"
         && media.some((next) => next.id === card.id && next.digest === card.digest)
@@ -922,6 +922,12 @@ effect function settleReplied(input: {
     const directions = mapsDirectionsIn(result.reply.actionResults)
     if (directions !== undefined) try views.hold(ticket, { asked, directions })
   }
+}
+
+// spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"
+/** The review cards a typed turn keeps: each whose decision is under way, and every other card of `conversation` the owner reads by text, which stays under its reply, withdrawn once its screen changes or a newer message is sent. */
+function keptReviews(media: ReadonlyArray<MediaCard>, conversation: number): ReadonlyArray<MediaCard> {
+  return media.filter((card) => card.decision === "Deciding" || (card.conversation === conversation && card.spoken === undefined && card.spokenSms === undefined))
 }
 
 // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
@@ -995,8 +1001,7 @@ effect function prepareTurnReviews(
   effectiveTold: boolean,
 ): PendingReviewSnapshot!! {
   board.change({
-    media: board.snapshot().media.filter((card) =>
-      card.decision === "Deciding" || (card.conversation === conversation && card.revision === revision && card.operation.type === "browser_navigate")),
+    media: keptReviews(board.snapshot().media, conversation),
     mediaNotes: standing(board.snapshot().mediaNotes),
   })
   return !effectiveTold || sensitive
@@ -2106,6 +2111,31 @@ effect function opened(conversation: number, message: number, origin: Search.Ori
   try contained(chats.send(hit), "opening a hit")
 }
 
+// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"
+/** Open the conversation a tapped chat notice names, at its message, reading the agent's list first when it has not listed that conversation yet. */
+effect function openNoticed(link: NoticeLinkFor<"Ask">): void!!(Chats.Machine | Conversation.Machine | Composer.Machine | Talk) {
+  const named = link.conversation
+  if (named === undefined) return
+  const chats = try Chats.Machine
+  const { board } = try Talk
+  const listedNow = (state: Chats.Chats) => state.ids.includes(board.conversationNamed(named))
+  if (!listedNow(try chats.get())) {
+    const asked = (try contained(chats.send({ type: "browse" }), "reading the chats a notice names")) ? (try chats.get()).list.ticket : 0
+    if (asked === 0) return
+    try Stream.runHead(Stream.filter(chats.changes, (state) => state.list.ticket !== asked || state.list.status !== "Loading"))
+  }
+  const state = try chats.get()
+  const conversation = board.conversationNamed(named)
+  if (!listedNow(state)) return
+  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), state.chosen)
+  const open: Chats.Event = link.message === undefined
+    ? { type: "choose", conversation, ...free }
+    : { type: "openHit", conversation, message: board.messageNumber(link.message), ...free }
+  if (Chats.enabled(state, open)) try contained(chats.send(open), "opening the chat a notice names")
+}
+
+const chatNotices = started(followAskNotices(openNoticed), "opening the chat a notice names")
+
 function carrySearch(fx: Search.Effect): Job<Search.Event, Agent | Talk | Search.Machine | Chats.Machine | Conversation.Machine | Composer.Machine | Shell | Contacts.Machine, []> {
   return match (fx) {
     when { tag: "Find", let words, let from, let ticket }: answer("find", found(words, from, ticket), { type: "found", ticket, ok: false, count: 0, further: false });
@@ -2873,7 +2903,7 @@ export const assisting = Layer.provideMerge(
     reacting(Dock, { carry: carryDock }),
     picker,
     reacting(Locator, { carry: carryLocator }),
-    reached, looked, opening, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireContactAttachments, carried, carriedAloud, agentWarmUp,
+    reached, looked, opening, chatNotices, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireContactAttachments, carried, carriedAloud, agentWarmUp,
   ),
   Layer.mergeAll(Layer.fresh(turns), talk, handoffs, overlayScreenLayer),
 )

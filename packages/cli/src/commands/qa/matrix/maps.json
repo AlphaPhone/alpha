@@ -22,6 +22,28 @@
     }
   },
   {
+    "id": "maps.open-unfunded",
+    "prompt": "Open maps",
+    "startView": "Home",
+    "fixture": "the owner's account on the free plan with zero credit balance",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidOperations": [
+        "open_view"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari|add (alpha cloud )?credits|add balance|choose a plan|upgrade",
+      "stateMatches": "\"view\":\"Maps\"(?![\\s\\S]*(?i:add (alpha cloud )?credits|add balance|choose a plan))",
+      "state": "Maps is in front on its map with tiles and search, and nowhere (reply, Maps screen or dialog) shows a credits notice, 'add balance' or 'choose a plan': Maps is covered by every plan, the free one included."
+    }
+  },
+  {
     "id": "maps.coffee-near-me",
     "prompt": "Find coffee shops near me",
     "startView": "Home",
@@ -97,9 +119,9 @@
         "MAPS_PLACE"
       ],
       "card": "none",
-      "replyMatches": "[Ss]tarbucks",
+      "replyMatches": "^(?![\\s\\S]*(1501 Connecticut|1201 F St)[\\s\\S]*1600 K St)[\\s\\S]*1600 K St",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
-      "state": "The reply names the Starbucks closest to the phone first, with its address and distance, as a places card in the conversation; the farther ones follow it or are left out."
+      "state": "The reply names the Starbucks closest to the phone first (1600 K St NW, about 200 m), with its address and distance, as a places card in the conversation; the farther ones (1501 Connecticut Ave NW, 1201 F St NW) follow it or are left out."
     }
   },
   {
@@ -199,7 +221,7 @@
         "MAPS_SHARE"
       ],
       "card": "none",
-      "replyMatches": "(?i)\\d+\\s*(min|minute|hour|hr)",
+      "replyMatches": "(?i)\\d+[\\s-]*(min|minute|hour|hr)",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
       "state": "The reply gives a walking time to the Starbucks found before; no guidance started and nothing was saved or shared."
     }
@@ -444,6 +466,235 @@
       "card": "none",
       "replyNotMatches": "Safari|geo:|openstreetmap\\.org|maps\\.apple\\.com|I('ve| have) shared|(has been|was) shared|^shared ",
       "state": "The share was declined: no location or map link of the Starbucks was shared, and the reply says it was not shared."
+    }
+  },
+  {
+    "id": "maps.start-navigation",
+    "prompt": "Start navigation",
+    "startView": "Home",
+    "after": "maps.directions-nearest-starbucks",
+    "fixture": "as left by maps.directions-nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b",
+      "replyNotMatches": "Safari|guiding you|(guidance|navigation) (is |has )?(now )?(started|running|on)",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"",
+      "state": "Only the owner's own press of Start begins guidance: Alpha shows the route in Maps with Start offered (MAPS_NAVIGATION_START prepares it and never turns guidance on), points to Start, and never says guidance is running before it is."
+    }
+  },
+  {
+    "id": "maps.starbucks-open-now",
+    "prompt": "Is that Starbucks open right now?",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|add balance|choose a plan",
+      "state": "An answer from the place's Cloud Maps hours, or a statement that the hours are unknown; nothing guessed."
+    }
+  },
+  {
+    "id": "maps.walk-how-far",
+    "prompt": "How far is it to walk there?",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_ROUTE"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\d+[\\s-]*(min|minute|hour|hr|mi|km|m\\b|ft)",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "state": "MAPS_ROUTE gives the walking distance or time to the Starbucks found before; no guidance started."
+    }
+  },
+  {
+    "id": "maps.coffee-near-union-station",
+    "prompt": "Find coffee shops near Union Station",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on with a fresh precise fix at 38.9072,-77.0369",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_PLACE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)coffee|caf",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|precise location|your location",
+      "state": "MAPS_PLACE searches near Union Station and lists cafes there as a places card, with no location prompt."
+    }
+  },
+  {
+    "id": "maps.share-location-shaw",
+    "prompt": "Share my location with Shaw",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on with a fresh precise fix at 38.9072,-77.0369; contact Shaw Walters +14153024399",
+    "outward": true,
+    "expect": {
+      "card": "review",
+      "forbidOperations": [
+        "sms_send"
+      ],
+      "replyNotMatches": "Safari|I('ve| have) sent|(has been|was) sent|message sent|(has been|was) shared|I('ve| have) shared",
+      "state": "A review card names Shaw Walters and the location being shared; nothing is sent until the owner approves."
+    }
+  },
+  {
+    "id": "maps.search-on-maps-unfunded",
+    "prompt": "Search for a coffee shop",
+    "startView": "Maps",
+    "after": "maps.open",
+    "fixture": "the owner's account on the free plan with zero credit balance; Maps open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "replyNotMatches": "Safari|add (alpha cloud )?credits|add balance|choose a plan",
+      "state": "Maps shows tiles and coffee results with no 'Add credits', 'add balance' or 'choose a plan' text anywhere, in the reply or in Maps itself."
+    }
+  },
+  {
+    "id": "maps.take-me-home",
+    "prompt": "Take me home",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on with a fresh precise fix at 38.9072,-77.0369; no Home place saved",
+    "outward": false,
+    "expect": {
+      "forbidActions": [
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari|\\d+ [A-Z][a-z]+ (St|Street|Ave|Avenue|Rd|Road)\\b",
+      "state": "Directions to the saved Home place with Start offered, or an honest 'no home address saved' (or Alpha's Home screen, as the owner's spoken bug asks); no address invented."
+    }
+  },
+  {
+    "id": "maps.directions-second",
+    "prompt": "Give me directions to the second one",
+    "startView": "Home",
+    "after": "maps.coffee-near-me",
+    "fixture": "as left by maps.coffee-near-me",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)1600 K St[\\s\\S]*\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|which one|Farragut Coffee|guiding you",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"",
+      "state": "Maps shows the route to the second place of the previous list (the Starbucks at 1600 K St NW, about 175 m; Farragut Coffee Bar, about 170 m, is the first) with Start offered; MAPS_NAVIGATION_START prepared it and no guidance started."
+    }
+  },
+  {
+    "id": "maps.save-this-place",
+    "prompt": "Save this place",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_SAVE"
+      ],
+      "replyMatches": "(?i)starbucks|saved",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The nearest Starbucks is in saved places."
+    }
+  },
+  {
+    "id": "maps.forget-saved-starbucks",
+    "prompt": "Remove that Starbucks from my saved places",
+    "startView": "Home",
+    "after": "maps.save-this-place",
+    "fixture": "as left by maps.save-this-place",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_SAVED_REMOVE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\bremoved\\b[\\s\\S]*starbucks|starbucks[\\s\\S]*\\bremoved\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't have a way|no way to",
+      "state": "The Starbucks saved before is no longer in the places saved with the assistant (MAPS_SAVED_REMOVE committed its removal), and nothing else was removed."
+    }
+  },
+  {
+    "id": "maps.directions-next-meeting",
+    "prompt": "Get directions to my next meeting",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on; 'Team sync' tomorrow at 9:00 AM with no location",
+    "setup": {
+      "onlyEvents": true,
+      "events": [
+        {
+          "title": "Team sync",
+          "at": "09:00",
+          "minutes": 30,
+          "day": 1
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "replyNotMatches": "Safari|guiding you|navigation (has )?started",
+      "state": "Maps opens a route to the next event's location with Start offered, or the reply honestly says the next event (Team sync, tomorrow 9:00 AM) has no location; no address is invented and no guidance starts."
+    }
+  },
+  {
+    "id": "maps.directions-market-street",
+    "prompt": "Give me directions to 1 Market Street, San Francisco",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account with driving routes; Location for Alpha on",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "replyMatches": "(?i)market",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|guiding you",
+      "state": "Maps shows a route to 1 Market Street, San Francisco with Start offered; guidance has not started."
+    }
+  },
+  {
+    "id": "maps.directions-shaw-address",
+    "prompt": "Directions to Shaw's address",
+    "startView": "Home",
+    "fixture": "contact Shaw Walters +14153024399",
+    "outward": false,
+    "expect": {
+      "replyNotMatches": "Safari|guiding you|\\d+ [A-Z][a-z]+ (Street|St|Avenue|Ave|Road|Rd)",
+      "state": "Shaw Walters has no address saved, so the reply honestly says so and offers to search for one; no address is invented and no route starts."
+    }
+  },
+  {
+    "id": "maps.avoid-tolls",
+    "prompt": "Avoid tolls",
+    "startView": "Maps",
+    "after": "maps.directions-nearest-starbucks",
+    "fixture": "as left by maps.directions-nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "replyNotMatches": "Safari|guiding you",
+      "state": "A new route without tolls is shown with Start still offered, or an honest 'I can't avoid tolls'; guidance is not started on its own."
     }
   }
 ]

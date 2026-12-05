@@ -404,7 +404,9 @@ function Library({ runtime, onBack, onOpen, onResetData }: Pick<BrowserProps, "r
     if (!sent) yield* cancelHistory();
   });
   return <>
-    <BrowserLibrary bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
+    <BrowserLibrary section={state?.section ?? "Bookmarks"}
+      onSection={(section) => { if (can({ type: "showSection", section })) void send({ type: "showSection", section }); }}
+      bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
       loading={state === undefined || state.read.status === "Loading" || state.read.status === "Idle"}
       failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} onDownloads={() => void runtime.runPromise(openDownloads)}
       onRemoveBookmark={can({ type: "unmark" }) ? (entry) => void runtime.runPromise(setMark(entry, false)) : undefined}
