@@ -111,11 +111,11 @@ fixture that generates the expected tool calls. The default scripted
 provider echoes an unconfigured request.
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
-On Android, standalone activities publish their current controls through
-the elected Assistant's Direct Actions session. The apps verify each
-other's signer and bind each offer to the foreground activity, view and
-revision. AlphaCore's floating Assistant uses the offer when **See screen**
-is on. Its resident can answer an explicit screen question from that
+On Android 13 and later, standalone activities publish their current
+controls through the elected Assistant's Direct Actions session. The apps
+verify each other's signer and bind each offer to the foreground activity,
+view and revision. AlphaCore's floating Assistant uses the offer when
+**See screen** is on. Its resident can answer an explicit screen question from that
 description, or route a named press or fill back to the activity. Controls
 that require review present the exact proposed action before it can run.
 The activity returns the outcome after checking its own visible result.
