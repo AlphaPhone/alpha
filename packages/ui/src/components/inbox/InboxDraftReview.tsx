@@ -60,6 +60,7 @@ export function InboxDraftReview({ open, operation, from, to, cc = [], bcc = [],
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next && !confirming) onCancel(); }}>
       <SheetContent
+        data-screen-withheld=""
         title={title}
         actions={
           <>

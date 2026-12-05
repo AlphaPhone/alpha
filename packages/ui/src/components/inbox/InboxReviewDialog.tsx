@@ -43,6 +43,7 @@ export function InboxReviewDialog({ open, title, children, noLabel = "No", yesLa
         <AlertDialogPrimitive.Overlay ref={coversDock} className="fixed inset-0 z-alert overflow-hidden overscroll-contain bg-foreground/45 in-data-[alpha-portal-root]:absolute dark:bg-background/70" />
         <AlertDialogPrimitive.Content
           ref={layerRef}
+          data-screen-withheld=""
           {...(children ? {} : { "aria-describedby": undefined })}
           className="fixed inset-x-4 bottom-[max(--spacing(18),calc(var(--alpha-safe-bottom)+--spacing(4)))] z-alert mx-auto max-h-[calc(var(--alpha-viewport-height,100dvh)-5.5rem)] max-w-md overflow-auto overscroll-contain rounded-tile border border-border/60 bg-popover p-5 text-popover-foreground shadow-md outline-none in-data-[alpha-portal-root]:absolute in-data-[alpha-covered]:bottom-4 in-data-[alpha-native-keyboard=true]:bottom-4 dark:border-border"
         >

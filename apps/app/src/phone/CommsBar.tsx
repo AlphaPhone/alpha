@@ -201,7 +201,7 @@ function CommsQuery({ runtime, phone, placeholder, onAsk, onTalk }: { runtime: D
   } : undefined;
   const [query, type, clearQuery] = useTyped(owned?.value ?? draft, owned?.onChange ?? ((text) => { setDraft(text); return undefined; }));
   return (
-    <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
+    <form data-screen-withheld={owned === undefined ? "" : undefined} className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
       event.preventDefault();
       const value = new FormData(event.currentTarget).get("query");
       if (typeof value !== "string") return;
@@ -214,8 +214,8 @@ function CommsQuery({ runtime, phone, placeholder, onAsk, onTalk }: { runtime: D
         value={query} maxLength={owned?.maxLength} onChange={(event) => type(event.currentTarget.value)}
         className="h-11 min-w-0 flex-1 rounded-full border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
       {query.trim() === "" && onTalk
-        ? <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={onTalk}><Mic /></Button>
-        : <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>}
+        ? <Button size="icon" variant="ghost" type="button" data-screen-withheld="" aria-label="Talk" onClick={onTalk}><Mic /></Button>
+        : <Button size="icon" variant="ghost" type="submit" data-screen-withheld="" aria-label="Ask Alpha"><ArrowUp /></Button>}
     </form>
   );
 }
