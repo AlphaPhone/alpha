@@ -104,6 +104,7 @@ it("matches the owner's scripted prompt across standalone agent-host notes", asy
     const fallback = { status: 200, json: { choices: [{ message: { content: "[answer] You said: " } }] } };
     await postJson(`${provider.origin}/operator/model`, { system, prompt, reply: { kind: "text", parts: [answer] } });
     expect(await chat(progressNote, repairNote)).toMatchObject(fallback);
+    expect(await chat(user(prompt), user("Note from the agent host, not the person:\nThe owner spoke without text."), repairNote)).toMatchObject(fallback);
     expect(await chat(user(prompt), user([
       { type: "text", text: "Note from the agent host, not the person:\nAn image is attached." },
       { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },

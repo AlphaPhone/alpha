@@ -74,7 +74,7 @@ class InvalidJsonError extends Error {
   }
 }
 
-const standaloneHostNote = /^Note from the agent host(?:, not the person)?:/u;
+const standaloneHostNote = /^Note from the agent host(?:, not the person)?: /u;
 const ownerWords = (text: string) => text.split(/(?:^|\n+)Note from the agent host\b/u, 1)[0].trimEnd();
 const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 
