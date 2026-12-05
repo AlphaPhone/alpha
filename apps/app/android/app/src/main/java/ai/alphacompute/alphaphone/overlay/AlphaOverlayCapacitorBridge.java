@@ -644,8 +644,18 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                         () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
                 }
             }
-            case "review" -> turn.review(options.optString("title"), options.optString("detail"),
-                approved -> resolveCall(callId, jsonObject("approved", approved)));
+            case "review" -> {
+                ScreenAttachment attachment = screenAttachment;
+                AlphaNativeScreen.Operation action = AlphaNativeScreen.Operation.parse(options.optJSONObject("action"));
+                if (options.has("action") && (!enrollmentAdmitted(attachment)
+                    || !attachment.session().nativeScreen().reviewsNoteDraft(action))) {
+                    resolveCall(callId, jsonObject("approved", false));
+                    return;
+                }
+                String title = action == null ? options.optString("title") : action.noteDraftReviewTitle();
+                String detail = action == null ? options.optString("detail") : action.noteDraftReviewDetail();
+                turn.review(title, detail, action, approved -> resolveCall(callId, jsonObject("approved", approved)));
+            }
             case "reply" -> {
                 turn.reply(options);
                 resolveCall(callId, new JSONObject());
@@ -1135,6 +1145,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     AlphaCoreScreenTurn turn = coreScreenTurn;
                     attachment.session().nativeScreen().perform(options,
                         () -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) ? turn.yieldFocus() : null,
+                        action -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) && turn.consumeActionReview(action),
                         applied -> resolveCall(callId, jsonObject("applied", applied)),
                         () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
                 }

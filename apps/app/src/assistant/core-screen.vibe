@@ -1,7 +1,7 @@
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall } from "@elizaos/agent"
 import { Agent, relayedAgent } from "../platform/agent.vibe"
-import { getNativeScreen, performNativeScreenAction } from "../platform/contextBridge.vibe"
+import { getNativeScreen, performNativeScreenAction, type NativeScreenAction } from "../platform/contextBridge.vibe"
 import { choicesDocument, preferenceKeys } from "../platform/preferenceDocuments.vibe"
 import { coreScreenEnrollment } from "./media-review.vibe"
 import { nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
@@ -16,7 +16,7 @@ module native {
     current(input: { id: string; lease: string }): Promise<{ current: boolean }>
     prepare(input: { id: string; lease: string; label: string }): Promise<unknown>
     commit(input: { id: string; lease: string; nonce: string }): Promise<{ applied: boolean }>
-    review(input: { id: string; title: string; detail: string }): Promise<{ approved: boolean }>
+    review(input: { id: string; title: string; detail: string; action?: NativeScreenAction }): Promise<{ approved: boolean }>
     reply(input: { id: string; kind: "preview" | "finished" | "unavailable" | "failed"; text?: string }): Promise<void>
   }
 
@@ -68,6 +68,9 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
   let dispatched = false
   let approvedReview: { readonly proposalId: string; readonly label: string; readonly nonce: string } | undefined
+  const nativeAction = (operation: ScreenOperation): NativeScreenAction => operation.type === "screen_fill"
+    ? { lease: offer.lease, label: operation.label, role: "field", value: operation.value }
+    : { lease: offer.lease, label: operation.label, role: "button" }
   const execute = (operation: ScreenOperation, call: ExecutorCall) => Effect.runPromise(effect {
     if (dispatched || !(try tryPromise(current))) return refused
     dispatched = true
@@ -78,10 +81,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
       const receipt = tryPromise(() => port.commit({ id: input.id, lease: offer.lease, nonce: bound.nonce })) catch () => undefined
       return receipt === undefined ? undefined : receipt.applied ? { kind: "applied" } as const : refused
     }
-    const target = { lease: offer.lease, label: operation.label }
-    const applied = try performNativeScreenAction(operation.type === "screen_fill"
-      ? { ...target, role: "field", value: operation.value }
-      : { ...target, role: "button" })
+    const applied = try performNativeScreenAction(nativeAction(operation))
     return applied === undefined ? undefined : applied ? { kind: "applied" } as const : refused
   })
   const enrolled = try coreScreenEnrollment(runtime, current, execute)
@@ -121,7 +121,13 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const checked = readOperation(operation)
   const direct = !needsPreparation && proposal.direct && checked !== undefined && mayRunDirectly(checked, "NoBinding", true)
     && (operation.type === "screen_press" || !askBeforeActing) && run === "ControlRunsNow"
-  const approved = direct || (try tryPromise(() => port.review({ id: input.id, ...words }))).approved === true
+  const notesDraft = !needsPreparation && run !== "ControlRunsNow" && offer.requiresOwnerReview?.some((index) => {
+    const control = offer.controls[index]
+    return control?.role === (operation.type === "screen_fill" ? "field" : "button") && control.label === operation.label
+  }) === true
+  const approved = direct || (try tryPromise(() => port.review({
+    id: input.id, ...words, ...(notesDraft ? { action: nativeAction(operation) } : {}),
+  }))).approved === true
   if (!(try tryPromise(current)) || !(try tryPromise(enrolled.sameOwner))) return finished
   if (!approved) {
     try ignore(tryPromise(() => enrolled.decide(proposal.id, { digest: proposal.digest, approved: false })))
@@ -131,7 +137,8 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const outcome = try tryPromise(() => enrolled.execute.approve(proposal, {
     live: true, nonsensitive: true, exact: true, forceReview: !direct, requestEligible: direct, reviewed: !direct,
   }))
-  const status = outcome.kind === "settled" && outcome.result.tag === "Applied" ? "Done."
+  const appliedText = notesDraft && operation.type === "screen_fill" ? "Filled the note draft." : "Done."
+  const status = outcome.kind === "settled" && outcome.result.tag === "Applied" ? appliedText
     : outcome.kind === "settled" && outcome.result.tag === "Unknown" ? "Alpha could not confirm the screen action."
     : "Alpha couldn’t start that action."
   return { kind: "finished", text: status } as const

@@ -547,8 +547,14 @@ buttons through the same elected Assistant gesture. Its foreground list
 can offer Notes options, its Notes options menu can offer New folder, and
 its open new-folder draft can offer Folder name and Cancel. An offer can
 be used once, on the activity and screen that drew it. Filling the folder
-name leaves the draft open. Saving a folder is outside this offer. Note
-titles, contents, editors and privately entered values stay on the phone.
+name leaves the draft open. Saving a folder is outside this offer. New note
+opens the ordinary text editor. A visible text editor can offer Title,
+Note and Back to notes. Each requires review because filling can trigger
+autosave and going back can flush the current draft. The review applies to
+one current control and the exact requested value. A fill receipt confirms
+the draft was filled. The Notes editor still owns save and its result.
+Note titles, contents, privately entered values, recording, linked
+editors, deletion, and review surfaces stay on the phone.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.
