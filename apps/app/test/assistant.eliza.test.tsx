@@ -164,14 +164,13 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     const metadata = request !== null && typeof request === "object" && "metadata" in request ? request.metadata : undefined;
     const { observation, screen } = readTurnContext({ content: { metadata } });
     expect.soft(request, view).toMatchObject({ text: prompt });
-    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: false, revision: expect.any(Number) });
+    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: false });
+    expect.soft(observation?.revision, view).toBeTypeOf("number");
     if (expected === "withheld") {
       expect.soft(metadata, view).not.toHaveProperty("screen");
     } else {
-      expect.soft(screen, view).toMatchObject({
-        view: view.toLowerCase(), revision: observation?.revision,
-        controls: expect.arrayContaining([expect.objectContaining(expected)]),
-      });
+      expect.soft(screen, view).toMatchObject({ view: view.toLowerCase(), revision: observation?.revision });
+      expect.soft(screen?.controls.map(({ role, label }) => ({ role, label })), view).toContainEqual(expected);
       expect.soft(screen?.controls.map(({ label }) => label), view).not.toContain("Message Alpha");
     }
     await finishTurn(alpha, chat, before);
