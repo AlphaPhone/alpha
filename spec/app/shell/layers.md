@@ -54,6 +54,7 @@ pure val initial: Layers = { open: List(), holds: Set(), steps: Set() }
 
 ```quint
 pure val idValues = Set("add", "menu", "call")
+pure val fromLayerValues = idValues.union(Set(""))
 pure val placeValues = Set("home", "view:Notes")
 ```
 
@@ -89,12 +90,22 @@ pure def stepBackClosesOnlyTheTop(before: Layers, via: str, after: Layers): bool
   via == "back" implies (after.open.length() == before.open.length() - 1 and after.holds.subseteq(before.holds) and before.holds.subseteq(after.holds))
 ```
 
-### A press on Ask Alpha closes a sheet on top that leaves Ask Alpha usable
+### Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable
+
+A press inside a layer names the layer whose assistant the owner pressed. Only
+the layer currently on top can receive that press. The separate dock sends an
+empty layer id. A layer that covers Ask Alpha accepts
+neither press.
 
 ```quint
-pure def canPressAssistant(l: Layers): bool = l.open.length() > 0 and not(top(l).covers)
+pure def canPressAssistant(l: Layers, fromLayer: str): bool =
+  l.open.length() > 0 and not(top(l).covers) and (fromLayer == "" or fromLayer == top(l).id)
 
-pure def pressAssistant(l: Layers): Layers = back(l)
+pure def pressAssistant(l: Layers, fromLayer: str): Layers =
+  if (fromLayer == "") back(l) else l
+
+pure def lawAnEmbeddedPressKeepsTheLayerItCameFrom(l: Layers, fromLayer: str): bool =
+  (canPressAssistant(l, fromLayer) and fromLayer != "") implies (top(l).id == fromLayer and pressAssistant(l, fromLayer).open == l.open)
 ```
 
 ### Home closes every layer, unless the phone is held

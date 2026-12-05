@@ -4,6 +4,7 @@ import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
 import { openChat, send } from "./assistant.ts";
 import { addToHome } from "./clock.ts";
+import { accountPerUser } from "../steps.ts";
 
 /** The local civil day `days` from today, as Reminders keeps a due date. */
 function day(days: number): string {
@@ -49,13 +50,18 @@ function week(world: Scene) {
 const sync = 'spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"' as const;
 
 /** Reminders read again from the agent, as after a turn of Ask Alpha that ran the agent's REMINDERS_MANAGE action (packages/plugin-assistant/src/reminders.vibe, read by src/assistant/assistant.vibe:477): asked over Reminders, and back to it. */
-async function refreshedFromChat({ page, world, press }: Capture, words = "What is on my list today?", reply = "You have a few reminders today.") {
+async function askedOverReminders({ page, world, press }: Capture, words: string, reply: string) {
   world.ask.nextReplyChunks = [reply];
   world.ask.nextActions = () => [{ action: "REMINDERS_MANAGE", data: { actionName: "REMINDERS_MANAGE" } }];
   await openChat(page);
   await send(page, words);
   await page.getByText(reply).first().waitFor({ timeout: 30_000 });
   await press("back");
+}
+
+async function refreshedFromChat(capture: Capture, words = "What is on my list today?", reply = "You have a few reminders today.") {
+  const { page } = capture;
+  await askedOverReminders(capture, words, reply);
   await page.getByRole("region", { name: "Smart lists" }).or(page.getByLabel("Quick add reminder")).first().waitFor();
   await page.waitForTimeout(2_000);
 }
@@ -414,12 +420,7 @@ export const reminders: AreaFlows = {
         const inChat = async (change: () => void, words: string, reply: string) => {
           change();
           world.reminders.version += 1;
-          world.ask.nextReplyChunks = [reply];
-          world.ask.nextActions = () => [{ action: "REMINDERS_MANAGE", data: { actionName: "REMINDERS_MANAGE" } }];
-          await openChat(page);
-          await send(page, words);
-          await page.getByText(reply).first().waitFor({ timeout: 30_000 });
-          await press("back");
+          await askedOverReminders(capture, words, reply);
           await page.waitForTimeout(2000);
         };
         await openReminders(capture);
@@ -487,17 +488,7 @@ export const reminders: AreaFlows = {
       title: "Another account signs in on this phone",
       stories: ['spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"'],
       world: week,
-      phone: (world) => {
-        world.voice.startupSignIn = {
-          status: ({ environment }) => {
-            const user = sessionStorage.getItem("alpha-capture-user") ?? "user-1";
-            return Promise.resolve({
-              environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
-              account: { signedIn: true, userId: user, organizationId: world.voice.organizationId, credentialId: `${world.voice.credentialId}${user === "user-1" ? "" : "-2"}`, keyExpiresAt: 4_102_444_800_000 },
-            });
-          },
-        };
-      },
+      phone: accountPerUser,
       async run(capture) {
         const { page, shot, world } = capture;
         await openReminders(capture);

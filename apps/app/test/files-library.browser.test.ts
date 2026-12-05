@@ -185,7 +185,7 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
     if (!(trigger instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
     trigger.focus();
     await userEvent.keyboard("{ArrowDown}");
-    const menu = page.getByRole("menu", { name: "Files tools", exact: true });
+    const menu = page.getByRole("dialog", { name: "Files tools", exact: true });
     await menu.getByRole("menuitem", { name: "Scan document", exact: true }).click();
     const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
     await expect.element(scanner).toBeVisible();

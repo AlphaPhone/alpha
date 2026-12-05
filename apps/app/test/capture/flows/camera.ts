@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
+import { asLauncher } from "./shell.ts";
 
 /** A button of the page by its whole name. */
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).first();
@@ -96,7 +97,7 @@ function release() {
 }
 
 /** The page is hidden or shown again, as Android's WebView tells it when the phone locks or another app covers Alpha, and back. */
-async function hidden(page: Page, now: boolean) {
+export async function hidden(page: Page, now: boolean) {
   await page.evaluate((away) => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (away ? "hidden" : "visible") });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -271,9 +272,7 @@ export const camera: AreaFlows = {
       id: "launcher",
       title: "Camera where Alpha is the launcher: no Back drawn",
       stories: ['spec/app/camera/index.md, "Story: Open the camera"', 'spec/app/camera/index.md, "Story: Leave and come back"'],
-      phone: (world) => {
-        world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
-      },
+      phone: asLauncher,
       async run(capture) {
         const { page, shot, press } = capture;
         await openCamera(capture);

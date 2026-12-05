@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "purpose": "Stage the Alpha stallion configuration for the four CP3A.261005.005 verified-boot chains and its ten authenticated OEM firmware descriptors. The board data and mount-table copies belong to Alpha's product contribution.",
+  "project": "vendor/adevtool",
+  "revision": "17df3b79a73e67ad68387b35c7d41c85e1d8103c",
+  "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
+  "patch": "alpha-stallion-verified-boot.patch",
+  "patchSha256": "98a18d9d375524e7c5740a33de9084186b179708b1993d87ffb0c435bc3c1f39",
+  "files": [
+    {
+      "path": "config/mk/google_devices/device/stallion/BoardConfig-base.mk",
+      "beforeSha256": "cf11c1a5ccea327fc7289e69b7d259d4d1508ac61a0497bd1273070f67fe2864",
+      "afterSha256": "5bb1a2d54397e82bb6231805d23dd062d0b0ca1dd426a4f4726868f4f51ba7fd"
+    }
+  ]
+}

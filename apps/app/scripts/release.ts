@@ -1243,7 +1243,7 @@ const commands = {
     const [file = "", reviewed = "", target = "", tools = "", work = ""] = yield* attempt(() => found.need("plan", "plan-sha256", "target-files", "ota-tools", "work"));
     const secrets = Object.fromEntries(CUSTODY_SECRETS.slice(0, 3).map((name) => [name, process.env[name] ?? ""]));
     for (const name of CUSTODY_SECRETS.slice(0, 3)) delete process.env[name];
-    return yield* attempt(() => signOsUpdate({ plan: readFileSync(file), reviewed, target, tools, work, secrets, scratch: found.values.scratch ?? "/dev/shm" }));
+    return yield* Effect.tryPromise({ try: () => signOsUpdate({ plan: readFileSync(file), reviewed, target, tools, work, secrets, scratch: found.values.scratch ?? "/dev/shm" }), catch: refused });
   }),
   "os-manifest": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["ota", "asset", "out", "receipt", "tag"]));
@@ -2083,12 +2083,12 @@ const osArchiveNames = (zip: string) => execFileSync("unzip", ["-Z1", zip], {
 export function admitPixelTargetFiles(zip: string) {
   return releaseArchiveEntries(zip).pipe(
     Effect.mapError((cause) => new ReleaseRefused({ message: cause._tag === "SigningRefused" ? cause.reason : cause.message })),
-    Effect.tap((names) => Effect.tryPromise({ try: () => admitPixelArchiveLayout(zip, names), catch: refused })),
-    Effect.flatMap((names) => attempt(() => {
+    Effect.flatMap((names) => attempt(() => ({ names, misc: pixelMiscInfo(zip) }))),
+    Effect.tap(({ names, misc }) => Effect.tryPromise({ try: () => admitPixelArchiveLayout(zip, names, misc, "full"), catch: refused })),
+    Effect.flatMap(({ names, misc }) => attempt(() => {
       if (names.some((name) => name !== "META/liblz4.so" && /^META\/.*\.(?:py[co]?|sh|so|jar|zip)$/i.test(name))) {
         return refuse("the Pixel archive carries executable signing metadata");
       }
-      const misc = fieldsOf(unzipText(zip, "META/misc_info.txt").split(/\r?\n/).map((line) => line.trim().replace(/\s*=\s*/, "=")).join("\n"));
       const extension = misc.tool_extensions ?? "";
       if ((extension !== "" && extension !== "vendor/google_devices/stallion/../common") || misc.avb_avbtool !== "avbtool"
         || (misc.ext_mkuserimg !== undefined && misc.ext_mkuserimg !== "mkuserimg_mke2fs")
@@ -2107,11 +2107,16 @@ export function admitPixelTargetFiles(zip: string) {
   );
 }
 
+function pixelMiscInfo(zip: string) {
+  return fieldsOf(unzipText(zip, "META/misc_info.txt").split(/\r?\n/).map((line) => line.trim().replace(/\s*=\s*/, "=")).join("\n"));
+}
+
 /** What the rule reads of the unsigned build: whether it keeps its keys, replaces nothing it must not, brings no hook, and is the planned build. */
-export function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin, binding: ReviewedTarget | undefined) {
+export async function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin, binding: ReviewedTarget | undefined) {
   const names = osArchiveNames(zip);
   if (new Set(names).size !== names.length || names.some(unsafeName)) throw new ReleaseRefused({ message: "the OS build's archive names an entry twice or outside itself" });
-  const misc = fieldsOf(unzipText(zip, "META/misc_info.txt"));
+  const misc = pixelMiscInfo(zip);
+  await admitPixelArchiveLayout(zip, names, misc, "preserving");
   const partitions = unzipText(zip, "META/ab_partitions.txt").split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
   const signers: Record<string, { certificate: string | null; private_key: string | null }> = {};
   for (const line of unzipText(zip, "META/apkcerts.txt").split(/\r?\n/)) {
@@ -2210,7 +2215,7 @@ export function osSignedOf(file: string, plan: OsSigningPlan, postTime: number, 
  * enrolled release key read only into `scratch`, a memory-backed directory; keeps the signed update in `work` with a
  * receipt only when it is signed whole by that key for the planned build, and wipes and downgrades nothing.
  */
-export function signOsUpdate({ plan: text, reviewed, target, tools, work, secrets, scratch }: {
+export async function signOsUpdate({ plan: text, reviewed, target, tools, work, secrets, scratch }: {
   readonly plan: Uint8Array; readonly reviewed: string; readonly target: string; readonly tools: string; readonly work: string;
   readonly secrets: Readonly<Record<string, string>>; readonly scratch: string;
 }) {
@@ -2218,7 +2223,7 @@ export function signOsUpdate({ plan: text, reviewed, target, tools, work, secret
   const inputs = digestFile(target) === osPlanOf(text, reviewed, pin).plan.targetFiles.sha256 && digestFile(tools) === pin.sha256;
   const { plan, facts, binding } = osPlanOf(text, reviewed, pin, inputs);
   if (!osPlanAdmitted(facts)) throw new ReleaseRefused({ message: `the OS signing plan is not admitted: ${JSON.stringify(facts)}` });
-  const { build, postTime } = osBuildOf(target, plan, pin, binding);
+  const { build, postTime } = await osBuildOf(target, plan, pin, binding);
   if (!osBuildAdmitted(build)) throw new ReleaseRefused({ message: `the OS build is not one a preserving update may be signed from: ${JSON.stringify(build)}` });
   if (execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") throw new ReleaseRefused({ message: `${scratch} is not memory that never reaches a disk` });
   const [part1 = "", part2 = "", passphrase = ""] = CUSTODY_SECRETS.slice(0, 3).map((name) => secrets[name] ?? "");

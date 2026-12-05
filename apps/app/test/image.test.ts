@@ -12,7 +12,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -141,7 +141,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
-      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" }] } });
+      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" }, { name: "alpha-stallion-verified-boot" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -193,6 +193,55 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(patchText).not.toContain("MANAGE_APP_OPS_MODES");
     const provisionScript = readFileSync(resolve(place("."), "../../infra/pixel-release/image/provision.sh"), "utf8");
     expect(provisionScript).toContain("row[key] === null ? !existsSync(file)");
+  });
+
+  it('stages the Pixel first-stage and recovery mounts and the stock boot chains (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
+    const directory = scratch();
+    const vendor = "vendor/google_devices/stallion/proprietary";
+    const contribution = "vendor/alphaphone/brand/image-features";
+    const tables = ["vendor/etc/fstab.zuma", "vendor/etc/fstab.zumapro", "vendor_ramdisk/system/etc/fstab.zuma",
+      "vendor_ramdisk/system/etc/fstab.zumapro", "recovery/system/etc/recovery.fstab"];
+    const mounts = [
+      ["system", "vbmeta_system"], ["system_dlkm", "vbmeta_system"], ["system_ext", "vbmeta_system"], ["product", "vbmeta_system"],
+      ["vendor", "vbmeta_vendor"], ["vendor_dlkm", "vbmeta"], ["/dev/block/by-name/boot", "boot"], ["/dev/block/by-name/init_boot", "init_boot"],
+    ] as const;
+    const original = (table: string, stock: boolean) => [
+      `# ${table}`, "# /dev/block/by-name/pvmfw /pvmfw emmc defaults slotselect,avb=vbmeta",
+      ...mounts.map(([part, owner]) => `${part} /${basename(part)} auto ro wait,avb=${stock ? owner : "vbmeta"},first_stage_mount`),
+      "/dev/block/by-name/userdata /data f2fs rw wait,formattable", "",
+    ].join("\n");
+    for (const table of tables) {
+      const file = join(directory, vendor, table);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, original(table, false));
+    }
+    stageStallionVerifiedBoot(directory, join(directory, contribution));
+    for (const table of tables) {
+      expect(readFileSync(join(directory, contribution, "verified-boot", table), "utf8")).toBe(original(table, true));
+      expect(readFileSync(join(directory, vendor, table), "utf8")).toBe(original(table, false));
+    }
+    const sources = tables.slice(0, 4).map((table, index) => `${vendor}/${table}:destination${index}`);
+    const files = ["untouched:original", ...sources];
+    const clauses = [
+      `PRODUCT_COPY_FILES := ${files.join(" ")}`, "AB_OTA_PARTITIONS := boot init_boot vbmeta",
+      `include ${contribution}/verified-boot/BoardConfig.mk`,
+      "PARTS := VBMETA_SYSTEM BOOT VBMETA_VENDOR INIT_BOOT",
+      "all:", "\t@echo $(PRODUCT_COPY_FILES)", "\t@echo $(TARGET_RECOVERY_FSTAB)", "\t@echo $(AB_OTA_PARTITIONS)",
+      "\t@echo $(BOARD_AVB_VBMETA_SYSTEM) / $(BOARD_AVB_VBMETA_VENDOR)",
+      "\t@echo $(BOARD_AVB_ROLLBACK_INDEX) $(foreach p,$(PARTS),$(BOARD_AVB_$(p)_ROLLBACK_INDEX_LOCATION):$(BOARD_AVB_$(p)_ROLLBACK_INDEX))",
+      "\t@echo $(BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS)", "",
+    ];
+    const makefile = join(directory, "Makefile");
+    writeFileSync(makefile, clauses.join("\n"));
+    for (const [spl, floor] of [[1780617600, 1791158400], [1796083200, 1796083200]]) {
+      const values = execFileSync("make", ["--no-print-directory", `PLATFORM_SECURITY_PATCH_TIMESTAMP=${spl}`], { cwd: directory, encoding: "utf8" }).trim().split("\n");
+      expect(values).toEqual([
+        files.map((entry) => entry.replace(vendor, `${contribution}/verified-boot`)).join(" "),
+        `${contribution}/verified-boot/recovery/system/etc/recovery.fstab`, "boot init_boot vbmeta vbmeta_system vbmeta_vendor",
+        "pvmfw product system system_dlkm system_ext / vendor", `${floor} 1:${floor} 2:${floor} 3:${floor} 4:${floor}`,
+        `--include_descriptors_from_image ${contribution}/verified-boot/alpha-stallion-stock-firmware.avbmeta`,
+      ]);
+    }
   });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {
@@ -1703,7 +1752,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     product: "alpha_stallion_phone", device: "stallion", targetFingerprint: target.targetFingerprint, buildTimestamp: target.buildTimestamp,
   };
   const text = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
-  const zipped = (directory: string, name: string, entries: Record<string, string>) => {
+  const zipped = (directory: string, name: string, entries: Record<string, string | Buffer>) => {
     const root = join(directory, `${name}-entries`);
     for (const [entry, content] of Object.entries(entries)) {
       mkdirSync(join(root, entry, ".."), { recursive: true });
@@ -1721,6 +1770,29 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "META/liblz4.so": "incremental library",
       "SYSTEM/build.prop": "ro.system.build.type=user\n", "SYSTEM/bin/[": "tool", "SYSTEM/framework/arm64/boot@app.oat": "code",
     };
+    const firmware = "alpha-stallion-stock-firmware.avbmeta";
+    const firmwareEntry = `RADIO/${firmware}`;
+    const stock = readFileSync(place(`aosp/signing/stallion/${firmware}`));
+    const include = `--include_descriptors_from_image vendor/alphaphone/brand/image-features/verified-boot/${firmware}`;
+    const board = { ...admitted, [firmwareEntry]: stock, "META/misc_info.txt": `${misc}avb_vbmeta_args=--rollback_index 1791158400 ${include}\n` };
+    const enrolled = zipped(directory, "stock-firmware", {
+      ...board, "META/apkcerts.txt": "", "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`,
+    });
+    await Effect.runPromise(admitPixelTargetFiles(enrolled));
+    expect((await osBuildOf(enrolled, plan, pin, target)).build).toMatchObject({ abUpdate: true, hooks: false });
+    for (const [name, entries] of [
+      ["missing-firmware", { ...admitted, "META/misc_info.txt": board["META/misc_info.txt"] }],
+      ["unreferenced-firmware", { ...admitted, [firmwareEntry]: stock }],
+      ["other-firmware", { ...board, [firmwareEntry]: Buffer.from(stock).fill(0, 0, 1) }],
+      ["shadowed-firmware", { ...board, [`IMAGES/${firmware}`]: stock }],
+      ["prebuilt-firmware", { ...board, [`PREBUILT_IMAGES/${firmware}`]: stock }],
+      ["flash-firmware", { ...board, "META/fastboot-info.txt": `flash firmware ${firmware}\n` }],
+      ["child-firmware", { ...board, "META/misc_info.txt": `${misc}avb_vbmeta_vendor_args=${include}\n` }],
+      ["firmware-twice", { ...board, "META/misc_info.txt": `${misc}avb_vbmeta_args=${include} ${include}\n` }],
+    ] as const) {
+      const result = await Effect.runPromiseExit(admitPixelTargetFiles(zipped(directory, name, entries)));
+      expect(Exit.isFailure(result) && Cause.squash(result.cause), name).toBeInstanceOf(ReleaseRefused);
+    }
     const portable = zipped(directory, "pixel-user", admitted);
     const contents = join(directory, "pixel-user-entries");
     symlinkSync("[", join(contents, "SYSTEM/bin/sh"));
@@ -1767,7 +1839,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     expect(osSign.ok ? "" : osSign.said).toContain("\"inputs\":false");
   });
 
-  it("signs from a build that keeps its keys and its phone's data, and from no build that replaces data or brings a hook", () => {
+  it("signs from a build that keeps its keys and its phone's data, and from no build that replaces data or brings a hook", async () => {
     const directory = scratch();
     const signers = 'name="Settings.apk" certificate="build/make/target/product/security/platform.x509.pem" private_key="build/make/target/product/security/platform.pk8"';
     const keptSigners = createHash("sha256").update('{"Settings.apk":{"certificate":"build/make/target/product/security/platform.x509.pem","private_key":"build/make/target/product/security/platform.pk8"}}').digest("hex");
@@ -1778,12 +1850,14 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/ab_partitions.txt": partitions, "META/apkcerts.txt": `${signers}\n`,
       "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`, ...more,
     });
-    const read = (zip: string) => osBuildOf(zip, plan, ours, ours.reviewedTargets[0]).build;
+    const read = async (zip: string) => (await osBuildOf(zip, plan, ours, ours.reviewedTargets[0])).build;
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
-    expect(read(build())).toEqual({ signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
-    expect(read(build({}, "system\nuserdata"))).toMatchObject({ dataPartitions: true });
-    expect(read(build({ "META/releasetools.py": "print()" }))).toMatchObject({ hooks: true });
-    expect(osBuildOf(build(), plan, { ...ours, avbKeyConfigurationSha256: digest("rotated") }, ours.reviewedTargets[0]).build.bootKeysKept).toBe(false);
+    expect(await read(build())).toEqual({ signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
+    expect(await read(build({}, "system\nuserdata"))).toMatchObject({ dataPartitions: true });
+    expect(await read(build({ "META/releasetools.py": "print()" }))).toMatchObject({ hooks: true });
+    expect((await osBuildOf(build(), plan, { ...ours, avbKeyConfigurationSha256: digest("rotated") }, ours.reviewedTargets[0])).build.bootKeysKept).toBe(false);
+    const unreviewed = build({ "META/misc_info.txt": "ab_update=true\navb_vbmeta_args=--include_descriptors_from_image other.avbmeta\n" });
+    await expect(read(unreviewed)).rejects.toThrow("enrolled RADIO file");
   });
 
   it("keeps no update its metadata says wipes or downgrades, nor one that no certificate signs whole", () => {

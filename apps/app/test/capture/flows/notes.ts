@@ -308,19 +308,24 @@ function holdReads(world: Scene) {
 
 /** The conversation opened over Notes from its dock. */
 /** What eliza's agent says of a request the owner reviews on the phone (agent-host `device-actions/proposal/action.vibe`, `reviewText`). */
-const reviewed = "Review this request on your phone before it can run.";
+export const reviewed = "Review this request on your phone before it can run.";
+
+export function pending(world: Scene, id: string, operation: Parameters<typeof textReview>[2], minutes: number) {
+  const review = world.telephony.textReview ?? textReview(world.notes.owner, id, operation);
+  world.telephony.textReview = review;
+  review.proposal.id = id;
+  review.proposal.state = "pending";
+  review.proposal.expiresAt = new Date(Date.now() + minutes * 60_000).toISOString();
+  review.proposal.payload.operation = operation;
+  return review;
+}
 
 /**
  * The agent's next turn: a Notes change `id` of `operation` proposed for the owner's review, as eliza's plugin-notes grounds it (`device-proposals.vibe`):
  * reviewed, so it names no message of the owner's (agent-host `proposal/offer.vibe` `carriesMessage`, `proposal-review.vibe` `devicePayload`).
  */
-function proposes(world: Scene, id: string, operation: Parameters<typeof textReview>[2]) {
-  const review = world.telephony.textReview ?? textReview(world.notes.owner, id, operation);
-  world.telephony.textReview = review;
-  review.proposal.id = id;
-  review.proposal.state = "pending";
-  review.proposal.expiresAt = new Date(Date.now() + 300_000).toISOString();
-  review.proposal.payload.operation = operation;
+export function proposes(world: Scene, id: string, operation: Parameters<typeof textReview>[2], minutes = 5) {
+  pending(world, id, operation, minutes);
   world.ask.nextReplyChunks = [reviewed];
   world.ask.nextActions = () => [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
 }
@@ -329,6 +334,69 @@ async function converse(page: Page) {
   await tap(page, "Open conversation");
   await page.getByLabel("Message Alpha").waitFor();
   await page.waitForTimeout(800);
+}
+
+async function unreadableDraft(capture: Capture) {
+  await notesList(capture);
+  await unsavedDraft(capture);
+  await garbleDraft(capture);
+  await restart(capture, "Open Enclave launch");
+  await text(capture.page, "The unsaved draft could not be read back");
+}
+
+async function refusedNewNote(capture: Capture, title: string, body?: string) {
+  const { page, world } = capture;
+  await notesList(capture);
+  world.notes.refusing = true;
+  await tap(page, "New note");
+  await page.getByLabel("Title").fill(title);
+  if (body !== undefined) await page.getByLabel("Note", { exact: true }).fill(body);
+  await text(page, "Couldn't save the note");
+}
+
+async function refusedUnsavedDraft(capture: Capture, title: string) {
+  await refusedNewNote(capture, title);
+  await tap(capture.page, "Back to notes");
+  await text(capture.page, `Unsaved ${title}`);
+}
+
+async function playDesignSync(capture: Capture) {
+  const { page } = capture;
+  await notesList(capture);
+  await openNote(page, "Design sync");
+  await tap(page, "Play recording");
+  await button(page, "Stop recording playback").waitFor();
+}
+
+function fieldAudioPhone(world: PhoneWorld) {
+  world.notes.audio.set("field-recording", { noteId: "field", durationMs: 32_000 });
+  world.voice.noteTranscription = (window) => Promise.resolve(window.offsetMs === 0 ? "The gate closes at dusk, so we start at four." : "Bring the long lens and a spare battery.");
+}
+
+async function removeWebSource(page: Page) {
+  await choose(page, "More", "Remove source");
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await button(page, "Open Groceries").waitFor();
+  await page.waitForTimeout(1500);
+}
+
+async function startRecording(capture: Capture, ms: number) {
+  await notesList(capture);
+  await record(capture.page, ms);
+}
+
+function promptMicrophone(world: PhoneWorld) {
+  world.notes.microphone = { grant: "prompt", prompts: 0, settings: 0 };
+}
+
+function grantedMicrophone(world: PhoneWorld) {
+  world.notes.microphone = { grant: "granted", prompts: 0, settings: 0 };
+}
+
+async function openMicPrompt(capture: Capture) {
+  await notesList(capture);
+  await tap(capture.page, "Record voice note");
+  await opened(capture.page, "microphone");
 }
 
 export const notes: AreaFlows = {
@@ -606,11 +674,7 @@ export const notes: AreaFlows = {
       stories: ['spec/app/notes/transfer.md, "Story: Import and export a text file"', 'spec/app/notes/editor.md, "Story: Keep my draft through a restart"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await unsavedDraft(capture);
-        await garbleDraft(capture);
-        await restart(capture, "Open Enclave launch");
-        await text(page, "The unsaved draft could not be read back");
+        await unreadableDraft(capture);
         await capture.onPhone((world) => {
           if (world.notes.documents) world.notes.documents.wrote = "unverified";
         });
@@ -680,12 +744,7 @@ export const notes: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot, world } = capture;
-        await notesList(capture);
-        world.notes.refusing = true;
-        await tap(page, "New note");
-        await page.getByLabel("Title").fill("Half a thought");
-        await page.getByLabel("Note", { exact: true }).fill("About the porch light");
-        await text(page, "Couldn't save the note");
+        await refusedNewNote(capture, "Half a thought", "About the porch light");
         await shot("a new note that cannot be saved yet");
         await tap(page, "Back to notes");
         await text(page, "Unsaved Half a thought");
@@ -715,14 +774,8 @@ export const notes: AreaFlows = {
       device: "browser",
       stories: ['spec/app/notes/editor.md, "Story: Keep my draft through a restart"'],
       async run(capture) {
-        const { page, shot, world } = capture;
-        await notesList(capture);
-        world.notes.refusing = true;
-        await tap(page, "New note");
-        await page.getByLabel("Title").fill("Never mind");
-        await text(page, "Couldn't save the note");
-        await tap(page, "Back to notes");
-        await text(page, "Unsaved Never mind");
+        const { page, shot } = capture;
+        await refusedUnsavedDraft(capture, "Never mind");
         await shot("an unsaved draft waits: Reopen or Discard");
         await restart(capture, "Open Enclave launch");
         await shot("after a restart");
@@ -1073,21 +1126,18 @@ export const notes: AreaFlows = {
         await tap(page, "Copy text");
         await text(page, "Sharing is unavailable.");
         await shot("the note changed under the share: nothing handed over");
-        await capture.press("home");
-        await notesList(capture);
-        await openNote(page, "Enclave launch");
-        await choose(page, "More", "Share");
-        await button(page, "Close share").waitFor();
-        await tap(page, "Email");
-        await page.waitForTimeout(1500);
+        const shareVia = async (target: string) => {
+          await capture.press("home");
+          await notesList(capture);
+          await openNote(page, "Enclave launch");
+          await choose(page, "More", "Share");
+          await button(page, "Close share").waitFor();
+          await tap(page, target);
+          await page.waitForTimeout(1500);
+        };
+        await shareVia("Email");
         await shot("Email chosen: a new email holds the note, for me to review");
-        await capture.press("home");
-        await notesList(capture);
-        await openNote(page, "Enclave launch");
-        await choose(page, "More", "Share");
-        await button(page, "Close share").waitFor();
-        await tap(page, "Share");
-        await page.waitForTimeout(1500);
+        await shareVia("Share");
         await shot("Share chosen: handed to the phone's share sheet");
         await page.keyboard.press("Escape");
         await page.getByLabel("Title").waitFor();
@@ -1143,10 +1193,7 @@ export const notes: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await openNote(page, "Design sync");
-        await tap(page, "Play recording");
-        await button(page, "Stop recording playback").waitFor();
+        await playDesignSync(capture);
         await shot("the voice note playing");
         await page.waitForTimeout(4000);
         await shot("playing on, four seconds in");
@@ -1252,10 +1299,7 @@ export const notes: AreaFlows = {
       id: "summarised",
       title: "A summary of the transcript I added, asked for through Ask Alpha and written to the note",
       world: fieldRecording,
-      phone: (world) => {
-        world.notes.audio.set("field-recording", { noteId: "field", durationMs: 32_000 });
-        world.voice.noteTranscription = (window) => Promise.resolve(window.offsetMs === 0 ? "The gate closes at dusk, so we start at four." : "Bring the long lens and a spare battery.");
-      },
+      phone: fieldAudioPhone,
       stories: ['spec/app/notes/voice.md, "Story: Read and use the transcript"'],
       async run(capture) {
         const { page, shot, world } = capture;
@@ -1334,20 +1378,14 @@ export const notes: AreaFlows = {
         await tap(page, "Cancel");
         await shot("Cancel closed the question");
         await page.route("**/api/notes/interact", (route) => route.fulfill({ status: 409, json: { error: "The note changed" } }));
-        await choose(page, "More", "Remove source");
-        await page.getByRole("button", { name: "Remove", exact: true }).click();
-        await button(page, "Open Groceries").waitFor();
-        await page.waitForTimeout(1500);
+        await removeWebSource(page);
         await shot("Remove closed the link note at once");
         await openNote(page, "The case for on-device agents");
         await text(page, /Couldn’t remove the web source|couldn’t confirm removing/);
         await shot("opened again: the removal refused");
         await page.unroute("**/api/notes/interact");
         await page.route("**/api/notes/interact", (route) => route.abort("connectionreset"));
-        await choose(page, "More", "Remove source");
-        await page.getByRole("button", { name: "Remove", exact: true }).click();
-        await button(page, "Open Groceries").waitFor();
-        await page.waitForTimeout(1500);
+        await removeWebSource(page);
         await openNote(page, "The case for on-device agents");
         await text(page, /couldn’t confirm removing the web source/);
         await shot("opened again: the removal's answer never came, unconfirmed");
@@ -1422,10 +1460,7 @@ export const notes: AreaFlows = {
       stories: ['spec/app/notes/recording.md, "Story: Discard a recording"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await text(page, "Recording");
-        await page.waitForTimeout(1500);
+        await startRecording(capture, 1500);
         await tap(page, "Discard recording");
         await shot("asked: Discard?");
         await tap(page, "Keep");
@@ -1463,10 +1498,7 @@ export const notes: AreaFlows = {
       stories: ['spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await text(page, "Recording");
-        await page.waitForTimeout(28_000);
+        await startRecording(capture, 28_000);
         await shot("recording for half a minute");
         await page.reload();
         const recorder = page.getByRole("region", { name: "Voice recording" });
@@ -1530,14 +1562,8 @@ export const notes: AreaFlows = {
         'spec/app/notes/voiceDeletion.md, "Story: Restart, and another owner"',
       ],
       async run(capture) {
-        const { page, shot, world } = capture;
-        await notesList(capture);
-        world.notes.refusing = true;
-        await tap(page, "New note");
-        await page.getByLabel("Title").fill("Only mine");
-        await text(page, "Couldn't save the note");
-        await tap(page, "Back to notes");
-        await text(page, "Unsaved Only mine");
+        const { page, shot } = capture;
+        await refusedUnsavedDraft(capture, "Only mine");
         await shot("my notes, my voice note and my unsaved draft");
         await nextOwner(capture);
         await shot("the next owner sees only their notes, no draft of mine");
@@ -1555,10 +1581,7 @@ export const notes: AreaFlows = {
       stories: ['spec/app/notes/recording.md, "Story: Another owner never hears my recording"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await text(page, "Recording");
-        await page.waitForTimeout(1500);
+        await startRecording(capture, 1500);
         await tap(page, "Pause");
         await shot("my recording, paused");
         await nextOwner(capture);
@@ -1693,9 +1716,7 @@ export const notes: AreaFlows = {
     {
       id: "android-asks",
       title: "Leave Notes while Android asks for the microphone",
-      phone: (world) => {
-        world.notes.microphone = { grant: "prompt", prompts: 0, settings: 0 };
-      },
+      phone: promptMicrophone,
       stories: [
         'spec/app/notes/microphone.md, "Story: Leave Notes while Android asks"',
         'spec/app/notes/microphone.md, "Story: Allow the microphone for a voice note"',
@@ -1732,15 +1753,11 @@ export const notes: AreaFlows = {
     {
       id: "android-denies",
       title: "Say no to the microphone: Record then opens Android's Settings",
-      phone: (world) => {
-        world.notes.microphone = { grant: "prompt", prompts: 0, settings: 0 };
-      },
+      phone: promptMicrophone,
       stories: ['spec/app/notes/microphone.md, "Story: Allow the microphone for a voice note"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await opened(page, "microphone");
+        await openMicPrompt(capture);
         await shot("Android's prompt open");
         await capture.onPhone((world) => world.notes.microphone?.answer?.("prompt" as "denied"));
         await button(page, "Record voice note").waitFor();
@@ -2019,11 +2036,7 @@ export const notes: AreaFlows = {
       stories: ['spec/app/notes/editor.md, "Story: Keep my draft through a restart"', 'spec/app/notes/transfer.md, "Story: Import and export a text file"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await unsavedDraft(capture);
-        await garbleDraft(capture);
-        await restart(capture, "Open Enclave launch");
-        await text(page, "The unsaved draft could not be read back");
+        await unreadableDraft(capture);
         await shot("the draft could not be read back: Save out draft or Discard draft, nothing new begun");
         await tap(page, "Discard draft");
         await shot("asked before the draft is dropped");
@@ -2185,19 +2198,14 @@ export const notes: AreaFlows = {
     {
       id: "record-phone",
       title: "Recording on the phone: from Home, and a microphone that fails",
-      phone: (world) => {
-        world.notes.microphone = { grant: "granted", prompts: 0, settings: 0 };
-      },
+      phone: grantedMicrophone,
       stories: [
         'spec/app/notes/recording.md, "Story: Record a voice note"',
         'spec/app/notes/recording.md, "Story: Leave Notes while recording"',
       ],
       async run(capture) {
         const { page, shot, world } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await text(page, "Recording");
-        await page.waitForTimeout(3000);
+        await startRecording(capture, 3000);
         await shot("recording on the phone");
         await capture.press("home");
         await page.waitForTimeout(3000);
@@ -2241,16 +2249,11 @@ export const notes: AreaFlows = {
     {
       id: "record-call",
       title: "A phone call pauses a recording on the phone",
-      phone: (world) => {
-        world.notes.microphone = { grant: "granted", prompts: 0, settings: 0 };
-      },
+      phone: grantedMicrophone,
       stories: ['spec/app/notes/recording.md, "Story: Record a voice note"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await text(page, "Recording");
-        await page.waitForTimeout(3000);
+        await startRecording(capture, 3000);
         await capture.onPhone((phone) => {
           phone.telephony.live = [{ id: "call-1", state: "active", connectedAt: Date.now() }];
           phone.telephony.report();
@@ -2427,8 +2430,7 @@ export const notes: AreaFlows = {
       stories: ['spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await record(page, 3000);
+        await startRecording(capture, 3000);
         await shot("recording, nothing written yet");
         await reopened(capture);
         await shot("after a crash: nothing was written, nothing is left");
@@ -2490,14 +2492,11 @@ export const notes: AreaFlows = {
     {
       id: "recording-hours",
       title: "A recording past an hour",
-      phone: (world) => {
-        world.notes.microphone = { grant: "granted", prompts: 0, settings: 0 };
-      },
+      phone: grantedMicrophone,
       stories: ['spec/app/notes/recording.md, "Story: Record a voice note"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await record(page, 3000);
+        await startRecording(capture, 3000);
         await capture.onPhone((world) => {
           const tape = world.notes.microphone?.tape;
           if (tape !== undefined) tape.heldMs += 3_600_000 + 23 * 60_000;
@@ -2513,9 +2512,7 @@ export const notes: AreaFlows = {
     {
       id: "record-calling",
       title: "A call already on: Record in the Notes header, and Android's prompt allowed during one",
-      phone: (world) => {
-        world.notes.microphone = { grant: "prompt", prompts: 0, settings: 0 };
-      },
+      phone: promptMicrophone,
       stories: ['spec/app/notes/recording.md, "Story: Record a voice note"', 'spec/app/notes/microphone.md, "Story: Allow the microphone for a voice note"'],
       async run(capture) {
         const { page, shot } = capture;
@@ -2524,9 +2521,7 @@ export const notes: AreaFlows = {
           phone.telephony.live = live === true ? [{ id: "call-1", state: "active", connectedAt: Date.now() }] : [];
           phone.telephony.report();
         }, on);
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await opened(page, "microphone");
+        await openMicPrompt(capture);
         await call(true);
         await page.waitForTimeout(2000);
         await capture.onPhone((world) => world.notes.microphone?.answer?.("granted"));
@@ -2582,15 +2577,11 @@ export const notes: AreaFlows = {
     {
       id: "android-allows",
       title: "Allow the microphone while Notes waits: the recording starts",
-      phone: (world) => {
-        world.notes.microphone = { grant: "prompt", prompts: 0, settings: 0 };
-      },
+      phone: promptMicrophone,
       stories: ['spec/app/notes/microphone.md, "Story: Allow the microphone for a voice note"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await opened(page, "microphone");
+        await openMicPrompt(capture);
         await shot("Android's prompt open, the recording waiting behind it");
         await capture.onPhone((world) => world.notes.microphone?.answer?.("granted"));
         await text(page, /^Recording$/);
@@ -2968,10 +2959,7 @@ export const notes: AreaFlows = {
       id: "voice-trouble",
       title: "A voice note's writes refused, unknown and cut off, and playing to its end",
       world: fieldRecording,
-      phone: (world) => {
-        world.notes.audio.set("field-recording", { noteId: "field", durationMs: 32_000 });
-        world.voice.noteTranscription = (window) => Promise.resolve(window.offsetMs === 0 ? "The gate closes at dusk, so we start at four." : "Bring the long lens and a spare battery.");
-      },
+      phone: fieldAudioPhone,
       stories: [
         'spec/app/notes/voice.md, "Story: Read and use the transcript"',
         'spec/app/notes/voice.md, "Story: Listen to a voice note"',
@@ -3107,10 +3095,7 @@ export const notes: AreaFlows = {
       stories: ['spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"'],
       async run(capture) {
         const { page, shot } = capture;
-        await notesList(capture);
-        await tap(page, "Record voice note");
-        await text(page, "Recording");
-        await page.waitForTimeout(28_000);
+        await startRecording(capture, 28_000);
         await shot("recording on the phone for half a minute");
         await page.reload();
         const recorder = page.getByRole("region", { name: "Voice recording" });
@@ -3132,11 +3117,8 @@ export const notes: AreaFlows = {
       title: "Another owner takes the phone while my voice note plays",
       stories: ['spec/app/notes/voice.md, "Story: Another owner never hears my voice notes"'],
       async run(capture) {
-        const { page, shot } = capture;
-        await notesList(capture);
-        await openNote(page, "Design sync");
-        await tap(page, "Play recording");
-        await button(page, "Stop recording playback").waitFor();
+        const { shot } = capture;
+        await playDesignSync(capture);
         await shot("my voice note playing");
         await nextOwner(capture);
         await shot("the next owner: my voice note let go, nothing playing");
