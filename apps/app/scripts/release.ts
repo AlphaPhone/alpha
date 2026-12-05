@@ -273,17 +273,20 @@ const anonymous = (url: string) => {
   return at !== undefined && at.protocol === "https:" && at.username === "" && at.password === "";
 };
 
-function singleAnonymousHop(
-  url: string,
+function singleHttpsHop(
+  target: string | Lock,
   bound: number,
   destination?: string,
 ): Promise<{ readonly statusCode: number; readonly location: string | null; readonly served?: Served }> {
+  const url = typeof target === "string" ? target : compareUrl(target);
+  const headers: Record<string, string> = { "user-agent": "AlphaPhone-release", "cache-control": "no-cache, no-store", "accept-encoding": "identity" };
+  if (typeof target !== "string" && process.env.GH_TOKEN) headers.authorization = `Bearer ${process.env.GH_TOKEN}`;
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     let sink: ReturnType<typeof createWriteStream> | undefined;
     const req = https.request(
       url,
-      { method: "GET", headers: { "user-agent": "AlphaPhone-release", "cache-control": "no-cache, no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
+      { method: "GET", headers, timeout: IDLE_TIMEOUT_MS },
       (res) => {
         const statusCode = res.statusCode ?? 0;
         const location = typeof res.headers.location === "string" ? res.headers.location : null;
@@ -373,7 +376,7 @@ const anonymousRead = (
       if (options.allowedHosts !== undefined && !options.allowedHosts.has(parsed.hostname.toLowerCase())) {
         throw new Error(`${parsed.hostname} is outside the allowed channel host set`);
       }
-      const answer = await singleAnonymousHop(at, bound, options.destination);
+      const answer = await singleHttpsHop(at, bound, options.destination);
       if (answer.statusCode >= 300 && answer.statusCode < 400 && answer.location !== null) {
         if (hop === maxHops) throw new Error(`${url} redirects more than ${maxHops} times`);
         at = new URL(answer.location, at).href;
@@ -908,10 +911,12 @@ const commands = {
     yield* attempt(() => writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" }));
     return manifest;
   }),
-  upstream: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
+  upstream: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [out = ""] = yield* attempt(() => flags(argv, ["out"]).need("out"));
     const lock = yield* attempt(() => elizaLock());
-    const answer = JSON.parse(text(yield* port.read(compareUrl(lock), MANIFEST_BYTES))) as { readonly status?: string; readonly merge_base_commit?: { readonly sha?: string } };
+    const { served } = yield* Effect.tryPromise({ try: () => singleHttpsHop(lock, MANIFEST_BYTES), catch: (cause) => cause instanceof ReleaseRefused ? cause : refused(cause) });
+    if (!served) return yield* new ReleaseRefused({ message: "GitHub redirected the source comparison" });
+    const answer = yield* attempt(() => JSON.parse(text(served)) as { readonly status?: string; readonly merge_base_commit?: { readonly sha?: string } });
     const record: UpstreamRecord = { ...lock, status: answer.status ?? "", mergeBase: answer.merge_base_commit?.sha ?? "" };
     yield* attempt(() => writeFileSync(out, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" }));
     if (upstreamBlocks(compared(record, lock))) return yield* new ReleaseRefused({ message: `${lock.branch} does not reach the eliza pin ${lock.commit}; the compare is ${out}` });
