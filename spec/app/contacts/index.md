@@ -159,6 +159,10 @@ Contacts has no owner search button or search field, and the closed Ask
 Alpha bar addresses Alpha without filtering the list. A filter Alpha
 applies or a filter chip narrows the list, and clearing it or pressing Back
 while filtered returns to All contacts before Back leaves Contacts.
+In the standalone loaded list, Ask Alpha can press Clear filter on the
+current filter. The offer names the button without the query or contact
+names. The press settles when the same list shows the accepted unfiltered
+read.
 
 ```quint
 pure def narrowed(s: Contacts): bool = s.sought or s.chip != Everyone
