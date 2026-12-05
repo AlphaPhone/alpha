@@ -168,6 +168,7 @@ export effect function takeSaved(fields: Fields): boolean!!(Editor.Machine | Key
 export effect function startForm(edit: Event, day: number, row?: Row) {
   const editor = try Editor.Machine
   const state = try editor.get()
+  if (!Editor.enabled(state, edit)) return
   if (state.banner !== "Available") {
     const fields: Fields = row === undefined ? blank(day, try (try Time).latest()) : rowFields(row)
     try ignore(keep(fields, state.owner))

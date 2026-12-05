@@ -562,6 +562,11 @@ event shows its people other than the owner, whose own answer it offers
 instead, the organizer named as such and each other's reply in Alpha's
 words.
 
+After the owner opens an event in packaged Calendar, Ask Alpha can use
+Back and open Event actions where the event offers an ordinary local edit.
+The fixed labels name the navigation. The event's title and contents
+stay with Calendar.
+
 ```quint
 pure def canOpenEvent(s: Calendar, id: int, local: bool, web: bool): bool =
   s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and uncovered(s) and id > 0 and s.phoneRows + s.googleRows > 0

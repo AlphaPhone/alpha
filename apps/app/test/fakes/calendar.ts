@@ -92,6 +92,7 @@ export interface CalendarScene {
   /** The phone's own calendars and their events, whether Android grants Calendar access, whether the owner denies its prompt, and how often it was asked. */
   readonly calendars: AndroidCalendarRow[];
   phoneEvents: AndroidCalendarEvent[];
+  phoneSaves: number;
   granted: boolean;
   denies: boolean;
   /** The phone's events, by id, that mark their time free or tentative rather than busy. */
@@ -147,7 +148,7 @@ export interface CalendarScene {
 export function calendarScene(): CalendarScene {
   return {
     events: [], writes: [], keys: new Map(), down: false, stalled: false, queued: false,
-    calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
+    calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], phoneSaves: 0, granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
     creations: new Map(), acknowledgedCreations: new Set(), lost: false, lostWithoutInsert: false, refusesCreate: false, acknowledgeFails: false, handedOff: 0, handoffs: [],
     reviewed: [], review: "applied",
     control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [], heldInspectDeletion: [],
@@ -488,6 +489,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return Promise.resolve(event ? { status: "ready", revision: revisionOf(event), sourceRevision: revisionOf(event) } : { status: "conflict" });
     },
     save(input) {
+      scene.phoneSaves += 1;
       if (input.id === undefined || input.id === "") return create(input, input.creationId, false, false, Boolean(input.separateCreation));
       const event = find(input.id);
       if (!event || input.expected?.revision !== revisionOf(event)) return Promise.resolve({ status: "conflict" });
@@ -496,6 +498,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return Promise.resolve({ status: "saved", id: event.id, calendarId: idOf(event.calendarId) });
     },
     saveOptions({ event, creationId, separateCreation }) {
+      scene.phoneSaves += 1;
       if (event.allDay && (event.timeZone !== "UTC" || event.end <= event.begin || event.begin % 86_400_000 !== 0 || event.end % 86_400_000 !== 0)) return Promise.reject(rejection("Invalid all-day event"));
       return create(event, creationId, event.allDay, Boolean(event.rrule), separateCreation);
     },

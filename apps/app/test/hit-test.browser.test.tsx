@@ -1162,6 +1162,70 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneEvents).toEqual([]);
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/calendar/editor.md, "Story: Write an event"
+  it('Works an existing Calendar event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+    world.calendar.granted = true;
+    const title = "Private existing event";
+    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    const event = { id: "1", calendarId: "local", title, body: "Private event notes", location: "Private event room",
+      begin, end: begin + 3_600_000, allDay: false, recurring: false };
+    world.calendar.phoneEvents.push({ ...event });
+    await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    await page.getByRole("button", { name: /^Private existing event,/ }).click();
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    await expect.element(heading).toBeVisible();
+    const detail = thinOffer();
+    expect(detail).toMatchObject({ view: "calendar", layer: "calendar-event-detail" });
+    await actThin("Event actions");
+    await expect.element(page.getByRole("menuitem", { name: "Edit event", exact: true })).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("calendar-event-actions");
+    const actions = thinOffer();
+    expect(actions).toMatchObject({ view: "calendar", layer: "calendar-event-actions", controls: [
+      expect.objectContaining({ label: "Edit event" }),
+    ] });
+    await actThin("Edit event");
+    const form = page.getByRole("group", { name: "Calendar draft", exact: true });
+    const titleField = form.getByRole("textbox", { name: "Title", exact: true });
+    await expect.element(titleField).toHaveValue(title);
+    const draft = thinOffer();
+
+    expect(draft).toMatchObject({ view: "calendar", layer: "calendar-edit-event" });
+    const offered = JSON.stringify([detail, actions, draft]);
+    for (const privateValue of [title, event.body, event.location]) expect(offered).not.toContain(privateValue);
+    expect(draft?.controls.some(({ label }) => label === "Save event")).toBe(false);
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    const staleTitle = thinOffer()?.controls.find(({ label }) => label === "Title")?.id ?? "";
+    expect(staleTitle).not.toBe("");
+    await form.getByRole("button", { name: "Back to event", exact: true }).click();
+    await expect.element(heading).toBeVisible();
+    await page.getByRole("button", { name: "Event actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Edit event", exact: true }).click();
+    await expect.element(titleField).toHaveValue(title);
+    expect(thinBridge()?.perform(staleTitle, "Obsolete title")).toBe("refused");
+    const changedTitle = "New private event draft";
+    await actThin("Title", changedTitle);
+    await expect.element(titleField).toHaveValue(changedTitle);
+    await actThin("Start time", "10:30");
+    await expect.element(form.getByLabelText("Start time", { exact: true })).toHaveValue("10:30");
+    const location = form.getByRole("textbox", { name: "Location", exact: true });
+    location.element().scrollIntoView({ block: "center" });
+    await actThin("Location", "Draft room");
+    await expect.element(location).toHaveValue("Draft room");
+    expect(JSON.stringify(thinOffer())).not.toContain("Draft room");
+
+    await actThin("Back to event");
+    await expect.element(heading).toBeVisible();
+    expect(thinOffer()?.controls.some(({ label }) => label === "Event actions")).toBe(false);
+    await actThin("Back to calendar");
+    await expect.element(heading).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
+    await expect.element(titleField).toHaveValue(changedTitle);
+    expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
+    expect(world.calendar.phoneEvents).toEqual([event]);
+  }, 30_000);
+
   it('Works the blank tab in the thin Browser (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
