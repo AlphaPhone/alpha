@@ -48,7 +48,7 @@ import type { Telephony } from "../platform/index.vibe"
 import { syncRemindersNow } from "../reminders/reminders.vibe"
 import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
-import { Agent, type ActiveForegroundContext, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
+import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, getNativeScreen, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
@@ -64,7 +64,7 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, nativeScreenShown, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import {
@@ -356,6 +356,7 @@ function observed(
   email?: ReviewedEmail,
   useTranscript = false,
   chatHeight?: ChatHeight,
+  nativeScreen?: NativeScreenOffer,
 ) {
   if (!told) return undefined
   const platform = showingPlatform(context.showing)
@@ -372,10 +373,13 @@ function observed(
   const carriesEmail = Locator.sendsReviewedEmail(email !== undefined, email !== undefined, told)
   const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "canonical-note", sensitive, told)
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
-  const screen = screenShown(viewOf(context.showing), context.revision, sensitive, told)
+  const view = viewOf(context.showing)
+  const screen = nativeScreen === undefined
+    ? screenShown(view, context.revision, sensitive, told)
+    : nativeScreenShown(nativeScreen, view, context.revision, sensitive, told)
   const encoded = encodeTurnContext({
     observation: {
-      view: viewOf(context.showing), revision: context.revision, sensitive, timeZone,
+      view, revision: context.revision, sensitive, timeZone,
       ...(sensitive || context.day <= 0 ? {} : { calendarDay: { date: dateOfDay(context.day), timeZone } }),
       ...(selectedObject === undefined ? {} : { selectedObject }),
       ...(location === undefined ? {} : { location }),
@@ -505,6 +509,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
+  const nativeScreen = seeSelection && view === "notes" && currentSurface().mode === "overlay" ? try getNativeScreen() : undefined
   // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
   const accountOpen = (view === "settings" || view === "inbox") && layerListed(layerState, accountLayerId)
   const account = accountOpen ? accountSectionNow() : undefined
@@ -526,7 +531,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     : undefined
   const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
   const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
-  const observation = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const observation = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight, nativeScreen)
   const turnContext = observation?.metadata
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
   const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined

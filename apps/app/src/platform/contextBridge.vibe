@@ -103,6 +103,8 @@ module bridge {
   }
 
   interface AlphaOverlayHostPlugin {
+    getNativeScreen(options: Record<string, never>): Promise<unknown>
+    performNativeScreenAction(options: NativeScreenAction): Promise<unknown>
     setTouchableRegions(options: {
       readonly rects: ReadonlyArray<TouchableRect>
       readonly density: number
@@ -434,6 +436,44 @@ export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, Alp
 
 const contextName = "AlphaContext"
 const overlayName = "AlphaOverlayHost"
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+const NativeScreen = Schema.Struct({
+  view: Schema.Literal("notes"),
+  layer: Schema.Literal("notes-list"),
+  revision: Schema.Int,
+  lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
+  controls: Schema.Array(Schema.Struct({
+    role: Schema.Literals(["field", "button"]),
+    label: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} ]{0,119}$/u)),
+  })),
+})
+const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
+const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
+
+export type NativeScreenOffer = typeof NativeScreen.Type
+
+type NativeScreenAction =
+  | { readonly lease: NativeScreenOffer["lease"]; readonly role: "button"; readonly label: string }
+  | { readonly lease: NativeScreenOffer["lease"]; readonly role: "field"; readonly label: string; readonly value: string }
+
+/** Reads the active Android Assistant's app-owned control offer, keeping the lease on this phone. */
+export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
+  if (!registered(overlayName)) return undefined
+  const response = try tryPromise(() => overlayPlugin().getNativeScreen({})) catch () => undefined
+  const offered = NativeScreenReply(response)
+  if (Option.isNone(offered)) return undefined
+  const screen = offered.value.screen
+  return screen.revision > 0 && screen.controls.length > 0 && screen.controls.length <= 16 ? screen : undefined
+}
+
+/** Asks the Android Assistant to run one control, leaving an unconfirmed result unknown. */
+export effect function performNativeScreenAction(action: NativeScreenAction): (boolean | undefined)!! {
+  if (!registered(overlayName)) return false
+  const response = try tryPromise(() => overlayPlugin().performNativeScreenAction(action)) catch () => undefined
+  const receipt = NativeScreenActionReply(response)
+  return Option.isSome(receipt) ? receipt.value.applied : undefined
+}
 const deviceName = "AlphaDevice"
 
 /** Publish a bounded foreground context snapshot to `AlphaCore` when `AlphaContext` is registered. */

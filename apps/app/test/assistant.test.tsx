@@ -2,7 +2,7 @@
 import { systemNoticeText } from "@elizaos/core";
 import { Effect } from "effect";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Attachments } from "../gen/app__assistant__attachments.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
@@ -412,6 +412,60 @@ it('Let my agent see the screen in front and work its controls: a press my messa
       expect.objectContaining({ operationId: "press-notes" }), expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
     ]);
   }, { timeout: 10_000 });
+});
+
+it('Works the labeled controls of foreground native Notes through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const endpoint: Faked = () => ({
+    getNativeScreen: () => Promise.resolve({
+      screen: {
+        view: "notes", layer: "notes-list", revision: 5, lease: "48f112b6-4c28-49a8-bdf6-d6074fb346fa",
+        controls: [{ role: "field", label: "Search your notes", value: "prior query" }, { role: "button", label: "Grid view" }],
+      },
+    }),
+    performNativeScreenAction: ({ lease, label, role, value }: { lease: string; label: string; role: string; value?: string }) => {
+      if (lease !== "48f112b6-4c28-49a8-bdf6-d6074fb346fa") return Promise.resolve({ applied: false });
+      if (role === "field" && label === "Search your notes" && value === "planning") return Promise.resolve({ applied: true });
+      return Promise.resolve({ applied: role === "button" && label === "Grid view" && value === undefined });
+    },
+    setTouchableRegions: () => Promise.resolve(),
+    setFocusable: () => Promise.resolve(),
+  });
+  const originalUrl = window.location.href;
+  window.history.replaceState(null, "", "?surface=overlay");
+  onTestFinished(() => window.history.replaceState(null, "", originalUrl));
+  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint } }), only("assistant"), { world, surface: { mode: "overlay" } });
+  const runtime = assistant.runtime(alpha);
+  await until(alpha, runtime, Conversation, (state) => state.ready && state.observing);
+  await drawn(() => window.dispatchEvent(new CustomEvent("alpha-assist-context", { detail: { packageName: "ai.alphacompute.native.notes", view: "Notes" } })));
+  await until(alpha, runtime, Conversation, ({ context }) => context.showing.tag === "App" && context.showing.view === "Notes");
+  await until(alpha, alpha.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded");
+  await vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull());
+  if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden) await press("Type");
+  world.ask.metadata = [];
+
+  const run = async (words: string, operation: { type: "screen_press"; label: string } | { type: "screen_fill"; label: string; value: string }, id: string) => {
+    const review = textReview(world.notes.owner, id, operation);
+    world.telephony.textReview = review;
+    world.ask.nextReplyChunks = ["I can do that."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+    };
+    await until(alpha, runtime, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    write(words);
+    await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
+    await press("Send");
+    await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: id })]), { timeout: 10_000 });
+  };
+  await run("Fill Search your notes with planning", { type: "screen_fill", label: "Search your notes", value: "planning" }, "native-notes-fill");
+  await run("Press Grid view", { type: "screen_press", label: "Grid view" }, "native-notes-press");
+  expect(world.ask.metadata?.map((one) => (one as { screen?: unknown }).screen)).toEqual(
+    Array.from({ length: 2 }, () => expect.objectContaining({ view: "notes", controls: [
+      { role: "field", label: "Search your notes" }, { role: "button", label: "Grid view" },
+    ] })),
+  );
+  expect(JSON.stringify(world.ask.metadata)).not.toMatch(/48f112b6|prior query/);
 });
 
 it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
