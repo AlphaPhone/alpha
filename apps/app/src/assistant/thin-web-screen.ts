@@ -41,10 +41,10 @@ function shown(node: HTMLElement): Displayed | undefined {
 
 function actionOf({ control, element }: SeenControl): Action | undefined {
   if (screenControlRun(control, false) !== "ControlRunsNow") return undefined;
-  if (control.role === "field") return { kind: "fill" };
+  if (control.role === "field") return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill" } : undefined;
   const next = element.getAttribute(controlMarker);
   if (next) return { kind: "navigation", layer: next };
-  if (control.role === "option" || control.role === "tab" || control.role === "toggle") {
+  if (((control.role === "option" || control.role === "tab") && control.value !== "selected") || control.role === "toggle") {
     return { kind: "selection", element, value: control.value };
   }
   return undefined;

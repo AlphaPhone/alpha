@@ -33,7 +33,7 @@ export type SettingsTopPageProps = SettingsAndroidProps &
   };
 
 const links: SettingsPageLink[] = [
-  { page: "general", title: "General", icon: <Settings /> },
+  { page: "general", title: "General", icon: <Settings />, thinLayer: "settings-general" },
   { page: "privacy", title: "Privacy", icon: <Shield /> },
   { page: "about", title: "About", icon: <Info /> },
 ];
