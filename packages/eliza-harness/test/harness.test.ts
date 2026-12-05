@@ -145,7 +145,9 @@ describe("the eliza harness", () => {
       await checkoutSource({ root, commit }, source);
       expect(fs.readFileSync(path.join(root, "sdk"), "utf8")).toBe("pinned SDK");
       fs.renameSync(source, path.join(dir, "disconnected"));
+      fs.rmSync(path.join(root, "sdk"));
       await checkoutSource({ root, commit }, source);
+      expect(fs.readFileSync(path.join(root, "sdk"), "utf8")).toBe("pinned SDK");
       expect(git(root, "rev-parse", "HEAD")).toBe(commit);
       const pack = path.join(dir, "pack");
       await checkoutSource({ root: pack, commit }, root);

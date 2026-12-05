@@ -134,11 +134,23 @@ function linked(at: Checkout) {
   }
 }
 
+/** The pinned commit's objects are present and no tracked file differs from it: a checkout trimmed or edited after its build is not one to use. */
+function intact(at: Pick<Checkout, "commit" | "root">): boolean {
+  if (!hasCommit(at.root, at.commit)) return false;
+  try {
+    execFileSync("git", ["diff", "--quiet", "--exit-code", at.commit, "--"], { cwd: at.root, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function ready(at: Checkout = checkout()): boolean {
   const before = readStamp(at);
   return before.commit === at.commit
     && missingPackages(at, before).length === 0
     && headCommit(at.root) === at.commit
+    && intact(at)
     && fs.existsSync(path.join(at.bundle, "agent.mjs"))
     && fs.existsSync(path.join(at.cloud, "dist/src/main.js"));
 }
@@ -228,8 +240,9 @@ export async function prepare() {
 
 async function build(at: Checkout) {
   const before = readStamp(at);
-  const packages = missingPackages(at, before);
-  if (before.commit !== at.commit) await buildBase(at);
+  const rebuildBase = before.commit !== at.commit || !intact(at);
+  const packages = rebuildBase ? preparedPackages : missingPackages(at, before);
+  if (rebuildBase) await buildBase(at);
   else if (packages.length === 0) return;
   if (packages.length > 0) {
     await run(at.root, "pnpm", "-r", ...packages.flatMap(({ name }) => ["--filter", name]), "run", "build");
@@ -277,7 +290,10 @@ export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, sour
       await run(parent, "git", "clone", "-q", "--no-checkout", "--filter=blob:none", "--branch", lock.branch, source, at.root);
     }
   }
-  const detach = () => run(at.root, "git", "checkout", "-q", "--detach", at.commit);
+  const detach = async () => {
+    await run(at.root, "git", "checkout", "-q", "--force", "--detach", at.commit);
+    await run(at.root, "git", "diff", "--quiet", "--exit-code", at.commit, "--");
+  };
   if (!hasCommit(at.root, at.commit)) await fetchPin();
   try {
     await detach();
