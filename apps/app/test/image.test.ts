@@ -16,7 +16,7 @@ import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualif
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
@@ -1468,7 +1468,7 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
     expect(result()).toMatchObject({ passed: true, readback: { offerKept: false }, unattended: { method: "Automatic", sessionId: "1017067044", confirmation: "WithoutConfirmation" } });
     expect(readBack({ adb, offer, before: sameOffer, unattended: true }).passed).toBe(true);
     expect(readBack({ adb, offer, before: lagging, unattended: true }).passed).toBe(true);
-    const incompleteBaseline = JSON.parse(JSON.stringify({ ...enrolled, identity: undefined }));
+    const incompleteBaseline = JSON.parse(JSON.stringify({ ...enrolled, identity: undefined })) as Observed;
     expect(readBack({ adb, offer, before: incompleteBaseline, unattended: true }).unattended?.method).toBe("Indeterminate");
     expect(readBack({ adb, offer, before: { ...enrolled, sha256: digest("different bytes of previous version") }, unattended: true }).passed).toBe(false);
     expect(readBack({ adb, offer, before: enrolled }).passed).toBe(false);
