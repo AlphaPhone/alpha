@@ -3,8 +3,8 @@ import type { Page } from "playwright";
 import { alsoPending, askedPage, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { agentActivity, control, openChat, send } from "./assistant.ts";
-import { onThePhone, reviewCopy, said, talking } from "./voice.ts";
+import { agentActivity, control, openChat, send, sendLost } from "./assistant.ts";
+import { reviewCopy, said, talkingInChat } from "./voice.ts";
 
 type Reviewed = Parameters<typeof textReview>[2];
 
@@ -23,7 +23,13 @@ function reviewed(world: Scene) {
   return review;
 }
 
-/** The phone's action journal kept through a restart, as Android keeps it. */
+function asksPage(world: Scene, reply: string) {
+  const review = reviewed(world);
+  world.ask.nextReplyChunks = [reply];
+  world.ask.nextActions = (_metadata, capabilities) => askedPage(review, `m${String(world.ask.said.length)}u`, capabilities);
+}
+
+/** The phone's action journal, and the texts Android took, kept through a restart, as Android keeps them. */
 const keptJournal = (world: PhoneWorld) => {
   const key = "capture-journal";
   const journal = new Map<string, JournalEntry>(JSON.parse(sessionStorage.getItem(key) ?? "[]") as [string, JournalEntry][]);
@@ -34,6 +40,7 @@ const keptJournal = (world: PhoneWorld) => {
     return journal;
   };
   (world.telephony as { enrollment?: { journal: Map<string, JournalEntry> } }).enrollment = { journal };
+  for (const [id, record] of JSON.parse(sessionStorage.getItem("capture-sent") ?? "[]") as [string, never][]) world.telephony.journal.set(id, record);
 };
 
 /** The history of phone actions: Settings, About, Agent activity. */
@@ -286,9 +293,7 @@ export const approvals: AreaFlows = {
       async run(capture) {
         const { page, world } = capture;
         await openChat(page);
-        const review = reviewed(world);
-        world.ask.nextReplyChunks = ["Opening alphacompute.ai."];
-        world.ask.nextActions = (_metadata, capabilities) => askedPage(review, `m${String(world.ask.said.length)}u`, capabilities);
+        asksPage(world, "Opening alphacompute.ai.");
         await send(page, "Open https://www.alphacompute.ai/");
         await page.waitForTimeout(5000);
         await capture.shot("the page I typed opened straight away");
@@ -530,18 +535,7 @@ export const approvals: AreaFlows = {
       title: "Alpha restarts after Android took an approved text, before Alpha heard of it",
       stories: ['spec/app/approvals/proposal.md, "Story: Pick up after a restart"'],
       world: proposing("taken-text", sms),
-      phone: (world) => {
-        const key = "capture-journal";
-        const journal = new Map<string, JournalEntry>(JSON.parse(sessionStorage.getItem(key) ?? "[]") as [string, JournalEntry][]);
-        const set = journal.set.bind(journal);
-        journal.set = (id, entry) => {
-          set(id, entry);
-          sessionStorage.setItem(key, JSON.stringify([...journal]));
-          return journal;
-        };
-        (world.telephony as { enrollment?: { journal: Map<string, JournalEntry> } }).enrollment = { journal };
-        for (const [id, record] of JSON.parse(sessionStorage.getItem("capture-sent") ?? "[]") as [string, never][]) world.telephony.journal.set(id, record);
-      },
+      phone: keptJournal,
       async run(capture) {
         const { page } = capture;
         await proposed(capture, asksFor(sms), ["taken-text"]);
@@ -591,11 +585,7 @@ export const approvals: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         await proposed(capture, asksFor(sms), ["lost-text"]);
-        await capture.onPhone((phone) => {
-          phone.telephony.hold = Promise.reject(Object.assign(new Error("The answer was lost"), { code: "reply-lost" }));
-          phone.telephony.hold.catch(() => undefined);
-        });
-        await control(page, "Send this text").click();
+        await sendLost(capture);
         await page.waitForTimeout(4000);
         await capture.shot("the answer lost: the result could not be confirmed");
         await phoneActions(capture);
@@ -859,9 +849,7 @@ export const approvals: AreaFlows = {
       world: proposing("spoken-bridge", { type: "browser_navigate", url: "https://en.wikipedia.org/wiki/Golden_Gate_Bridge" }),
       async run(capture) {
         const { page, world } = capture;
-        await onThePhone(capture);
-        await openChat(page);
-        await talking(capture);
+        await talkingInChat(capture);
         world.ask.nextReplyChunks = [reviewCopy];
         world.ask.nextActions = kept(["spoken-bridge"]);
         await said(capture, "Open the Wikipedia article about the Golden Gate Bridge");
@@ -1072,9 +1060,7 @@ export const approvals: AreaFlows = {
         const { page, world } = capture;
         await openChat(page);
         await page.route("**/claim", (route) => route.fulfill({ status: 409, json: { error: "claim_refused" } }));
-        const review = reviewed(world);
-        world.ask.nextReplyChunks = ["Opening alphacompute.ai."];
-        world.ask.nextActions = (_metadata, capabilities) => askedPage(review, `m${String(world.ask.said.length)}u`, capabilities);
+        asksPage(world, "Opening alphacompute.ai.");
         await send(page, "Open https://www.alphacompute.ai/");
         await page.waitForTimeout(5000);
         await capture.shot("the direct run failed: nothing opened, and nothing offered to review");
@@ -1094,9 +1080,7 @@ export const approvals: AreaFlows = {
         await page.reload();
         await capture.home();
         await openChat(page);
-        const review = reviewed(world);
-        world.ask.nextReplyChunks = [reviewCopy];
-        world.ask.nextActions = (_metadata, capabilities) => askedPage(review, `m${String(world.ask.said.length)}u`, capabilities);
+        asksPage(world, reviewCopy);
         await send(page, "Open https://www.alphacompute.ai/");
         await page.waitForTimeout(5000);
         await capture.shot("the choice could not be read: the page waits on its card for Open");
@@ -1111,9 +1095,7 @@ export const approvals: AreaFlows = {
         const { page, world } = capture;
         await protectedScreen(capture);
         await openChat(page);
-        const review = reviewed(world);
-        world.ask.nextReplyChunks = ["Opening alphacompute.ai."];
-        world.ask.nextActions = (_metadata, capabilities) => askedPage(review, `m${String(world.ask.said.length)}u`, capabilities);
+        asksPage(world, "Opening alphacompute.ai.");
         await capture.shot("Ask Alpha over the password manager");
         await send(page, "Open https://www.alphacompute.ai/").catch(() => undefined);
         await page.waitForTimeout(4000);
@@ -1157,10 +1139,7 @@ export const approvals: AreaFlows = {
         await capture.press("home");
         await page.waitForTimeout(1000);
         await openChat(page);
-        const review = world.telephony.textReview;
-        if (review === undefined) throw new Error("no proposal to open");
-        world.ask.nextReplyChunks = [reviewCopy];
-        world.ask.nextActions = (_metadata, capabilities) => askedPage(review, `m${String(world.ask.said.length)}u`, capabilities);
+        asksPage(world, reviewCopy);
         await send(page, "Open https://www.alphacompute.ai/");
         await page.waitForTimeout(5000);
         await capture.shot("the page I typed waits on its card for Open");
