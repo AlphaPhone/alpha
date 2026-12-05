@@ -2165,7 +2165,7 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneEvents).toEqual([event]);
   }, 30_000);
 
-  // spec/app/browser/library.md, "Story: Keep bookmarks"
+  // spec/app/browser/library.md, "Story: Keep bookmarks"; spec/app/browser/address.md, "Story: Watch a page load"
   it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -2210,9 +2210,56 @@ describe("Browser hit-test", () => {
     const loadedTab = world.browser.shown?.id;
     const visits = () => [...world.browser.tabs.values()].map(({ id, navigation, history }) => ({ id, navigation, history: [...history] }));
     const before = visits();
+    const editAddress = page.getByRole("button", { name: /^Edit address .*example\.com/u });
+    const cancelAddress = page.getByRole("button", { name: "Cancel editing", exact: true });
+    const editOffer = thinOffer()?.controls.find(({ label }) => label === "Edit address");
+    await editAddress.click();
+    await expect.element(address).toHaveValue(loadedUrl);
+    const editorOffer = thinOffer();
+    await cancelAddress.click();
+    await expect.element(editAddress).toBeVisible();
+    expect({ editOffer, editorOffer }).toMatchObject({
+      editOffer: { role: "button", label: "Edit address", id: expect.any(String) },
+      editorOffer: { view: "browser", layer: "browser-loaded-address", controls: [
+        { role: "field", label: "Address", id: expect.any(String) },
+        { role: "button", label: "Cancel editing", id: expect.any(String) },
+      ] },
+    });
+
+    const addressDraft = "https://draft.example/local-only?text=fixture";
+    const editor = () => {
+      const offer = thinOffer();
+      expect(offer).toMatchObject({ view: "browser", layer: "browser-loaded-address" });
+      expect(offer?.controls).toEqual([
+        { role: "field", label: "Address", id: expect.any(String) },
+        { role: "button", label: "Cancel editing", id: expect.any(String) },
+      ]);
+      for (const withheld of [loadedUrl, "example.com", "browser-fixture", loadedTitle, loadedContent, "draft.example", "local-only", bookmark.title, bookmark.url]) {
+        expect(JSON.stringify(offer)).not.toContain(withheld);
+      }
+      return offer;
+    };
+    await actThin("Edit address");
+    await expect.element(address).toHaveValue(loadedUrl);
+    const earlierField = editor()?.controls[0]?.id ?? "";
+    await address.fill("Owner edit on the phone");
+    expect(thinBridge()?.perform(earlierField, "Retired draft edit")).toBe("refused");
+    await actThin("Address", addressDraft);
+    await expect.element(address).toHaveValue(addressDraft);
+    const earlierCancel = editor()?.controls[1]?.id ?? "";
+    await cancelAddress.click();
+    await expect.element(editAddress).toBeVisible();
+    await editAddress.click();
+    await expect.element(address).toHaveValue(loadedUrl);
+    expect(thinBridge()?.perform(earlierCancel)).toBe("refused");
+    await actThin("Cancel editing");
+    await expect.element(address).not.toBeInTheDocument();
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
+
     const loadedControls = (layer: string, label: string) => {
       const offered = thinOffer();
-      const labels = layer === "browser-page" ? [label, "Menu"] : [label];
+      const labels = layer === "browser-page" ? ["Edit address", label, "Menu"] : [label];
       expect(offered).toMatchObject({ view: "browser", layer });
       expect(offered?.controls.map(({ role, label }) => ({ role, label }))).toEqual(labels.map((label) => ({ role: "button", label })));
       expect(offered?.controls.every(({ id }) => typeof id === "string")).toBe(true);
@@ -2335,6 +2382,16 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
     expect(visits()).toEqual(withPrivate);
 
+    await actThin("Edit address");
+    await expect.element(address).toHaveValue(loadedUrl);
+    const retiredField = editor()?.controls[0]?.id ?? "";
+    world.browser.readdressFromPage?.(loadedTab ?? "", `${loadedUrl}#new-visit`);
+    await expect.poll(thinOffer).toBeUndefined();
+    expect(thinBridge()?.perform(retiredField, "Address from an old visit")).toBe("refused");
+    await expect.element(address).toHaveValue(loadedUrl);
+    await cancelAddress.click();
+    await expect.element(editAddress).toBeVisible();
+
     const stale = thinOffer()?.controls[0]?.id ?? "";
     expect(stale).not.toBe("");
     world.browser.navigateFromPage?.(loadedTab ?? "", "https://example.com/new-visit");
@@ -2355,6 +2412,9 @@ describe("Browser hit-test", () => {
     await openLibraryAsOwner();
     expect(thinOffer()).toBeUndefined();
     await backToPage.click();
+    await page.getByRole("button", { name: /^Edit address .*account\.example\.test/u }).click();
+    await expect.element(address).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
   }, 30_000);
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"

@@ -174,6 +174,13 @@ press Tabs and return with Back to page while the same tab and page visit
 remain current. Those controls have fixed labels. The offer withholds the
 tab count, card titles, addresses and page content.
 
+On that same loaded tab the standalone Browser offers Edit address. The
+owner's address editor offers Address and Cancel editing for the current
+draft and original page visit. Filling changes the draft through the
+editor's usual input. Cancel editing returns to the original visit.
+The offer contains the fixed labels, while the page address, draft value
+and suggestions stay on the phone. The owner submits the draft.
+
 ```quint
 pure def canCover(s: Browser, layer: Layer): bool = layer != Uncovered and layer != s.layer
 
