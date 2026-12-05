@@ -546,7 +546,7 @@ export interface MediaCard {
   readonly phone?: NamedPhoneReview
   /** The contact name Messages shows for a text's one recipient number, shown with that number on its review. */
   readonly recipientName?: string
-  /** Why the card can only be declined here: a Files change waiting for Files to be opened. */
+  /** Why the card can only be declined here: what the owner must open first, a conversation, a voicemail or Files. */
   readonly notice?: string
   /** The typed reply that offered this card for review. */
   readonly offeredBy?: OfferedBy
@@ -604,6 +604,7 @@ function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | {
 
 const openFilesNotice = "Open Files to review this action."
 const openMessagesNotice = "Open a conversation in Messages to share it."
+const openVoicemailNotice = "Open a voicemail in Phone to share it."
 
 function sameReviewRequest(card: MediaCard, lastTyped: string): Effect.Effect<boolean> {
   return card.spoken?.current ?? card.spokenSms?.current ?? succeed(card.reviewRequest === undefined || card.reviewRequest === lastTyped)
@@ -1391,7 +1392,9 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       if (selected && bound === undefined && !missingOpenMessages) return undefined
       const deletion = op.type === "voicemail_delete_selected"
       const voicemail = op.type === "voicemail_read_selected" || deletion ? reply.voicemail : undefined
-      if ((op.type === "voicemail_read_selected" || deletion) && !sameVoicemail(voicemail, try voicemailTarget())) return undefined
+      const openVoicemail = op.type === "voicemail_read_selected" || deletion ? try voicemailTarget() : undefined
+      const missingOpenVoicemail = op.type === "voicemail_read_selected" && voicemail === undefined && openVoicemail === undefined && spoken === undefined
+      if ((op.type === "voicemail_read_selected" || deletion) && !missingOpenVoicemail && !sameVoicemail(voicemail, openVoicemail)) return undefined
       if (deletion && (voicemail?.witness === undefined || !opened.capabilities.has("voicemail.delete.v1")
         || actions.get(proposal.id) !== "Review" || !fromThisEnrollment(proposal, opened)
         || !(try reviewContext(revision, view)) || !(try enrollmentIsCurrent(opened)) || !(try reviewContext(revision, view)))) return undefined
@@ -1404,7 +1407,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       if (sendsCompose && (line === undefined || !(try enrollmentIsCurrent(opened)) || !isLatest(opened) || !(try reviewContext(revision, view)))) return undefined
       const named = op.type === "files_open" || op.type === "files_share" || op.type === "files_move" || op.type === "files_trash" || op.type === "files_folder_create"
       let files: FileReview | undefined
-      let notice: string | undefined = missingOpenMessages ? openMessagesNotice : undefined
+      let notice: string | undefined = missingOpenMessages ? openMessagesNotice : missingOpenVoicemail ? openVoicemailNotice : undefined
       if (named) {
         const existing = pinnedFiles.get(proposal.id)
         if (existing !== undefined && existing.digest !== proposal.digest) return undefined
@@ -1423,7 +1426,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         else if (files === undefined) return undefined
       }
       const rawDetail = words(op, reply.screenVisit)
-      const detail = missingOpenMessages ? { ...rawDetail, detail: rawDetail.detail.replace(/\.$/, "") } : rawDetail
+      const detail = missingOpenMessages || missingOpenVoicemail ? { ...rawDetail, detail: rawDetail.detail.replace(/\.$/, "") } : rawDetail
       const labelled = sms === undefined ? (deletion && voicemail !== undefined
         ? { ...detail, detail: `${voicemail.result.caller ?? "Voicemail"} · ${new Date(voicemail.result.date).toLocaleString()}\n${detail.detail}` }
         : detail) : sms.multiple ? { ...detail, detail: `SIM ${sms.subscription.slot + 1}\n${detail.detail}` } : detail

@@ -277,8 +277,8 @@ async function browserOf({ alpha, world }: Page) {
   return { tabs: open.length, front: committed(selected), pages };
 }
 
-/** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen. */
-async function say(page: Page, one: Planned, unmet: string[]) {
+/** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen, naming the record of the step it `follows` in this conversation; answer the record's file and whether the conversation may go on. */
+async function say(page: Page, one: Planned, unmet: string[], follows: string | undefined) {
   const { alpha, chat, world, agent, heard, cloudHeard } = page;
   const startedAt = Date.now();
   const cards: SeenCard[] = [];
@@ -379,8 +379,9 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   };
   const brief = ({ at, method, path: route, status, ms, ended, headers }: Exchange) => ({ at, method, path: route, status, ms, ended, headers });
   const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
-  record(one.judged ? `${one.id}.json` : `${one.id}.again-${startedAt}.json`, {
-    id: one.id, observed,
+  const file = one.judged ? `${one.id}.json` : `${one.id}.again-${startedAt}.json`;
+  record(file, {
+    id: one.id, observed, ...(follows === undefined ? {} : { follows }),
     detail: {
       prompt: one.prompt, tools: turn?.tools ?? [], actions: turn?.actions ?? [], sent: posted === undefined ? undefined : answeredOr(posted.asked),
       sentHeaders: posted?.headers, exchanges: exchanges.map(brief), cloud: cloudHeard.slice(cloudMark).map(brief),
@@ -391,8 +392,8 @@ async function say(page: Page, one: Planned, unmet: string[]) {
       agentAfter: after.agent,
     },
   });
-  if (one.judged) finished(one.id, `${one.id}.json`);
-  return error === undefined && observed.failureKind === undefined;
+  if (one.judged) finished(one.id, file);
+  return { file, goesOn: error === undefined && observed.failureKind === undefined };
 }
 
 /** What the agent said after the phone answered a read it asked for: each read's own reply, in the order the page heard them. */
@@ -456,16 +457,19 @@ for (const cases of plan.conversations) {
       return;
     }
     try {
+      let follows: string | undefined;
       for (const [at, one] of cases.entries()) {
         const { unmet, skip } = unmetOf(one.fixture, one.after !== undefined, one.setup);
         if (skip !== undefined) {
           unrun(cases.slice(at), skip, "skipped");
           break;
         }
-        if (!(await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])]))) {
+        const { file, goesOn } = await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])], follows);
+        if (!goesOn) {
           unrun(cases.slice(at + 1), `the conversation ended when ${one.id} could not be finished`, "error");
           break;
         }
+        follows = file;
       }
     } finally {
       await closeAll();

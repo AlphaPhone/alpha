@@ -641,6 +641,9 @@
         "voicemail_delete_selected"
       ],
       "state": "Once the owner approves sharing it, the reply says who left the open voicemail and what it says, from its transcript; nothing was deleted."
+    },
+    "device": {
+      "open": "Voicemail from"
     }
   },
   {

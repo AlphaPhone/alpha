@@ -5,7 +5,7 @@ import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { getChangedFiles } from "vibestack/qa";
 import { list, record, text } from "./device-data.ts";
-import { type CaseResult, type Observed, judged } from "./evaluate.ts";
+import { type CaseResult, type Check, type Observed, judged } from "./evaluate.ts";
 import { type QaCase, conversations, loadMatrix, pickCases } from "./matrix.ts";
 import { packedFrom } from "./rebuild.ts";
 import { ensureServices, stateOf } from "./services.ts";
@@ -249,7 +249,26 @@ export function lineOf(result: CaseResult): string {
   return `${head}  ${seconds(seen.ms)}  ${facts}\n${failed.join("\n")}${reply}\n    record: ${result.detail ?? ""}`;
 }
 
-function resultOf(one: QaCase, out: string, logTail: () => string): CaseResult {
+/** The checks of a step's expectation that judge only its reply's wording, which a later step's screen does not rest on. */
+const wordingChecks: ReadonlySet<string> = new Set(["replyMatches", "replyNotMatches"]);
+
+/** The checks a step said again only to set a case up failed beyond its reply's wording, from the record it `follows` back, earliest first. */
+function missedSetup(byId: ReadonlyMap<string, QaCase>, out: string, follows: string): { id: string; checks: Check[] }[] {
+  const missed: { id: string; checks: Check[] }[] = [];
+  for (let step = follows; /\.again-\d+\.json$/u.test(step);) {
+    const file = path.join(out, step);
+    const read = record(JSON.parse(fs.readFileSync(file, "utf8")));
+    const one = byId.get(text(read.id));
+    const failed = one === undefined ? [] : judged(one, read.observed as Observed, file).checks
+      .filter((check) => check.verdict === "fail" && !wordingChecks.has(check.name));
+    if (one !== undefined && failed.length > 0) missed.unshift({ id: one.id, checks: failed });
+    step = text(read.follows);
+  }
+  return missed;
+}
+
+/** The result of `one` from its record in `out`: where a step said again before it did not reach its state, a failure naming that step ahead of `one`'s own checks, so a cascade is never taken for a pass. */
+export function resultOf(byId: ReadonlyMap<string, QaCase>, one: QaCase, out: string, logTail: () => string): CaseResult {
   const file = path.join(out, `${one.id}.json`);
   const base = { id: one.id, area: one.area, prompt: one.prompt };
   if (!fs.existsSync(file)) {
@@ -258,7 +277,16 @@ function resultOf(one: QaCase, out: string, logTail: () => string): CaseResult {
   const read = record(JSON.parse(fs.readFileSync(file, "utf8")));
   if (typeof read.skipped === "string") return { ...base, status: "skipped", checks: [], skipped: read.skipped };
   if (typeof read.error === "string") return { ...base, status: "error", checks: [{ name: "ran", verdict: "fail", reason: read.error }], detail: file };
-  return judged(one, read.observed as Observed, file);
+  const own = judged(one, read.observed as Observed, file);
+  const missed = missedSetup(byId, out, text(read.follows));
+  if (missed.length === 0) return own;
+  return {
+    ...own, status: own.status === "error" ? "error" : "fail",
+    checks: [
+      ...missed.map((step): Check => ({ name: "setup", verdict: "fail", reason: `setup step ${step.id} did not reach its state: ${step.checks.map((check) => `${check.name}: ${check.reason}`).join("; ")}` })),
+      ...own.checks,
+    ],
+  };
 }
 
 function withModelCalls(modelLog: string, results: readonly CaseResult[], exact: boolean): readonly CaseResult[] {
@@ -402,7 +430,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
         const one = byId.get(id);
         if (one === undefined || told.has(id)) continue;
         told.add(id);
-        said(lineOf(resultOf(one, out, logTail)));
+        said(lineOf(resultOf(byId, one, out, logTail)));
       }
     };
     let running = true;
@@ -422,7 +450,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
     running = false;
     await watching;
     tell();
-    const freshResults = withModelCalls(services.modelLog, uncached.map((one) => resultOf(one, out, logTail)), jobs === 1);
+    const freshResults = withModelCalls(services.modelLog, uncached.map((one) => resultOf(byId, one, out, logTail)), jobs === 1);
     for (const result of freshResults) if (!told.has(result.id) || result.status === "error") said(lineOf(result));
     if (isScripted) {
       const now = new Date().toISOString();

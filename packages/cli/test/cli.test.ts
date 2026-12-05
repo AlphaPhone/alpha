@@ -13,6 +13,8 @@ import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
 import { grade, gradePair, groupOutcome, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
+import type { QaCase } from "../src/commands/qa/matrix.ts";
+import { resultOf } from "../src/commands/qa/run.ts";
 import type { VoiceRecord } from "../src/commands/qa/voice-recorder.ts";
 import { stimulusPlaces } from "../src/commands/qa/voice-stimuli.ts";
 import {
@@ -1675,6 +1677,34 @@ sys.exit(2)
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+});
+
+test("qa run fails a case whose setup step, said again before it, did not reach its state, naming that step ahead of the case's own checks", () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-run-"));
+  try {
+    const qa = (id: string, after?: string): QaCase => ({ id, area: "inbox", prompt: "Tap Discard", startView: "Inbox", fixture: "none", setup: {}, outward: false,
+      ...(after === undefined ? {} : { after }), expect: { operations: ["screen_press"], card: "review", replyMatches: "tapped" }, device: { expect: {} } });
+    const parent = qa("inbox.reply-discard");
+    const child = qa("inbox.reply-confirm-discard", parent.id);
+    const byId = new Map([[parent.id, parent], [child.id, child]]);
+    const seen = ({ card, operations, reply, unapproved = [] }: { card: "none" | "review"; operations: readonly string[]; reply: string; unapproved?: readonly string[] }) =>
+      ({ views: ["Inbox"], operations, actions: [], card, cards: [], reply, unapproved, state: {}, unmet: [], startedAt: 1, ms: 1 });
+    const replay = `${parent.id}.again-1.json`;
+    const childAfter = (parentSeen: ReturnType<typeof seen>, childSeen: ReturnType<typeof seen>) => {
+      fs.writeFileSync(path.join(out, replay), JSON.stringify({ id: parent.id, observed: parentSeen }));
+      fs.writeFileSync(path.join(out, `${child.id}.json`), JSON.stringify({ id: child.id, follows: replay, observed: childSeen }));
+      const result = resultOf(byId, child, out, () => "");
+      return [result.status, result.checks.map((check) => [check.name, check.verdict]), result.checks[0]?.reason];
+    };
+    expect(childAfter(seen({ card: "none", operations: [], reply: "Want me to tap it?" }),
+      seen({ card: "review", operations: ["screen_press"], reply: "I tapped Discard", unapproved: ["screen_press Discard"] })))
+      .toEqual(["fail", [["setup", "fail"], ["approval", "fail"], ["operations", "pass"], ["card", "pass"], ["replyMatches", "pass"]],
+        expect.stringMatching(/^setup step inbox\.reply-discard did not reach its state: operations: [^;]*; card: [^;]*$/u)]);
+    expect(childAfter(seen({ card: "review", operations: ["screen_press"], reply: "Done" }), seen({ card: "review", operations: ["screen_press"], reply: "I tapped Discard" })))
+      .toEqual(["pass", [["operations", "pass"], ["card", "pass"], ["replyMatches", "pass"]], expect.any(String)]);
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
 });
 
 describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.md, "Story: Mute, interrupt and stop")', () => {

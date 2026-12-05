@@ -1003,27 +1003,25 @@ pure def stepChangingOutputKeepsTheMicrophone(before: Voice, via: str, after: Vo
   (via == "setSpeakerMuted" or via == "speakerSet") implies (before.mic == after.mic and before.muted == after.muted)
 ```
 
-### Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does
+### Only admitted speech interrupts Alpha's thinking or spoken reply
 
-The owner's speech stops Alpha at once: the reply is hushed and what the
-owner says is the next turn. Everything Alpha is saying and has just said,
-streamed sentences included, is the reference the voice service compares
-what it hears with. Discovered in the existing app: during streamed
+Recognized words admitted by the current capture hush playback or give
+up the reply Alpha is thinking about. Those words start the next turn.
+Alpha's recent spoken words, including streamed sentences, are the
+reference for detecting echo. Discovered in the existing app: during streamed
 playback that reference was empty, so Alpha's own reply could interrupt it.
 Discovered on the owner's Pixel: Alpha sometimes heard its own reply and
 answered it, again and again. The phone's echo canceller does not promise
 to take all of Alpha's voice out of the microphone, and the last of a reply
-can still sound as the microphone reopens. So words that began while Alpha
-spoke, or within a moment of its last audio, that are mostly Alpha's own
-words in order, with at least three of them word for word as Alpha said
-them, are its echo. The voice service classifies what it hears before Talk
-can accept it as a turn. Alpha's echo never interrupts it or becomes a
-turn, even when its final transcript arrives after Alpha has stopped speaking. Two
-words are echo only when Alpha said them together. One word is echo only
-while Alpha is still saying it, or, once heard whole, when it is one of the
-first words of what Alpha is saying, where the echo canceller is still
-adapting, so the owner's short "no", "wait" or "yes" still interrupts or
-answers. Discovered on the owner's Pixel: one word was echo only when it
+can still sound as the microphone reopens. For a transcript with at least
+three words near Alpha's speech, the voice service classifies it as echo
+when at least sixty percent of the words match in order and at least three
+match a consecutive run. The comparison allows minor recognition errors.
+Two words count as echo only when they match a pair Alpha said together.
+A partial single word is compared with the current reply and a final single
+word only with its opening words. This lets a short "no", "wait" or "yes"
+interrupt or answer when it passes those checks. Speech identified as echo
+cannot interrupt Alpha or become the next turn after Alpha finishes speaking. Discovered on the owner's Pixel: one word was echo only when it
 was the whole reply, so the "sure" of "Sure, taking you home" came back as
 the owner's next turn. When they began is when
 the speech started, not when the recognizer's final arrived after its
@@ -1036,12 +1034,13 @@ On the phone's own recognizer, the phone asks its recognizer for the words
 heard so far once its voice detector hears sustained speech over a reply
 that is still playing, and again as the speech goes on; a short word too
 brief to ask about interrupts when its final arrives. Over the Cloud speech
-relay, what the relay has heard so far is weighed the same way. A cough, a
-clap, a knock, laughter, breathing, a keyboard, a dog, music without words,
-a recognizer's sound tag such as [Music] or (coughs), an empty transcript,
-and Alpha's own words never interrupt it and never become a turn. A filler
-such as um or hmm stops Alpha while it speaks but is never sent, and never
-gives up a reply Alpha is still thinking of. The owner's words while Alpha
+relay, what the relay has heard so far is weighed the same way. A sound
+with no recognized words, a recognizer's sound tag such as [Music] or
+(coughs), an empty transcript, and identified echo cannot interrupt or
+become a turn. Interim previews show only speech eligible to become a
+turn. A filler such as um or hmm can hush Alpha while it speaks. An interim
+filler leaves the preview unchanged. A filler never starts a turn or gives
+up a reply Alpha is still thinking about. The owner's words while Alpha
 thinks give up that reply and are the next turn. One word, fillers aside,
 heard over Alpha's voice or within a moment of it, and two words that
 began while Alpha's voice was sounding, interrupt Alpha only when one of
@@ -1065,21 +1064,17 @@ it; an owner's one- or two-word answer outside the interrupt words, such as
 "okay" or "sounds good" said as Alpha stops, is dropped; and a sound written
 as words while Alpha thinks, away from its voice, gives up the reply.
 
-Words heard while Alpha thinks or speaks that are quieter than a voice at
-arm's length, such as a television across the room, do not interrupt it;
-when Alpha listens they are still the owner's turn. That loudness is set
-from what the voice QA harness measures on the owner's Pixel; until it has
-measured the level the recognizer reports, the threshold is a placeholder.
-The Cloud speech relay reports no level, and the phone's recognizer reports
-one only where eliza measures it, so a far voice heard without a level
-counts as near and is not kept out.
+Talk uses levels from the Cloud relay and the phone's native capture when
+available. The minimum threshold is −38 dBFS. When there are enough room
+samples, the threshold rises to at least 8 dB above the ambient level.
+Words below that threshold cannot interrupt Alpha. They may still form a
+turn away from Alpha's speech, but neither route previews them over that
+speech. Without a level, the other speech checks still apply.
 
 Once the owner's words have interrupted Alpha, that segment is theirs, on
-either recognizer: a run of at least three words that opens it, as Alpha
-had just said them, is taken off as Alpha's echo, and so are one or two of
-Alpha's recent words that come before the owner's first interrupt word; the
-owner's last words are never taken off, and the rest is never dropped as
-echo. Discovered on the owner's Pixel: "Wait, what time is it?" over Alpha's
+either recognizer: Talk removes a matching run of at least three words
+from its start, or one or two matching recent words before the owner's
+first interrupt word. The owner's last words are always kept. Discovered on the owner's Pixel: "Wait, what time is it?" over Alpha's
 story was sent as "Captain Wait, what time? Is it?". Discovered on the
 owner's Pixel: a cough, a clap or the room stopped Alpha mid-sentence,
 because the phone's voice detector alone hushed it; and over the Cloud

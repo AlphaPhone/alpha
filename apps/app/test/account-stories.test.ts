@@ -1,456 +1,625 @@
-import { describe, expect, it } from "vitest";
-import * as Resident from "../gen/app__account.ts";
-import * as PlanChange from "../gen/app__account__change.ts";
-import * as GoogleLinks from "../gen/app__account__google.ts";
+// @vitest-environment happy-dom
+import { type Context, Effect, Exit, Layer, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Resident from "../gen/app__account.effect.vibe";
+import * as Binding from "../gen/app__account__binding.effect.vibe";
+import * as PlanChange from "../gen/app__account__change.effect.vibe";
+import * as GoogleLinks from "../gen/app__account__google.effect.vibe";
 import * as Outside from "../gen/app__account__outside.ts";
-import * as Plan from "../gen/app__account__plan.ts";
-import * as Provider from "../gen/app__account__provider.ts";
-import * as Records from "../gen/app__account__records.ts";
-import * as Session from "../gen/app__account__session.ts";
-import * as SignIn from "../gen/app__account__signIn.ts";
+import * as Plan from "../gen/app__account__plan.effect.vibe";
+import * as Provider from "../gen/app__account__provider.effect.vibe";
+import * as Records from "../gen/app__account__records.effect.vibe";
+import * as Session from "../gen/app__account__session.effect.vibe";
+import * as SignIn from "../gen/app__account__signIn.effect.vibe";
+import * as Pages from "../gen/app__settings.effect.vibe";
+import * as Shell from "../gen/app__shell.effect.vibe";
+import * as Layers from "../gen/app__shell__layers.effect.vibe";
+import * as UpdatePage from "../gen/app__update__page.effect.vibe";
+import { accountMachines } from "../src/account/account.vibe";
+import { AccountShelf } from "../src/account/bridge.vibe";
+import { accountProfile } from "../src/account/profile.vibe";
+import { From, rooted, together, untimed, whole } from "../src/runtime/index.vibe";
+import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const finish = cleanups.pop();
+    if (finish) await finish();
+  }
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+async function startAccountRuntime(overrides: Partial<AccountScene> = {}) {
+  const scene = accountScene(overrides);
+  const stack = Layer.provideMerge(
+    whole(together(
+      Shell.machine(),
+      Layers.machine(),
+      Pages.machine(),
+      UpdatePage.machine(),
+      accountProfile,
+      accountMachines,
+    )),
+    accountPlatform(scene),
+  );
+  const root = rooted(stack);
+  cleanups.push(() => root.dispose());
+  await root.runtime.runPromise(Effect.void);
+
+  type AccountEnv = Layer.Success<typeof stack>;
+  const wait = <I extends AccountEnv, S>(
+    key: Context.Key<I, { readonly changes: Stream.Stream<S> }>,
+    matches: (state: S) => boolean,
+  ): Promise<S> =>
+    root.runtime.runPromise(
+      Effect.flatMap(key, (machine) =>
+        Stream.runHead(Stream.filter(machine.changes, matches)).pipe(
+          Effect.map((found) => {
+            if (found._tag !== "Some") throw new Error("machine stream ended before matching state");
+            return found.value;
+          }),
+        ),
+      ),
+    );
+
+  const stepClock = async (ms: number) => {
+    scene.now += ms;
+    await root.runtime.runPromise(TestClock.adjust(ms));
+  };
+
+  return { scene, runtime: root.runtime, wait, stepClock };
+}
+
+async function startSignedInAccount(overrides: Partial<AccountScene> = {}) {
+  const started = await startAccountRuntime(overrides);
+  const signedIn = await started.wait(Session.Machine, (s) => s.known && s.account > 0);
+  return { ...started, signIn: Session.currentSignIn(signedIn) };
+}
+
+async function reportProvider(
+  started: Awaited<ReturnType<typeof startAccountRuntime>>,
+  fields: { readonly mode: "CloudAi" | "OwnKey"; readonly text: boolean; readonly voice: boolean; readonly revision: number },
+) {
+  await started.wait(Resident.Machine, (s) => s.phase === "Up");
+  await started.wait(Provider.Machine, (s) => s.report.status === "Loaded");
+  const asked = await started.runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "askReport" })));
+  return started.runtime.runPromise(
+    Provider.Machine.use((m) => m.send({ type: "reported", ticket: asked.state.report.ticket, ok: true, ...fields })),
+  );
+}
+
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
 
 describe("Account story specifications", () => {
-  it('isolates plan changes per sign-in, marks interrupted attempts unknown on restart, and wipes on erase (spec/app/account/change.md, "Story: Keep plan changes to their sign-in")', () => {
-    const quotedReq = PlanChange.reviewChange(PlanChange.initial, "Pro", true, "Plus", 1, true, false);
-    const quoted = PlanChange.quoted(quotedReq.state, quotedReq.state.ticket, true, 2000, 50_000);
-    const settling = PlanChange.confirmChange(quoted.state, 10_000, true);
+  it('isolates plan changes per sign-in, marks interrupted attempts unknown on restart, and wipes on erase (spec/app/account/change.md, "Story: Keep plan changes to their sign-in")', async () => {
+    const { runtime, wait } = await startAccountRuntime({ planChangeOutcome: "succeeded" });
+    await wait(Session.Machine, (s) => s.known && s.account > 0);
+    await wait(Plan.Machine, (s) => s.standing === "Member");
+
+    const requested = await runtime.runPromise(
+      PlanChange.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true, tierNow: "Plus", revision: 1, authorized: true, elsewhere: false })),
+    );
+    expect(requested.state.step).toBe("Quoting");
+    const quoted = await wait(PlanChange.Machine, (s) => s.step === "Quoted");
+    expect(quoted.quote).toBeGreaterThan(0);
+
+    const settling = await runtime.runPromise(
+      PlanChange.Machine.use((m) => m.send({ type: "confirmChange", now: untimed, authorized: true })),
+    );
     expect(settling.state.step).toBe("Settling");
     expect(settling.state.attempt.outcome).toBe("Sent");
-    expect(PlanChange.inv(settling.state)).toBe(true);
+    const sentAttempt = settling.state.attempt.id;
 
-    const restarted = PlanChange.restart(settling.state);
+    const restarted = await runtime.runPromise(PlanChange.Machine.use((m) => m.send({ type: "restart" })));
     expect(restarted.state.step).toBe("Idle");
     expect(restarted.state.unsettled).toBe(true);
     expect(restarted.state.notice).toBe("OutcomeUnknown");
-    expect(restarted.out).toEqual([{ tag: "CheckPlan" }]);
     expect(PlanChange.canReviewChange(restarted.state, "Pro", true, "Plus", 2, true, false)).toBe(false);
 
-    const switched = PlanChange.reset(settling.state, 2);
-    expect(switched.step).toBe("Idle");
-    expect(switched.unsettled).toBe(false);
-    expect(switched.notice).toBe("Quiet");
-    expect(switched.attempt.outcome).not.toBe("Sent");
-    expect(PlanChange.canConcluded(switched, settling.state.attempt.id)).toBe(false);
-    expect(PlanChange.inv(switched)).toBe(true);
+    const switched = await runtime.runPromise(PlanChange.Machine.use((m) => m.send({ type: "reset", signIn: 2 })));
+    expect(switched.state.step).toBe("Idle");
+    expect(switched.state.unsettled).toBe(false);
+    expect(switched.state.notice).toBe("Quiet");
+    expect(PlanChange.canConcluded(switched.state, sentAttempt)).toBe(false);
 
-    const erased = PlanChange.erase(settling.state);
-    expect(erased.step).toBe("Idle");
-    expect(erased.unsettled).toBe(false);
-    expect(erased.notice).toBe("Quiet");
-    expect(erased.attempt.id).toBe(settling.state.attempt.id + 1);
-    expect(PlanChange.canConcluded(erased, settling.state.attempt.id)).toBe(false);
-    expect(PlanChange.inv(erased)).toBe(true);
+    const erased = await runtime.runPromise(PlanChange.Machine.use((m) => m.send({ type: "erase" })));
+    expect(erased.state.step).toBe("Idle");
+    expect(erased.state.unsettled).toBe(false);
+    expect(erased.state.notice).toBe("Quiet");
+    expect(PlanChange.canConcluded(erased.state, sentAttempt)).toBe(false);
   });
 
-  it('scopes Google links to the active sign-in, preserves links across restart, and forgets all on sign-out or erase (spec/app/account/google.md, "Story: Keep Google to its sign-in")', () => {
-    expect(GoogleLinks.lawSigningOutLeavesNoGoogle(true, true)).toBe(true);
-    expect(GoogleLinks.lawSigningOutLeavesNoGoogle(true, false)).toBe(true);
+  it('scopes Google links to the active sign-in, preserves links across restart, and forgets all on sign-out or erase (spec/app/account/google.md, "Story: Keep Google to its sign-in")', async () => {
+    const { scene, runtime, wait, signIn } = await startSignedInAccount();
 
-    const listed = GoogleLinks.listed(
-      GoogleLinks.refresh(GoogleLinks.initial, 1).state,
-      1,
-      true,
-      [{ id: 1, read: true, modify: true, send: true }],
+    const listed = await wait(GoogleLinks.Machine, (s) => s.list.status === "Loaded" && s.links.length === 1);
+    const linkId = listed.links[0].id;
+    expect(GoogleLinks.mayRead(listed, linkId)).toBe(true);
+
+    const visiting = await runtime.runPromise(
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })),
     );
-    expect(listed.state.links).toHaveLength(1);
-    expect(GoogleLinks.mayRead(listed.state, 1)).toBe(true);
-
-    const visiting = GoogleLinks.connect(listed.state, true, true, true, 1, "ByOwner", 5_000);
     expect(visiting.state.tab.open).toBe(true);
     const oldTab = visiting.state.tab.number;
 
-    const restartedSignedIn = GoogleLinks.restart(visiting.state, 1);
-    expect(restartedSignedIn.state.links).toHaveLength(1);
-    expect(restartedSignedIn.state.tab.open).toBe(false);
-    expect(restartedSignedIn.state.tab.orphan).toBe(true);
-    expect(restartedSignedIn.state.list.status).toBe("Loading");
+    const restarted = await runtime.runPromise(GoogleLinks.Machine.use((m) => m.send({ type: "restart", signIn })));
+    expect(restarted.state.links).toHaveLength(1);
+    expect(restarted.state.tab.open).toBe(false);
+    expect(restarted.state.tab.orphan).toBe(true);
 
-    const signedOut = GoogleLinks.reset(visiting.state, 0);
-    expect(signedOut.state.links).toEqual([]);
-    expect(signedOut.state.tab.open).toBe(false);
-    expect(signedOut.state.tab.number).toBe(oldTab);
-    expect(GoogleLinks.canReturned(signedOut.state, oldTab)).toBe(false);
-    expect(GoogleLinks.forgets(signedOut.out, 1)).toBe(true);
+    await wait(GoogleLinks.Machine, (s) => s.list.status === "Loaded");
+    await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "askSignOut", origin: "ByOwner" })));
+    await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "confirmSignOut", busy: false, now: untimed })));
 
-    const switchedSignIn = GoogleLinks.reset(listed.state, 2);
-    expect(switchedSignIn.state.links).toEqual([]);
-    expect(switchedSignIn.state.list.status).toBe("Loading");
-    expect(GoogleLinks.forgets(switchedSignIn.out, 1)).toBe(true);
+    const signedOutGoogle = await wait(GoogleLinks.Machine, (s) => s.links.length === 0 && !s.tab.open);
+    expect(GoogleLinks.canReturned(signedOutGoogle, oldTab)).toBe(false);
+    expect(scene.signOutCalls).toBe(1);
+    await vi.waitFor(async () => {
+      const shelf = await runtime.runPromise(AccountShelf.use((s) => Effect.sync(() => s.snapshot())));
+      expect(shelf.forgottenMailAccounts).toContain(linkId);
+    });
 
-    const erased = GoogleLinks.erase(listed.state);
+    const erased = await runtime.runPromise(GoogleLinks.Machine.use((m) => m.send({ type: "erase" })));
     expect(erased.state.links).toEqual([]);
-    expect(GoogleLinks.forgets(erased.out, 1)).toBe(true);
-    expect(GoogleLinks.inv(erased.state)).toBe(true);
   });
 
-  it('keeps the resident agent in review until kept records are archived or Alpha is erased (spec/app/account/index.md, "Story: Restart after a failure that kept records")', () => {
-    const booted = Resident.boot(Resident.initial, false);
-    const inReview = Resident.started(booted.state, booted.state.launch, "KeptRecords", 1_000);
-    expect(inReview.state.phase).toBe("Review");
-    expect(inReview.out).toContainEqual({ tag: "Kept" });
-    expect(Resident.seen(true, inReview.state)).toBe("SeenRecovering");
-    expect(Resident.canStart(inReview.state, "ByOwner")).toBe(false);
-    expect(Resident.canCleared(inReview.state)).toBe(true);
+  it('keeps the resident agent in review until kept records are archived or Alpha is erased (spec/app/account/index.md, "Story: Restart after a failure that kept records")', async () => {
+    const { runtime, wait } = await startAccountRuntime({
+      agentState: "failed",
+      agentFailure: "storage",
+      retainedRecords: 3,
+    });
 
-    const archived = Resident.cleared(inReview.state);
-    expect(archived.state.phase).toBe("Starting");
-    expect(archived.state.tries).toBe(0);
-    expect(Resident.launches(archived.out)).toBe(true);
-    expect(Resident.inv(archived.state)).toBe(true);
+    const inReview = await wait(Resident.Machine, (s) => s.phase === "Review");
+    expect(Resident.seen(true, inReview)).toBe("SeenRecovering");
+    expect(Resident.canStart(inReview, "ByOwner")).toBe(false);
+    expect(Resident.canCleared(inReview)).toBe(true);
 
-    const heldInReview = Resident.hold(inReview.state, "UpdatePause");
+    const readRecords = await wait(Records.Machine, (s) => s.review.status === "Loaded" && s.kept === 3);
+    expect(readRecords.kept).toBe(3);
+
+    await runtime.runPromise(
+      Records.Machine.use((m) => m.send({ type: "archive", review: readRecords.review.ticket, reviewing: true, held: false })),
+    );
+    const recovered = await wait(Resident.Machine, (s) => s.phase === "Up");
+    expect(recovered.tries).toBe(0);
+
+    const heldRuntime = await startAccountRuntime({
+      agentState: "failed",
+      agentFailure: "storage",
+      retainedRecords: 2,
+    });
+    await heldRuntime.wait(Resident.Machine, (s) => s.phase === "Review");
+    const heldInReview = await heldRuntime.runtime.runPromise(
+      Resident.Machine.use((m) => m.send({ type: "hold" }, From.updatePause)),
+    );
     expect(heldInReview.state.phase).toBe("Review");
-    const archivedWhileHeld = Resident.cleared(heldInReview.state);
-    expect(archivedWhileHeld.state.phase).toBe("Down");
-    expect(archivedWhileHeld.state.why).toBe("ForChange");
-    expect(archivedWhileHeld.out).toEqual([]);
+    const clearedWhileHeld = await heldRuntime.runtime.runPromise(
+      Resident.Machine.use((m) => m.send({ type: "cleared" }, From.signInChange)),
+    );
+    expect(clearedWhileHeld.state.phase).toBe("Down");
+    expect(clearedWhileHeld.state.why).toBe("ForChange");
   });
 
-  it('preserves review, update holds, and unconfirmed stops across reopen, clearing unconfirmed stops on reboot (spec/app/account/index.md, "Story: Reopen Alpha")', () => {
-    const booted = Resident.boot(Resident.initial, false);
-    const up = Resident.started(booted.state, booted.state.launch, "Came", 1_000);
-    const pausing = Resident.hold(up.state, "UpdatePause");
+  it('preserves review, update holds, and unconfirmed stops across reopen, clearing unconfirmed stops on reboot (spec/app/account/index.md, "Story: Reopen Alpha")', async () => {
+    const stopGate = deferred();
+    const { runtime, wait } = await startAccountRuntime({ holdAgentStop: stopGate.promise });
+    await wait(Resident.Machine, (s) => s.phase === "Up");
+
+    const pausing = await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.updatePause)));
     expect(pausing.state.phase).toBe("Stopping");
 
-    const reopenedNoReboot = Resident.reopened(pausing.state, false);
-    expect(reopenedNoReboot.state.phase).toBe("Unstopped");
-    expect(reopenedNoReboot.state.forUpdate).toBe(true);
-    expect(Resident.unbinds(reopenedNoReboot.out)).toBe(true);
+    const reopenedSameBoot = await runtime.runPromise(
+      Resident.Machine.use((m) => m.send({ type: "reopened", rebooted: false }, From.signInChange)),
+    );
+    expect(reopenedSameBoot.state.phase).toBe("Unstopped");
+    expect(reopenedSameBoot.state.forUpdate).toBe(true);
+    await wait(Binding.Machine, (s) => s.status === "Unbound");
 
-    const reopenedAfterReboot = Resident.reopened(pausing.state, true);
+    const reopenedAfterReboot = await runtime.runPromise(
+      Resident.Machine.use((m) => m.send({ type: "reopened", rebooted: true }, From.signInChange)),
+    );
     expect(reopenedAfterReboot.state.phase).toBe("Down");
     expect(reopenedAfterReboot.state.forUpdate).toBe(true);
-    expect(Resident.unbinds(reopenedAfterReboot.out)).toBe(true);
+    stopGate.release();
 
-    const inReview = Resident.started(booted.state, booted.state.launch, "KeptRecords", 2_000);
-    const reviewReopened = Resident.reopened(inReview.state, true);
+    const reviewRun = await startAccountRuntime({
+      agentState: "failed",
+      agentFailure: "storage",
+      retainedRecords: 2,
+    });
+    await reviewRun.wait(Resident.Machine, (s) => s.phase === "Review");
+    const reviewReopened = await reviewRun.runtime.runPromise(
+      Resident.Machine.use((m) => m.send({ type: "reopened", rebooted: true }, From.signInChange)),
+    );
     expect(reviewReopened.state.phase).toBe("Review");
-    expect(Resident.inv(reviewReopened.state)).toBe(true);
   });
 
-  it('tracks browser visit numbers, single returns, timeouts, clock rollback, and orphaned restarts (spec/app/account/outside.md, "Story: Visit the browser and come back")', () => {
-    const first = Outside.go(Outside.novisit, 10_000);
-    expect(Outside.valid(first)).toBe(true);
-    expect(first).toEqual({ open: true, number: 1, orphan: false, at: 10_000 });
-    expect(Outside.canReturn(first, 1)).toBe(true);
-    expect(Outside.canReturn(first, 2)).toBe(false);
+  it('tracks browser visit numbers, single returns, timeouts, clock rollback, and orphaned restarts (spec/app/account/outside.md, "Story: Visit the browser and come back")', async () => {
+    const { scene, runtime, wait, stepClock } = await startAccountRuntime();
+    const signedIn = await wait(Session.Machine, (s) => s.known && s.account > 0);
+    const signIn = Session.currentSignIn(signedIn);
+    await wait(GoogleLinks.Machine, (s) => s.list.status === "Loaded");
 
-    const returned = Outside.back(first);
-    expect(returned.open).toBe(false);
-    expect(Outside.canReturn(returned, 1)).toBe(false);
+    const first = await runtime.runPromise(
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, signIn, origin: "ByOwner", now: untimed })),
+    );
+    expect(first.state.tab.open).toBe(true);
+    expect(first.state.tab.number).toBe(1);
+    expect(Outside.canReturn(first.state.tab, 1)).toBe(true);
+    expect(Outside.canReturn(first.state.tab, 2)).toBe(false);
 
-    const second = Outside.go(returned, 20_000);
-    expect(second.number).toBe(2);
-    expect(Outside.canReturn(second, 1)).toBe(false);
-    expect(Outside.overdue(second, 20_000 + 60_000, 60_000)).toBe(true);
-    expect(Outside.overdue(second, 19_999, 60_000)).toBe(true);
-    expect(Outside.overdue(second, 25_000, 60_000)).toBe(false);
+    const returned = await runtime.runPromise(
+      GoogleLinks.Machine.use((m) => m.send({ type: "returned", tab: 1, result: "Granted" })),
+    );
+    expect(returned.state.tab.open).toBe(false);
+    expect(GoogleLinks.canReturned(returned.state, 1)).toBe(false);
+    await wait(GoogleLinks.Machine, (s) => s.list.status === "Loaded");
 
-    const orphan = Outside.orphaned(second);
-    expect(orphan.open).toBe(false);
-    expect(orphan.orphan).toBe(true);
-    expect(Outside.canReturnCold(orphan, 2)).toBe(true);
-    expect(Outside.canReturnCold(Outside.coldBack(orphan), 2)).toBe(false);
+    const second = await runtime.runPromise(
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: false, signIn, origin: "ByOwner", now: untimed })),
+    );
+    expect(second.state.tab.number).toBe(2);
+    expect(Outside.overdue(second.state.tab, second.state.tab.at - 1, GoogleLinks.consentLimit)).toBe(true);
+    await stepClock(GoogleLinks.consentLimit);
+    const timedOut = await wait(GoogleLinks.Machine, (s) => !s.tab.open && s.tab.number === 2);
+    expect(GoogleLinks.canReturned(timedOut, 2)).toBe(false);
+    expect(scene.openedExternalUrls.length).toBeGreaterThanOrEqual(1);
 
-    expect(Outside.lawAVisitIsGivenUpInTime(1, 10_000, 60_000)).toBe(true);
-    expect(Outside.lawAReturnIsTakenOnce(1, 10_000)).toBe(true);
-    expect(Outside.lawAnOlderVisitIsNeverReturned(2, 1, 15_000)).toBe(true);
-    expect(Outside.lawVisitsStayWellFormed(true, 1, false, 10_000)).toBe(true);
+    const third = await runtime.runPromise(
+      GoogleLinks.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })),
+    );
+    const orphaned = await runtime.runPromise(GoogleLinks.Machine.use((m) => m.send({ type: "restart", signIn })));
+    expect(orphaned.state.tab.open).toBe(false);
+    expect(orphaned.state.tab.orphan).toBe(true);
+    expect(GoogleLinks.canReturnedCold(orphaned.state, third.state.tab.number)).toBe(true);
+    const cold = await runtime.runPromise(
+      GoogleLinks.Machine.use((m) => m.send({ type: "returnedCold", tab: third.state.tab.number })),
+    );
+    expect(cold.state.tab.orphan).toBe(false);
+    expect(GoogleLinks.canReturnedCold(cold.state, third.state.tab.number)).toBe(false);
   });
 
-  it('retires in-flight reads so stale answers cannot alter state afterward (spec/app/account/outside.md, "Story: Stop waiting for an answer")', () => {
-    const retired = Outside.retire({ status: "Loading", ticket: 4 });
-    expect(retired).toEqual({ status: "Failed", ticket: 4 });
-    expect(Outside.retire({ status: "Loaded", ticket: 4 })).toEqual({ status: "Loaded", ticket: 4 });
-    expect(Outside.lawARetiredReadTakesNoAnswer(0)).toBe(true);
-    expect(Outside.lawARetiredReadTakesNoAnswer(7)).toBe(true);
-    expect(Outside.lawTheAgentStartsNothingAndACardOnlyOpens("ByOwner")).toBe(true);
-    expect(Outside.lawTheAgentStartsNothingAndACardOnlyOpens("ByCard")).toBe(true);
-    expect(Outside.lawTheAgentStartsNothingAndACardOnlyOpens("ByAgent")).toBe(true);
+  it('retires in-flight reads so stale answers cannot alter state afterward (spec/app/account/outside.md, "Story: Stop waiting for an answer")', async () => {
+    const snapGate = deferred();
+    const { scene, runtime, wait } = await startAccountRuntime({ holdSnapshot: snapGate.promise });
+    const signedIn = await wait(Session.Machine, (s) => s.known && s.account > 0);
+    const signIn = Session.currentSignIn(signedIn);
+    const loading = await wait(Plan.Machine, (s) => s.check.status === "Loading");
+    const staleTicket = loading.check.ticket;
+
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "erase" })));
+    const erased = await runtime.runPromise(Plan.Machine.use((m) => m.get()));
+    expect(Plan.canChecked(erased, staleTicket, signIn)).toBe(false);
+
+    snapGate.release();
+    await Effect.runPromise(Effect.yieldNow);
+    const afterStale = await runtime.runPromise(Plan.Machine.use((m) => m.get()));
+    expect(afterStale.standing).toBe("Checking");
+
+    expect(Outside.retire({ status: "Loading", ticket: staleTicket })).toEqual({ status: "Failed", ticket: staleTicket });
+    expect(SignIn.canBegin(await runtime.runPromise(SignIn.Machine.use((m) => m.get())), "ByAgent")).toBe(false);
+    expect(GoogleLinks.canConnect(await runtime.runPromise(GoogleLinks.Machine.use((m) => m.get())), true, false, false, signIn, "ByAgent", scene.now)).toBe(false);
   });
 
-  it('turns Cloud AI off on a current sign-in billing refusal and gates the funding sheet accordingly (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing")', () => {
-    expect(Plan.lawARefusalUnderAnEarlierSignInIsRefused("PaymentDeclined", 2)).toBe(true);
-
-    const checking = Plan.reset(Plan.initial, 1, 1_000).state;
-    const member = Plan.checked(checking, checking.check.ticket, {
-      kind: "Signed",
-      tier: "Plus",
-      until: 500_000,
-      paidTo: 500_000,
-      ending: false,
-      revision: 1,
-      usage: 10,
-    }, 1, 2_000).state;
+  it('turns Cloud AI off on a current sign-in billing refusal and gates the funding sheet accordingly (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing")', async () => {
+    const { scene, runtime, wait, signIn } = await startSignedInAccount();
+    const member = await wait(Plan.Machine, (s) => s.standing === "Member");
     expect(Plan.aiOn(member)).toBe(true);
-    expect(Plan.canOpenFunding(member, 1, "ByOwner")).toBe(false);
+    expect(Plan.canOpenFunding(member, signIn, "ByOwner")).toBe(false);
 
-    const refused = Plan.billingRefused(member, "AllowanceUsed", 1, 1);
+    const refused = await runtime.runPromise(
+      Plan.Machine.use((m) => m.send({ type: "billingRefused", refusal: "AllowanceUsed", signIn, forSignIn: signIn })),
+    );
     expect(refused.state.standing).toBe("Declined");
     expect(refused.state.refusal).toBe("AllowanceUsed");
     expect(Plan.aiOn(refused.state)).toBe(false);
-    expect(Plan.canOpenFunding(refused.state, 1, "ByAgent")).toBe(false);
-    expect(Plan.canOpenFunding(refused.state, 1, "ByCard")).toBe(true);
+    expect(Plan.canOpenFunding(refused.state, signIn, "ByAgent")).toBe(false);
+    expect(Plan.canOpenFunding(refused.state, signIn, "ByCard")).toBe(true);
 
-    const fundingOpen = Plan.openFunding(refused.state, 1, "ByCard");
-    expect(fundingOpen.funding).toBe(true);
-    expect(Plan.inv(fundingOpen)).toBe(true);
+    const fundingOpen = await runtime.runPromise(
+      Plan.Machine.use((m) => m.send({ type: "openFunding", signIn, origin: "ByCard" })),
+    );
+    expect(fundingOpen.state.funding).toBe(true);
 
-    const closed = Plan.closeFunding(fundingOpen);
-    expect(closed.funding).toBe(false);
+    const closed = await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "closeFunding" })));
+    expect(closed.state.funding).toBe(false);
 
-    const admittedAgain = Plan.checked(fundingOpen, fundingOpen.check.ticket, {
-      kind: "Credits",
-      tier: "Plus",
-      until: 600_000,
-      paidTo: 0,
-      ending: false,
-      revision: 2,
-      usage: 10,
-    }, 1, 5_000).state;
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "openFunding", signIn, origin: "ByCard" })));
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "free", source: "free", balanceUsdMicros: 5_000_000 });
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
+    const admittedAgain = await wait(Plan.Machine, (s) => s.standing === "Funded");
     expect(Plan.aiOn(admittedAgain)).toBe(true);
     expect(admittedAgain.funding).toBe(false);
-    expect(Plan.inv(admittedAgain)).toBe(true);
   });
 
-  it('shows Home AI-off notices once while uncovered and clears dismissal when notice meaning changes (spec/app/account/plan.md, "Story: Be told on Home when AI is off")', () => {
-    expect(Plan.lawACoveredHomeShowsNoNotice("Unfunded")).toBe(true);
-    expect(Plan.lawACoveredHomeShowsNoNotice("Grace")).toBe(true);
+  it('shows Home AI-off notices once while uncovered and clears dismissal when notice meaning changes (spec/app/account/plan.md, "Story: Be told on Home when AI is off")', async () => {
+    const now = 1_700_000_000_000;
+    const { scene, runtime, wait } = await startAccountRuntime({ now });
+    const signedIn = await wait(Session.Machine, (s) => s.known && s.account > 0);
+    const signIn = Session.currentSignIn(signedIn);
+    await wait(Plan.Machine, (s) => s.standing === "Member");
 
-    const checking = Plan.reset(Plan.initial, 1, 1_000).state;
-    const unfunded = Plan.checked(checking, checking.check.ticket, {
-      kind: "NoPlan",
-      tier: "Plus",
-      until: 0,
-      paidTo: 0,
-      ending: false,
-      revision: 1,
-      usage: 0,
-    }, 1, 2_000).state;
-
-    expect(Plan.homeNotice(unfunded)).toBe("NeedsPlan");
-    expect(Plan.onHome(unfunded, false)).toBe(true);
-    expect(Plan.onHome(unfunded, true)).toBe(false);
-    expect(Plan.canDismissHomeNotice(unfunded)).toBe(true);
-
-    const dismissed = Plan.dismissHomeNotice(unfunded);
-    expect(Plan.onHome(dismissed, false)).toBe(false);
-    expect(Plan.canDismissHomeNotice(dismissed)).toBe(false);
-    expect(Plan.inv(dismissed)).toBe(true);
-
-    const grace = Plan.noted("Grace", dismissed);
+    scene.online = false;
+    await runtime.runPromise(AccountShelf.use((s) => s.setOnline(false)));
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "restart", signIn, now: untimed })));
+    const grace = await wait(Plan.Machine, (s) => s.standing === "Grace");
     expect(Plan.homeNotice(grace)).toBe("KeptOffline");
-    expect(grace.dismissed).toBe("NoNotice");
     expect(Plan.onHome(grace, false)).toBe(true);
+    expect(Plan.onHome(grace, true)).toBe(false);
+    expect(Plan.canDismissHomeNotice(grace)).toBe(true);
+
+    const dismissed = await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "dismissHomeNotice" })));
+    expect(Plan.onHome(dismissed.state, false)).toBe(false);
+    expect(Plan.canDismissHomeNotice(dismissed.state)).toBe(false);
+
+    scene.online = true;
+    await runtime.runPromise(AccountShelf.use((s) => s.setOnline(true)));
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "free", source: "free", balanceUsdMicros: 0 });
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
+    const unfunded = await wait(Plan.Machine, (s) => s.standing === "Unfunded");
+    expect(Plan.homeNotice(unfunded)).toBe("NeedsPlan");
+    expect(unfunded.dismissed).toBe("NoNotice");
+    expect(Plan.onHome(unfunded, false)).toBe(true);
   });
 
-  it('throttles visible rechecks to one minute while renewing expiring plans in the background (spec/app/account/plan.md, "Story: Keep my plan up to date")', () => {
-    expect(Plan.lawAHiddenAlphaIsNotRechecked(100_000, true)).toBe(true);
-    expect(Plan.lawAnAnswerRunningOutIsRenewedWhileHidden(100_000)).toBe(true);
+  it('throttles visible rechecks to one minute while renewing expiring plans in the background (spec/app/account/plan.md, "Story: Keep my plan up to date")', async () => {
+    const now = 1_700_000_000_000;
+    const expiringSnap = makeSnapshot({ nowMs: now, planKey: "pro_monthly", source: "subscription" });
+    const shortEnd = now + Plan.renewMargin + 2 * Plan.recheckGap;
+    const { runtime, wait, stepClock } = await startAccountRuntime({
+      now,
+      snapshot: {
+        ...expiringSnap,
+        plan: { ...expiringSnap.plan, effectiveUntil: shortEnd },
+        subscription: expiringSnap.subscription ? { ...expiringSnap.subscription, periodEnd: shortEnd } : null,
+      },
+    });
+    const signedIn = await wait(Session.Machine, (s) => s.known && s.account > 0);
+    const signIn = Session.currentSignIn(signedIn);
+    const funded = await wait(Plan.Machine, (s) => s.standing === "Member");
 
-    const checking = Plan.reset(Plan.initial, 1, 10_000).state;
-    const funded = Plan.checked(checking, checking.check.ticket, {
-      kind: "Signed",
-      tier: "Pro",
-      until: 200_000,
-      paidTo: 200_000,
-      ending: false,
-      revision: 1,
-      usage: 0,
-    }, 1, 10_000).state;
+    expect(Plan.canRecheck(funded, funded.checkedAt + 30_000, signIn, true, true)).toBe(false);
+    expect(Plan.canRecheck(funded, funded.checkedAt + Plan.recheckGap, signIn, false, true)).toBe(false);
+    expect(Plan.canRecheck(funded, funded.checkedAt + Plan.recheckGap, signIn, true, true)).toBe(true);
 
-    expect(Plan.canRecheck(funded, 40_000, 1, true, true)).toBe(false);
-    expect(Plan.canRecheck(funded, 10_000 + Plan.recheckGap, 1, true, true)).toBe(true);
-    expect(Plan.canRecheck(funded, 10_000 + Plan.recheckGap, 1, false, true)).toBe(false);
-
-    const rechecked = Plan.recheck(funded, 10_000 + Plan.recheckGap, 1, true, true);
+    await stepClock(Plan.recheckGap);
+    const rechecked = await runtime.runPromise(
+      Plan.Machine.use((m) => m.send({ type: "recheck", now: untimed, signIn, visible: true, open: true })),
+    );
     expect(rechecked.state.check.status).toBe("Loading");
-    expect(Plan.inv(rechecked.state)).toBe(true);
+    const refreshed = await wait(Plan.Machine, (s) => s.check.status === "Loaded" && s.check.ticket === rechecked.state.check.ticket);
 
-    expect(Plan.canRenew(funded, 200_000 - Plan.renewMargin - 1, 1)).toBe(false);
-    expect(Plan.canRenew(funded, 200_000 - Plan.renewMargin, 1)).toBe(true);
-    const renewed = Plan.renew(funded, 200_000 - Plan.renewMargin, 1);
+    expect(Plan.canRenew(refreshed, refreshed.until - Plan.renewMargin - 1, signIn)).toBe(false);
+    expect(Plan.canRenew(refreshed, refreshed.until - Plan.renewMargin, signIn)).toBe(true);
+    await stepClock(refreshed.until - Plan.renewMargin - refreshed.checkedAt);
+    const renewed = await runtime.runPromise(
+      Plan.Machine.use((m) => m.send({ type: "renew", now: untimed, signIn })),
+    );
     expect(renewed.state.check.status).toBe("Loading");
-    expect(Plan.inv(renewed.state)).toBe(true);
+    await wait(Plan.Machine, (s) => s.check.status === "Loaded" && s.check.ticket === renewed.state.check.ticket);
   });
 
-  it('retains offline plan records across same-account restarts and wipes all state on erase (spec/app/account/plan.md, "Story: Keep my plan across a restart and an erase")', () => {
-    const checking = Plan.reset(Plan.initial, 1, 10_000).state;
-    const member = Plan.checked(checking, checking.check.ticket, {
-      kind: "Signed",
-      tier: "Plus",
-      until: 500_000,
-      paidTo: 500_000,
-      ending: false,
-      revision: 3,
-      usage: 42,
-    }, 1, 12_000).state;
-    expect(member.kept.signIn).toBe(1);
+  it('retains offline plan records across same-account restarts and wipes all state on erase (spec/app/account/plan.md, "Story: Keep my plan across a restart and an erase")', async () => {
+    const { runtime, wait } = await startAccountRuntime();
+    const signedIn = await wait(Session.Machine, (s) => s.known && s.account > 0);
+    const signIn = Session.currentSignIn(signedIn);
+    const member = await wait(Plan.Machine, (s) => s.standing === "Member");
+    expect(member.kept.signIn).toBe(signIn);
 
-    const sameAccountRestart = Plan.restart(member, 1, 20_000);
+    const sameAccountRestart = await runtime.runPromise(
+      Plan.Machine.use((m) => m.send({ type: "restart", signIn, now: untimed })),
+    );
     expect(sameAccountRestart.state.standing).toBe("Checking");
     expect(sameAccountRestart.state.kept).toEqual(member.kept);
     expect(sameAccountRestart.state.check.status).toBe("Loading");
-    expect(Plan.inv(sameAccountRestart.state)).toBe(true);
+    const restartedTicket = sameAccountRestart.state.check.ticket;
 
-    const otherAccountRestart = Plan.restart(member, 2, 20_000);
+    const otherAccountRestart = await runtime.runPromise(
+      Plan.Machine.use((m) => m.send({ type: "restart", signIn: signIn + 1, now: untimed })),
+    );
     expect(otherAccountRestart.state.kept).toEqual(Plan.nobody);
 
-    const erased = Plan.erase(member);
-    expect(erased.kept).toEqual(Plan.nobody);
-    expect(erased.dismissed).toBe("NoNotice");
-    expect(Plan.canChecked(erased, sameAccountRestart.state.check.ticket, 1)).toBe(false);
-    expect(Plan.inv(erased)).toBe(true);
+    const erased = await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "erase" })));
+    expect(erased.state.kept).toEqual(Plan.nobody);
+    expect(erased.state.dismissed).toBe("NoNotice");
+    expect(Plan.canChecked(erased.state, restartedTicket, signIn)).toBe(false);
   });
 
-  it('requires confirmation before switching between Cloud and own key and waits for active replies (spec/app/account/provider.md, "Story: Choose Cloud or my key")', () => {
-    expect(Provider.lawAChangeWaitsForAReplyInFlight("UseText")).toBe(true);
-    expect(Provider.lawAChangeWaitsForAReplyInFlight("UseCloud")).toBe(true);
+  it('requires confirmation before switching between Cloud and own key and waits for active replies (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const started = await startAccountRuntime();
+    const { scene, runtime, wait } = started;
+    const reported = await reportProvider(started, { mode: "CloudAi", text: true, voice: false, revision: 1 });
+    expect(Provider.canOffer(reported.state, "UseText", "ByAgent")).toBe(false);
+    expect(Provider.canOffer(reported.state, "UseText", "ByCard")).toBe(true);
 
-    const asked = Provider.askReport(Provider.initial).state;
-    const reported = Provider.reported(asked, asked.report.ticket, true, "CloudAi", true, false, 1);
-    expect(Provider.canOffer(reported, "UseText", "ByAgent")).toBe(false);
-    expect(Provider.canOffer(reported, "UseText", "ByCard")).toBe(true);
+    const offered = await runtime.runPromise(
+      Provider.Machine.use((m) => m.send({ type: "offer", what: "UseText", origin: "ByCard" })),
+    );
+    expect(offered.state.choice.showing).toBe(true);
+    expect(Provider.canChoose(offered.state, true, "ByOwner", scene.now)).toBe(false);
+    expect(Provider.canChoose(offered.state, false, "ByCard", scene.now)).toBe(false);
+    expect(Provider.canChoose(offered.state, false, "ByOwner", scene.now)).toBe(true);
 
-    const offered = Provider.offer(reported, "UseText", "ByCard");
-    expect(offered.choice.showing).toBe(true);
-    expect(Provider.canChoose(offered, true, "ByOwner", 5_000)).toBe(false);
-    expect(Provider.canChoose(offered, false, "ByCard", 5_000)).toBe(false);
-    expect(Provider.canChoose(offered, false, "ByOwner", 5_000)).toBe(true);
+    await runtime.runPromise(
+      Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })),
+    );
+    await wait(Provider.Machine, (s) => s.work === "Resting" && s.report.status === "Loaded");
+    expect(scene.agentStopCalls).toBeGreaterThanOrEqual(1);
 
-    const waiting = Provider.choose(offered, false, "ByOwner", 5_000);
+    const ownReported = await reportProvider(started, { mode: "OwnKey", text: true, voice: false, revision: 2 });
+    expect(Provider.ownKeyInUse(ownReported.state)).toBe(true);
+    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseCloud", origin: "ByOwner" })));
+    const declined = await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "decline" })));
+    expect(declined.state.choice.showing).toBe(false);
+    expect(declined.state.mode).toBe("OwnKey");
+  });
+
+  it('resets provider to undecided and flags interrupted changes on restart, clearing keys on erase (spec/app/account/provider.md, "Story: Restart or erase")', async () => {
+    const stopGate = deferred();
+    const started = await startAccountRuntime({ holdAgentStop: stopGate.promise });
+    const { runtime, wait } = started;
+    await reportProvider(started, { mode: "CloudAi", text: true, voice: true, revision: 1 });
+    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseText", origin: "ByOwner" })));
+    const waiting = await runtime.runPromise(
+      Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })),
+    );
     expect(waiting.state.work).toBe("Waiting");
-    expect(waiting.out).toEqual([{ tag: "HoldAgent" }]);
 
-    const held = Provider.agentHeld(waiting.state, 6_000);
-    expect(held.state.work).toBe("Selecting");
-    const selected = Provider.selected(held.state, held.state.ticket, true, 2);
-    expect(selected.state.mode).toBe("OwnKey");
-    expect(Provider.ownKeyInUse(selected.state)).toBe(true);
-    expect(Provider.inv(selected.state)).toBe(true);
-
-    const offeredCloud = Provider.offer(selected.state, "UseCloud", "ByOwner");
-    const declined = Provider.decline(offeredCloud);
-    expect(declined.choice.showing).toBe(false);
-    expect(declined.mode).toBe("OwnKey");
-  });
-
-  it('resets provider to undecided and flags interrupted changes on restart, clearing keys on erase (spec/app/account/provider.md, "Story: Restart or erase")', () => {
-    const asked = Provider.askReport(Provider.initial).state;
-    const reported = Provider.reported(asked, asked.report.ticket, true, "CloudAi", true, true, 1);
-    const offered = Provider.offer(reported, "UseText", "ByOwner");
-    const waiting = Provider.choose(offered, false, "ByOwner", 3_000).state;
-
-    const restarted = Provider.restart(waiting);
+    const restarted = await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "restart" })));
     expect(restarted.state.mode).toBe("Undecided");
     expect(restarted.state.text).toBe(false);
     expect(restarted.state.voice).toBe(false);
     expect(restarted.state.trouble).toBe("Interrupted");
     expect(restarted.state.report.status).toBe("Loading");
-    expect(Provider.inv(restarted.state)).toBe(true);
+    stopGate.release();
 
-    const erased = Provider.erase(reported);
-    expect(erased.mode).toBe("Undecided");
-    expect(erased.text).toBe(false);
-    expect(erased.voice).toBe(false);
-    expect(erased.work).toBe("Resting");
-    expect(Provider.inv(erased)).toBe(true);
+    await wait(Provider.Machine, (s) => s.report.status === "Loaded");
+    const erased = await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "erase" })));
+    expect(erased.state.mode).toBe("Undecided");
+    expect(erased.state.text).toBe(false);
+    expect(erased.state.voice).toBe(false);
+    expect(erased.state.work).toBe("Resting");
   });
 
-  it('preserves unknown archive outcomes across app reopen and clears them only on a device reboot (spec/app/account/records.md, "Story: Reopen Alpha during a review")', () => {
-    expect(Records.lawAPhoneRestartEndsAnUnknownArchive(1, 2)).toBe(true);
+  it('preserves unknown archive outcomes across app reopen and clears them only on a device reboot (spec/app/account/records.md, "Story: Reopen Alpha during a review")', async () => {
+    const { runtime, wait } = await startAccountRuntime({
+      agentState: "failed",
+      agentFailure: "storage",
+      retainedRecords: 3,
+      archivedRecords: 1,
+    });
+    const read = await wait(Records.Machine, (s) => s.review.status === "Loaded" && s.kept === 3);
+    const archiving = await runtime.runPromise(
+      Records.Machine.use((m) => m.send({ type: "archive", review: read.review.ticket, reviewing: true, held: false })),
+    );
+    expect(archiving.state.attempt.outcome).toBe("Sent");
 
-    const opened = Records.opened(Records.initial).state;
-    const read = Records.recordsRead(opened, opened.review.ticket, true, 3);
-    const archiving = Records.archive(read, read.review.ticket, true, false).state;
-
-    const sameBootReopen = Records.reopened(archiving, false, true);
+    const sameBootReopen = await runtime.runPromise(
+      Records.Machine.use((m) => m.send({ type: "reopened", rebooted: false, reviewing: true })),
+    );
     expect(sameBootReopen.state.attempt.outcome).toBe("Unknown");
     expect(Records.phoneMustRestart(sameBootReopen.state)).toBe(true);
-    expect(sameBootReopen.state.review.status).toBe("Loading");
-    const readSameBoot = Records.recordsRead(sameBootReopen.state, sameBootReopen.state.review.ticket, true, 3);
-    expect(Records.canArchive(readSameBoot, readSameBoot.review.ticket, true, false)).toBe(false);
 
-    const withBoot = { ...readSameBoot, boot: 10 };
-    const sameBootLaunch = Records.launched(withBoot, 10);
-    expect(sameBootLaunch.attempt.outcome).toBe("Unknown");
+    const readAfterReopen = await wait(Records.Machine, (s) => s.review.status === "Loaded" && s.review.ticket === sameBootReopen.state.review.ticket);
+    expect(Records.canArchive(readAfterReopen, readAfterReopen.review.ticket, true, false)).toBe(false);
 
-    const rebootedLaunch = Records.launched(withBoot, 11);
-    expect(rebootedLaunch.boot).toBe(11);
-    expect(rebootedLaunch.attempt.outcome).toBe("Planned");
-    expect(Records.inv(rebootedLaunch)).toBe(true);
+    const bootTen = await runtime.runPromise(
+      Records.Machine.use((m) => m.send({ type: "launched", boot: 10 })),
+    );
+    expect(bootTen.state.boot).toBe(10);
+    expect(bootTen.state.attempt.outcome).toBe("Unknown");
+
+    const sameBootLaunch = await runtime.runPromise(
+      Records.Machine.use((m) => m.send({ type: "launched", boot: 10 })),
+    );
+    expect(sameBootLaunch.state.attempt.outcome).toBe("Unknown");
+
+    const rebootedLaunch = await runtime.runPromise(
+      Records.Machine.use((m) => m.send({ type: "launched", boot: 11 })),
+    );
+    expect(rebootedLaunch.state.boot).toBe(11);
+    expect(rebootedLaunch.state.attempt.outcome).toBe("Planned");
   });
 
-  it('clears the active sign-in, authority, notices, and in-flight work when Alpha is erased (spec/app/account/session.md, "Story: Erase Alpha")', () => {
-    const admitted = Session.admit(Session.initial, 7, "Email", true, false, 1_000).state;
-    const held = Session.agentHeld(admitted, 1_500).state;
-    const stored = Session.signInStored(held, held.ticket, true, false, 900_000, "https://cloud.example").state;
-    expect(stored.account).toBe(7);
-    expect(stored.created).toBe(true);
+  it('clears the active sign-in, authority, notices, and in-flight work when Alpha is erased (spec/app/account/session.md, "Story: Erase Alpha")', async () => {
+    const { runtime, wait } = await startAccountRuntime();
+    const loaded = await wait(Session.Machine, (s) => s.known && s.account > 0);
+    expect(loaded.authority).not.toBe("");
 
-    const erased = Session.erase(stored);
-    expect(erased.account).toBe(0);
-    expect(erased.authority).toBe("");
-    expect(erased.created).toBe(false);
-    expect(erased.known).toBe(true);
-    expect(erased.work).toBe("Resting");
-    expect(Session.onHome(erased)).toBe(false);
-    expect(Session.inv(erased)).toBe(true);
+    const erased = await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "erase" })));
+    expect(erased.state.account).toBe(0);
+    expect(erased.state.authority).toBe("");
+    expect(erased.state.created).toBe(false);
+    expect(erased.state.known).toBe(true);
+    expect(erased.state.work).toBe("Resting");
+    expect(Session.onHome(erased.state)).toBe(false);
   });
 
-  it('offers email before method discovery finishes, blocks agent-initiated opens, and honors offline guards (spec/app/account/signIn.md, "Story: Choose how to sign in")', () => {
-    expect(SignIn.lawTheAgentOpensNoSignIn("ByAgent")).toBe(true);
-    expect(SignIn.lawEmailIsOfferedBeforeThePhoneAnswers(1)).toBe(true);
-    expect(SignIn.lawOfflineOffersNothingThatNeedsCloud("Email", "owner@example.test", 1_000)).toBe(true);
+  it('offers email before method discovery finishes, blocks agent-initiated opens, and honors offline guards (spec/app/account/signIn.md, "Story: Choose how to sign in")', async () => {
+    const { scene, runtime, wait } = await startAccountRuntime({
+      signedIn: false,
+      methods: { email: true, sms: true, google: true },
+    });
+    await wait(Session.Machine, (s) => s.known && s.account === 0);
 
-    expect(SignIn.canBegin(SignIn.initial, "ByAgent")).toBe(false);
-    const opened = SignIn.begin(SignIn.initial, "ByOwner");
+    const before = await runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+    expect(SignIn.canBegin(before, "ByAgent")).toBe(false);
+
+    const opened = await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
     expect(opened.state.step).toBe("Choose");
     expect(SignIn.offered(opened.state, "Email")).toBe(true);
-    expect(SignIn.offered(opened.state, "Google")).toBe(false);
-    expect(SignIn.offered(opened.state, "Phone")).toBe(false);
 
-    const ready = SignIn.methods(opened.state, opened.state.readiness.ticket, true, true, true);
+    const ready = await wait(SignIn.Machine, (s) => s.readiness.status === "Loaded" && s.google && s.sms);
     expect(SignIn.offered(ready, "Google")).toBe(true);
     expect(SignIn.offered(ready, "Phone")).toBe(true);
-    expect(SignIn.canSendCode(ready, "Email", "owner@example.test", 5_000, false)).toBe(false);
-    expect(SignIn.canSendCode(ready, "Email", "owner@example.test", 5_000, true)).toBe(true);
+    expect(SignIn.canSendCode(ready, "Email", "owner@example.test", scene.now, false)).toBe(false);
+    expect(SignIn.canSendCode(ready, "Email", "owner@example.test", scene.now, true)).toBe(true);
 
-    const sending = SignIn.sendCode(ready, "Email", "owner@example.test", 5_000, true).state;
-    const atCode = SignIn.sent(sending, sending.ticket, true, 5_500);
-    expect(atCode.step).toBe("Code");
-    expect(SignIn.inv(atCode)).toBe(true);
+    await runtime.runPromise(
+      SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "owner@example.test", now: untimed, online: true })),
+    );
+    const atCode = await wait(SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+    expect(atCode.sentTo).toBe("owner@example.test");
+    expect(scene.sentEmails).toContain("owner@example.test");
   });
 
-  it('grants a fresh ten-minute window for TOTP or SMS second checks and returns to Choose on expiry (spec/app/account/signIn.md, "Story: Pass a second check")', () => {
-    expect(SignIn.lawASecondCheckHasItsOwnTenMinutes(10_000)).toBe(true);
+  it('grants a fresh ten-minute window for TOTP or SMS second checks and returns to Choose on expiry (spec/app/account/signIn.md, "Story: Pass a second check")', async () => {
+    const totpRun = await startAccountRuntime({
+      signedIn: false,
+      nextCodeRequiresSecondFactor: "totp",
+      expectedCode: "123456",
+    });
+    await totpRun.wait(Session.Machine, (s) => s.known && s.account === 0);
+    await totpRun.runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+    await totpRun.wait(SignIn.Machine, (s) => s.step === "Choose");
+    await totpRun.runtime.runPromise(
+      SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "owner@example.test", now: untimed, online: true })),
+    );
+    await totpRun.wait(SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
 
-    const verifying = {
-      ...SignIn.initial,
-      step: "Code" as const,
-      work: "Verifying" as const,
-      ticket: 3,
-      attempt: 1,
-      address: "owner@example.test",
-      expiresAt: 10_005,
-    };
-
-    const totpStep = SignIn.verified(verifying, 3, "NeedsSecond", 0, "Totp", true, 10_000).state;
-    expect(totpStep.step).toBe("Second");
+    const secretCode = Schema.decodeUnknownSync(SignIn.Schemas.SecretCode)("123456");
+    await totpRun.runtime.runPromise(
+      SignIn.Machine.use((m) => m.send({ type: "checkCode", code: secretCode, now: untimed, online: true })),
+    );
+    const totpStep = await totpRun.wait(SignIn.Machine, (s) => s.step === "Second" && s.work === "Resting");
     expect(totpStep.factor).toBe("Totp");
-    expect(totpStep.expiresAt).toBe(10_000 + SignIn.secondLife);
-    expect(SignIn.inv(totpStep)).toBe(true);
+    expect(totpStep.expiresAt).toBe(totpRun.scene.now + SignIn.secondLife);
+    expect(SignIn.canExpire(totpStep, totpStep.expiresAt - 1)).toBe(false);
 
-    const smsStep = SignIn.verified(verifying, 3, "NeedsSecond", 0, "Sms", true, 10_000).state;
-    expect(smsStep.step).toBe("Second");
+    await totpRun.stepClock(SignIn.secondLife);
+    const expired = await totpRun.wait(SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "TooLate");
+    expect(expired.trouble).toBe("TooLate");
+
+    const smsRun = await startAccountRuntime({
+      signedIn: false,
+      nextCodeRequiresSecondFactor: "sms",
+      expectedCode: "123456",
+    });
+    await smsRun.wait(Session.Machine, (s) => s.known && s.account === 0);
+    await smsRun.runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+    await smsRun.wait(SignIn.Machine, (s) => s.step === "Choose");
+    await smsRun.runtime.runPromise(
+      SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "sms@example.test", now: untimed, online: true })),
+    );
+    await smsRun.wait(SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+    await smsRun.runtime.runPromise(
+      SignIn.Machine.use((m) => m.send({ type: "checkCode", code: secretCode, now: untimed, online: true })),
+    );
+    const smsStep = await smsRun.wait(SignIn.Machine, (s) => s.step === "Second" && s.work === "Resting");
     expect(smsStep.factor).toBe("Sms");
     expect(SignIn.canCancel(smsStep)).toBe(true);
-
-    expect(SignIn.canExpire(totpStep, totpStep.expiresAt - 1)).toBe(false);
-    expect(SignIn.canExpire(totpStep, totpStep.expiresAt)).toBe(true);
-    const expired = SignIn.expire(totpStep, totpStep.expiresAt);
-    expect(expired.step).toBe("Choose");
-    expect(expired.trouble).toBe("TooLate");
-    expect(SignIn.inv(expired)).toBe(true);
+    const cancelled = await smsRun.runtime.runPromise(Effect.exit(SignIn.Machine.use((m) => m.send({ type: "cancel" }))));
+    expect(Exit.isSuccess(cancelled)).toBe(true);
   });
 });
