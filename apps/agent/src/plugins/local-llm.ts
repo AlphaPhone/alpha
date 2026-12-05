@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { chooseScreenControl, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl } from "@elizaos/agent";
+import { chooseScreenControl, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent";
 import { deviceTurnFor, type DeviceTurn } from "@elizaos/agent-host";
 import { getTrajectoryContext, validateUuid, type IAgentRuntime } from "@elizaos/core";
 import { Option, Schema } from "effect";
@@ -639,13 +639,52 @@ function authenticatedScreenCommand(request: string, turn: DeviceTurn, controls:
   }
 }
 
-async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | undefined): Promise<DeviceTurn | undefined> {
+async function liveTurnMessage(runtime: IAgentRuntime, signal: AbortSignal | undefined) {
   const context = getTrajectoryContext();
   const id = validateUuid(context?.messageId ?? "");
   if (!id || typeof runtime.getMemoryById !== "function") return undefined;
   const message = await runtime.getMemoryById(id).catch(() => null);
   signal?.throwIfAborted();
-  return message?.id === id && message.roomId === context?.roomId ? deviceTurnFor(runtime, message) : undefined;
+  return message?.id === id && message.roomId === context?.roomId ? message : undefined;
+}
+
+async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | undefined): Promise<DeviceTurn | undefined> {
+  const message = await liveTurnMessage(runtime, signal);
+  return message === undefined ? undefined : deviceTurnFor(runtime, message);
+}
+
+const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?:this|the|my) (?:[a-z]+ )?(?:preview|screen|view|app))?\??$/iu;
+const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:this|the|my) screen)?\??$/iu;
+const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:this|the|my) screen)?|what(?: is|['’]s) (?:visible )?on (?:this|the|my) screen)\??$/iu;
+const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
+const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+
+function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): string {
+  const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
+  const menu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
+  if (askingMenu) return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
+  const labels = screen.controls.map(({ label, disabled }) => disabled ? `${label} (disabled)` : label);
+  const visible = labels.length > 0 ? `In ${view}, I can see ${controlList.format(labels)}.`
+    : menu === undefined ? `The current view is ${view}.` : `I can see the ${menu} menu in ${view}.`;
+  return screen.truncated ? `${visible} The screen description is partial.` : visible;
+}
+
+async function exactScreenRead(params: LocalModelParams, runtime: IAgentRuntime | undefined): Promise<LocalGenerateResult | undefined> {
+  if (runtime === undefined || params.responseSchema !== undefined
+    || (params.toolChoice !== undefined && params.toolChoice !== "auto" && params.toolChoice !== "none")) return undefined;
+  const request = ownerPrefix(params.messages?.at(-1));
+  if (request.length > 160 || /[\r\n\u2028\u2029]/u.test(request)) return undefined;
+  const askingMenu = menuQuestion.test(request);
+  if (!askingMenu && !controlsQuestion.test(request) && !screenQuestion.test(request)) return undefined;
+  const message = await liveTurnMessage(runtime, params.signal);
+  if (message?.content.text !== request || message.agentId !== runtime.agentId || message.entityId === runtime.agentId
+    || message.content.source !== "device" || (message.content.attachments?.length ?? 0) !== 0) return undefined;
+  const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(message);
+  if (unqualifiedQuestion.test(request) && (browserPage !== undefined || reviewedEmail !== undefined
+    || useSelectedVoiceNoteTranscript === true || message.content.inReplyTo !== undefined)) return undefined;
+  if (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined) return undefined;
+  const text = screen === undefined ? "The current screen description is unavailable." : sharedScreenText(screen, askingMenu);
+  return { text: `[answer] ${text}`, toolCalls: [], finishReason: "stop" };
 }
 
 function screenToolExchange(messages: LocalModelParams["messages"]) {
@@ -991,6 +1030,7 @@ export class AlphaLocalLlmController {
 
     const rawResult = this.socketPath !== undefined
       ? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
+        ?? await exactScreenRead(params, runtime)
         ?? await exactScreenTool(params, tools, runtime, this.exactScreenCalls)
         ?? await this.generateOverUds(messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
