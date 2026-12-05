@@ -195,9 +195,14 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     const owned = prepareOwnedScreenFill(target.element, operation.value)
     if (owned === null) return refused
     if (owned !== undefined) {
-      owned.apply()
+      const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
+      if (!dispatched) return undefined
       try sleep(Duration.millis(settleMillis))
-      return named(operation, visit)?.target.element === target.element && owned.confirmed() ? { kind: "applied" } as const : undefined
+      const after = try conversation.get()
+      if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping ||
+        named(operation, visit)?.target.element !== target.element) return undefined
+      const confirmed = Effect.try(() => owned.confirmed()) catch () => false
+      return confirmed ? { kind: "applied" } as const : undefined
     }
     if (!fillElement(target.element, operation.value)) return refused
   } else if (setting !== null) {
