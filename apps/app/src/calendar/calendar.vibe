@@ -171,7 +171,7 @@ effect function readEvent(ticket: number, id: number): Event!!(PhoneCalendar | A
       } catch () => Option.none<ReadonlyArray<Read>>())
   const found = Option.isSome(again) ? again.value.find((candidate) => occurrenceOf(row.source, candidate) === occurrenceOf(row.source, row)) : undefined
   if (found === undefined || !sameAsLeft(row, found)) return gone
-  if (row.source === "Phone" && !View.canEventFound(try (try View.Machine).get(), ticket, true)) return gone
+  if (!View.canEventFound(try (try View.Machine).get(), ticket, true)) return gone
   shown.mergeOne(row.source, found)
   return { type: "eventFound", ticket, exact: true }
 }
