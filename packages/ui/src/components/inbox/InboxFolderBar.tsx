@@ -44,13 +44,13 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxF
       })}
       <Menu modal={false}>
         <MenuTrigger asChild>
-          <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"} disabled={!onChoose}
+          <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"} data-alpha-thin-control="inbox-folders" disabled={!onChoose}
             onPointerDown={() => { pointerRef.current = true; }} onKeyDown={() => { pointerRef.current = false; }}
             className={cn("h-11 gap-3 px-3.5 before:inset-0", moreSelected && "w-28 justify-start bg-foreground text-background hover:bg-foreground active:bg-foreground")}>
             {moreLabel}<ChevronDown aria-hidden className="size-4" />
           </Button>
         </MenuTrigger>
-        <MenuContent align="end" sideOffset={8} aria-label="Mail folders"
+        <MenuContent align="end" sideOffset={8} aria-label="Mail folders" data-alpha-thin-layer="inbox-folders"
           onCloseAutoFocus={(event) => {
             if (!pointerRef.current) return;
             event.preventDefault();
@@ -61,7 +61,7 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxF
             const Icon = icons[name];
             const current = name === folder;
             return (
-              <MenuItem key={name} role="menuitemradio" aria-checked={current} disabled={refused(name)} onSelect={() => !current && onChoose?.(name)}
+              <MenuItem key={name} role="menuitemradio" aria-checked={current} disabled={refused(name)} data-alpha-thin-control="inbox-list" onSelect={() => !current && onChoose?.(name)}
                 className={cn("min-h-12 rounded-option px-3 py-2.5 leading-row hover:bg-secondary data-highlighted:bg-secondary", current && "bg-secondary font-semibold")}>
                 <Icon aria-hidden className="size-5" /><span className="min-w-0 flex-1">{inboxFolders[name]}</span><Check aria-hidden className={cn("size-4.5", !current && "invisible")} />
               </MenuItem>

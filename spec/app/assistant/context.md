@@ -534,6 +534,14 @@ titles, contents, editors and privately entered values stay on the phone.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.
+The packaged apps use the suite's exact application and view identity
+for these offers. The app marks the scope and the controls it can offer
+in that scope. The labels, roles, disabled state and consequence come
+from the drawn controls. A consequential or disabled control can be
+described, but the offer carries no action for it. This also lets
+Workflows change draft filters and apply them together, and Inbox choose
+which mailbox folder to show. An open review or sensitive surface
+withholds its controls and content.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. The same

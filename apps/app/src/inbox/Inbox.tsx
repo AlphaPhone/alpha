@@ -651,7 +651,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
-        <div ref={listPaneRef} data-alpha-subview="inbox-list" tabIndex={-1} inert={covered}
+        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer="inbox-list" tabIndex={-1} inert={covered}
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
           className={covered ? "hidden" : split ? "h-full w-[clamp(300px,36%,400px)] shrink-0 border-r border-border" : "min-h-0 min-w-0 flex-1"}>
         <InboxListScreen

@@ -22,6 +22,14 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(policy.ruleForView("Browser"));
         assertNotNull(policy.ruleForView("Wallet"));
         assertNotNull(policy.ruleForView("Settings"));
+        for (var view : policy.allRules().values()) {
+            if ("app".equals(view.surface())) {
+                assertEquals(view, policy.ruleForThinActivity(view.applicationId(), AlphaSuitePolicy.THIN_ACTIVITY));
+                assertNull(policy.ruleForThinActivity(view.applicationId() + ".extra", AlphaSuitePolicy.THIN_ACTIVITY));
+                assertNull(policy.ruleForThinActivity(view.applicationId(), AlphaSuitePolicy.THIN_ACTIVITY + "Extra"));
+            }
+        }
+        assertNull(policy.ruleForThinActivity(AlphaIpcContract.CORE_PACKAGE, AlphaSuitePolicy.THIN_ACTIVITY));
     }
 
     @Test public void enforcesLeastPrivilegeAgentRoutes() {

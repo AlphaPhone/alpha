@@ -183,7 +183,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
             if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, signal)
-                || result == null || result.length() > 2_048) {
+                || result == null || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 256) {
                 complete.accept(List.of());
                 return;
             }
@@ -236,7 +236,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             complete.accept(screenResult("refused"));
             return;
         }
-        var target = offered.offer().controls().stream().filter(control -> control.id().equals(id)).findFirst().orElse(null);
+        var target = id == null ? null : offered.offer().controls().stream().filter(control -> id.equals(control.id())).findFirst().orElse(null);
         if (target == null || "field".equals(target.role()) != (value != null)
             || (value != null && (value.length() > ThinNotesObservation.inputLimit(offered.profile())
             || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)))) {

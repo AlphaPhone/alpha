@@ -239,6 +239,76 @@ describe("Browser hit-test", () => {
     expect(world.clock.world).toEqual([]);
   });
 
+  // spec/app/inbox/index.md, "Story: See my mail"
+  it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
+    await page.viewport(390, 844);
+    const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+    const read = () => host.alphaThinScreen?.read()?.offer;
+    const act = async (label: string) => {
+      const target = read()?.controls.find((control) => control.label === label);
+      expect(target?.id).toBeDefined();
+      const id = target?.id ?? "";
+      const outcome = host.alphaThinScreen?.perform(id);
+      await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
+    };
+
+    const workflows = { ...scene(), phone: true };
+    const opened = await openOver(fakeWorld(workflows), only("view:Workflows", "notice"), {
+      world: workflows, surface: { mode: "app", view: "Workflows" },
+    });
+    const rows = page.getByRole("list", { name: "Workflows", exact: true });
+    const monthly = rows.getByText("Monthly statement", { exact: true });
+    await expect.element(monthly).toBeVisible();
+    await act("Filter workflows");
+    const filters = page.getByRole("dialog", { name: "Filter workflows", exact: true });
+    await expect.element(filters).toBeVisible();
+    expect(read()).toMatchObject({ view: "workflows", layer: "workflows-filters", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "option", label: "Prompts" }),
+    ]) });
+    await act("Prompts");
+    await act("Done");
+    await expect.element(filters).not.toBeInTheDocument();
+    await expect.element(monthly).not.toBeInTheDocument();
+    await expect.element(rows.getByText("Desk check", { exact: true })).toBeVisible();
+    await act("Filter workflows");
+    await act("All types");
+    await act("Done");
+
+    await monthly.click();
+    await page.getByRole("button", { name: "Workflow actions", exact: true }).click();
+    const remove = page.getByRole("menuitem", { name: "Remove workflow", exact: true });
+    await expect.element(remove).toBeVisible();
+    expect(read()).toMatchObject({ layer: "workflows-actions", controls: [
+      { role: "button", label: "Remove workflow", consequence: "destructive" },
+    ] });
+    expect(read()?.controls[0]?.id).toBeUndefined();
+    await remove.click();
+    const review = page.getByRole("group", { name: "Review workflow change", exact: true });
+    await expect.element(review).toBeVisible();
+    expect(read()).toBeUndefined();
+    expect(workflows.workflows.changes).toEqual([]);
+    await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    await opened.close();
+
+    const inbox = { ...scene(), phone: true };
+    await openOver(fakeWorld(inbox), only("view:Inbox", "notice"), { world: inbox, surface: { mode: "app", view: "Inbox" } });
+    const more = page.getByRole("button", { name: "More folders", exact: true });
+    await expect.element(more).toBeEnabled();
+    const privateMail = inbox.inbox.mail[0]?.card.subject;
+    expect(privateMail).toBeDefined();
+    expect(JSON.stringify(read())).not.toContain(privateMail);
+    await act("More folders");
+    const draft = page.getByRole("menuitemradio", { name: "Drafts", exact: true });
+    await expect.element(draft).toBeVisible();
+    expect(read()).toMatchObject({ view: "inbox", layer: "inbox-folders", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "option", label: "Drafts" }),
+    ]) });
+    await act("Drafts");
+    await expect.element(page.getByRole("button", { name: "Drafts, more folders", exact: true })).toBeVisible();
+    expect(inbox.inbox.changes).toEqual([]);
+    expect(JSON.stringify(read())).not.toContain(privateMail);
+  });
+
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
     await page.viewport(390, 844);
