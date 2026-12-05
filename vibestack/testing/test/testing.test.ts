@@ -10,6 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadConfigFromFile } from "vite";
 import { deterministic, effectDriver, encodesStably, fuzz, holds, idempotent, invariant, inverse, planModel, roundTrips, runModel } from "../index.ts";
+import { tests as checkTests } from "../check.ts";
 import { generateTests } from "../generate.ts";
 import { testInputs, testReceipt } from "../../util.ts";
 import { Lamps, lamps } from "./fixture/good/src/lamps.ts";
@@ -342,6 +343,33 @@ export const identity = contract({ input: Schema.Int, run: (value: number) => va
     expect(await generateTests(dir)).toEqual({ written: [], unchanged: files.slice(1), removed: files.slice(0, 1), skipped: skipped.slice(1) });
     expect(Object.keys(tree(out))).toEqual(["manifest.json", ...files.slice(1)]);
     expect(Object.keys(JSON.parse(tree(out)["manifest.json"]).files)).toEqual(files.slice(1));
+  }, 120_000);
+
+  it("reuses sharded test runs only when the runners covered every discovered module once", async ({ onTestFinished }) => {
+    const dir = fixture(`sharded-${process.pid}`);
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.copyFileSync(path.join(root, "pnpm-lock.yaml"), path.join(dir, "pnpm-lock.yaml"));
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ private: true, type: "module", scripts: { test: "vitest run --project node" } }));
+    const shardFile = (index: number) => path.join(dir, ".cache", `test-result-normal-shard-${index}-of-3.json`);
+    const records: { modules: string[] }[] = [];
+    for (const index of [1, 2, 3]) {
+      const run = await vitest(dir, {}, undefined, "normal", ["--project", "node", `--shard=${index}/3`]);
+      expect(run.status, run.said).toBe(0);
+      records.push(JSON.parse(fs.readFileSync(shardFile(index), "utf8")));
+    }
+    expect(records.flatMap((record) => record.modules).sort()).toEqual(
+      ["math.contract", "point.schema", "user.schema"].map((name) => `.cache/generated/tests/src/${name}.test.ts`));
+    const check = () => checkTests(dir, "", [], (_, run) => run());
+    const reused = [true, "tests", "pass: the test runner recorded success for these inputs"];
+    expect(await check()).toContainEqual(reused);
+    const filtered = await vitest(dir, {}, undefined, "normal", ["--project", "node", "--shard=3/3", "-t", "clamped"]);
+    expect(filtered.status, filtered.said).toBe(0);
+    expect(fs.existsSync(shardFile(3))).toBe(false);
+    expect(await check()).toContainEqual([true, "tests", "pass", expect.stringContaining("14 passed"), expect.stringContaining("run test")]);
+    for (const modules of [[], [...records[2].modules, ...records[0].modules]]) {
+      fs.writeFileSync(shardFile(3), JSON.stringify({ ...records[2], modules }));
+      expect(await check()).toContainEqual([true, "tests", "pass", expect.stringContaining("14 passed"), expect.stringContaining("run test")]);
+    }
   }, 120_000);
 
   it("runs the fixed normal and nightly sample counts despite obsolete environment overrides", async () => {
