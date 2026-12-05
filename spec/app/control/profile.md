@@ -114,7 +114,7 @@ pure def restoreProfile(p: ProfileState): ProfileState =
 > restoring preserves manual edits made mid-profile, and restoring twice is
 > idempotent.
 
-### Receipt count is monotonic and applied profiles always attribute changed slots to their recorded baseline
+### The receipt count is never negative, and an applied profile always has at least one receipt
 
 ```quint
 pure def alwaysReceiptCountNonNegative(p: ProfileState): bool =
