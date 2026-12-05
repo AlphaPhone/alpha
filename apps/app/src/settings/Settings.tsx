@@ -127,6 +127,7 @@ const pageNames: Record<Exclude<Page, "BrowserPasswordsPage" | "CarrierInfoPage"
   About: "about", Activity: "activity", Licences: "licences", Developer: "developer", Problems: "problems",
 };
 const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name]) => [name, page])) as Record<SettingsPageName, Page>;
+const thinSettings: Readonly<Partial<Record<Page, string>>> = { Top: "settings-top", General: "settings-general", Display: "settings-display" };
 
 const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
   AccountAndPlan: "account-and-plan", GoogleAndEmail: "google-and-email", CalendarAccount: "calendar-account",
@@ -745,6 +746,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       : <Over key={key} inert={!active} aria-hidden={!active || undefined} className={[rises ? "" : "motion-safe:animate-none", active ? "" : "invisible"].filter(Boolean).join(" ") || undefined}>{drawnPage}</Over>;
   };
   const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
+  const visibleSettings = account.state === true ? undefined : thinSettings[page];
   const watchEscape = (element: HTMLElement | null) => {
     if (!element || !escapeBack) return;
     const handle = (event: KeyboardEvent) => {
@@ -757,7 +759,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
     return () => element.ownerDocument.removeEventListener("keydown", handle);
   };
   return (
-    <section ref={watchEscape} aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
+    <section ref={watchEscape} aria-label="Settings" data-alpha-thin-layer={visibleSettings} className="relative flex h-full min-h-0 flex-col">
       {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />

@@ -410,6 +410,35 @@ describe("Browser hit-test", () => {
     await fillThin({ label: "Search Maps", value: "coffee", layer: "maps-search", role: "searchbox" });
   });
 
+  // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
+  it('Navigates standalone Photos and Settings (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    await page.viewport(390, 844);
+    const photos = { ...scene(), phone: true };
+    const photosView = await openOver(fakeWorld(photos), only("view:Photos", "notice"), { world: photos, surface: { mode: "app", view: "Photos" } });
+    await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toBeVisible();
+    for (const label of ["Albums", "Library"]) {
+      await actThin(label);
+      await expect.element(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "true");
+      expect(thinOffer()?.controls.find((control) => control.label === label)?.id).toBeUndefined();
+    }
+    await photosView.close();
+
+    const settings = { ...scene(), phone: true };
+    await openOver(fakeWorld(settings), only("view:Settings", "notice"), { world: settings, surface: { mode: "app", view: "Settings" } });
+    const general = page.getByRole("heading", { name: "General", exact: true });
+    await expect.element(page.getByRole("button", { name: "General", exact: true })).toBeVisible();
+    await actThin("General");
+    await expect.element(general).toBeVisible();
+    const displayLabel = thinOffer()?.controls.find(({ label }) => label.startsWith("Display"))?.label ?? "";
+    expect(displayLabel).toMatch(/^Display\b/);
+    await actThin(displayLabel);
+    await expect.element(page.getByRole("heading", { name: "Display", exact: true })).toBeVisible();
+    await actThin("Back to General");
+    await expect.element(general).toBeVisible();
+    await actThin("Back to Settings");
+    await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+  });
+
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
     await page.viewport(390, 844);

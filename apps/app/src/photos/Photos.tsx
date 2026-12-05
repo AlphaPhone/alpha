@@ -192,7 +192,7 @@ function PhotosSectionTabs({
   readonly onOpenMemory: () => void;
 }) {
   return (
-    <div role="tablist" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
+    <div role="tablist" aria-label="Photos sections" data-alpha-thin-layer={memoryOpen ? undefined : "photos-sections"} className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
       {([{ tab: "Library", icon: <Images /> }, { tab: "Albums", icon: <Folder /> }] as const).map(({ tab, icon }) => (
         <button
           key={tab}
@@ -201,6 +201,7 @@ function PhotosSectionTabs({
             !memoryOpen && activeTab === tab ? "bg-foreground text-background" : "text-foreground")}
           role="tab"
           aria-selected={!memoryOpen && activeTab === tab}
+          data-alpha-thin-control=""
           onClick={() => onSelectTab(tab)}
         >
           {icon}<span>{tab}</span>

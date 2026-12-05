@@ -559,6 +559,8 @@ Creating or saving the list is consequential.
 Contacts can name the parts of an open new-contact draft without sharing
 their values, and saving is consequential. Calendar and Maps can offer
 their open search fields without attaching the search query to the turn.
+Photos can switch between its Library and Albums. Settings can open
+General and Display and return to their parents through Back.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. The same
