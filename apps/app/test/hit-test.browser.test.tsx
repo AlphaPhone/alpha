@@ -449,7 +449,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
-  it('Uses signed-in messaging tabs without reading account or chat data (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
+  it('Uses thin messaging tabs (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
     await page.viewport(390, 844);
     for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
       const disconnected = { ...scene(), phone: true };
@@ -467,10 +467,10 @@ describe("Browser hit-test", () => {
     const telegramApp = await openOver(fakeWorld(telegram), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
     const contact = page.getByRole("button", { name: new RegExp(title) });
     await expect.element(contact).toBeVisible();
-    const groups = page.getByRole("tab", { name: "Groups", exact: true });
+    const unread = page.getByRole("tab", { name: "Unread", exact: true });
     expect(JSON.stringify(thinOffer())).not.toContain(title);
-    await actThin("Groups");
-    await expect.element(groups).toHaveAttribute("aria-selected", "true");
+    await actThin("Unread");
+    await expect.element(unread).toHaveAttribute("aria-selected", "true");
     await expect.element(contact).not.toBeInTheDocument();
     await actThin("All");
     await expect.element(contact).toBeVisible();
@@ -494,9 +494,10 @@ describe("Browser hit-test", () => {
     await expect.element(channel).not.toBeInTheDocument();
     await actThin("Channels");
     await expect.element(channel).toBeVisible();
+    expect(slack.slack.posted).toEqual([]);
   }, 30_000);
 
-  it('Withholds Wallet even during ordinary navigation and a transfer draft (spec/app/wallet/transfer.md, "Story: Send")', async () => {
+  it('Withholds thin Wallet (spec/app/wallet/transfer.md, "Story: Send")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.wallet.custody = "ready";
