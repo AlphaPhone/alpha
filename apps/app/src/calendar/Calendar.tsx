@@ -1469,7 +1469,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   };
   // spec/app/calendar/writing.md, "Times are minutes of the day; the start stays within the day and nudges by fifteen minutes"; spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
   const startAt = (minutes: number): CalendarStartStep | undefined => {
-    if (locked || !canEdit) return undefined;
+    if (locked || !canEdit || minutes === minutesOf(fields.begin)) return undefined;
     const resolved = localWallTime(startDay, Math.floor(minutes / 60), minutes % 60);
     const edit = timing(resolved.ms, resolved.ms + length);
     const press = () => {
@@ -1477,8 +1477,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
       retime(edit.start, edit.end);
     };
     if (!thinNew || !thinDraft || peopleScope === undefined || fields.allDay || e.extras || e.unreadable
-      || e.owner !== viewOwner || e.banner !== "NoBanner" || minutes === minutesOf(fields.begin)
-      || !wallTimeSavable(resolved.kind) || !editor.can(edit)) return { press };
+      || e.owner !== viewOwner || e.banner !== "NoBanner" || !wallTimeSavable(resolved.kind) || !editor.can(edit)) return { press };
     return { press, thin: { layer: newEventLayer, ref: (button) => bindStartStep(button, { runtime, day: e.day, ready: peopleScope.ready, fields, edit }) } };
   };
   const lasting = (minutes: number) => retimer(fields.begin, fields.begin + minutes * 60_000);

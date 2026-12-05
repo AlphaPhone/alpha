@@ -2946,6 +2946,7 @@ describe("Browser hit-test", () => {
     await expect.element(startTime).toHaveValue("23:59");
     await expect.element(endTime).toHaveValue("00:59");
     await expect.element(draft.getByLabelText("End date", { exact: true })).toHaveValue("2026-11-27");
+    await expect.element(later).toBeDisabled();
     expect(thinOffer()?.controls.some(({ label }) => label === "Start later")).toBe(false);
     await actThin("Start time", "10:30");
     await actThin("Start later");

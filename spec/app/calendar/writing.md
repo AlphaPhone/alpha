@@ -16,6 +16,8 @@ back says of a write. A library: the [editor](./editor.md) and the
 
 ### Times are minutes of the day; the start stays within the day and nudges by fifteen minutes
 
+Start earlier is disabled at midnight, and Start later is disabled at 23:59.
+
 In standalone Calendar, Ask Alpha can press Start earlier or Start later on a
 timed new event's ordinary draft when the nudge reaches a different valid
 local time. The existing duration is kept. The press settles when the same

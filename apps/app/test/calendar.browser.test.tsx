@@ -178,7 +178,49 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   ]);
   await expect.element(dialog).not.toBeInTheDocument();
   await until(alpha, calendarRuntime, View, (state) => state.anchor === civilDay(date.getTime()));
-  expect(world.calendar.phoneEvents).toEqual([]);
+
+  await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+  await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
+  await page.getByRole("button", { name: "New event", exact: true }).click();
+  const form = page.getByRole("group", { name: "Calendar draft", exact: true });
+  const startTime = form.getByLabelText("Start time", { exact: true });
+  const endTime = form.getByLabelText("End time", { exact: true });
+  const later = form.getByRole("button", { name: "Start later", exact: true });
+  const askForLaterStart = async (id: string) => {
+    await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+    const openFormConversation = page.getByRole("button", { name: "Open conversation", exact: true });
+    if (openFormConversation.query() !== null) await openFormConversation.click();
+    later.element().scrollIntoView({ block: "center" });
+    await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Start later");
+    const snapshots = world.ask.metadata?.length ?? 0;
+    world.ask.nextReplyChunks = ["Checking the draft time."];
+    world.ask.nextActions = () => {
+      alsoPending(review, id, { type: "screen_press", label: "Start later" }, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => world.ask.metadata?.length ?? 0).toBeGreaterThan(snapshots);
+  };
+  await startTime.fill("23:54");
+  await expect.element(later).toBeEnabled();
+  await askForLaterStart("move-start-to-last-minute");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "move-start-to-last-minute", outcome: "applied" }));
+  await expect.element(startTime).toHaveValue("23:59");
+  await expect.element(endTime).toHaveValue("00:59");
+  await expect.element(form.getByLabelText("End date", { exact: true })).toHaveValue("2026-12-09");
+
+  await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+  await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
+  await askForLaterStart("no-later-start-today");
+  expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "Start later", role: "button", disabled: true }),
+  ]));
+  await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+  await deviceReceipts(alpha, review).not.toContainEqual(expect.objectContaining({ operationId: "no-later-start-today", outcome: "applied" }));
+  await expect.element(later).toBeDisabled();
+  await expect.element(startTime).toHaveValue("23:59");
+  await expect.element(endTime).toHaveValue("00:59");
+  expect([world.calendar.phoneEvents, world.calendar.phoneSaves, world.calendar.writes]).toEqual([[], 0, []]);
 });
 
 it('Opens timed and all-day events in another column when the selected day is empty (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
