@@ -68,7 +68,7 @@ describe("Browser hit-test", () => {
     expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "camera", controls: expect.arrayContaining([
       expect.objectContaining({ label: "Record without sound", role: "button", consequence: "outward" }),
     ]) } });
-    expect((await cameraRuntime.runPromise(Camera.use((machine) => machine.get()))).film.stage).toBe("Empty");
+    await expect.element(page.getByRole("timer", { name: "Recording", exact: true })).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Decline", exact: true }).click();
     await expect.element(approve).not.toBeInTheDocument();
     await expect.element(noSound).toBeEnabled();
