@@ -63,7 +63,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onA
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-      <SheetContent title="Add city" withAskAlpha>
+      <SheetContent title="Add city" data-alpha-clock-city-picker="" withAskAlpha>
         <div className="flex flex-col gap-3 py-1">
           <SearchField aria-label="Search cities" placeholder="Search cities" value={query} onValueChange={setQuery} />
           {matches.length === 0 ? (
@@ -130,7 +130,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   };
 
   return (
-    <section aria-label="World Clock" className="flex flex-col gap-3.5">
+    <section aria-label="World Clock" data-alpha-clock-world="" className="flex flex-col gap-3.5">
       <LocalHero runtime={runtime} hour24={meta.hour24} />
 
       {cities.length > 0 ? (

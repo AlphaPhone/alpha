@@ -56,6 +56,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String TAG = "AlphaThinApp";
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
     private static final long SCREEN_OFFER_DURATION_MS = 120_000;
+    private static final long SCREEN_READBACK_DURATION_MS = 1_200;
+    private static final long SCREEN_READBACK_INTERVAL_MS = 40;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -78,7 +80,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile boolean resumed;
     private volatile boolean windowFocused;
 
-    private record ThinScreenOffer(VoiceInteractor assistant, WebView page, long visit, long expiry, ThinNotesObservation.Offer offer) {}
+    private record ThinScreenOffer(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
+        long expiry, ThinNotesObservation.Offer offer) {}
 
     private record InsetsState(int top, int bottom, boolean keyboard) {
         void publish(WebView page) {
@@ -167,18 +170,19 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
+        var profile = ThinNotesObservation.profileFor(getComponentName());
         var bridge = getBridge();
         VoiceInteractor assistant = getVoiceInteractor();
         WebView page = bridge == null ? null : bridge.getWebView();
         long visit = documentVisit;
         long request = ++thinScreenRequest;
         thinScreenOffer = null;
-        if (!observationCurrent(assistant, page, visit, signal)) {
+        if (!observationCurrent(profile, assistant, page, visit, signal)) {
             complete.accept(List.of());
             return;
         }
         page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
-            if (request != thinScreenRequest || !observationCurrent(assistant, page, visit, signal)
+            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, signal)
                 || result == null || result.length() > 2_048) {
                 complete.accept(List.of());
                 return;
@@ -193,27 +197,29 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             var labels = description.optJSONArray(ThinNotesObservation.LABELS);
             var payload = description.optJSONObject(ThinNotesObservation.OFFER);
             Bundle extras = new Bundle();
-            if (labels != null && ThinNotesObservation.labels(labels.toString()) != null) {
+            if (ThinNotesObservation.ACTION.equals(profile.carrier()) && labels != null
+                && ThinNotesObservation.labels(labels.toString()) != null) {
                 extras.putString(ThinNotesObservation.LABELS, labels.toString());
             }
-            var offered = payload == null ? null : ThinNotesObservation.offer(payload.toString());
+            var offered = payload == null ? null : ThinNotesObservation.offer(profile, payload.toString());
             if (offered != null) {
                 extras.putString(ThinNotesObservation.OFFER, payload.toString());
-                thinScreenOffer = new ThinScreenOffer(assistant, page, visit, SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered);
+                thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
+                    SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered);
             }
             if (extras.isEmpty()) {
                 complete.accept(List.of());
                 return;
             }
-            complete.accept(List.of(new DirectAction.Builder(ThinNotesObservation.ACTION)
-                .setLocusId(new LocusId(ThinNotesObservation.ACTION)).setExtras(extras).build()));
+            complete.accept(List.of(new DirectAction.Builder(profile.carrier())
+                .setLocusId(new LocusId(profile.carrier())).setExtras(extras).build()));
         });
     }
 
     @Override public void onPerformDirectAction(String actionId, Bundle arguments, CancellationSignal signal, Consumer<Bundle> complete) {
         var offered = thinScreenOffer;
-        if (!ThinNotesObservation.ACTION.equals(actionId) || offered == null || SystemClock.elapsedRealtime() >= offered.expiry()
-            || !observationCurrent(offered.assistant(), offered.page(), offered.visit(), signal)) {
+        if (offered == null || !offered.profile().carrier().equals(actionId) || SystemClock.elapsedRealtime() >= offered.expiry()
+            || !observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)) {
             complete.accept(screenResult("refused"));
             return;
         }
@@ -231,16 +237,34 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             return;
         }
         var target = offered.offer().controls().stream().filter(control -> control.id().equals(id)).findFirst().orElse(null);
-        if (target == null || "field".equals(target.role()) != (value != null) || (value != null && (value.length() > 40
+        if (target == null || "field".equals(target.role()) != (value != null)
+            || (value != null && (value.length() > ThinNotesObservation.inputLimit(offered.profile())
             || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)))) {
             complete.accept(screenResult("refused"));
             return;
         }
         thinScreenOffer = null;
+        String handle = JSONObject.quote(id);
         String input = value == null ? "" : ", " + JSONObject.quote(value);
-        offered.page().evaluateJavascript("window.alphaThinScreen?.perform(" + JSONObject.quote(id) + input + ") ?? null", result -> {
+        String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
+        String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
+        checkThinScreenResult(offered, dispatch, readback, SystemClock.uptimeMillis() + SCREEN_READBACK_DURATION_MS, signal, complete);
+    }
+
+    private void checkThinScreenResult(ThinScreenOffer offered, String script, String readback, long expires,
+        CancellationSignal signal, Consumer<Bundle> complete) {
+        if (!observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)) {
+            complete.accept(screenResult("uncertain"));
+            return;
+        }
+        offered.page().evaluateJavascript(script, result -> {
             String status = "uncertain";
-            if (observationCurrent(offered.assistant(), offered.page(), offered.visit(), signal)) {
+            if (observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)) {
+                if ("\"pending\"".equals(result) && SystemClock.uptimeMillis() < expires) {
+                    mainHandler.postDelayed(() -> checkThinScreenResult(offered, readback, readback, expires, signal, complete),
+                        SCREEN_READBACK_INTERVAL_MS);
+                    return;
+                }
                 if ("\"applied\"".equals(result)) status = "applied";
                 else if ("\"refused\"".equals(result)) status = "refused";
             }
@@ -254,8 +278,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         return result;
     }
 
-    private boolean observationCurrent(VoiceInteractor assistant, WebView page, long visit, CancellationSignal signal) {
-        if (!ThinNotesObservation.COMPONENT.equals(getComponentName()) || Build.VERSION.SDK_INT < 33 || signal.isCanceled()
+    private boolean observationCurrent(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
+        CancellationSignal signal) {
+        if (profile == null || !profile.app().id().equals(alphaAppId()) || !profile.app().view().equals(alphaViewName())
+            || !profile.app().surface().equals(alphaSurfaceMode()) || Build.VERSION.SDK_INT < 33 || signal.isCanceled()
             || !topResumed || !resumed || documentVisit != visit || !pageLoaded || isFinishing() || isDestroyed()
             || assistant == null || assistant != getVoiceInteractor() || assistant.isDestroyed()
             || !AlphaIpcContract.CORE_PACKAGE.equals(assistant.getPackageName())
