@@ -311,6 +311,7 @@
     {"id":"clock.timer-cancel","area":"clock","kind":"crud-delete","resource":"timer","what":"Cancel a timer","cases":["clock-reminders.timer-cancel"],"journeys":["clock.test.tsx"]},
     {"id":"clock.stopwatch-start","area":"clock","kind":"crud-create","resource":"stopwatch","what":"Start the stopwatch","cases":["clock-reminders.stopwatch-start","_smoke.start-stopwatch"],"journeys":["clock.test.tsx"]},
     {"id":"clock.stopwatch-lap","area":"clock","kind":"crud-update","resource":"stopwatch","what":"Lap or stop the stopwatch","cases":["clock-reminders.stopwatch-lap","clock-reminders.stopwatch-stop"],"journeys":["clock.test.tsx"]},
+    {"id":"clock.stopwatch-controls","area":"clock","kind":"flow","what":"Start, Lap, Pause and Resume the current standalone Stopwatch","cases":[],"journeys":["hit-test.browser.test.tsx","clock.test.tsx"]},
     {"id":"clock.stopwatch-reset","area":"clock","kind":"crud-delete","resource":"stopwatch","what":"Reset the stopwatch","cases":["clock-reminders.stopwatch-reset","_smoke.reset-stopwatch"],"journeys":["clock.test.tsx"]},
     {"id":"clock.world-add","area":"clock","kind":"crud-create","resource":"world clock city","what":"Add a city to the world clock","cases":["clock-reminders.world-add"],"journeys":["clock.test.tsx"]},
     {"id":"clock.world-time","area":"clock","kind":"crud-read","resource":"world clock city","what":"Say the time in a city","cases":["clock-reminders.world-time"],"journeys":[]},
