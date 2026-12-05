@@ -555,7 +555,7 @@ function localUdsMessagesFor(
   const latest = messages.at(-1);
   const text = latest?.role === "user" && typeof latest.content === "string" ? latest.content : "";
   const hostStart = text.indexOf(HOST_NOTE_SEPARATOR);
-  const request = hostStart > 0 ? text.slice(0, hostStart) : "";
+  const request = hostStart > 0 && hostStart === text.lastIndexOf(HOST_NOTE_SEPARATOR) ? text.slice(0, hostStart) : "";
   if (request.trim() === "" || request.length > LOCAL_PROMPT_HEAD_CHARS || !tools.some(offersNamedScreenAction)) {
     return compactLocalUdsMessages(messages);
   }
