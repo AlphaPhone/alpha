@@ -1,10 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
-import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
-import { useLayerRef } from "../../lib/layers.tsx";
-import { pageMark } from "../../lib/pageMark.ts";
-import { overlay } from "../../lib/styles.ts";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../Dialog.tsx";
 
 /** One day of the month grid. */
 export interface CalendarMonthDay {
@@ -49,21 +46,19 @@ export type CalendarMonthPanelProps = Omit<ComponentProps<"div">, "children"> & 
 
 /** The month dialog under Calendar's title: choose a month and a year, step through months, and pick a day. */
 export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear, onPrevious, onNext, onClose, onRestoreFocus, days, wide, className, children, ...props }: CalendarMonthPanelProps) {
-  const layerRef = useLayerRef("DialogLayer");
   const select = cn(focusRing, "min-h-11 min-w-0 rounded-sm border-0 bg-transparent text-lead leading-plain text-foreground");
   const icon = cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent [&_svg]:size-5.5");
   return (
-    <div ref={pageMark("alpha-covers-assistant")} data-alpha-calendar-month="" data-alpha-covers-assistant="" className={cn("absolute inset-0 z-dialog", className)} {...props}>
-      <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
-        <Dialog.Overlay className={cn(overlay, "absolute")} />
-        <Dialog.Content ref={layerRef} aria-modal="true" aria-describedby={undefined}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            const owner = event.currentTarget instanceof HTMLElement ? event.currentTarget.ownerDocument : document;
-            if (owner.activeElement === owner.body) onRestoreFocus?.();
-          }}
-          className={cn("absolute inset-x-0 top-[calc(var(--alpha-safe-top)+--spacing(11))] box-border max-h-[calc(100%_-_var(--alpha-safe-top)_-_4rem)] overflow-auto rounded-sheet border border-border/60 bg-popover px-4 pt-3 pb-5 text-popover-foreground shadow-md outline-none in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(11))] in-data-[alpha-launcher]:max-h-[calc(100%_-_max(--spacing(11),var(--alpha-safe-top))_-_4rem)] dark:border-border", wide && "mx-auto max-w-140")}>
-          <Dialog.Title className="sr-only">Choose calendar date</Dialog.Title>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent withAskAlpha aria-modal="true" aria-describedby={undefined} data-alpha-calendar-month=""
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const owner = event.currentTarget instanceof HTMLElement ? event.currentTarget.ownerDocument : document;
+          if (owner.activeElement === owner.body) onRestoreFocus?.();
+        }}
+        className={cn("inset-x-0 top-[calc(var(--alpha-safe-top)+--spacing(11))] bottom-auto max-h-[calc(100%_-_var(--alpha-safe-top)_-_4rem)] gap-0 overflow-hidden px-4 pt-3 pb-5 in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(11))] in-data-[alpha-launcher]:max-h-[calc(100%_-_max(--spacing(11),var(--alpha-safe-top))_-_4rem)]", wide ? "max-w-140" : "max-w-none", className)} {...props}>
+        <DialogTitle className="sr-only">Choose calendar date</DialogTitle>
+        <div className="min-h-0 overflow-auto overscroll-contain">
           <div className="mb-3 flex items-center gap-1">
             <select aria-label="Calendar month" value={month} onChange={(event) => onMonth(Number(event.target.value))} className={cn(select, "flex-1")}>
               {months.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
@@ -73,7 +68,7 @@ export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear
             </select>
             <button type="button" aria-label="Previous month" onClick={onPrevious} className={icon}><ChevronLeft aria-hidden /></button>
             <button type="button" aria-label="Next month" onClick={onNext} className={icon}><ChevronRight aria-hidden /></button>
-            <Dialog.Close className={icon} aria-label="Close month"><X aria-hidden /></Dialog.Close>
+            <DialogClose className={icon} aria-label="Close month"><X aria-hidden /></DialogClose>
           </div>
           <div className="grid grid-cols-7 gap-y-0.5">
             {days.map((day) => (
@@ -86,9 +81,9 @@ export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear
             ))}
           </div>
           {children}
-        </Dialog.Content>
-      </Dialog.Root>
-    </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
