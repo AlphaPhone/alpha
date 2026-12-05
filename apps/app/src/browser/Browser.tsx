@@ -148,7 +148,8 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const tab = tabs.selected;
   const findShown = state.finding && tabs.layer === "Uncovered";
   const tabHost = runtime.runSync(TabHost);
-  const shown = tabHost.web === undefined ? tabHost.session.info(idOf(tab)) : tabHost.web.info(idOf(tab));
+  const nativePage = tabHost.web === undefined ? tabHost.session.info(idOf(tab)) : undefined;
+  const shown = nativePage ?? tabHost.web?.info(idOf(tab));
   const shownAddress = shown?.url;
   const { host, path } = addressParts(shownAddress);
   const editing = tabs.layer === "Address";
@@ -249,8 +250,14 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   const thinBlank = state.phase === "Blank" && !screenWithheld && shownAddress === undefined;
   const thinSearch = thinBlank && tabs.layer === "Uncovered";
+  const loadedSwitcher = !screenWithheld && !state.finding && tabs.erasing === "Kept"
+    && state.phase === "Shown" && state.secure && shownAddress !== undefined && nativePage?.navigation !== undefined;
+  const loadedLayer = !loadedSwitcher ? undefined
+    : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher" : undefined;
+  const loadedVisit = loadedLayer === undefined ? undefined : JSON.stringify([tab, state.load, nativePage?.navigation]);
   return (
-    <div data-screen-withheld-view={screenWithheld ? "" : undefined} data-alpha-thin-layer={thinSearch ? "browser-blank" : undefined} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
+    <div data-screen-withheld-view={screenWithheld ? "" : undefined} data-alpha-thin-layer={thinSearch ? "browser-blank" : loadedLayer}
+      data-alpha-thin-ready={loadedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
@@ -269,6 +276,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
               onForward={can({ type: "goForward" }) ? () => void send({ type: "goForward" }) : undefined}
               onTabs={cover("Switcher")}
               thinTabs={thinSearch}
+              thinTabsVisit={loadedLayer === "browser-page" ? loadedVisit : undefined}
               onMenu={tabs.layer === "Menu" ? uncover : browser.can({ type: "cover", layer: "Menu" }) ? menu : undefined}
             />}
         {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
@@ -309,7 +317,9 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       {readingNotice && <p role="status" className="pointer-events-none absolute top-16 right-4 left-4 z-toast rounded-full bg-card px-5 py-3 text-center text-base shadow-menu">{readingNotice}</p>}
       {tabs.layer === "Switcher" && (
         <BrowserTabs
-          leading={<Button variant="ghost" size="icon" aria-label="Back to page" data-alpha-thin-control={thinBlank ? "browser-blank" : undefined} disabled={!browser.can({ type: "uncover" })} onClick={uncover}><ChevronLeft /></Button>}
+          leading={<Button variant="ghost" size="icon" aria-label="Back to page"
+            data-alpha-thin-control={thinBlank ? "browser-blank" : loadedLayer === "browser-switcher" ? "browser-page" : undefined}
+            data-alpha-thin-ready={loadedVisit} disabled={!browser.can({ type: "uncover" })} onClick={uncover}><ChevronLeft /></Button>}
           tabs={cards}
           thinTabs={thinBlank}
           onPick={(one) => tell(one === tab ? { type: "uncover" } : { type: "pick", tab: one })?.()}

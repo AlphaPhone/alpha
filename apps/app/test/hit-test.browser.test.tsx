@@ -1316,9 +1316,19 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneEvents).toEqual([event]);
   }, 30_000);
 
-  it('Works the blank tab in the thin Browser (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
+  it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
+    const loadedUrl = "https://example.com/browser-fixture";
+    const loadedTitle = "Fixture article title";
+    const loadedContent = "Fixture article content";
+    const privateUrl = "https://private.example.com/private-fixture";
+    const privateTitle = "Fixture private tab title";
+    const privateContent = "Fixture private tab content";
+    world.browser.pages = new Map([
+      [loadedUrl, { title: loadedTitle, markup: `<article>${loadedContent}</article>` }],
+      [privateUrl, { title: privateTitle, markup: `<article>${privateContent}</article>` }],
+    ]);
     await openOver(fakeWorld(world), only("view:Browser", "notice"), { world, surface: { mode: "app", view: "Browser" } });
     const field = page.getByRole("searchbox", { name: "Search Google or type a URL", exact: true });
     await expect.element(field).toBeVisible();
@@ -1339,17 +1349,65 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Tabs, 2 open", exact: true })).toBeVisible();
     await expect.element(field).toHaveValue("");
 
-    await field.fill("https://example.com/");
+    await field.fill(loadedUrl);
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect.element(field).not.toBeInTheDocument();
-    await expect.poll(() => [...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual(["https://example.com/"]);
-    expect(thinOffer()).toBeUndefined();
-    await page.getByRole("button", { name: "Tabs, 2 open", exact: true }).click();
+    await expect.poll(() => [...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual([loadedUrl]);
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    await expect.poll(() => world.browser.shown?.id).toBeDefined();
+    const loadedTab = world.browser.shown?.id;
+    const visits = () => [...world.browser.tabs.values()].map(({ id, navigation, history }) => ({ id, navigation, history: [...history] }));
+    const before = visits();
+    const loadedControls = (layer: string, label: string) => {
+      const offered = thinOffer();
+      expect(offered).toMatchObject({ view: "browser", layer, controls: [{ role: "button", label }] });
+      expect(offered?.controls).toHaveLength(1);
+      expect(offered?.controls[0]?.id).toBeTypeOf("string");
+      const wire = JSON.stringify(offered);
+      for (const secret of ["example.com", "browser-fixture", "private-fixture", loadedTitle, loadedContent, privateTitle, privateContent, "Private", "open"]) {
+        expect(wire).not.toContain(secret);
+      }
+    };
+    loadedControls("browser-page", "Tabs");
+    await actThin("Tabs");
+    await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
+    loadedControls("browser-switcher", "Back to page");
+    await actThin("Back to page");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
+    loadedControls("browser-page", "Tabs");
+
+    await actThin("Tabs");
     await expect.element(page.getByRole("button", { name: "New private tab", exact: true })).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
     await page.getByRole("button", { name: "New private tab", exact: true }).click();
     await expect.element(address).toBeVisible();
     expect(thinOffer()).toBeUndefined();
+    await address.fill(privateUrl);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText("private.example.com", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Tabs, 3 open", exact: true }).click();
+    await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await page.getByText(loadedTitle, { exact: true }).click();
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    const withPrivate = visits();
+    loadedControls("browser-page", "Tabs");
+    await actThin("Tabs");
+    await expect.element(page.getByText(privateTitle, { exact: true })).toBeVisible();
+    loadedControls("browser-switcher", "Back to page");
+    await actThin("Back to page");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(withPrivate);
+
+    const stale = thinOffer()?.controls[0]?.id ?? "";
+    expect(stale).not.toBe("");
+    world.browser.navigateFromPage?.(loadedTab ?? "", "https://example.com/new-visit");
+    await expect.element(page.getByText("/new-visit", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    loadedControls("browser-page", "Tabs");
   }, 30_000);
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
