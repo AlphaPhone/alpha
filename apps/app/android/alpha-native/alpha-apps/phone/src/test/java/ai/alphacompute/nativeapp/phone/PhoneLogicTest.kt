@@ -2,9 +2,13 @@ package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,6 +65,60 @@ class PhoneLogicTest {
             },
         )
         return PhoneStore(transport, systemProvider)
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun namedSearchAndTabsFollowTheForegroundPhoneViewAndNeverDial() {
+        val provider = FakePhoneSystemProvider()
+        val store = createStore(provider)
+        val assistant = Any()
+        val actions = ScreenActions<Any, PhoneUiState>(store::phoneScreenSurface)
+        fun offer() = actions.offer(assistant, store.uiState.value)
+        fun perform(id: String, input: ScreenInput) = actions.perform(assistant, store.uiState.value, id, input)
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+
+        val recents = requireNotNull(offer())
+        val search = "Search contacts & places"
+        assertEquals("phone-recents", recents.layer)
+        assertEquals(
+            setOf(search to "field", "Recents" to "button", "Contacts" to "button", "Keypad" to "button"),
+            recents.targets.map { it.label to it.role }.toSet(),
+        )
+        assertFalse(actions.perform(Any(), store.uiState.value, recents.id(search), ScreenInput.Fill("Maya")))
+        assertFalse(perform(recents.id(search), ScreenInput.Press))
+        assertFalse(perform(recents.id(search), ScreenInput.Fill("Maya\nLin")))
+        assertTrue(perform(recents.id(search), ScreenInput.Fill("Maya")))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        assertFalse(perform(recents.id("Contacts"), ScreenInput.Press))
+
+        val filtered = requireNotNull(offer())
+        assertTrue(perform(filtered.id("Contacts"), ScreenInput.Press))
+        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+        val contacts = requireNotNull(offer())
+        assertEquals("phone-contacts", contacts.layer)
+        store.openContactDetail(store.uiState.value.contacts.first())
+        assertNull(offer())
+        store.openContactDetail(null)
+        assertFalse(perform(contacts.id("Keypad"), ScreenInput.Press))
+
+        val ordinaryContacts = requireNotNull(offer())
+        store.setAddContactDialogOpen(true)
+        assertNull(offer())
+        store.setAddContactDialogOpen(false)
+        assertFalse(perform(ordinaryContacts.id("Keypad"), ScreenInput.Press))
+
+        assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
+        val keypad = requireNotNull(offer())
+        assertEquals("phone-keypad", keypad.layer)
+        assertEquals(setOf("Recents", "Contacts", "Keypad"), keypad.targets.map { it.label }.toSet())
+        assertFalse(perform(keypad.id("Recents"), ScreenInput.Fill("123")))
+        actions.invalidate()
+        assertFalse(perform(keypad.id("Recents"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Recents"), ScreenInput.Press))
+        assertEquals(PhoneTab.RECENTS, store.uiState.value.selectedTab)
+        assertEquals("", store.uiState.value.dialInput)
+        assertTrue(provider.placedNumbers.isEmpty())
     }
 
     @Test
