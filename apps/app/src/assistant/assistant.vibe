@@ -1010,8 +1010,8 @@ effect function endRefused(queue: Queue.Queue<Conversation.Event, Cause.Done>, t
   Queue.endUnsafe(queue)
 }
 
-function posted(ticket: number, told: boolean, context: Conversation.Context): Stream.Stream<Conversation.Event, never, Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Conversation.Machine | Reply.Machine | Composer.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore | Time> {
-  const post = (queue: Queue.Queue<Conversation.Event, Cause.Done>, request: CommsRequest | undefined) => effect {
+function postTurn(ticket: number, told: boolean, context: Conversation.Context) {
+  return (queue: Queue.Queue<Conversation.Event, Cause.Done>, request: CommsRequest | undefined) => effect {
     const { controller } = try Turns
     const { board } = try Talk
     const reply = try Reply.Machine
@@ -1269,6 +1269,10 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     Queue.offerUnsafe(queue, event)
     Queue.endUnsafe(queue)
   }
+}
+
+function posted(ticket: number, told: boolean, context: Conversation.Context): Stream.Stream<Conversation.Event, never, Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Conversation.Machine | Reply.Machine | Composer.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore | Time> {
+  const post = postTurn(ticket, told, context)
   return Stream.callback<Conversation.Event, never, Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Conversation.Machine | Reply.Machine | Composer.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore | Time>((queue) => effect {
     const { board, writer } = try Talk
     const pending = board.postingRequest
