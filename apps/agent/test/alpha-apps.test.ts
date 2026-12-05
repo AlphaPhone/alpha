@@ -1582,7 +1582,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
-            readonly view?: "notes" | "phone" | "files" | "photos";
+            readonly view?: "notes" | "phone" | "files" | "photos" | "settings";
             readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
