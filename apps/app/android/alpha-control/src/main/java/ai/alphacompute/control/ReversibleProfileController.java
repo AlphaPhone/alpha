@@ -509,6 +509,7 @@ public final class ReversibleProfileController {
         public final long appliedAtMs;
         public final long expiresAtMs;
         public final Map<SettingKey, ReceiptEntry> entries;
+        public final List<SettingKey> failedKeys;
         public final boolean restored;
 
         public ProfileReceipt(
@@ -517,6 +518,7 @@ public final class ReversibleProfileController {
             long appliedAtMs,
             long expiresAtMs,
             Map<SettingKey, ReceiptEntry> entries,
+            List<SettingKey> failedKeys,
             boolean restored
         ) {
             this.receiptId = receiptId;
@@ -526,7 +528,13 @@ public final class ReversibleProfileController {
             Map<SettingKey, ReceiptEntry> copy = new EnumMap<>(SettingKey.class);
             copy.putAll(entries);
             this.entries = Collections.unmodifiableMap(copy);
+            this.failedKeys = Collections.unmodifiableList(new ArrayList<>(failedKeys));
             this.restored = restored;
+        }
+
+        /** True when every write the profile needed was denied, so no receipt was stored. */
+        public boolean writeDenied() {
+            return entries.isEmpty() && !failedKeys.isEmpty();
         }
 
         /** Convert receipt to JSON for the resident agent. */
@@ -546,6 +554,11 @@ public final class ReversibleProfileController {
                 applied.put(row);
             }
             obj.put("entries", applied);
+            JSONArray failed = new JSONArray();
+            for (SettingKey key : failedKeys) {
+                failed.put(key.wireName);
+            }
+            obj.put("failedKeys", failed);
             return obj;
         }
     }
@@ -679,7 +692,10 @@ public final class ReversibleProfileController {
         return new ProfilePreview(spec.profileId, spec.displayName, changes, unchanged);
     }
 
-    /** Stage 3 (Apply): Write only changed settings and record an immutable attribution receipt. */
+    /**
+     * Stage 3 (Apply): Write only changed settings and record an immutable attribution receipt.
+     * When every needed write is denied, nothing is recorded and the returned receipt has an empty id.
+     */
     public ProfileReceipt apply(ProfileSpec spec, long nowMs, long ttlMs) {
         if (spec == null) {
             throw new IllegalArgumentException("ProfileSpec is required");
@@ -687,13 +703,20 @@ public final class ReversibleProfileController {
         long expiresAtMs = ttlMs > 0L ? nowMs + ttlMs : 0L;
         synchronized (lock) {
             Map<SettingKey, ReceiptEntry> entries = new EnumMap<>(SettingKey.class);
+            List<SettingKey> failedKeys = new ArrayList<>();
             for (Map.Entry<SettingKey, String> target : spec.targetValues.entrySet()) {
                 SettingKey key = target.getKey();
                 String baseline = store.read(key);
                 String desired = target.getValue();
-                if (!Objects.equals(baseline, desired) && store.write(key, desired)) {
+                if (Objects.equals(baseline, desired)) continue;
+                if (store.write(key, desired)) {
                     entries.put(key, new ReceiptEntry(key, baseline, desired));
+                } else {
+                    failedKeys.add(key);
                 }
+            }
+            if (entries.isEmpty() && !failedKeys.isEmpty()) {
+                return new ProfileReceipt("", spec.profileId, nowMs, expiresAtMs, entries, failedKeys, false);
             }
             String receiptId = "profile-" + nextReceiptSeq.incrementAndGet();
             ProfileReceipt receipt = new ProfileReceipt(
@@ -702,6 +725,7 @@ public final class ReversibleProfileController {
                 nowMs,
                 expiresAtMs,
                 entries,
+                failedKeys,
                 false
             );
             receipts.put(receiptId, receipt);
@@ -757,6 +781,7 @@ public final class ReversibleProfileController {
                 receipt.appliedAtMs,
                 receipt.expiresAtMs,
                 receipt.entries,
+                receipt.failedKeys,
                 true
             );
             receipts.put(id, closed);
