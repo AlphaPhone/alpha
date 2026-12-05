@@ -86,6 +86,30 @@ async function postJson<T>(url: string, body?: unknown, headers: Record<string, 
   return { status: response.status, headers: response.headers, json: (await response.json()) as T };
 }
 
+it("matches the owner's scripted prompt across standalone agent-host notes", async () => {
+  const key = "scripted-provider-key";
+  const provider = await startProvider(key, undefined, undefined, undefined);
+  try {
+    const system = "You are Alpha.";
+    const prompt = "Who sent me a message today?";
+    const answer = "[answer] Maya sent you a message.";
+    const headers = { authorization: `Bearer ${key}` };
+    const user = (content: unknown) => ({ role: "user", content });
+    const progressNote = user("Note from the agent host, not the person: I’ll check Slack was already sent to the person as progress.");
+    const repairNote = user("Note from the agent host: Give one answer.");
+    const chat = (...messages: ReturnType<typeof user>[]) => postJson(`${provider.origin}/v1/chat/completions`, {
+      messages: [{ role: "system", content: system }, ...messages],
+    }, headers);
+
+    await postJson(`${provider.origin}/operator/model`, { system, prompt, reply: { kind: "text", parts: [answer] } });
+    expect(await chat(progressNote, repairNote)).toMatchObject({ status: 200, json: { choices: [{ message: { content: "[answer] You said: " } }] } });
+    expect(await chat(user("An earlier question"), user([{ type: "text", text: prompt }]), progressNote, repairNote))
+      .toMatchObject({ status: 200, json: { choices: [{ message: { content: answer } }] } });
+  } finally {
+    await provider.stop();
+  }
+});
+
 describe("Slack user-account HTTP+SSE provider", () => {
   let slack: RunningProvider;
 
