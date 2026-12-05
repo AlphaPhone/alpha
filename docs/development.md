@@ -214,6 +214,30 @@ off (`os_update_enabled = false`, every image until the
 [OS enrollment](#os-updater-enrollment-on-gcp) is recorded) reads no OS channel, and `ota device`
 reports `updater-disabled`.
 
+To verify an unattended launcher update on a physical Pixel, use the workstation
+that has the phone on ADB. Set `ANDROID_SERIAL` to that Pixel's serial from
+`adb devices -l`. After the one-time Settings update on v1174, capture a baseline
+while the phone still runs the earlier version. Keep the receipts private.
+
+```sh
+evidence=$(mktemp -d)
+pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended --record "$evidence/before.json"
+```
+
+Leave the phone on unmetered Wi-Fi and use Home normally. Leave the Update
+control untouched. Once the installed version advances, collect Android's
+completed installer session on the same phone and Android user.
+
+```sh
+pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended \
+  --before "$evidence/before.json" --record "$evidence/after.json"
+jq -e '.passed == true and .unattended.method == "Automatic"' "$evidence/after.json"
+```
+
+The second receipt checks the signed public APK and the install session's
+record of an automatic Alpha request with zero user confirmation. The
+[physical recovery procedure](#os-updater-enrollment-on-gcp) covers system updates.
+
 `emulator-e2e` needs two debuggable builds signed with one key, the newer with the higher version
 code; it serves them from a local HTTPS channel and checks four paths on an emulator: a silent
 update in front, a screen-off worker that resumes a broken download and updates, a worker that
@@ -445,13 +469,15 @@ gone. Repeating it on an already-cleaned bake succeeds.
 )
 ```
 
-The Pixel project has the build, signing and read-only download publisher
-identities from [the GCP bootstrap](https://github.com/AlphaPhone/alpha/issues/672).
-On a handoff workstation, run `terraform plan` against the existing backend to see
-any outstanding changes. The publisher's
-GitHub identity is restricted to the main OS publication workflow in the
-protected `release` environment. Its storage grant permits reads of the
-delivered APK, signed OTA, fastboot image and public AVB key.
+The Pixel project has separate build, signing and publication identities from
+[the GCP bootstrap](https://github.com/AlphaPhone/alpha/issues/672). On a handoff
+workstation, run `terraform plan` against the existing backend to see outstanding
+changes. The publisher's GitHub identity is restricted to the main OS publication
+workflow in the protected `release` environment. It reads the delivered APK,
+signed OTA, fastboot image, public AVB key and signed release record. Its separate
+history grant permits creating and reading JSON receipts under
+`pixel-stable-publications/v1/` in the private artifact bucket. Each receipt binds
+a stable publication to its predecessor and lets an interrupted run resume.
 
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
