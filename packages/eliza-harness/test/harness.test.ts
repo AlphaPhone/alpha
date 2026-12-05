@@ -5,9 +5,10 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { alone, checkout, prepared } from "../src/checkout.ts";
+import { alone, checkout, checkoutSource, prepared } from "../src/checkout.ts";
 import { packEntryName, packRoot, stagePackEntry } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { qaState } from "../src/qa.ts";
@@ -123,6 +124,35 @@ describe("the eliza harness", () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+    }
+  });
+
+  it('restores a pin whose cached commit lacks the SDK files and reuses it offline (spec/release/index.md, "Story: Build a candidate")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-partial-pin-"));
+    const source = path.join(dir, "source");
+    const root = path.join(dir, "checkout");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    try {
+      git(dir, "init", "-q", "-b", "develop", source);
+      git(source, "config", "uploadpack.allowFilter", "true");
+      fs.writeFileSync(path.join(source, "sdk"), "pinned SDK");
+      git(source, "add", "sdk");
+      git(source, "-c", "user.name=Alpha", "-c", "user.email=alpha@example.test", "commit", "-qm", "SDK");
+      const commit = git(source, "rev-parse", "HEAD");
+      git(dir, "clone", "-q", "--filter=blob:none", "--no-checkout", pathToFileURL(source).href, root);
+      git(root, "remote", "set-url", "origin", path.join(dir, "unavailable"));
+      expect(spawnSync("git", ["checkout", "-q", "--detach", commit], { cwd: root }).status).not.toBe(0);
+      await checkoutSource({ root, commit }, source);
+      expect(fs.readFileSync(path.join(root, "sdk"), "utf8")).toBe("pinned SDK");
+      fs.renameSync(source, path.join(dir, "disconnected"));
+      await checkoutSource({ root, commit }, source);
+      expect(git(root, "rev-parse", "HEAD")).toBe(commit);
+      const pack = path.join(dir, "pack");
+      await checkoutSource({ root: pack, commit }, root);
+      expect(fs.readFileSync(path.join(pack, "sdk"), "utf8")).toBe("pinned SDK");
+      expect(git(pack, "rev-parse", "HEAD")).toBe(commit);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
