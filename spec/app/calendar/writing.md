@@ -16,6 +16,12 @@ back says of a write. A library: the [editor](./editor.md) and the
 
 ### Times are minutes of the day; the start stays within the day and nudges by fifteen minutes
 
+In standalone Calendar, Ask Alpha can press Start earlier or Start later on a
+timed new event's ordinary draft when the nudge reaches a different valid
+local time. The existing duration is kept. The press settles when the same
+draft has been kept locally and shows its new start and end. Saving the event
+still belongs to the owner.
+
 ```quint
 pure def atLeast(value: int, minimum: int): int = if (value < minimum) minimum else value
 
