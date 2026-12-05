@@ -21,7 +21,7 @@ interface NoticeTap {
   readonly link: NoticeLink
 }
 
-const slackConversation = /^[a-z][a-z0-9+.-]*:\/\/slack\/conversations\/([TE][A-Z0-9]{1,31})\/([CDG][A-Z0-9]{1,31})(?:\/([0-9]{10}\.[0-9]{6}))?$/
+const slackConversation = /^[a-z][a-z0-9+.-]*:\/\/slack\/conversations\/([TE][A-Z0-9]{1,31})\/([CDG][A-Z0-9]{1,31})(?:\/([0-9]{9,12}\.[0-9]{1,6}))?$/
 const slackDraft = /^[a-z][a-z0-9+.-]*:\/\/slack\/drafts\/(slack-draft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
 const telegramChat = /^[a-z][a-z0-9+.-]*:\/\/telegram\/chats\/((?:user|chat|channel):[1-9][0-9]{0,15})$/
 const telegramProposal = /^[a-z][a-z0-9+.-]*:\/\/telegram\/proposals\/([1-9][0-9]{0,15})$/
