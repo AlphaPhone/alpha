@@ -282,6 +282,9 @@ pure def alwaysNoOverlayUnderAFormOrAReview(s: Calendar): bool = s.overlay != No
 
 Several days side by side are offered only on a wide screen, and no
 layout is chosen while a form or a delete review is open.
+In the wide standalone month dialog, Ask Alpha can choose the available Day
+or Schedule layout. The press confirms the same Calendar has drawn the chosen
+layout and date. Schedule starts on today.
 
 ```quint
 pure def canChooseLayout(s: Calendar, layout: Layout): bool =

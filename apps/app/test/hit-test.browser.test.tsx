@@ -2187,7 +2187,7 @@ describe("Browser hit-test", () => {
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 
-  // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; "Today comes back to today"; "Opening a reminder shows that reminder by itself until I go back"
+  // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; "Today comes back to today"; "Opening a reminder shows that reminder by itself until I go back"; "Choosing a layout closes the menu, and the agenda goes back to today"
   it('Chooses a thin Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -2321,6 +2321,39 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(staleWeekDay)).toBe("refused");
     await actThin("Thursday, January 7, 2027");
     await expect.element(week.getByRole("button", { name: "T 7", exact: true })).toHaveAttribute("aria-current", "date");
+
+    await page.viewport(1280, 800);
+    await expect.element(page.getByRole("button", { name: "Search events", exact: true })).toBeEnabled();
+    const january = page.getByRole("button", { name: "Choose date: January 2027", exact: true });
+    const calendarView = chooser.getByRole("group", { name: "Calendar view", exact: true });
+    const scheduleChoice = calendarView.getByRole("button", { name: "Schedule", exact: true });
+    const dayChoice = calendarView.getByRole("button", { name: "Day", exact: true });
+    const retainedCalendar = week.element().closest("[data-alpha-calendar-root]");
+    await january.click();
+    await expect.element(dayChoice).toHaveAttribute("aria-pressed", "true");
+    await expect.element(scheduleChoice).toBeEnabled();
+    const scheduleOffer = thinOffer();
+    const scheduleControl = scheduleOffer?.controls.find(({ label }) => label === "Schedule");
+    expect(scheduleControl).toMatchObject({ role: "toggle", label: "Schedule", id: expect.any(String) });
+    expect(scheduleOffer?.controls.some(({ label }) => label === "Day" || label === "Calendars")).toBe(false);
+    await chooser.getByRole("button", { name: "Close month", exact: true }).click();
+    await january.click();
+    expect(thinBridge()?.perform(scheduleControl?.id ?? "")).toBe("refused");
+    await actThin("Schedule");
+    const scheduleView = page.getByRole("region", { name: "Schedule", exact: true });
+    await expect.element(scheduleView).toBeVisible();
+    await expect.element(scheduleView.getByRole("heading", { name: "Today · Wednesday, November 25", exact: true })).toBeVisible();
+    await expect.element(scheduleView.getByRole("button", { name: /Private event on today's date$/ })).toBeVisible();
+    expect(scheduleView.element().closest("[data-alpha-calendar-root]")).toBe(retainedCalendar);
+    expect(JSON.stringify(thinOffer())).not.toContain("Private event on today's date");
+
+    await page.getByRole("button", { name: "Choose date: November", exact: true }).click();
+    await expect.element(scheduleChoice).toHaveAttribute("aria-pressed", "true");
+    expect(thinOffer()?.controls.some(({ label }) => label === "Schedule")).toBe(false);
+    await actThin("Day");
+    await expect.element(scheduleView).not.toBeInTheDocument();
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    expect(week.element().closest("[data-alpha-calendar-root]")).toBe(retainedCalendar);
     expect(world.calendar.phoneEvents.map(({ id }) => id)).toEqual(["date-proof", "today-proof"]);
     expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
   }, 30_000);

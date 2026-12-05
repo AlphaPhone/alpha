@@ -11,7 +11,7 @@ import { Effect, type ManagedRuntime } from "effect";
 import {
   Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
-import { type ReactNode, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
 import { useMachine as useView } from "../../gen/app__calendar.react.ts";
 import { type Canvas, daysFor } from "../../gen/app__shell__keyboard.ts";
@@ -41,6 +41,7 @@ import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/ap
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
+import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
 import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
@@ -377,6 +378,10 @@ function drawnDay({ owner, anchor, today }: Pick<View.Calendar, "owner" | "ancho
   return JSON.stringify([owner, anchor, today]);
 }
 
+function drawnCalendar(state: Pick<View.Calendar, "owner" | "anchor" | "today" | "layout">): string {
+  return JSON.stringify([drawnDay(state), state.layout]);
+}
+
 function bindDrawnDay(element: HTMLButtonElement | null, { current, target, label }: {
   readonly current: string;
   readonly target: string;
@@ -453,7 +458,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const count = !listing && !largeAgenda && s.wide ? daysFor(room, layout?.textScale ?? 100) : 1;
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
   const thinDays = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
-  const returnDay = JSON.stringify([currentDay, s.layout]);
+  const returnDay = drawnCalendar(s);
   return (
     <div ref={surface} data-alpha-calendar-root="" data-alpha-thin-ready={returnDay}
       data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
@@ -498,7 +503,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         <ShownDays runtime={runtime} schedule={schedule} invites={invites} count={count} largeAgenda={largeAgenda} disconnected={disconnected} free={free}
           dayReminders={dayReminders} month={month} thinDays={thinDays} />
       </div>
-      {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} /> : null}
+      {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} dateButton={dateButtonRef} /> : null}
       <Calendars runtime={runtime} />
       {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
       {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder}
@@ -549,7 +554,8 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     const agendaFrom = dayStart(s.today);
     const listWindow = listWindowOf(s.anchor);
     return (
-      <CalendarList aria-label="Schedule" className={dockClearance} range={`Through ${monthDayYear.format(listWindow.end - 1)}`}>
+      <CalendarList aria-label="Schedule" data-alpha-calendar-layout={s.layout} data-alpha-thin-ready={drawnDay(s)}
+        className={dockClearance} range={`Through ${monthDayYear.format(listWindow.end - 1)}`}>
         <Days rows={schedule.filter(({ row }) => row.end > agendaFrom && row.begin < listWindow.end)} today={s.today} from={agendaFrom} open={openRow}
           empty={disconnected ? "Not connected" : "No upcoming events"} />
       </CalendarList>
@@ -615,7 +621,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   };
   return (
     <>
-      <CalendarWeekStrip days={week} data-alpha-thin-ready={drawnDay(s)} />
+      <CalendarWeekStrip days={week} data-alpha-calendar-layout={s.layout} data-alpha-thin-ready={drawnDay(s)} />
       {invites.length > 0 && !month ? (
         <div data-alpha-calendar-invites="" className="flex shrink-0 flex-col gap-2 px-4 pb-2">
           {invites.map((row) => <Invite key={row.id} runtime={runtime} row={row} today={s.today} onOpen={openRow(row)} />)}
@@ -709,10 +715,35 @@ function Invite({ runtime, row, today, onOpen }: CalendarProps & { row: Row; tod
 
 // spec/app/calendar/index.md, "The layout menu and the month dialog open over the days, never over an open event, a form or a delete review"; spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
 /** The month dialog: a month's days to pick from, the layouts, and the calendars shown. */
-const Month = memo(function Month({ runtime, schedule, restoreFocus }: CalendarProps & { schedule: ReadonlyArray<OnDays>; restoreFocus: () => void }) {
+const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton }: CalendarProps & {
+  schedule: ReadonlyArray<OnDays>;
+  restoreFocus: () => void;
+  dateButton: RefObject<HTMLButtonElement | null>;
+}) {
   const view = useView(runtime);
   const [shift, setShift] = useState(0);
   const s = view.state;
+  const fromDay = s && drawnCalendar(s);
+  const fromMonth = s && String(monthStart(s.anchor, shift));
+  const fromOverlay = s?.overlay;
+  const layoutChoices = useMemo(() => views.map((choice) => {
+    const bind = (element: HTMLButtonElement | null) => {
+      if (!element || fromDay === undefined || fromMonth === undefined) return;
+      return thinScreenDestination(element, () => {
+        const panel = element.closest("[data-alpha-calendar-month]");
+        const root = dateButton.current?.closest("[data-alpha-calendar-root]");
+        const before = runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
+        if (!panel || !root || !before.front || !before.wide || before.overlay !== fromOverlay || drawnCalendar(before) !== fromDay
+          || root.getAttribute("data-alpha-thin-ready") !== fromDay || panel.getAttribute("data-alpha-thin-ready") !== fromMonth) return undefined;
+        const choosing = before.overlay === "MonthDialog" ? View.openLayoutMenu(View.closeOverlay(before)) : before;
+        if (!View.canChooseLayout(choosing, choice.layout)) return undefined;
+        const expected = View.chooseLayout(choosing, choice.layout).state;
+        return (arrived) => arrived === root && root.getAttribute("data-alpha-thin-ready") === drawnCalendar(expected)
+          && root.querySelector(`[data-alpha-calendar-layout="${expected.layout}"]`)?.getAttribute("data-alpha-thin-ready") === drawnDay(expected);
+      });
+    };
+    return { ...choice, bind };
+  }), [dateButton, fromDay, fromMonth, fromOverlay, runtime]);
   if (!s) return null;
   const first = monthStart(s.anchor, shift);
   const following = monthStart(s.anchor, shift + 1);
@@ -760,10 +791,13 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus }: CalendarP
       })}>
       {s.wide ? (
         <div role="group" aria-label="Calendar view" className="mt-3 flex flex-wrap gap-2">
-          {views.map(({ layout, label }) => (
-            <CalendarPill key={layout} pressed={selected === layout} disabled={selected !== layout && !(s.overlay === "LayoutMenu" ? view.can({ type: "chooseLayout", layout }) : canClose)}
-              onClick={selected === layout ? undefined : () => void choose(layout)()}>{label}</CalendarPill>
-          ))}
+          {layoutChoices.map(({ layout, label, bind }) => {
+            const chosen = selected === layout;
+            const enabled = s.overlay === "LayoutMenu" ? view.can({ type: "chooseLayout", layout }) : canClose;
+            const offer = s.front && !chosen && enabled;
+            return <CalendarPill key={layout} pressed={chosen} disabled={!chosen && !enabled} ref={offer ? bind : undefined}
+              data-alpha-thin-control={offer ? "calendar-day" : undefined} onClick={chosen ? undefined : () => void choose(layout)()}>{label}</CalendarPill>;
+          })}
           {s.owner > 0 || allows(s.access) ? <CalendarPill disabled={!canClose} onClick={() => void calendars()}>Calendars</CalendarPill> : null}
         </div>
       ) : null}
