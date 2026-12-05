@@ -2,17 +2,18 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 
-class MessagesActivity : ComponentActivity() {
+class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var store: MessagesStore
 
@@ -45,6 +46,7 @@ class MessagesActivity : ComponentActivity() {
                     },
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,
+                    onNewChatDraftChange = store::updateNewChatDraft,
                     onAttachSheetChange = store::setAttachSheetOpen,
                     onStartChat = { name, phone, firstMsg ->
                         store.startOrOpenChat(
@@ -55,6 +57,7 @@ class MessagesActivity : ComponentActivity() {
                         )
                     },
                 )
+                SideEffect { screenRendered(uiState) }
             }
         }
     }
@@ -79,6 +82,10 @@ class MessagesActivity : ComponentActivity() {
         transport.disconnect()
         super.onStop()
     }
+
+    override fun currentScreen() = store.uiState.value
+
+    override fun describeScreen(state: MessagesUiState) = store.messagesScreenSurface(state)
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
