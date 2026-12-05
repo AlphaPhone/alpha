@@ -1,7 +1,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { flushSync } from "react-dom";
-import { fillElement, isScreenTargetProtected, layerVisit, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -15,9 +15,11 @@ type ReviewPlan = {
   readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending">>;
 };
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
+type ConfirmPress = (press: () => boolean, current: () => boolean) => Promise<boolean>;
 type Press = { readonly kind: "navigation"; readonly layer: string }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
-type Action = { readonly kind: "fill" } | Press;
+type Action = { readonly kind: "fill" } | Press
+  | { readonly kind: "confirmation"; readonly setting: string; readonly confirm: ConfirmPress };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
 
@@ -26,6 +28,13 @@ const controlMarker = "data-alpha-thin-control";
 const maxOfferBytes = 8_192;
 const maxControls = 60;
 const reviews = new WeakMap<Element, ReviewBinding>();
+const confirmations = new WeakMap<Element, ConfirmPress>();
+
+/** The mounted setting's existing app-owned native confirmation handler. */
+export function thinScreenConfirmation(element: HTMLButtonElement, confirm: ConfirmPress): () => void {
+  confirmations.set(element, confirm);
+  return () => { if (confirmations.get(element) === confirm) confirmations.delete(element); };
+}
 
 /** Binds the actual confirm control to its rendered owner draft and one existing owner action. */
 export function thinScreenReview(element: HTMLButtonElement, draft: object, prepare: ReviewBinding["prepare"]): () => void {
@@ -62,6 +71,11 @@ function shown(node: HTMLElement): Displayed | undefined {
 function actionOf({ control, element }: SeenControl): Action | undefined {
   if (screenControlRun(control, false) !== "ControlRunsNow") return undefined;
   if (control.role === "field") return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill" } : undefined;
+  const setting = cameraSettingOf(element);
+  if (setting !== null) {
+    const confirm = confirmations.get(element);
+    return confirm !== undefined && control.value !== "selected" ? { kind: "confirmation", setting, confirm } : undefined;
+  }
   const next = element.getAttribute(controlMarker);
   if (next) return { kind: "navigation", layer: next };
   if (((control.role === "option" || control.role === "tab") && control.value !== "selected") || control.role === "toggle") {
@@ -71,6 +85,7 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
 }
 
 function sameAction(one: Action, other: Action): boolean {
+  if (one.kind === "confirmation") return other.kind === one.kind && other.setting === one.setting;
   if (one.kind === "navigation") return other.kind === one.kind && other.layer === one.layer;
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
   return other.kind === one.kind;
@@ -104,10 +119,10 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   let offered: Capture | undefined;
   let pressed: { readonly id: string; readonly next: Press; readonly expires: number } | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
-  let committing: { readonly nonce: string; outcome: Outcome } | undefined;
+  let settling: { readonly id: string; outcome: Outcome } | undefined;
   const observer = new MutationObserver(() => { offered = undefined; });
   const retire = () => { offered = undefined; observer.takeRecords(); };
-  const leave = () => { retire(); pressed = undefined; preparing = undefined; committing = undefined; };
+  const leave = () => { retire(); pressed = undefined; preparing = undefined; settling = undefined; };
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
     screen.anchor === capture.displayed.anchor && screen.layer === capture.displayed.layer
     && screen.visit === capture.displayed.visit && screen.seen.root === capture.displayed.seen.root
@@ -165,13 +180,38 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         return flushSync(() => fillElement(live.element, value)) ? "applied" : "refused";
       }
       if (value !== undefined) return "refused";
+      if (action.kind === "confirmation") {
+        const claimed: NonNullable<typeof settling> = { id, outcome: "pending" };
+        settling = claimed;
+        const currentVisit = () => {
+          const latest = current();
+          return settling === claimed && latest !== undefined && sameVisit(latest, capture) ? latest : undefined;
+        };
+        const stillCurrent = () => currentVisit() !== undefined;
+        let dispatched = false;
+        const press = () => {
+          const latest = currentVisit();
+          const control = latest?.controls.find(({ element }) => element === live.element);
+          const running = control && actionOf(control);
+          if (dispatched || !latest || !control || control.control.label !== live.control.label || !running
+            || !sameAction(running, action) || screenSpot(latest.seen, control) !== target.spot) return false;
+          dispatched = true;
+          flushSync(() => pressElement(control.element));
+          return true;
+        };
+        void action.confirm(press, stillCurrent).then(
+          (confirmed) => { claimed.outcome = confirmed && stillCurrent() ? "applied" : dispatched ? "uncertain" : "refused"; },
+          () => { claimed.outcome = "uncertain"; },
+        );
+        return "pending";
+      }
       flushSync(() => pressElement(live.element));
       if (pressedOn(current(), action)) return "applied";
       pressed = { id, next: action, expires: host.performance.now() + 1_200 };
       return "pending";
     },
     status(id) {
-      if (committing?.nonce === id) return committing.outcome;
+      if (settling?.id === id) return settling.outcome;
       if (!pressed || id !== pressed.id) return "uncertain";
       if (host.performance.now() >= pressed.expires) {
         pressed = undefined;
@@ -213,9 +253,9 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const pending = preparing;
       if (!pending || nonce !== pending.nonce || !pending.plan || pending.plan === "refused" || !pending.current()) return "refused";
       preparing = undefined;
-      const claimed: NonNullable<typeof committing> = { nonce, outcome: "pending" };
-      committing = claimed;
-      void pending.plan.perform(async () => committing === claimed && pending.current(false)).then(
+      const claimed: NonNullable<typeof settling> = { id: nonce, outcome: "pending" };
+      settling = claimed;
+      void pending.plan.perform(async () => settling === claimed && pending.current(false)).then(
         (outcome) => { claimed.outcome = outcome; }, () => { claimed.outcome = "uncertain"; },
       );
       return "pending";

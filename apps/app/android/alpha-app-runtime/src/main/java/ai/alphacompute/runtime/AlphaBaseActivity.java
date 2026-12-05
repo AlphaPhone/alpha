@@ -289,7 +289,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String input = value == null ? "" : ", " + JSONObject.quote(value);
         String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
-        checkThinScreenResult(offered, dispatch, readback, SystemClock.uptimeMillis() + SCREEN_READBACK_DURATION_MS, signal, complete);
+        long wait = "camera".equals(offered.profile().app().id()) ? SCREEN_REVIEW_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS;
+        checkThinScreenResult(offered, dispatch, readback, SystemClock.uptimeMillis() + wait, signal, complete);
     }
 
     private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {
