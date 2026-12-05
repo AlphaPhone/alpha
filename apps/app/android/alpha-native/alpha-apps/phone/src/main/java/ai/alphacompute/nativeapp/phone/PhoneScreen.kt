@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.phone
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,9 +69,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +80,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,8 +97,11 @@ fun PhoneScreen(
     onEnrichRecent: (String) -> Unit,
     onSelectContact: (ContactEntry?) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onAddContactDialogChange: (Boolean) -> Unit,
-    onAddContact: (name: String, number: String, role: String) -> Unit,
+    onNewContact: () -> Unit,
+    onNewContactDraftChange: (Long, NewContactField, String) -> Unit,
+    onCloseContactDraft: (Long) -> Unit,
+    onSaveContactDraft: (Long) -> Unit,
+    onContactDraftRendered: (View) -> Unit,
     onDialChar: (String) -> Unit,
     onDialBackspace: () -> Unit,
     onDialClear: () -> Unit,
@@ -168,13 +173,13 @@ fun PhoneScreen(
         floatingActionButton = {
             if (uiState.selectedTab == PhoneTab.CONTACTS) {
                 FloatingActionButton(
-                    onClick = { onAddContactDialogChange(true) },
+                    onClick = onNewContact,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PersonAdd,
-                        contentDescription = "New contact",
+                        contentDescription = NEW_CONTACT_LABEL,
                     )
                 }
             }
@@ -233,10 +238,13 @@ fun PhoneScreen(
         )
     }
 
-    if (uiState.showAddContactDialog) {
+    uiState.newContactDraft?.let { draft ->
         AddContactDialog(
-            onDismiss = { onAddContactDialogChange(false) },
-            onConfirm = onAddContact,
+            draft = draft,
+            onChange = { field, value -> onNewContactDraftChange(draft.visit, field, value) },
+            onDismiss = { onCloseContactDraft(draft.visit) },
+            onConfirm = { onSaveContactDraft(draft.visit) },
+            onRendered = onContactDraftRendered,
         )
     }
 
@@ -862,49 +870,50 @@ private fun ContactDetailBottomSheet(
 
 @Composable
 private fun AddContactDialog(
+    draft: NewContactDraft,
+    onChange: (NewContactField, String) -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, number: String, role: String) -> Unit,
+    onConfirm: () -> Unit,
+    onRendered: (View) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var number by remember { mutableStateOf("") }
-    var role by remember { mutableStateOf("") }
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New contact") },
+        title = { Text(NEW_CONTACT_LABEL) },
         text = {
+            val view = LocalView.current
+            SideEffect { onRendered(view) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name") },
+                    value = draft.name,
+                    onValueChange = { onChange(NewContactField.NAME, it) },
+                    label = { Text(NewContactField.NAME.label) },
                     singleLine = true,
                 )
                 OutlinedTextField(
-                    value = number,
-                    onValueChange = { number = it },
-                    label = { Text("Phone") },
+                    value = draft.phone,
+                    onValueChange = { onChange(NewContactField.PHONE, it) },
+                    label = { Text(NewContactField.PHONE.label) },
                     singleLine = true,
                 )
                 OutlinedTextField(
-                    value = role,
-                    onValueChange = { role = it },
-                    label = { Text("Label (optional)") },
+                    value = draft.label,
+                    onValueChange = { onChange(NewContactField.LABEL, it) },
+                    label = { Text(NewContactField.LABEL.label) },
                     singleLine = true,
                 )
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(name, number, role) },
-                enabled = name.isNotBlank() && number.isNotBlank(),
+                onClick = onConfirm,
+                enabled = draft.name.isNotBlank() && draft.phone.isNotBlank(),
             ) {
                 Text("Save")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(CANCEL_CONTACT_LABEL)
             }
         },
     )

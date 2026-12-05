@@ -5,12 +5,21 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal const val PHONE_SEARCH_LABEL = "Search contacts & places"
+internal const val NEW_CONTACT_LABEL = "New contact"
+internal const val CANCEL_CONTACT_LABEL = "Cancel"
 
 internal val PhoneUiState.showsPhoneSearch: Boolean
     get() = selectedTab != PhoneTab.KEYPAD
 
 internal fun PhoneStore.phoneScreenSurface(state: PhoneUiState): ScreenSurface? {
-    if (state.activeCall != null || state.selectedContact != null || state.showAddContactDialog) return null
+    if (state.activeCall != null || state.selectedContact != null) return null
+    state.newContactDraft?.let { draft ->
+        return ScreenSurface("phone", "phone-new-contact", listOf(
+            ScreenControl.Field(NewContactField.NAME.label) { updateNewContactDraft(draft.visit, NewContactField.NAME, it) },
+            ScreenControl.Field(NewContactField.PHONE.label) { updateNewContactDraft(draft.visit, NewContactField.PHONE, it) },
+            ScreenControl.Button(CANCEL_CONTACT_LABEL) { closeNewContactDraft(draft.visit) },
+        ))
+    }
     val layer = when (state.selectedTab) {
         PhoneTab.RECENTS -> "phone-recents"
         PhoneTab.CONTACTS -> "phone-contacts"
@@ -28,6 +37,9 @@ internal fun PhoneStore.phoneScreenSurface(state: PhoneUiState): ScreenSurface? 
                 selectTab(tab)
                 uiState.value.selectedTab == tab
             })
+        }
+        if (state.selectedTab == PhoneTab.CONTACTS) {
+            add(ScreenControl.Button(NEW_CONTACT_LABEL, ::openNewContactDraft))
         }
     }
     return ScreenSurface("phone", layer, controls)
