@@ -1,7 +1,7 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos"; spec/app/camera/index.md, "Story: Let Alpha take a photo"
 import { Button, cn, focusRing, pageMark } from "@repo/ui";
 import { Camera as CameraIcon, ChevronLeft, MicOff, SwitchCamera, Video, Zap, ZapOff } from "lucide-react";
-import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent, type RefCallback } from "react";
 import type { Camera as Visit, Event, FlashSetting, Lens, Mode, Said } from "../../gen/app__camera.ts";
 import { chosenLens, flashOf, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
 import { useMachine } from "../../gen/app__camera.react.ts";
@@ -69,12 +69,14 @@ interface LightChoice {
 }
 
 /** The flash, or a video's light: one control for each setting, the one in use checked, so a single press reaches any of them. */
-function Lights({ video, choices, busy }: { video: boolean; choices: readonly LightChoice[]; busy: boolean }) {
+function Lights({ video, choices, busy, bind }: { video: boolean; choices: readonly LightChoice[]; busy: boolean; bind?: (setting: FlashSetting) => RefCallback<HTMLButtonElement> }) {
   const noun = video ? "Light" : "Flash";
   return (
     <div role="radiogroup" aria-label={noun} aria-busy={busy} data-alpha-camera="light" className="flex h-13 shrink-0 items-center">
       {choices.map(({ setting, chosen, choose }) => (
-        <button key={setting} type="button" role="radio" aria-checked={chosen} aria-label={`${noun} ${lightNames[setting]}`} data-alpha-camera-setting={setting} disabled={!chosen && choose === undefined} className={cn("grid size-11 place-items-center rounded-full", focusRing)} onClick={choose}>
+        <button key={setting} type="button" role="radio" aria-checked={chosen} aria-label={`${noun} ${lightNames[setting]}`}
+          data-alpha-camera-setting={setting} data-alpha-thin-control={bind === undefined ? undefined : ""} ref={bind?.(setting)}
+          disabled={!chosen && choose === undefined} className={cn("grid size-11 place-items-center rounded-full", focusRing)} onClick={choose}>
           <span className={cn("relative grid size-10 place-items-center rounded-full transition-colors duration-base motion-reduce:transition-none", chosen ? "bg-foreground text-background" : "text-foreground/55")}>
             {setting === "FlashOff" ? <ZapOff className="size-5" aria-hidden /> : <Zap className="size-5" aria-hidden />}
             {setting === "FlashAuto" && <span aria-hidden className="absolute right-1 bottom-0.5 text-camera-badge font-bold">A</span>}
@@ -363,12 +365,17 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const videoShutter = (state.film.stage === "Running" && can({ type: "stopRecording", now: untimed })) || can({ type: "startRecording", sound: true });
   const overlayShown = (state.showing && (!allows(state.permission) || state.phase === "Failed" || !port.present || (video && !allows(state.mic) && !inProgress))) || (active && state.agent.stage === "Asked");
   const thinModes = active && !overlayShown && !inProgress && allows(state.mic);
+  const bindSetting = (setting: Mode | FlashSetting): RefCallback<HTMLButtonElement> => (element) => {
+    if (element === null) return;
+    return thinScreenConfirmation(element, setting, (press, current) => runtime.runPromise(cameraScreenPress(setting, press, Effect.sync(current))));
+  };
 
   return (
     <section
       aria-label="Camera"
       data-alpha-camera-root=""
       data-alpha-camera-native={native ? "" : undefined}
+      data-alpha-thin-layer={thinModes ? "camera-mode" : undefined}
       ref={native ? pageMark("alpha-camera-native") : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
       className={cn("dark relative isolate min-h-0 flex-1 overflow-hidden text-foreground", !native && "bg-background")}
@@ -401,7 +408,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
           </span>
         )}
         {!inProgress && <button type="button" className={headerButton} aria-label={flipLabels[state.lens]} data-alpha-camera-setting={state.lens === "Back" ? "Front" : "Back"} disabled={!can({ type: "flip" })} onClick={() => fire({ type: "flip" })}><SwitchCamera className="size-5.5" aria-hidden /></button>}
-        {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) && <Lights video={video} choices={lights} busy={writingLight} />}
+        {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) &&
+          <Lights video={video} choices={lights} busy={writingLight} bind={native && thinModes && !video ? bindSetting : undefined} />}
       </header>
 
       {state.said !== "Quiet" && (
@@ -423,7 +431,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       )}
 
       {!inProgress && (
-        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" data-alpha-thin-layer={thinModes ? "camera-mode" : undefined} className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]", band.modes, railed)}>
+        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]", band.modes, railed)}>
           {(["Video", "Photo"] satisfies Mode[]).map((mode) => (
             <button
               key={mode}
@@ -433,10 +441,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
               aria-checked={state.mode === mode}
               data-alpha-camera-setting={mode}
               data-alpha-thin-control={thinModes ? "" : undefined}
-              ref={thinModes ? (element) => {
-                if (!element) return;
-                return thinScreenConfirmation(element, mode, (press, current) => runtime.runPromise(cameraScreenPress(mode, press, Effect.sync(current))));
-              } : undefined}
+              ref={thinModes ? bindSetting(mode) : undefined}
               disabled={!can({ type: "setMode", mode })}
               className={cn("flex min-h-11 shrink-0 flex-col items-center justify-center gap-1.25 px-3.5 text-subject font-semibold transition-colors duration-base disabled:opacity-60 landscape:rounded-tile landscape:bg-background/62", state.mode === mode ? "text-foreground" : "text-foreground/55", focusRing)}
               onClick={() => fire({ type: "setMode", mode })}
