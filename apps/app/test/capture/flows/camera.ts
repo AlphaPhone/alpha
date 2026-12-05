@@ -96,12 +96,16 @@ function release() {
 }
 
 /** The page is hidden or shown again, as Android's WebView tells it when the phone locks or another app covers Alpha, and back. */
-async function hidden(page: Page, now: boolean) {
+export async function hidden(page: Page, now: boolean) {
   await page.evaluate((away) => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (away ? "hidden" : "visible") });
     document.dispatchEvent(new Event("visibilitychange"));
   }, now);
   await page.waitForTimeout(1500);
+}
+
+export function asLauncher(world: PhoneWorld) {
+  world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
 }
 
 /**
@@ -271,9 +275,7 @@ export const camera: AreaFlows = {
       id: "launcher",
       title: "Camera where Alpha is the launcher: no Back drawn",
       stories: ['spec/app/camera/index.md, "Story: Open the camera"', 'spec/app/camera/index.md, "Story: Leave and come back"'],
-      phone: (world) => {
-        world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
-      },
+      phone: asLauncher,
       async run(capture) {
         const { page, shot, press } = capture;
         await openCamera(capture);
