@@ -347,7 +347,7 @@ describe("Browser hit-test", () => {
     library.files.texts["Documents/notes.txt"] = "Weekend document";
     const listed = page.getByRole("group", { name: "Listed", exact: true });
     for (const label of ["Documents", "notes.txt"]) {
-      await expect.element(listed.getByRole("button", { name: label, exact: true })).toBeEnabled({ timeout: 4_000 });
+      await expect.element(listed.getByRole("button", { name: label, exact: true })).toBeEnabled();
       await listed.getByRole("button", { name: label, exact: true }).click();
     }
     await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
