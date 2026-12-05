@@ -1515,6 +1515,97 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     );
   });
 
+  // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
+  it("keeps the enrolled screen proposal and refuses tools omitted from the local turn", async () => {
+    const operation = { type: "screen_press", label: "Single column view" };
+    const proposalParameters = {
+      type: "object",
+      required: ["operation"],
+      properties: {
+        operation: {
+          anyOf: [
+            {
+              type: "object",
+              additionalProperties: false,
+              required: ["type", "label"],
+              properties: { type: { type: "string", enum: ["screen_press"] }, label: { type: "string" } },
+            },
+            {
+              type: "object",
+              additionalProperties: false,
+              required: ["type", "label", "value"],
+              properties: { type: { type: "string", enum: ["screen_fill"] }, label: { type: "string" }, value: { type: "string" } },
+            },
+          ],
+        },
+      },
+    };
+    const requests: Record<string, unknown>[] = [];
+    const deliveredCalls: (readonly unknown[])[] = [];
+    await withLocalUdsServer(
+      "alpha-local-uds-screen-",
+      (request) => {
+        requests.push(request);
+        const base = { id: request.id, ok: true, finishReason: "tool_calls" };
+        if (requests.length === 1) {
+          const rejected = '<|tool_call>call:DEVICE_CONTROL{"op":{"type":"app_launch_package"}}<tool_call|>';
+          return {
+            ...base,
+            text: `${rejected}<|tool_call>call:PROPOSE_DEVICE_ACTION${JSON.stringify({ operation })}<tool_call|>`,
+          };
+        }
+        return {
+          ...base,
+          toolCalls: [
+            { name: "DEVICE_CONTROL", arguments: { op: { type: "app_launch_package" } } },
+            { name: "PROPOSE_DEVICE_ACTION", arguments: { operation } },
+          ],
+        };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const turn = {
+          prompt: "Press Single column view. The screen lists Single column view as a button.",
+          tools: [
+            { name: "DEVICE_CONTROL", parameters: { type: "object", description: "External app operation ".repeat(100) } },
+            { name: "PROPOSE_DEVICE_ACTION", description: "Enrolled device action. ".repeat(100), parameters: proposalParameters },
+            { name: "REPLY", parameters: { type: "object" } },
+          ],
+          providerOptions: {
+            eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { deliveredCalls.push(calls); } },
+          },
+        };
+        for (const reply of [await controller.generate(turn), await controller.generate(turn)]) {
+          expect(reply).toMatchObject({
+            text: "",
+            finishReason: "tool_calls",
+            toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+          });
+        }
+        const fittedTools = [
+          {
+            type: "function",
+            function: {
+              name: "PROPOSE_DEVICE_ACTION",
+              description: expect.stringContaining("exact label"),
+              parameters: proposalParameters,
+            },
+          },
+          { type: "function", function: { name: "REPLY", parameters: { type: "object" } } },
+        ];
+        expect(requests.map(({ tools }) => tools)).toEqual([fittedTools, fittedTools]);
+        expect(deliveredCalls).toMatchObject([
+          [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+          [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+        ]);
+      },
+    );
+  });
+
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("hot-switches ELIZA_BRAIN_PROVIDER between cloud and local Gemma 4 on one runtime with zero restart and refuses local fallback in cloud mode", async () => {
     let localCalls = 0;
