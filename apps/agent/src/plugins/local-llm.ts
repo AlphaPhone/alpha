@@ -4,6 +4,9 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { chooseScreenControl, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl } from "@elizaos/agent";
+import { deviceTurnFor } from "@elizaos/agent-host";
+import { getTrajectoryContext, validateUuid, type IAgentRuntime } from "@elizaos/core";
 import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
 import { type AgentRoute, asRecord, readString } from "./types.ts";
 
@@ -220,7 +223,7 @@ interface LocalWireTool {
 interface RegisterableRuntime {
   registerModel?: (
     modelType: string,
-    handler: (runtime: unknown, params: unknown) => Promise<unknown>,
+    handler: (runtime: IAgentRuntime, params: unknown) => Promise<unknown>,
     provider: string,
     priority?: number,
     metadata?: Record<string, unknown>,
@@ -537,26 +540,89 @@ export function compactLocalUdsMessages(
   return compactedSystem === undefined ? keptReversed : [compactedSystem, ...keptReversed];
 }
 
-function offersNamedScreenAction(tool: LocalWireTool): boolean {
+type NamedScreenOperation = Extract<DeviceOperation, { readonly type: "screen_press" | "screen_fill" }>;
+
+function offersNamedScreenAction(tool: LocalWireTool, type?: NamedScreenOperation["type"]): boolean {
   const fn = tool.function;
   if (fn.name !== PROPOSE_DEVICE_ACTION) return false;
-  const operation = asRecord(asRecord(asRecord(fn.parameters).properties).operation);
+  const parameters = asRecord(fn.parameters);
+  const operation = asRecord(asRecord(parameters.properties).operation);
   if (!Array.isArray(operation.anyOf)) return false;
   return operation.anyOf.some((branch: unknown) => {
-    const types = asRecord(asRecord(asRecord(branch).properties).type).enum;
-    return Array.isArray(types) && (types.includes("screen_press") || types.includes("screen_fill"));
+    const form = asRecord(branch);
+    const fields = asRecord(form.properties);
+    const types = asRecord(fields.type).enum;
+    if (!Array.isArray(types)) return false;
+    if (type === undefined) return types.includes("screen_press") || types.includes("screen_fill");
+    const expected = type === "screen_fill" ? ["type", "label", "value"] : ["type", "label"];
+    const isRequired = (schema: Record<string, unknown>, names: readonly string[]) => {
+      const { required } = schema;
+      return Array.isArray(required) && required.length === names.length && names.every((name) => required.includes(name));
+    };
+    return parameters.type === "object" && isRequired(parameters, ["cue", "operation"])
+      && asRecord(asRecord(parameters.properties).cue).type === "string"
+      && form.type === "object" && form.additionalProperties === false && isRequired(form, expected)
+      && types.includes(type) && expected.every((key) => asRecord(fields[key]).type === "string");
   });
+}
+
+function ownerPrefix(latest: Record<string, unknown> | undefined): string {
+  const text = latest?.role === "user" && typeof latest.content === "string" ? latest.content : "";
+  const start = text.indexOf(HOST_NOTE_SEPARATOR);
+  return start > 0 && start === text.lastIndexOf(HOST_NOTE_SEPARATOR) ? text.slice(0, start) : "";
+}
+
+function screenCommand(request: string, controls: readonly ScreenControl[]): NamedScreenOperation | undefined {
+  const press = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
+  const fill = /^fill (.+)$/iu.exec(request)?.[1];
+  if (press === undefined && fill === undefined) return undefined;
+  const fields = fill === undefined ? [] : controls.filter(({ role, label }) => role === "field"
+    && fill.startsWith(label) && fill.slice(label.length, label.length + 6).toLowerCase() === " with ");
+  if (fill !== undefined && fields.length !== 1) return undefined;
+  const label = press ?? fields[0]?.label;
+  if (label === undefined) return undefined;
+  const choice = chooseScreenControl(controls, label, fill !== undefined);
+  if (choice.kind !== "one" || choice.control.label !== label || screenControlRun(choice.control, false) === "ControlNotRun") return undefined;
+  if (fill === undefined) return { type: "screen_press", label };
+  const value = fill.slice(label.length + 6);
+  return value.trim() === "" ? undefined : { type: "screen_fill", label, value };
+}
+
+/** Offers one exact owner command through the SDK's planner, leaving the live device to admit and settle it. */
+async function exactScreenTool(
+  params: LocalModelParams, tools: readonly LocalWireTool[], runtime: IAgentRuntime | undefined,
+): Promise<LocalGenerateResult | undefined> {
+  if (runtime === undefined || params.toolChoice !== "auto" || params.responseSchema !== undefined) return undefined;
+  const proposals = tools.filter((tool) => tool.function.name === PROPOSE_DEVICE_ACTION);
+  if (proposals.length !== 1) return undefined;
+  const request = ownerPrefix(params.messages?.at(-1));
+  if (request.length > 4_500 || /[\r\n\u2028\u2029]/u.test(request) || !/^(?:press|tap|click|fill) .+/iu.test(request)) return undefined;
+  const context = getTrajectoryContext();
+  const id = validateUuid(context?.messageId ?? "");
+  if (!id || typeof runtime.getMemoryById !== "function") return undefined;
+  const message = await runtime.getMemoryById(id).catch(() => null);
+  params.signal?.throwIfAborted();
+  if (message?.id !== id || message.roomId !== context?.roomId) return undefined;
+  const turn = deviceTurnFor(runtime, message);
+  if (turn?.message.content.text !== request || turn.ownerText !== request.trim()) return undefined;
+  const { screen } = readTurnContext(turn.message);
+  if (screen === undefined) return undefined;
+  const command = screenCommand(request, screen.controls);
+  if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
+  const operation = turn.admit(command)?.operation;
+  if (operation?.type !== command.type || operation.label !== command.label) return undefined;
+  return {
+    text: "", finishReason: "tool_calls",
+    toolCalls: [{ id: `call_local_${randomUUID()}`, name: PROPOSE_DEVICE_ACTION, arguments: { cue: "", operation } }],
+  };
 }
 
 function localUdsMessagesFor(
   messages: readonly Record<string, unknown>[],
   tools: readonly LocalWireTool[],
 ): readonly Record<string, unknown>[] {
-  const latest = messages.at(-1);
-  const text = latest?.role === "user" && typeof latest.content === "string" ? latest.content : "";
-  const hostStart = text.indexOf(HOST_NOTE_SEPARATOR);
-  const request = hostStart > 0 && hostStart === text.lastIndexOf(HOST_NOTE_SEPARATOR) ? text.slice(0, hostStart) : "";
-  if (request.trim() === "" || request.length > LOCAL_PROMPT_HEAD_CHARS || !tools.some(offersNamedScreenAction)) {
+  const request = ownerPrefix(messages.at(-1));
+  if (request.trim() === "" || request.length > LOCAL_PROMPT_HEAD_CHARS || !tools.some((tool) => offersNamedScreenAction(tool))) {
     return compactLocalUdsMessages(messages);
   }
   const reminder = `\n\nThe host note gives examples. Answer this owner's actual request. For a requested press or fill of a listed control, propose it with ${PROPOSE_DEVICE_ACTION}.\nCurrent owner request:\n${request}`;
@@ -570,7 +636,7 @@ function localUdsMessagesFor(
 }
 
 function compactLocalUdsTools(tools: readonly LocalWireTool[]): readonly LocalWireTool[] {
-  const screenProposal = tools.find(offersNamedScreenAction);
+  const screenProposal = tools.find((tool) => offersNamedScreenAction(tool));
   if (screenProposal === undefined && JSON.stringify(tools).length <= MAX_LOCAL_TOOLS_CHARS) return tools;
   const priority = (tool: LocalWireTool) => LOCAL_TOOL_PRIORITY.get(tool.function.name) ?? LOCAL_TOOL_PRIORITY.size;
   const ordered = [...tools].sort((left, right) => priority(left) - priority(right));
@@ -794,7 +860,7 @@ export class AlphaLocalLlmController {
   }
 
   /** Executes one local chat completion over UDS or loopback HTTP, honoring streaming, mmproj vision, and tool calling. */
-  async generate(rawParams: unknown): Promise<string | LocalGenerateResult> {
+  async generate(rawParams: unknown, runtime?: IAgentRuntime): Promise<string | LocalGenerateResult> {
     if (this.currentMode !== "local") {
       throw new Error("Local LLM mode is inactive");
     }
@@ -820,7 +886,7 @@ export class AlphaLocalLlmController {
       || params.responseSchema !== undefined;
 
     const rawResult = this.socketPath !== undefined
-      ? await this.generateOverUds(messages, tools, allowedToolNames, params)
+      ? await exactScreenTool(params, tools, runtime) ?? await this.generateOverUds(messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
         ? await this.generateOverLoopbackHttp(messages, tools, allowedToolNames, params)
         : undefined;
@@ -1265,7 +1331,7 @@ export function registerLocalLlmModels(runtime: unknown, controller: AlphaLocalL
   controller.bindRuntime(runtime);
   const target = runtime as RegisterableRuntime | undefined;
   if (!controller.hasLocalTransport() || typeof target?.registerModel !== "function") return false;
-  const handler = (_agent: unknown, params: unknown) => controller.generate(params);
+  const handler = (agent: IAgentRuntime, params: unknown) => controller.generate(params, agent);
   const metadata = { local: true, streamable: true, displayModel: controller.activeModelId() };
   target.registerModel("TEXT_SMALL", handler, localTextProvider, -10, metadata);
   target.registerModel("TEXT_LARGE", handler, localTextProvider, -10, metadata);
