@@ -102,6 +102,10 @@ module bridge {
     }): Promise<{ readonly delivered?: boolean }>
   }
 
+  export type NativeScreenAction =
+    | { readonly lease: string; readonly role: "button"; readonly label: string }
+    | { readonly lease: string; readonly role: "field"; readonly label: string; readonly value: string }
+
   interface AlphaOverlayHostPlugin {
     getNativeScreen(options: Record<string, never>): Promise<unknown>
     performNativeScreenAction(options: NativeScreenAction): Promise<unknown>
@@ -414,6 +418,7 @@ import {
   type AlphaIntentDetail,
   type AlphaIntentResult,
   type AssistContextEvent,
+  type NativeScreenAction,
   type OverlayShowDetail,
   type TouchableRect,
   attachAppListeners,
@@ -453,14 +458,10 @@ const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ appli
 
 export type NativeScreenOffer = typeof NativeScreen.Type
 
-type NativeScreenAction =
-  | { readonly lease: NativeScreenOffer["lease"]; readonly role: "button"; readonly label: string }
-  | { readonly lease: NativeScreenOffer["lease"]; readonly role: "field"; readonly label: string; readonly value: string }
-
 /** Reads the active Android Assistant's app-owned control offer, keeping the lease on this phone. */
 export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   if (!registered(overlayName)) return undefined
-  const response = try tryPromise(() => overlayPlugin().getNativeScreen({})) catch () => undefined
+  const response = tryPromise(() => overlayPlugin().getNativeScreen({})) catch () => undefined
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
@@ -470,7 +471,7 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
 /** Asks the Android Assistant to run one control, leaving an unconfirmed result unknown. */
 export effect function performNativeScreenAction(action: NativeScreenAction): (boolean | undefined)!! {
   if (!registered(overlayName)) return false
-  const response = try tryPromise(() => overlayPlugin().performNativeScreenAction(action)) catch () => undefined
+  const response = tryPromise(() => overlayPlugin().performNativeScreenAction(action)) catch () => undefined
   const receipt = NativeScreenActionReply(response)
   return Option.isSome(receipt) ? receipt.value.applied : undefined
 }
