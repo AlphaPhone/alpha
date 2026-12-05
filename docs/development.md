@@ -231,7 +231,9 @@ completed installer session on the same phone and Android user.
 ```sh
 pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended \
   --before "$evidence/before.json" --record "$evidence/after.json"
-jq -e '.passed == true and .unattended.method == "Automatic"' "$evidence/after.json"
+jq -e '.observed.installerWindow.deviceClass == "Device" and .passed == true
+  and .unattended.method == "Automatic" and .unattended.confirmation == "WithoutConfirmation"
+  and .unattended.requireUserAction == "NOT_REQUIRED"' "$evidence/after.json"
 ```
 
 The second receipt checks the signed public APK and the install session's
