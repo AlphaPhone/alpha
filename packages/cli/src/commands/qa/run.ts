@@ -249,7 +249,22 @@ export function lineOf(result: CaseResult): string {
   return `${head}  ${seconds(seen.ms)}  ${facts}\n${failed.join("\n")}${reply}\n    record: ${result.detail ?? ""}`;
 }
 
-function resultOf(one: QaCase, out: string, logTail: () => string): CaseResult {
+/** The steps said again only to set a case up, from the record it `follows` back, that missed their own case's expectation, earliest first. */
+function missedSetup(byId: ReadonlyMap<string, QaCase>, out: string, follows: string): CaseResult[] {
+  const missed: CaseResult[] = [];
+  for (let step = follows; /\.again-\d+\.json$/u.test(step);) {
+    const file = path.join(out, step);
+    const read = record(JSON.parse(fs.readFileSync(file, "utf8")));
+    const one = byId.get(text(read.id));
+    const result = one === undefined ? undefined : judged(one, read.observed as Observed, file);
+    if (result !== undefined && result.status !== "pass") missed.unshift(result);
+    step = text(read.follows);
+  }
+  return missed;
+}
+
+/** The result of `one` from its record in `out`: a failure naming the setup step, where a step said again before it missed its own expectation, so it is never judged from a screen it was not asked on. */
+export function resultOf(byId: ReadonlyMap<string, QaCase>, one: QaCase, out: string, logTail: () => string): CaseResult {
   const file = path.join(out, `${one.id}.json`);
   const base = { id: one.id, area: one.area, prompt: one.prompt };
   if (!fs.existsSync(file)) {
@@ -258,7 +273,12 @@ function resultOf(one: QaCase, out: string, logTail: () => string): CaseResult {
   const read = record(JSON.parse(fs.readFileSync(file, "utf8")));
   if (typeof read.skipped === "string") return { ...base, status: "skipped", checks: [], skipped: read.skipped };
   if (typeof read.error === "string") return { ...base, status: "error", checks: [{ name: "ran", verdict: "fail", reason: read.error }], detail: file };
-  return judged(one, read.observed as Observed, file);
+  const missed = missedSetup(byId, out, text(read.follows));
+  if (missed.length === 0) return judged(one, read.observed as Observed, file);
+  return {
+    ...base, status: "fail", observed: read.observed as Observed, detail: file,
+    checks: missed.map((step) => ({ name: "setup", verdict: "fail", reason: `setup step ${step.id} did not reach its state: ${step.checks.filter((check) => check.verdict === "fail").map((check) => `${check.name}: ${check.reason}`).join("; ")}` })),
+  };
 }
 
 function withModelCalls(modelLog: string, results: readonly CaseResult[], exact: boolean): readonly CaseResult[] {
@@ -402,7 +422,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
         const one = byId.get(id);
         if (one === undefined || told.has(id)) continue;
         told.add(id);
-        said(lineOf(resultOf(one, out, logTail)));
+        said(lineOf(resultOf(byId, one, out, logTail)));
       }
     };
     let running = true;
@@ -422,7 +442,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
     running = false;
     await watching;
     tell();
-    const freshResults = withModelCalls(services.modelLog, uncached.map((one) => resultOf(one, out, logTail)), jobs === 1);
+    const freshResults = withModelCalls(services.modelLog, uncached.map((one) => resultOf(byId, one, out, logTail)), jobs === 1);
     for (const result of freshResults) if (!told.has(result.id) || result.status === "error") said(lineOf(result));
     if (isScripted) {
       const now = new Date().toISOString();

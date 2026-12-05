@@ -730,9 +730,9 @@ export function developTelephony(now: number): TelephonyScene {
       call(7, "Lena Ruiz", 4500, "incoming", 300),
     ],
     voicemails: [
-      { id: 11, number: number("Maya Chen"), date: ago(11), heard: false, deleted: false, seconds: 18, transcript: "Hey, it's Maya. Quick one: can we push the review to 3:30? I want to get the prototype on the device first. Call me back." },
-      { id: 12, number: number("Dad"), date: ago(1320), heard: true, deleted: false, seconds: 34, transcript: "Hi kiddo, just checking in. Mom wants to know if you're coming up for the weekend. No rush, call when you can." },
-      { id: 13, number: "+12125550100", name: "Dr. Patel's office", date: ago(2900), heard: true, deleted: false, seconds: 22, transcript: "This is Dr. Patel's office confirming your appointment Thursday at 10 AM. Please call back to confirm." },
+      { id: 11, number: number("Maya Chen"), date: ago(11), heard: false, deleted: false, deletionWitness: `v1:${"1".repeat(64)}`, seconds: 18, transcript: "Hey, it's Maya. Quick one: can we push the review to 3:30? I want to get the prototype on the device first. Call me back." },
+      { id: 12, number: number("Dad"), date: ago(1320), heard: true, deleted: false, deletionWitness: `v1:${"2".repeat(64)}`, seconds: 34, transcript: "Hi kiddo, just checking in. Mom wants to know if you're coming up for the weekend. No rush, call when you can." },
+      { id: 13, number: "+12125550100", name: "Dr. Patel's office", date: ago(2900), heard: true, deleted: false, deletionWitness: `v1:${"3".repeat(64)}`, seconds: 22, transcript: "This is Dr. Patel's office confirming your appointment Thursday at 10 AM. Please call back to confirm." },
     ],
     texts: [
       ...thread(1, "Maya Chen", 1, [[false, "Pushed the new flows to Figma", -330], [true, "Looks great. Review tomorrow?", -322], [false, "Yes! Put it on the calendar", -321], [true, "Design review is at 3", 750], [false, "Still on for 3? I can bring the prototype.", 844]]),
