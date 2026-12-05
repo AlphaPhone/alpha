@@ -505,7 +505,7 @@ pure def lawAGapThatEndsWhileTheMicrophoneClosesEndsTheTurnAsItCloses(session: i
 When the owner finishes speaking, the words heard for that turn stay in the
 open conversation as the owner's own message, and three dots under it show
 Alpha at work. An acknowledgment or a narrated step replaces the dots
-as soon as the resident sends it and Talk prepares it for speech. The
+as soon as the opening receipt or a fresh progress snapshot arrives and Talk prepares it for speech. The
 reply takes that line's place as soon as its words are ready. Words and reply go the
 moment the recorded message and reply take their place, the turn ends
 unsent, or Talk leaves it. They are not a draft and not history: only the

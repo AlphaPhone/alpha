@@ -18,6 +18,9 @@ import { Machine as Layers, listed as layerListed } from "../gen/app__shell__lay
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
+import home from "../src/home/index.tsx";
+import { savedKey, written } from "../src/home/saved.vibe";
+import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
 import { Talk } from "../src/assistant/talk.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
@@ -155,8 +158,8 @@ function row(list: string, text: string) {
 }
 
 /** Open Ask Alpha on `world`, waiting for its composer slot to open and optionally for the agent and preferences. */
-async function openAssistant(world: ReturnType<typeof scene>, ready = true, waitPrefs = false) {
-  const { alpha, close } = await open(world, mounts);
+async function openAssistant(world: ReturnType<typeof scene>, ready = true, waitPrefs = false, areas: readonly Mount[] = mounts) {
+  const { alpha, close } = await open(world, areas);
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open");
   if (ready) await until(alpha, runtime, Conversation, (s) => s.ready);
@@ -739,9 +742,19 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
   it('acknowledges an app opening while the first conversation is still being created (spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer")', async () => {
     const world = { ...scene(), phone };
-    const { alpha, runtime } = await openAssistantWithPreferences(world);
+    const prompt = phone ? "Open Spotify" : "Open Notes";
+    if (phone) {
+      world.launcher.apps.push(
+        { packageName: "org.fixture.music", activityName: "Player", label: "Spotify" },
+        { packageName: "org.fixture.private", activityName: "Player", label: "Private Player", profile: "private", locked: true },
+      );
+      localStorage.setItem(savedKey, written([{ tag: "Installed", app: "org.fixture.music/Player" }]));
+    }
+    const { alpha, runtime } = await openAssistant(world, true, true, phone ? [...mounts, ...only("home")] : mounts);
+    if (phone) await until(alpha, home.runtime(alpha), Home, (state) => state.installed.read.status === "Loaded");
+    world.ask.metadata = [];
     world.ask.holdCreates = true;
-    write("Open Notes");
+    write(prompt);
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept");
     await press("Send");
     try {
@@ -753,7 +766,25 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       await drawn(() => { for (const release of world.ask.heldCreates.splice(0)) release(); });
     }
     await until(alpha, runtime, Conversation, (state) => state.turn.reply === "Complete");
-    expect(lines()).toEqual(["Open Notes", "You said: Open Notes"]);
+    expect(lines()).toEqual([prompt, `You said: ${prompt}`]);
+    if (phone) {
+      const declared = world.ask.metadata.at(-1);
+      expect(declared).toMatchObject({ voiceUi: { uiViews: expect.arrayContaining(["notes"]) } });
+      for (const label of ["Spotify", "Private Player"]) {
+        expect(declared).not.toMatchObject({ voiceUi: { uiViews: expect.arrayContaining([expect.stringMatching(new RegExp(label, "i"))]) } });
+      }
+      world.ask.stalled = true;
+      world.ask.noStatus = true;
+      write("Open Private Player");
+      await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept");
+      await press("Send");
+      try {
+        await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
+        expect((await runtime.runPromise(Reply.use((machine) => machine.get()))).acks).toBe(0);
+      } finally {
+        await drawn(() => { for (const release of world.ask.turns.values()) release(); });
+      }
+    }
   });
 
   // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"

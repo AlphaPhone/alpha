@@ -1,5 +1,5 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"
-import { appOpenAcknowledgment, BrowserPage, type ClientMessageId, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type PhoneStatus, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
+import { BrowserPage, type ClientMessageId, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type PhoneStatus, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
 import { systemNoticeText } from "@elizaos/core"
 import type { NoteFolder } from "@elizaos/plugin-notes-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
@@ -77,7 +77,7 @@ import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
-import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
+import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
@@ -1120,7 +1120,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     let heard = false
     let ready = false
     const views = try Views
-    let announced = context.sensitive ? "" : appOpenAcknowledgment(text, try views.shown()) ?? ""
+    let announced = context.sensitive ? "" : openingReceipt(text, try views.shown()) ?? ""
     if (announced !== "") try ignore(reply.send({ type: "acknowledge", turn: ticket, units: announced.length }))
     board.change({ reply: "", replyUntold: [], label: announced, failure: undefined })
     const preview = (written: string, provisional: boolean) => {

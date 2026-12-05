@@ -1128,16 +1128,17 @@ function bootPrototype(config = {}) {
   }
 
   function previewApp(request) {
-    return /^(?:open(?: the)? )(browser|camera|photos)$/u.exec(request.toLowerCase().replace(/[?.!]+$/u, ""))?.[1];
+    const name = /^(?:(?:can|could|would) you )?(?:please )?(?:open(?: up)?|launch|bring up|switch to|go to|show) (?:the |my )?(.+?)(?: app)?(?:,? please)?[?.!]*$/iu.exec(request.trim())?.[1]?.toLowerCase();
+    if (name === "home") return "Home";
+    return P.BUILTIN_APPS.find(({ label }) => label.toLowerCase() === name)?.id;
   }
 
   function previewReply(text) {
     const request = text.toLowerCase().replace(/[?.!]+$/u, "");
     const app = previewApp(text);
     if (app) {
-      const view = app[0].toUpperCase() + app.slice(1);
-      navTo(view);
-      return `Opening ${view}.`;
+      navTo(app);
+      return `Opened ${app}.`;
     }
     const section = /^show (?:the )?photo (albums|library)$/u.exec(request)?.[1];
     if (section) {

@@ -1,6 +1,5 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"
-import { appOpenAcknowledgment } from "@elizaos/agent";
-import { screenViewIds } from "./views.vibe";
+import { openingReceipt, screenViewIds } from "./views.vibe";
 import {
   Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, AssistantTranscript, Button, Sheet, SheetContent, SmsReviewCard, Textarea,
   type AssistantTurnNoteProps,
@@ -424,7 +423,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const preparing = waiting !== undefined || board.sendWhenMade > 0 || writing.away === "Marking" || writing.away === "Asked";
   const openingText = waiting ?? (board.sendWhenMade > 0 ? board.snapshot().typed : board.outgoing);
   const opening = preparing && shell.state !== undefined && !talking.context.sensitive && openingText !== "" && replyWords === ""
-    ? appOpenAcknowledgment(openingText, screenViewIds(shell.state.image, shell.state.contacts)) : undefined;
+    ? openingReceipt(openingText, screenViewIds(shell.state.image, shell.state.contacts)) : undefined;
   const label = seen.label || opening;
   const told = turnOf(talking, label ?? "", replyWords !== "", writingNow) ?? (opening === undefined ? undefined : "sending");
   const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;

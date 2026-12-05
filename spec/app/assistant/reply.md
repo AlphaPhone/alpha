@@ -53,7 +53,7 @@ pure def begin(r: Reply, turn: int): Reply = { ...initial, turn: turn, status: P
 
 The label is the newest of the stream's status and the label of the tool
 it runs, naming the app it chose, except that once the acknowledgment is
-taken it stays the label until the resident narrates a later step or sends settled text.
+taken it stays the label until the client narrates a later step or the resident sends settled text.
 A narration names the completed or pending work and the step that is starting.
 It replaces the activity label for that turn. Repetition leaves the same line
 in place. A generic tool or status update cannot replace it. Only the final
@@ -92,15 +92,16 @@ pure def sometimesSettledTextShowsBeforeTheReply(r: Reply): bool = r.status == S
 ### A turn accepts one brief acknowledgment before its first tool
 
 For an explicit app-opening request, the phone matches the owner's words
-against the views it offers, using the resident's app matcher. Ask shows the
+against the views it offers and Home’s latest local list of unlocked installed
+app labels, using the resident’s app matcher. Home’s labels stay on the
+phone, and matching a label sends no launch instruction. Ask shows the
 receipt while its draft or new conversation is being saved. Talk queues
 the receipt before opening its conversation. A matching stream receipt
 leaves the same acknowledgment in place. Otherwise the agent
 can acknowledge the first admitted tool calls with its intended work.
 The acknowledgment fits in 120 units. It replaces any provisional words
 from the planner and leaves the full reply to follow. Each turn accepts
-one acknowledgment before the first tool. Later narrated steps use their
-own stream frame and leave that acknowledgment count unchanged.
+one acknowledgment before the first tool. Later narrated steps come from progress snapshots and leave the acknowledgment count unchanged.
 
 ```quint
 pure def canAcknowledge(r: Reply, turn: int, units: int): bool =

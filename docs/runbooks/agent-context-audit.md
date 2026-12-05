@@ -849,9 +849,9 @@ The iOS host registers its own catalog and runs direct-key, local GGUF and Apple
 
 | Entry point | Delivery and timing |
 | --- | --- |
-| Ask Alpha sheet and its composer | For a recognized typed app open, show a receipt while the draft or conversation is being saved. The fresh turn’s matching stream receipt leaves that label in place. A later handoff can replace it, and the final reply owns the transcript. |
+| Ask Alpha sheet and its composer | For a recognized typed app open, show a receipt while the draft or conversation is being saved. On the phone, “Open Spotify” matches if Home’s last catalog lists Spotify in an unlocked profile. Talk uses the same local catalog. Those labels stay out of the view declaration sent to the agent. The fresh turn’s matching stream receipt leaves that label in place. A later handoff can replace it, and the final reply owns the transcript. |
 | Talk | For a recognized spoken app open, queue the receipt when the owner’s words are accepted, before opening the resident conversation. Consume further announcements from the live stream. Stop cancels outstanding speech. When the final words become ready, an opening cue has up to 2.5 seconds to finish. Other unplayed progress gives way immediately. Time to *hear* a line includes speech preparation, output routing and audio startup. |
-| Android floating overlay and macOS floating Ask pill | Each has its own native stream reader and presentation. Both must consume interim frames independently of the React sheet. Keep ephemeral progress separate from the final response, the stored exchange and subsequent turns. |
+| Android floating overlay and macOS floating Ask pill | Both read the stream independently of the React sheet. The macOS pill displays interim text. The Android overlay also submits it to speech when local speech is enabled, and a ready final reply supersedes pending overlay speech. Both replace interim words with the authoritative answer and retire them with the turn. |
 | Independent iOS resident | A fresh stream owns its acknowledgement after runtime initialization, hydration and duplicate detection, before memory composition and model inference. The offline executor can start a cue before mutating a local store. For a recognized direct open, the shared sheet or Talk can also acknowledge locally before contacting this host. A remote-host iOS session instead consumes that host’s stream. |
 | Buffered clients and replays | A single HTTP result can deliver the final answer. Only a fresh streaming request can deliver live events between submission and completion. A request repeated with the same client message ID should return its existing result. Eliza’s own buffered voice client is distinct from Alpha Talk. |
 
@@ -870,9 +870,21 @@ An explicit typed or spoken request to switch local/cloud voice mode is handled 
 
 For a direct app-open command, the interface already knows its offered views when it accepts the owner's words. That is the earliest point it can acknowledge a cold turn. A shared matcher checks a complete request against these names. A match gives permission to say a neutral receipt only. The planner still picks the action, and the usual permission, confirmation and device checks still decide whether it can run. Other requests can use the intent the planner supplies when it chooses its tools. Neither path needs another model call.
 
-For “what happened, what's next”, the planner knows which steps actually started and how they settled. The stream can turn a newly running step after settled work into a brief progress sentence. A handoff describes the prior tool step, never the success of the owner's whole request. While reads overlap or no next action has been admitted, the current status and eventual final reply suffice. Slow readers can skip obsolete progress. A successful final reply still drains its accepted acknowledgement first. A separate `narration` event keeps the established step frames readable by older strict clients, which already ignore unfamiliar event types.
+For “what happened, what's next”, the planner knows which steps actually started and how they settled. The client compares consecutive step snapshots and can turn a newly running step after settled work into a brief progress sentence. A handoff describes the prior tool step, never the success of the owner's whole request. While reads overlap or no next action has been admitted, the current status and eventual final reply suffice. Slow readers can skip obsolete progress. A successful final reply still drains its accepted acknowledgement first. Existing wire frames already carry the required facts. The JS turn controller formats the update after decoding them. Raw native consumers read the same snapshots. Older clients can continue to display the original activity list.
 
 Turning every action handler into a speaker would put the first words after inference and give nested calls, retries and background jobs their own voices. Reusing the final reply text as a progress buffer would put acknowledgements into conversation history and could repeat them in speech. Keeping progress on the live turn preserves one stored answer and gives cancellation and interruption a single place to retire it.
+
+### What the owner sees
+
+- **“Open Maps.”** Ask displays “Sure.” while it prepares the conversation. Talk queues the same receipt. The normal navigation action then runs. The final message or device result reports what happened. The receipt is absent when the owner later reopens chat history.
+- **“Check my calendar, then check my reminders.”** The resident can announce the plan in the owner's language before the first call. For a sequential handoff, a settled Calendar step can produce “I’ve finished that step in Calendar. Next I’ll check Reminders.” Concurrent reads do not announce each other as finished.
+- **A message or device change that needs review.** The plan can say it will prepare the action. The handoff says the action is prepared. The approval card, executor and final result still determine whether anything was sent or changed. If the preceding step failed, the handoff says it didn’t finish.
+
+### Verification
+
+The standalone interactive prototype was exercised with “Open Maps.” The accessibility tree first showed Home and the transient “Sure.” It then showed Maps and the final “Opened Maps.” in the transcript. This verifies the prototype’s visible ordering. The product integrations have distinct tests for model admission, stream delivery and speech.
+
+The Android launcher’s eight overlay stream tests passed under Gradle and Robolectric, using the Android 36 SDK, API 35 simulation and Java 21. That run compiled the changed Java files with the baseline native Eliza dependencies. The macOS floating panel requires macOS and Xcode. Hardware speaker latency and system-image acceptance require a device.
 
 ### Reproducing the inventory
 
