@@ -783,8 +783,10 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverag
 function DirectionsSheet({ screen, state, store, way, alternatives, height }: { screen: Screen; state: State; store: AtlasStore; way: Way | undefined; alternatives: readonly Way[]; height: number | string }) {
   const { can, send } = screen;
   const from = state.startPlace === 0 ? undefined : store.spot(state.startPlace);
+  const settledRoute = way !== undefined && state.trip.plan.status === "Loaded";
   return (
-    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet">
+    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet"
+      data-alpha-thin-layer={settledRoute ? "maps-directions" : undefined} data-alpha-thin-describe={settledRoute ? "" : undefined}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet" />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div role={way === undefined ? "status" : undefined} className="flex items-baseline gap-3">
@@ -815,7 +817,8 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height }: { 
         </div>
         {way !== undefined && way.turns.length > 0 && (
           <details className="mt-3.5 shrink-0">
-            <summary className={cn(focusRing, "min-h-12 cursor-pointer content-center rounded-md text-base font-semibold")}>Steps</summary>
+            <summary data-alpha-thin-control={settledRoute ? "" : undefined}
+              className={cn(focusRing, "min-h-12 cursor-pointer content-center rounded-md text-base font-semibold")}>Steps</summary>
             <ol data-screen-withheld="">
               {way.turns.map((step) => (
                 <li key={`${state.trip.route}:${state.chosen}:${step.at.lat}:${step.at.lng}:${step.meters}:${step.instruction}`} className="flex justify-between gap-3 border-t border-border py-3 text-sm"><span className="min-w-0">{step.instruction}</span><span className="shrink-0 text-muted-foreground">{distance(step.meters)}</span></li>

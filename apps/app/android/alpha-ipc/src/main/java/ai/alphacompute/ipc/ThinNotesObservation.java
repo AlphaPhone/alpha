@@ -98,6 +98,7 @@ public final class ThinNotesObservation {
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
+            boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
                 case "telegram-composer" -> "Back to chats";
                 case "slack-composer" -> "Back to conversations";
@@ -117,13 +118,14 @@ public final class ThinNotesObservation {
             if (photoAlbum && (!photos || controls.length() > 1)) return null;
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
+            if (directions && (!maps(profile) || controls.length() > 1)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
             if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() != (appPermissions ? 0 : 1))) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
-            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !runHistory && !runDetails && !appPermissions) return null;
+            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails && !appPermissions) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -142,6 +144,7 @@ public final class ThinNotesObservation {
                 case "clock-alarm-edit" -> "Edit alarm";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
+                case "maps-directions" -> "Directions";
                 case "photos-album-grid" -> "Photo album";
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
@@ -178,6 +181,7 @@ public final class ThinNotesObservation {
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
+                    || (directions && (id == null || !"button".equals(role) || !"Steps".equals(label)))
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role) || !settingsBack.equals(label)))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))

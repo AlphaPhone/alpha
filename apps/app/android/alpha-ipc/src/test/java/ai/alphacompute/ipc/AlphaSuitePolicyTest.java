@@ -284,6 +284,28 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Compose", live.controls().get(0).label());
     }
 
+    @Test public void admitsDirectionsAndOnlyItsStepsControl() {
+        var policy = AlphaSuitePolicy.defaults();
+        var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
+        var browser = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
+        String directions = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-directions","revision":7,"controls":[]}
+            """;
+        var empty = ThinNotesObservation.offer(maps, directions);
+        assertNotNull(empty);
+        assertEquals("Directions", empty.publicTitle());
+        assertTrue(empty.controls().isEmpty());
+        String steps = directions.replace("[]", "[{\"role\":\"button\",\"label\":\"Steps\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}]");
+        var offered = ThinNotesObservation.offer(maps, steps);
+        assertNotNull(offered);
+        assertEquals("Steps", offered.controls().get(0).label());
+        assertNull(ThinNotesObservation.offer(maps, steps.replace("Steps", "Start")));
+        assertNull(ThinNotesObservation.offer(maps, directions.replace("[]", "[],\"text\":\"Private trip instruction\"")));
+        assertNull(ThinNotesObservation.offer(otherCarrier, directions));
+        assertNull(ThinNotesObservation.offer(browser, directions.replace("\"maps\"", "\"browser\"")));
+    }
+
     @Test public void admitsOnlyBackFromAnInboxMessage() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

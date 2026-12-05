@@ -937,6 +937,9 @@ pure def answerRoute(m: Maps, ticket: int, ok: bool, turns: int, routes: int): M
 
 They read Recommended, Alternative 1 and Alternative 2; Start guides along
 the route chosen.
+In standalone Maps, Ask Alpha can describe the settled Directions panel and
+press its Steps button to show or hide the instructions on that route. The
+screen description omits the locations and instructions.
 
 ```quint
 pure def canChooseRoute(m: Maps, index: int, turns: int): bool =

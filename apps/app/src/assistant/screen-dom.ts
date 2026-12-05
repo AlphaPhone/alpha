@@ -245,6 +245,9 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
   }
   if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
   if (element.hasAttribute("data-screen-value-withheld")) return undefined;
+  if (element.tagName === "SUMMARY" && element.parentElement instanceof HTMLDetailsElement) {
+    return element.parentElement.open ? "expanded" : "collapsed";
+  }
   if (role === "button" && element instanceof HTMLButtonElement && element.hasAttribute("data-screen-label")) {
     const shown = plain(surface.words(element.querySelector("[data-screen-value]")));
     if (shown !== "") return cut(shown, valueUnits);

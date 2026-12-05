@@ -225,6 +225,7 @@
     {"id":"maps.unfunded","area":"maps","kind":"state","what":"Out of credits: Maps says to add Alpha Cloud credits","cases":["maps.coffee-near-me.unfunded"],"journeys":["maps.test.tsx"]},
     {"id":"maps.what-city","area":"maps","kind":"ask","what":"Say what city I am in","cases":["maps.what-city"],"journeys":[]},
     {"id":"maps.route","area":"maps","kind":"ask","what":"Route options","cases":["maps.route-walk"],"journeys":["maps.test.tsx"]},
+    {"id":"maps.directions-steps","area":"maps","kind":"button","what":"Show or hide Steps on the current standalone Directions panel","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"maps.read-selected","area":"maps","kind":"ask","what":"Read the selected place","cases":["maps.read-selected-place"],"journeys":["maps.test.tsx"]},
     {"id":"maps.show-place","area":"maps","kind":"open","what":"Show a place I asked about on the map","cases":["maps.show-on-map"],"journeys":["maps.test.tsx"]},
     {"id":"maps.coverage","area":"maps","kind":"ask","what":"Say where Maps has coverage","cases":["maps.coverage"],"journeys":[]},

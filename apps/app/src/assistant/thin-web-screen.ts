@@ -94,7 +94,8 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
   }
   const next = element.getAttribute(controlMarker);
   if (next) return { kind: "navigation", layer: next, witness: element.getAttribute(readinessMarker), destination: destinations.get(element) };
-  if (((control.role === "option" || control.role === "tab") && control.value !== "selected") || control.role === "toggle") {
+  if (((control.role === "option" || control.role === "tab") && control.value !== "selected") || control.role === "toggle"
+    || (element.tagName === "SUMMARY" && (control.value === "expanded" || control.value === "collapsed"))) {
     return { kind: "selection", element, value: control.value };
   }
   return undefined;
@@ -196,7 +197,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
       "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker,
-      "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "placeholder"] });
+      "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 
   const bridge: ThinWebScreenBridge = {

@@ -1763,6 +1763,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
         });
         expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        const directions = { view: "maps", displayed: [{ role: "button", label: "Steps" }], signed: false, reading: {
+          layer: "maps-directions", text: "Directions",
+        } } as const;
+        expect(await ask("What is on this screen", directions)).toMatchObject({
+          text: "[answer] Directions is open in Maps. I can see Steps.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...directions, reading: { ...directions.reading, text: "Private trip instruction" } })).toMatchObject({
+          text: "[answer] In Maps, I can see Steps.", toolCalls: [], finishReason: "stop",
+        });
         const sound = { view: "settings", displayed: [{ role: "button", label: "Back to General" }], signed: false, reading: {
           layer: "settings-sound", text: "Sound",
         } } as const;
