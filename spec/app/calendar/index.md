@@ -305,6 +305,10 @@ pure def pickDay(s: Calendar, day: int): Viewed =
 
 ### Today comes back to today
 
+On the standalone Calendar's day view, Ask Alpha can press Today when the
+button is available. The press confirms that the same Calendar shows today's
+selected day. Event titles and controls are kept on the phone during this turn.
+
 ```quint
 pure def canGoToday(s: Calendar): bool = s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and uncovered(s) and s.anchor != s.today
 

@@ -2140,13 +2140,15 @@ describe("Browser hit-test", () => {
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 
-  // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
+  // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; "Today comes back to today"
   it('Chooses a thin Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     world.calendar.granted = true;
     const begins = dayStart(civilDay(new Date(2026, 11, 8, 8).getTime())) + 9 * 3_600_000;
+    const todayBegins = dayStart(civilDay(world.now)) + 9 * 3_600_000;
     world.calendar.phoneEvents.push({ id: "date-proof", calendarId: "local", title: "December date fixture", begin: begins, end: begins + 3_600_000, allDay: false, recurring: false });
+    world.calendar.phoneEvents.push({ id: "today-proof", calendarId: "local", title: "Private event on today's date", begin: todayBegins, end: todayBegins + 3_600_000, allDay: false, recurring: false });
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
     await expect.element(page.getByRole("button", { name: "Choose date: November", exact: true })).toBeEnabled();
     await actThin("Choose date: November");
@@ -2188,7 +2190,22 @@ describe("Browser hit-test", () => {
     await actThin("Tuesday December 8");
     await expect.element(chooser).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: /^December date fixture,/ })).toBeVisible();
-    expect(world.calendar.phoneEvents).toHaveLength(1);
+    const today = page.getByRole("button", { name: "Today", exact: true });
+    const week = page.getByRole("navigation", { name: "Week", exact: true });
+    await expect.element(today).toBeEnabled();
+    const returned = thinOffer();
+    const oldToday = returned?.controls.find(({ label }) => label === "Today");
+    expect(oldToday).toMatchObject({ role: "button", label: "Today", id: expect.any(String) });
+    expect(JSON.stringify(returned)).not.toContain("December date fixture");
+    await week.getByRole("button", { name: "W 9", exact: true }).click();
+    await expect.element(week.getByRole("button", { name: "W 9", exact: true })).toHaveAttribute("aria-current", "date");
+    expect(thinBridge()?.perform(oldToday?.id ?? "")).toBe("refused");
+    await actThin("Today");
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    await expect.element(page.getByRole("button", { name: /^Private event on today's date,/ })).toBeVisible();
+    await expect.element(today).not.toBeInTheDocument();
+    expect(JSON.stringify(thinOffer())).not.toContain("Private event on today's date");
+    expect(world.calendar.phoneEvents.map(({ id }) => id)).toEqual(["date-proof", "today-proof"]);
     expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
   }, 30_000);
 
