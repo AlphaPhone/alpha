@@ -180,9 +180,13 @@ public final class ThinNotesObservation {
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
+        boolean lines = "field".equals(role) && (!editor
+            || (notesEditor(profile, layer) && "Note".equals(label))
+            || (messageComposer(profile, layer) && "Message".equals(label)));
         int limit = editor && "Place name".equals(label) ? 300 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit
-            && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
+            && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
+                || code == 0x2028 || code == 0x2029);
     }
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {

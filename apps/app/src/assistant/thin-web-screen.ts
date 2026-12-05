@@ -233,9 +233,11 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
       if (action.kind === "fill") {
-        if (typeof value !== "string" || /[\p{Cc}\u2028\u2029]/u.test(value)) return "refused";
+        if (typeof value !== "string" || /[^\P{Cc}\t\n]|[\u2028\u2029]/u.test(value)) return "refused";
+        const hasLineFeedOrTab = /[\t\n]/u.test(value);
+        if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
-        if (owned === null) return "refused";
+        if (owned === null || (hasLineFeedOrTab && owned !== undefined)) return "refused";
         if (owned !== undefined) {
           flushSync(owned.apply);
           return confirmReadback(id, (latest) => sameVisit(latest, capture) &&

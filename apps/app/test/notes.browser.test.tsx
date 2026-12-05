@@ -82,6 +82,10 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
     { role: "field", label: "Title", consequence: "outward", id: expect.any(String) },
     { role: "field", label: "Note", consequence: "outward", id: expect.any(String) },
   ] });
+  for (const character of ["\n", "\t"]) {
+    const target = offered("Title")?.id ?? "";
+    expect(host.alphaThinScreen?.perform(target, `First${character}second`, true)).toBe("refused");
+  }
   const titleId = offered("Title")?.id ?? "";
   expect(host.alphaThinScreen?.perform(titleId, "Unapproved name")).toBe("refused");
   await expect.element(title).toHaveValue("");
@@ -90,7 +94,8 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(title).toHaveValue("Screen draft title");
   expect(host.alphaThinScreen?.perform(titleId, "Replay", true)).toBe("refused");
   const bodyId = offered("Note")?.id ?? "";
-  const body = "Private draft words to check through the existing Notes autosave";
+  const body = "Private draft words\n\tKept through the existing Notes autosave";
+  expect(host.alphaThinScreen?.perform(bodyId, body)).toBe("refused");
   expect(host.alphaThinScreen?.perform(bodyId, body, true)).toBe("applied");
   await expect.element(note).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);

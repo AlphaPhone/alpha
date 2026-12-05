@@ -95,6 +95,13 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   expect(screen?.controls.some(({ label }) => label === "Send email" || label === "Leave out")).toBe(false);
   await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-subject", outcome: "applied" })]));
   await expect.element(subject).toHaveValue(title);
+  const body = "Tuesday morning works.\n\tPlease bring the plans.";
+  await send(`Fill Message with ${body}`, () => {
+    alsoPending(review, "fill-inbox-body", { type: "screen_fill", label: "Message", value: body }, lastOwnerTurn(world).messageId);
+    return [directProposal("fill-inbox-body")];
+  });
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-body", outcome: "applied" })]));
+  await expect.element(draft.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(body);
   expect([world.inbox.changes, world.inbox.attached]).toEqual([[], []]);
 }, 30_000);
 
