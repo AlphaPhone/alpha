@@ -35,6 +35,7 @@ public final class ThinNotesObservation {
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
+    private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled) {}
     public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
@@ -167,7 +168,7 @@ public final class ThinNotesObservation {
         return ("button".equals(role) && (
                 ("photos-clip-viewer".equals(layer) && "Edit video".equals(label))
                     || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))))
-            || ("photos-still-editor".equals(layer) && "toggle".equals(role) && "Mono".equals(label));
+            || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && STILL_FILTERS.contains(label));
     }
 
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {

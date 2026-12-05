@@ -529,9 +529,10 @@ the clip and use the two trim controls. The owner saves a standalone edit
 directly.
 
 On an ordinary still the owner opened in standalone Photos, Ask Alpha can
-press Edit photo, preview Mono, and press Cancel edit to return to that
-photo. The opening or filter press is confirmed when the matching preview
-is loaded. The owner saves or replaces the photo.
+press Edit photo, choose a displayed filter other than the active one, and
+press Cancel edit to return to that photo. The opening or filter press is
+confirmed when the matching preview is loaded. The owner saves or replaces
+the photo.
 
 ### The editor opens over an item read, untouched, never from the lock screen, while no earlier save is unresolved
 

@@ -396,10 +396,10 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
         <div role="group" aria-label="Photo filters" className="flex gap-3 overflow-x-auto p-1">
           {filters.map((look) => {
             const change = { type: "restyle", look } satisfies Event;
-            const offersMono = look === "Mono" && stillEditReady && allows(change);
+            const offersFilter = stillEditReady && allows(change);
             return <Button key={look} variant="ghost" aria-label={look} aria-pressed={state.edit.look === look}
-              data-alpha-thin-control={offersMono ? "photos-still-editor" : undefined}
-              data-alpha-thin-ready={offersMono ? stillPreview(state.preview.revision + 1, look) : undefined}
+              data-alpha-thin-control={offersFilter ? "photos-still-editor" : undefined}
+              data-alpha-thin-ready={offersFilter ? stillPreview(state.preview.revision + 1, look) : undefined}
               className="group h-auto min-w-14.5 flex-col gap-2 rounded-xl p-0 text-caption hover:bg-transparent" disabled={state.edit.look !== look && !allows(change)} onClick={() => action(change)}>
               <span className="relative size-14.5 overflow-hidden rounded-xl bg-secondary group-aria-pressed:outline-solid group-aria-pressed:outline-focus group-aria-pressed:outline-foreground">
                 {swatchSource && <img src={swatchSource} alt="" className="absolute inset-0 size-full object-cover" style={{ filter: photoLooks[photoLook(look)], transform: `rotate(${state.edit.turns * 90}deg)` }} />}
