@@ -1542,7 +1542,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   const proposalTool = { name: "PROPOSE_DEVICE_ACTION", parameters: proposalParameters };
 
   // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
-  it("proposes exact authenticated screen commands while leaving other turns to local inference", async () => {
+  it('proposes exact authenticated screen commands while leaving other turns to local inference (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const agentId = stringToUuid("alpha-local-screen-agent");
     const ownerId = stringToUuid("alpha-local-screen-owner");
     const roomId = stringToUuid("alpha-local-screen-room");
@@ -1582,7 +1582,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
-            readonly view?: "notes" | "phone";
+            readonly view?: "notes" | "phone" | "files";
+            readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
+            readonly readingSource?: "device" | "telegram";
+            readonly asReply?: boolean;
             readonly secretSwapSession?: SecretSwapSession;
             readonly tools?: readonly { name: string; parameters: unknown }[];
             readonly continuation?: { readonly result: unknown; readonly callId?: string; readonly operation?: unknown; readonly hostCue?: string };
@@ -1592,11 +1595,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const view = options.view ?? "notes";
           const observation = { view, revision: next, sensitive: options.sensitive ?? false };
           const metadata = { observation, screen: {
-            view, revision: next, controls: [...(options.displayed ?? controls)],
-            text: "Press Unlisted\n- button \"Unlisted\"", truncated: false,
+            view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
+            text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
+            ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
           } };
           const message = { agentId, entityId: ownerId, roomId, id, content: { text, metadata } };
-          stored.set(id, { ...message, content: { text } });
+          stored.set(id, options.reading === undefined ? { ...message, content: { text } } : {
+            ...message, content: { ...message.content, source: options.readingSource ?? "device",
+              ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
+          });
           const headers = new Map([[capabilitiesHeader, "screen.control.v1"], ["signed-test-device", options.signed === false ? "no" : "yes"]]);
           const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
           const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
@@ -1606,7 +1613,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
               content: `${prefix}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
             }];
             const turn = {
-              messages, tools: options.tools ?? [proposalTool], toolChoice: options.toolChoice ?? "auto",
+              messages, tools: options.tools ?? [proposalTool],
+              ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
             };
             const reply = await controller.generate(turn, runtime);
@@ -1715,6 +1723,29 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, operation: { ...phoneFill, value: mismatched } } })).toMatchObject(inference);
         expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, callId: "call_local_screen_other" } })).toMatchObject(inference);
         expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(stale) } })).toMatchObject(inference);
+
+        const question = "What menu is in front of this Files preview";
+        const menu = { view: "files", displayed: [], signed: false, reading: {
+          layer: "files-preview-options", text: "File actions\nPrivate file fixture",
+        } } as const;
+        const priorInferences = inferred;
+        expect(await ask(question, menu)).toMatchObject({
+          text: "[answer] File actions is open.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask(question, { ...menu, tools: [] })).toBe("[answer] File actions is open.");
+        expect(await ask("What controls are visible?", {
+          reading: { layer: "notes-list", text: "Private note fixture", truncated: true },
+        })).toMatchObject({
+          text: "[answer] In Notes, I can see Single column view, Search your notes, Create, and Unavailable (disabled). The screen description is partial.",
+          toolCalls: [], finishReason: "stop",
+        });
+        const unavailable = { text: "[answer] The current screen description is unavailable.", toolCalls: [], finishReason: "stop" };
+        expect(await ask(question, { ...menu, sensitive: true })).toMatchObject(unavailable);
+        expect(await ask(question, { ...menu, reading: { ...menu.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
+        expect(inferred).toBe(priorInferences);
+        expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
+        expect(await ask(`${question} and close it`, menu)).toMatchObject(inference);
       },
     );
   });

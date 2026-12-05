@@ -210,7 +210,7 @@ afterAll(() => {
 
 describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-  it("boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL", async () => {
+  it('boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
@@ -240,6 +240,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     ] as const;
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
     const contactWitnesses: string[] = [];
+    const menuQuestion = "What menu is in front of this Files preview";
+    const controlsQuestion = "What controls are visible?";
+    const inferredScreenAnswers: string[] = [];
     let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
 
@@ -273,6 +276,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             continue;
           }
           if (op === "generate" || op === "generate_stream") {
+            const subject = req.messages?.findLast(({ role }) => role === "user")?.content ?? "";
+            const screenQuestion = [menuQuestion, controlsQuestion].find((question) => subject.startsWith(question));
+            if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
             const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
             if (repeating !== undefined && (op === "generate_stream" || canPropose)) {
               inferredExactRequests.push({ text: repeating.text, op });
@@ -367,6 +373,17 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(streamed.status).toBe(200);
       expect(streamed.sseText).toContain("Hello from on-device Gemma 4 without any cloud sign-in.");
 
+      const menuAnswer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+        text: menuQuestion,
+        metadata: encodeTurnContext({
+          observation: { view: "files", revision: 1, sensitive: false },
+          screen: { view: "files", layer: "files-preview-options", revision: 1, controls: [], text: "File actions", truncated: false },
+        }, { optionalFields: true }),
+      });
+      expect(menuAnswer.status).toBe(200);
+      expect(menuAnswer.sseText).toContain("File actions is open.");
+      expect(inferredScreenAnswers).toEqual([]);
+
       const offered = await agentCall(agent, "GET", "/api/client-devices/capabilities");
       expect(offered.status).toBe(200);
       const { agentId, deviceActions } = Schema.decodeUnknownSync(Schema.Struct({
@@ -386,6 +403,20 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const identity = await agentCall(agent, "GET", "/api/client-devices/context", undefined, deviceHeaders);
       expect(identity.status).toBe(200);
       const { enrollmentId } = Schema.decodeUnknownSync(Schema.Struct({ enrollmentId: Schema.NonEmptyString }))(identity.body);
+      const controlsAnswer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+        text: controlsQuestion,
+        metadata: encodeTurnContext({
+          observation: { view: "notes", revision: 2, sensitive: false },
+          screen: { view: "notes", layer: "notes-list", revision: 2, controls: [
+            { role: "button", label: "New note" }, { role: "field", label: "Search your notes", value: "Private fixture value" },
+          ], text: "", truncated: false },
+        }, { optionalFields: true }),
+      }, deviceHeaders);
+      expect(controlsAnswer.status).toBe(200);
+      expect(controlsAnswer.sseText).toContain("In Notes, I can see New note and Search your notes.");
+      expect(controlsAnswer.sseText).not.toContain("Private fixture value");
+      expect(inferredScreenAnswers).toEqual([]);
+
       const witness = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
         text: `What contact formats are ${phone} and ${email}?`,
       }, deviceHeaders);
