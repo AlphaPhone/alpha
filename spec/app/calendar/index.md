@@ -541,6 +541,9 @@ pure def sometimesRemindersAmongEvents(s: Calendar): bool = s.reminders > 0 and 
 The screen offers the Reminders area's actual dated rows. Selecting one
 shows its own detail without opening a calendar event or giving that day's
 events to Ask Alpha. Back and leaving Calendar retire the selection.
+On an open standalone reminder, Ask Alpha can press Back to calendar and
+confirms the return to the same day. Reminder details and changes stay out of
+the offer, and a review withholds the Back action until it closes.
 
 ```quint
 pure def canOpenReminder(s: Calendar, id: int): bool =

@@ -2135,7 +2135,7 @@ describe("Browser hit-test", () => {
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 
-  // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; "Today comes back to today"
+  // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; "Today comes back to today"; "Opening a reminder shows that reminder by itself until I go back"
   it('Chooses a thin Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -2144,7 +2144,21 @@ describe("Browser hit-test", () => {
     const todayBegins = dayStart(civilDay(world.now)) + 9 * 3_600_000;
     world.calendar.phoneEvents.push({ id: "date-proof", calendarId: "local", title: "December date fixture", begin: begins, end: begins + 3_600_000, allDay: false, recurring: false });
     world.calendar.phoneEvents.push({ id: "today-proof", calendarId: "local", title: "Private event on today's date", begin: todayBegins, end: todayBegins + 3_600_000, allDay: false, recurring: false });
-    await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    const reminder = {
+      id: "date-reminder", listId: "default", title: "Private dated task", notes: "Private task note",
+      dueDate: "2026-12-08", dueMinute: 630, alertMinutes: null, recurrence: "none", priority: "none", flagged: false, subtasks: [],
+      completed: true, completedAtMs: world.now, snoozedUntilMs: null, notifiedAtMs: null, agentTaskId: null,
+      revision: 1, createdAtMs: world.now, updatedAtMs: world.now,
+    } as const;
+    const anotherReminder = { ...reminder, id: "other-reminder", title: "Second private dated task", notes: "Other task note", dueMinute: 660, completed: false, completedAtMs: null };
+    world.reminders.items.push(reminder, anotherReminder);
+    const reminderWrites: string[] = [];
+    const { agent } = services(world);
+    await openOver(fakeWorld(world, { agent: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path.startsWith("/api/alpha/reminders/") && request.method !== "GET") reminderWrites.push(`${request.method} ${path}`);
+      return agent(request);
+    } }), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
     await expect.element(page.getByRole("button", { name: "Choose date: November", exact: true })).toBeEnabled();
     await actThin("Choose date: November");
     const chooser = page.getByRole("dialog", { name: "Choose calendar date", exact: true });
@@ -2185,8 +2199,38 @@ describe("Browser hit-test", () => {
     await actThin("Tuesday December 8");
     await expect.element(chooser).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: /^December date fixture,/ })).toBeVisible();
-    const today = page.getByRole("button", { name: "Today", exact: true });
     const week = page.getByRole("navigation", { name: "Week", exact: true });
+    const firstReminder = page.getByRole("button", { name: /^Private dated task,/ });
+    const reminderHeading = page.getByRole("heading", { name: reminder.title, exact: true });
+    const backToDay = page.getByRole("button", { name: "Back to calendar", exact: true });
+    await firstReminder.click();
+    await expect.element(reminderHeading).toBeVisible();
+    await expect.element(backToDay).toBeEnabled();
+    const reminderOffer = thinOffer();
+    expect(reminderOffer).toMatchObject({ layer: "calendar-reminder-detail", controls: [{ role: "button", label: "Back to calendar", id: expect.any(String) }] });
+    for (const privateValue of [reminder.title, reminder.notes, anotherReminder.title, "Reopen reminder", "Edit event", "Delete event"]) {
+      expect(JSON.stringify(reminderOffer)).not.toContain(privateValue);
+    }
+    const beforeReview = reminderOffer?.controls[0]?.id ?? "";
+    await page.getByRole("button", { name: "Reopen reminder", exact: true }).click();
+    const reopen = page.getByRole("dialog", { name: "Reopen?", exact: true });
+    await expect.element(reopen).toBeVisible();
+    expect(thinBridge()?.perform(beforeReview)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await reopen.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(reopen).not.toBeInTheDocument();
+    const beforeOtherReminder = thinOffer()?.controls.find(({ label }) => label === "Back to calendar")?.id ?? "";
+    expect(beforeOtherReminder).not.toBe("");
+    await backToDay.click();
+    await page.getByRole("button", { name: /^Second private dated task,/ }).click();
+    await expect.element(page.getByRole("heading", { name: anotherReminder.title, exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(beforeOtherReminder)).toBe("refused");
+    await actThin("Back to calendar");
+    await expect.element(week.getByRole("button", { name: "T 8", exact: true })).toHaveAttribute("aria-current", "date");
+    expect(thinOffer()?.layer).toBe("calendar-day");
+    expect([world.reminders.items, reminderWrites]).toEqual([[reminder, anotherReminder], []]);
+
+    const today = page.getByRole("button", { name: "Today", exact: true });
     await expect.element(today).toBeEnabled();
     const returned = thinOffer();
     const oldToday = returned?.controls.find(({ label }) => label === "Today");
