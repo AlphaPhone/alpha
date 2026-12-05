@@ -60,7 +60,7 @@ const USAGE = [
   "pnpm release record --run FILE --manifest FILE",
   "pnpm release status",
   "pnpm release pilot --serial SERIAL --apk FILE --version N --record NEW_FILE [--stock-home PACKAGE/ACTIVITY]",
-  "pnpm release readback --serial SERIAL --record NEW_FILE [--before FILE]",
+  "pnpm release readback --serial SERIAL --record NEW_FILE [--unattended] [--before FILE]",
   "pnpm release custody --out NEW_FILE [--scratch TMPFS_DIR]",
   "pnpm release pixel-sign --request FILE [--scratch TMPFS_DIR] < PROTECTED_KEY_STREAM",
   "pnpm release pixel-resolve --challenge FILE --action finish-superseded|recover-withdrawn --applied-sha256 HEX --challenge-sha256 HEX --out NEW_FILE",
@@ -1207,14 +1207,18 @@ const commands = {
     return update;
   }),
   readback: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["serial", "record", "before"]));
+    const found = yield* attempt(() => flags(argv, ["serial", "record", "before"], ["unattended"]));
     const [serial = "", out = ""] = yield* attempt(() => found.need("serial", "record"));
-    const adb: Adb = (args) => execFileSync("adb", ["-s", serial, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+    const adb: Adb = (args) => execFileSync("adb", ["-s", serial, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
     const offer = yield* publicOffer(port);
     const before = found.values.before === undefined ? undefined : yield* attempt(() => (JSON.parse(readFileSync(found.values.before ?? "", "utf8")) as { readonly observed: Observed }).observed);
-    const read = yield* attempt(() => readBack({ adb, offer, before }));
+    const unattended = found.on.has("unattended");
+    if (unattended && found.values.before !== undefined && !before) return yield* new UsageError({ message: "the unattended baseline must contain an observed phone" });
+    const read = yield* attempt(() => readBack({ adb, offer, before, unattended }));
     yield* attempt(() => writeFileSync(out, `${JSON.stringify(read, null, 2)}\n`, { flag: "wx" }));
-    if (read.readback !== undefined && !read.passed) return yield* new ReleaseRefused({ message: `the phone did not update itself to ${offer.versionCode}; its record is ${out}` });
+    if ((read.readback !== undefined || read.unattended) && !read.passed) return yield* new ReleaseRefused({ message: read.unattended
+      ? `the unattended readback was ${read.unattended.method}; its record is ${out}`
+      : `the phone did not update itself to ${offer.versionCode}; its record is ${out}` });
     return read;
   }),
   custody: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
@@ -1518,12 +1522,95 @@ const publicOffer = (port: ChannelPort) => Effect.gen(function* () {
   return offer;
 });
 
+interface InstallerWindow {
+  readonly device: string;
+  readonly deviceClass: "Device" | "Emulator";
+  readonly signer: string;
+  readonly atMillis: number;
+  readonly sessionIds: readonly string[];
+}
+
+function installerHistory(adb: Adb, user: string) {
+  try {
+    const dump = adb(["shell", "dumpsys", "package", "installs"]);
+    const start = dump.indexOf("Active install sessions:");
+    const end = dump.indexOf("Legacy install sessions:", start);
+    if (start < 0 || end < 0 || !dump.slice(start, end).includes("Historical install sessions:")) return undefined;
+    const section = dump.slice(start, end);
+    const sessions = Array.from(section.matchAll(/^  (?:(?:Active|Finalized|Historical) )?Session (\d+):[ \t]*\r?\n((?:[ \t]{4}[^\r\n]*(?:\r?\n|$))+)/gm), (match) => {
+      const fields = (match[2] ?? "").replace(/^[ \t]{4}/gm, "").replace(/\r?\n/g, "");
+      const value = (key: string) => new RegExp(`(?:^|\\s)${key}=([^\\s]+)`).exec(fields)?.[1];
+      return { id: match[1] ?? "", value };
+    });
+    if (sessions.length !== (section.match(/^  [^\r\n]*Session \d+:/gm) ?? []).length) return undefined;
+    const serial = adb(["shell", "getprop", "ro.serialno"]).trim();
+    const androidId = adb(["shell", "settings", "--user", user, "get", "secure", "android_id"]).trim();
+    const qemu = adb(["shell", "getprop", "ro.kernel.qemu"]).trim();
+    if (!/^[a-z0-9._-]+$/i.test(serial) || /^(?:unknown|null)$/i.test(serial) || !/^[0-9a-f]{1,16}$/i.test(androidId)
+      || /^0+$/.test(androidId) || !["", "0", "1"].includes(qemu)) return undefined;
+    const deviceClass = qemu === "1" ? "Emulator" : "Device";
+    const identity = [deviceClass, serial, androidId];
+    if (deviceClass === "Emulator") {
+      const transport = adb(["get-serialno"]).trim();
+      const boot = adb(["shell", "cat", "/proc/sys/kernel/random/boot_id"]).trim();
+      if (!transport || transport === "unknown" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(boot)) return undefined;
+      identity.push(transport, boot);
+    }
+    const links = adb(["shell", "pm", "get-app-links", "--user", user, PACKAGE]);
+    const signer = /^\s*Signatures: \[((?:[0-9A-F]{2}:){31}[0-9A-F]{2})\]\s*$/im.exec(links)?.[1]?.replaceAll(":", "").toLowerCase();
+    const atMillis = Number(adb(["shell", "date", "+%s%3N"]).trim());
+    if (!signer || !Number.isSafeInteger(atMillis) || atMillis <= 0) return undefined;
+    const window: InstallerWindow = { device: sha256(Buffer.from(JSON.stringify(identity))), deviceClass, signer, atMillis, sessionIds: sessions.map((session) => session.id) };
+    return { window, sessions };
+  } catch { return undefined; }
+}
+
+/** Correlates one new successful Android session with Alpha's purpose-bound referrer and Android's actual confirmation record. */
+function installEvidence(before: Observed, offer: Offer, readback: Readback, user: string, installer: string, history: ReturnType<typeof installerHistory>) {
+  const baseline = before.installerWindow;
+  const unknown = { method: "Indeterminate", sessionId: null } as const;
+  if (!history || !baseline || !readback.sameInstall || installer !== PACKAGE || history.window.device !== baseline.device
+    || history.window.signer !== offer.signerSha256 || baseline.signer !== offer.signerSha256 || !Number.isSafeInteger(baseline.atMillis)
+    || baseline.atMillis <= 0 || baseline.atMillis >= history.window.atMillis || !Array.isArray(baseline.sessionIds)
+    || !/^[0-9a-f]{64}$/.test(before.sha256) || !Number.isSafeInteger(before.versionCode) || before.versionCode <= 0) return unknown;
+  const matches = history.sessions.filter(({ id, value }) => {
+    const created = Number(value("createdMillis"));
+    const committed = Number(value("committedMillis"));
+    return !baseline.sessionIds.includes(id) && created > baseline.atMillis && committed >= created && committed <= history.window.atMillis
+      && value("userId") === user && value("mAppPackageName") === PACKAGE && value("mCommitted") === "true"
+      && value("mFinalStatus") === "1" && value("mSessionApplied") === "true" && value("mSessionFailed") === "false";
+  });
+  const [session] = matches;
+  if (matches.length !== 1 || !session) return unknown;
+  const { value } = session;
+  if (value("mOriginalInstallerPackageName") !== PACKAGE || value("installInitiatingPackageName") !== PACKAGE
+    || value("installerPackageName") !== PACKAGE || value("mInstallerUid") !== before.identity.uid
+    || value("mOriginalInstallerUid") !== before.identity.uid || value("sizeBytes") !== String(offer.sizeBytes)) return unknown;
+  const referrer = value("referrerUri") ?? "";
+  const prefix = `alpha-update://${PACKAGE}/${offer.versionCode}/${offer.sha256}/${offer.signerSha256}/`;
+  const purpose = referrer.startsWith(prefix) && /^\d+\/intent(\/automatic)?$/.exec(referrer.slice(prefix.length));
+  const accepted = value("mPermissionsManuallyAccepted");
+  const previous = before.offer;
+  const previousPublicOffer = previous && Number.isSafeInteger(previous.versionCode) && previous.versionCode < offer.versionCode
+    && (before.versionCode < previous.versionCode || (before.versionCode === previous.versionCode && before.sha256 === previous.sha256))
+    && /^[0-9a-f]{64}$/.test(previous.sha256) && Number.isSafeInteger(previous.sizeBytes) && previous.sizeBytes > 0 && previous.sizeBytes <= maxApkBytes
+    && previous.signerSha256 === offer.signerSha256 && kept(previous.apkUrl, previous.versionCode);
+  const requested = !purpose ? "Indeterminate" : purpose[1] ? "Automatic" : "Manual";
+  const confirmation = accepted === "true" ? "OwnerConfirmed" : accepted === "false" ? "WithoutConfirmation" : "ConfirmationUnknown";
+  const requireUserAction = value("requireUserAction");
+  if (!requireUserAction || !["NOT_REQUIRED", "REQUIRED", "UNSPECIFIED"].includes(requireUserAction)) return unknown;
+  const method = Channel.observedInstallMethod(readback, previousPublicOffer, true, requested, confirmation, requireUserAction === "NOT_REQUIRED");
+  return { method, sessionId: session.id, requested, confirmation, requireUserAction, referrer,
+    createdMillis: Number(value("createdMillis")), committedMillis: Number(value("committedMillis")) };
+}
+
 /** One read of the phone and the offer, made without changing either. */
 export interface Observed {
   readonly offer: Offer;
   readonly versionCode: number;
   readonly identity: { readonly uid: string; readonly firstInstall: string };
   readonly initiator: string;
+  readonly installerWindow?: InstallerWindow;
   readonly sha256: string;
   readonly home: { readonly holders: readonly string[]; readonly activity: string };
 }
@@ -1532,28 +1619,37 @@ export interface Observed {
  * Reads, by cable and without changing anything, what a phone runs and who holds its Home, beside the offer. Given
  * the read made before the phone took the offer, it also judges whether the phone updated itself.
  */
-export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly offer: Offer; readonly before?: Observed | undefined }) {
+export function readBack({ adb, offer, before, unattended = false }: { readonly adb: Adb; readonly offer: Offer; readonly before?: Observed | undefined; readonly unattended?: boolean }) {
   const user = adb(["shell", "am", "get-current-user"]).trim();
   const dump = adb(["shell", "dumpsys", "package", PACKAGE]);
   const facts = packageFacts(dump, user);
   const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", "--user", user, PACKAGE]))?.[1] ?? "";
   const home = homeOf(adb, user);
+  const history = unattended ? installerHistory(adb, user) : undefined;
   const observed: Observed = {
+    ...(history ? { installerWindow: history.window } : {}),
     offer, versionCode: facts.versionCode, identity: facts.identity,
     initiator: /(?:installInitiatingPackageName|initiatingPackageName)=([^\s,}]+)/.exec(dump)?.[1] ?? "",
     sha256: path === "" ? "" : /^([0-9a-f]{64})\b/.exec(adb(["shell", "sha256sum", path]).trim())?.[1] ?? "",
     home: { holders: home.holders, activity: home.activity },
   };
-  if (before === undefined) return { observed, readback: undefined, passed: false };
+  if (before === undefined) return unattended && !history
+    ? { observed, readback: undefined, unattended: { method: "Indeterminate", sessionId: null } as const, passed: false }
+    : { observed, readback: undefined, passed: false };
   const readback: Readback = {
     sameInstall: hasInstallIdentity(observed.identity)
-      && observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall,
+      && observed.identity.uid === before.identity?.uid && observed.identity.firstInstall === before.identity.firstInstall,
     advanced: before.versionCode < offer.versionCode && observed.versionCode === offer.versionCode,
     exact: observed.sha256 === offer.sha256,
     selfInitiated: observed.initiator === PACKAGE,
     homeKept: home.home === "AlphaHome" && JSON.stringify(observed.home) === JSON.stringify(before.home),
     offerKept: JSON.stringify(offer) === JSON.stringify(before.offer),
   };
+  if (unattended) {
+    const installer = /^\s*installerPackageName=(\S+)/m.exec(dump)?.[1] ?? "";
+    const evidence = installEvidence(before, offer, readback, user, installer, history);
+    return { observed, readback, unattended: evidence, passed: evidence.method === "Automatic" };
+  }
   return { observed, readback, passed: updatedItself(readback) };
 }
 

@@ -16,7 +16,7 @@ import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualif
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
@@ -1453,12 +1453,21 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
   it("passes a phone that took the offer in place with Alpha as the installer, and not one another program installed", () => {
     const offer: Offer = { versionCode: 122, sha256: digest("alpha 122"), sizeBytes: 4096, apkUrl: "https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-phone-122.apk", signerSha256: digest("signer") };
     const phone = { version: 121, user: "0", appId: "10234", firstInstall: "2026-11-01 10:00:00", apk: digest("alpha 121"), initiator: "com.android.shell", sent: [] as string[] };
+    const installer = { serial: "pilot-1", transport: "emulator-5642", boot: "9ecd09d8-737e-4898-b124-37293f0c9981", qemu: "1", now: 1000, sessions: "", signer: offer.signerSha256 };
     const adb: Adb = (args) => {
       const line = args.join(" ");
       phone.sent.push(line);
       return replyFor([
         [/^shell am get-current-user$/, () => phone.user],
-        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  appId=${phone.appId}\n  User 10: installed=true\n    firstInstallTime=2026-11-01 09:00:00\n  User 0: installed=true\n    firstInstallTime=${phone.firstInstall}\n  initiatingPackageName=${phone.initiator}`],
+        [/^get-serialno$/, () => installer.transport],
+        [/^shell getprop ro.serialno$/, () => installer.serial],
+        [/^shell getprop ro.kernel.qemu$/, () => installer.qemu],
+        [/^shell cat \/proc\/sys\/kernel\/random\/boot_id$/, () => installer.boot],
+        [/^shell settings --user \d+ get secure android_id$/, () => "1234567890abcdef"],
+        [/^shell pm get-app-links /, () => `  ${PACKAGE}:\n    Signatures: [${installer.signer.toUpperCase().match(/../g)?.join(":")}]\n    Domain verification state:`],
+        [/^shell date \+%s%3N$/, () => String(installer.now)],
+        [/^shell dumpsys package installs$/, () => `Active install sessions:\n  \nHistorical install sessions:\n${installer.sessions}  \nLegacy install sessions:\n  {}\n`],
+        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  appId=${phone.appId}\n  User 10: installed=true\n    firstInstallTime=2026-11-01 09:00:00\n  User 0: installed=true\n    firstInstallTime=${phone.firstInstall}\n  installerPackageName=${phone.initiator}\n  initiatingPackageName=${phone.initiator}`],
         [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
         [/^shell sha256sum /, () => `${phone.apk}  /data/app/alpha/base.apk`],
         [/^shell cmd role get-role-holders /, () => PACKAGE],
@@ -1467,6 +1476,12 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
     };
     const before = readBack({ adb, offer });
     expect(before.observed.identity).toEqual({ uid: "10234", firstInstall: phone.firstInstall });
+    const previousOffer = { ...offer, versionCode: phone.version, sha256: phone.apk, apkUrl: apkUrl(phone.version) };
+    const enrolled = readBack({ adb, offer: previousOffer, unattended: true }).observed;
+    const sameOffer = readBack({ adb, offer, unattended: true }).observed;
+    phone.version = 120;
+    phone.apk = digest("alpha 120");
+    const lagging = readBack({ adb, offer: previousOffer, unattended: true }).observed;
     Object.assign(phone, { version: 122, apk: offer.sha256, initiator: PACKAGE });
     // spec/release/index.md, "A phone updated itself only when it kept its install, runs the offered version with the offered APK's exact bytes, Alpha started the install, and Home and the offer did not change"
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: true, readback: { sameInstall: true, advanced: true, exact: true, selfInitiated: true, homeKept: true, offerKept: true } });
@@ -1485,7 +1500,60 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
     Object.assign(phone, { appId: "10234", firstInstall: before.observed.identity.firstInstall });
     phone.initiator = "com.android.shell";
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: false, readback: { selfInitiated: false } });
-    expect(phone.sent.every((line) => !/install|role add|set-home|am start|force-stop/.test(line))).toBe(true);
+    // spec/release/index.md, "An unattended readback requires a fresh successful automatic installer session on the same phone with no owner confirmation"
+    phone.initiator = PACKAGE;
+    installer.now = 2000;
+    const binding = `alpha-update://${PACKAGE}/122/${offer.sha256}/${offer.signerSha256}/8/intent`;
+    const session = [
+      "  Session 1017067044:",
+      `    userId=0 mOriginalInstallerUid=10234 mOriginalInstallerPackageName=${PACKAGE} `,
+      `    installerPackageName=${PACKAGE} installInitiatingPackageName=${PACKAGE} `,
+      "    mInstallerUid=10234 createdMillis=1100 updatedMillis=1700 committedMillis=1300 ",
+      `    sizeBytes=4096 referrerUri=${binding.slice(0, 9)}`,
+      `    ${binding.slice(9)}/automatic requireUserAction=NOT_REQUIRED `,
+      "    mCommitted=true mPermissionsManuallyAccepted=false mFinalStatus=1 ",
+      `    mSessionApplied=true mSessionFailed=false mAppPackageName=${PACKAGE} `, "",
+    ].join("\n");
+    const result = () => readBack({ adb, offer, before: enrolled, unattended: true });
+    installer.sessions = session;
+    expect(result()).toMatchObject({ passed: true, readback: { offerKept: false }, unattended: { method: "Automatic", sessionId: "1017067044", confirmation: "WithoutConfirmation" } });
+    expect(readBack({ adb, offer, before: sameOffer, unattended: true }).passed).toBe(true);
+    expect(readBack({ adb, offer, before: lagging, unattended: true }).passed).toBe(true);
+    const incompleteBaseline = JSON.parse(JSON.stringify({ ...enrolled, identity: undefined })) as Observed;
+    expect(readBack({ adb, offer, before: incompleteBaseline, unattended: true }).unattended?.method).toBe("Indeterminate");
+    expect(readBack({ adb, offer, before: { ...enrolled, sha256: digest("different bytes of previous version") }, unattended: true }).passed).toBe(false);
+    expect(readBack({ adb, offer, before: enrolled }).passed).toBe(false);
+    expect(readBack({ adb, offer, before: before.observed, unattended: true }).unattended?.method).toBe("Indeterminate");
+    installer.sessions = session.replace("mPermissionsManuallyAccepted=false", "mPermissionsManuallyAccepted=true");
+    expect(result()).toMatchObject({ passed: false, unattended: { method: "Manual" } });
+    installer.sessions = installer.sessions.replace("/intent/automatic", "/intent").replace("NOT_REQUIRED", "UNSPECIFIED");
+    expect(result().unattended?.method).toBe("Manual");
+    for (const incomplete of [
+      "", session.replace("mPermissionsManuallyAccepted=false ", ""), session.replace("NOT_REQUIRED", "UNSPECIFIED"),
+      session.replace(offer.sha256, digest("unrelated file")), session.replace("mInstallerUid=10234", "mInstallerUid=2000"),
+      session.replace("mFinalStatus=1", "mFinalStatus=0"), session.replace("createdMillis=1100", "createdMillis=999"),
+      session + session.replace("1017067044", "1017067045"),
+    ]) {
+      installer.sessions = incomplete;
+      expect(result()).toMatchObject({ passed: false, unattended: { method: "Indeterminate" } });
+    }
+    installer.sessions = session;
+    installer.serial = "another-pilot";
+    expect(result().unattended?.method).toBe("Indeterminate");
+    installer.serial = "pilot-1";
+    const originalBoot = installer.boot;
+    installer.boot = "2356c535-01f6-45c9-8ce3-94150a5c4855";
+    expect(result().unattended?.method).toBe("Indeterminate");
+    installer.boot = originalBoot;
+    installer.now = 1000;
+    Object.assign(phone, { version: 121, apk: previousOffer.sha256 });
+    const alreadyCreated = readBack({ adb, offer: previousOffer, unattended: true }).observed;
+    Object.assign(phone, { version: 122, apk: offer.sha256 });
+    installer.now = 2000;
+    expect(readBack({ adb, offer, before: alreadyCreated, unattended: true }).unattended?.method).toBe("Indeterminate");
+    installer.signer = digest("different signing key");
+    expect(result().unattended?.method).toBe("Indeterminate");
+    expect(phone.sent.filter((line) => line !== "shell dumpsys package installs").every((line) => !/install|role add|set-home|am start|force-stop/.test(line))).toBe(true);
   });
 });
 

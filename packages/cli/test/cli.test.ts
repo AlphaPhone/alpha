@@ -147,7 +147,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "capture", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "capture", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate", "themes"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -1149,6 +1149,19 @@ sys.exit(2)
       }
       fs.writeFileSync(manifestFile, '<manifest android:sharedUserId="ai.alphacompute.shared" />', "utf8");
       fs.writeFileSync(playApk, "fake-apk", "utf8");
+      const observerRel = "apps/app/android/alpha-app-runtime/src/main/java/ai/alphacompute/runtime/AlphaBaseActivity.java";
+      const observer = path.join(tmpRoot, observerRel);
+      const packagedObserver = fs.readFileSync(path.join(templateRoot, observerRel), "utf8");
+      fs.mkdirSync(path.dirname(observer), { recursive: true });
+      fs.writeFileSync(observer, packagedObserver);
+      const ipcPassed = () => scanSecurityInvariants(tmpRoot).find((item) => item.id === "no-localhost-agent-ipc")?.passed;
+      expect(ipcPassed()).toBe(true);
+      fs.writeFileSync(ipcJava, packagedObserver);
+      expect(ipcPassed()).toBe(false);
+      fs.writeFileSync(ipcJava, "");
+      fs.appendFileSync(observer, '\nString host = "localhost";', "utf8");
+      expect(ipcPassed()).toBe(false);
+      fs.writeFileSync(observer, packagedObserver);
       fs.writeFileSync(ipcJava, 'String url = "http://127.0.0.1:8080";', "utf8");
       fs.writeFileSync(bridgeJava, "boolean captureSecureLayers = true;", "utf8");
 
