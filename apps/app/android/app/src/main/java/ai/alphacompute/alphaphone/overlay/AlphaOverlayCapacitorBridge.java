@@ -92,6 +92,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private volatile boolean closed;
     private volatile ScreenAttachment screenAttachment;
     private volatile AlphaCoreScreenTurn coreScreenTurn;
+    private volatile AlphaCoreScreenTurn stoppingCoreScreen;
     private boolean coreScreenReady;
 
     private record ScreenAttachment(AlphaVoiceInteractionSession session) {}
@@ -304,6 +305,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  ]},"
             + (BuildConfig.ALPHA_CORE_HEADLESS ? "  { name: 'AlphaCoreScreen', methods: ["
                 + " { name: 'ready', rtype: 'promise' }, { name: 'current', rtype: 'promise' },"
+                + " { name: 'stopped', rtype: 'promise' },"
                 + " { name: 'review', rtype: 'promise' }, { name: 'reply', rtype: 'promise' },"
                 + " { name: 'addListener' }, { name: 'removeListener' } ]}," : "")
             + "  { name: 'ElizaActionJournal', methods: ["
@@ -429,8 +431,15 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         stopCoreScreen();
         screenAttachment = new ScreenAttachment(session);
         coreScreenTurn = turn;
+        Handler main = new Handler(Looper.getMainLooper());
+        turn.result.thenAccept(answer -> main.post(() -> {
+            if (coreScreenTurn == turn) {
+                if (answer.end() == AlphaCoreScreenTurn.End.FAILED) stopCoreScreen();
+                else coreScreenTurn = null;
+            }
+        }));
         if (coreScreenReady) emitPluginEvent("AlphaCoreScreen", "turn", turn.input());
-        else new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        else main.postDelayed(() -> {
             if (coreScreenTurn == turn && !coreScreenReady) turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
         }, 5_000);
     }
@@ -439,8 +448,12 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         AlphaCoreScreenTurn turn = coreScreenTurn;
         coreScreenTurn = null;
         if (turn == null) return;
+        stoppingCoreScreen = turn;
         emitPluginEvent("AlphaCoreScreen", "stop", jsonObject("id", turn.id()));
         turn.end(AlphaCoreScreenTurn.End.FAILED, "");
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (stoppingCoreScreen == turn) stoppingCoreScreen = null;
+        }, 5_000);
     }
 
     @Override public void close() {
@@ -556,9 +569,13 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private boolean coreScreenPluginAllowed(String plugin, String method, JSONObject options) {
         if ("AlphaCoreScreen".equals(plugin)) return true;
         AlphaCoreScreenTurn turn = coreScreenTurn;
+        AlphaCoreScreenTurn stopping = stoppingCoreScreen;
+        if ("ElizaAgent".equals(plugin) && "abort".equals(method)) return coreScreenReady;
+        if ("ElizaAgent".equals(plugin) && "request".equals(method)
+            && stopping != null && stopping.admitsStop(options.optString("path"))) return true;
         if (turn == null || turn.result.isDone()) return false;
         return switch (plugin) {
-            case "ElizaAgent" -> Set.of("getStatus", "abort").contains(method)
+            case "ElizaAgent" -> "getStatus".equals(method)
                 || (Set.of("request", "requestStream").contains(method) && turn.admitsAgentRoute(options.optString("path")));
             case "ElizaActionJournal" -> Set.of("get", "list", "edit").contains(method);
             case "AlphaMediaEnrollment" -> Set.of("authority", "enrollmentKey").contains(method);
@@ -573,6 +590,13 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         if (BuildConfig.ALPHA_CORE_HEADLESS && "ready".equals(method)) {
             if (!coreScreenReady && turn != null && turn.current()) emitPluginEvent("AlphaCoreScreen", "turn", turn.input());
             coreScreenReady = true;
+            resolveCall(callId, new JSONObject());
+            return;
+        }
+        AlphaCoreScreenTurn stopping = stoppingCoreScreen;
+        if (BuildConfig.ALPHA_CORE_HEADLESS && "stopped".equals(method) && stopping != null
+            && stopping.id().equals(options.optString("id"))) {
+            stoppingCoreScreen = null;
             resolveCall(callId, new JSONObject());
             return;
         }

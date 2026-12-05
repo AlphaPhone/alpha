@@ -24,6 +24,7 @@ final class AlphaCoreScreenTurn {
     private final Consumer<String> preview;
     private final Review review;
     private final Set<String> chatRoutes;
+    private final String stopRoute;
     private final String id = UUID.randomUUID().toString();
     final CompletableFuture<Result> result = new CompletableFuture<>();
 
@@ -33,7 +34,8 @@ final class AlphaCoreScreenTurn {
         this.preview = preview;
         this.review = review;
         String base = "/api/conversations/" + conversation + "/messages";
-        chatRoutes = Set.of(base, base + "/stream", "/api/turns/" + room + "/abort");
+        stopRoute = "/api/turns/" + room + "/abort";
+        chatRoutes = Set.of(base, base + "/stream");
         input = new JSONObject().put("id", id).put("text", text)
             .put("conversation", new JSONObject().put("id", conversation).put("roomId", room));
     }
@@ -43,6 +45,8 @@ final class AlphaCoreScreenTurn {
     String id() { return id; }
 
     boolean current() { return !result.isDone() && current.getAsBoolean(); }
+
+    boolean admitsStop(String route) { return stopRoute.equals(route); }
 
     boolean admitsAgentRoute(String route) {
         return chatRoutes.contains(route) || Set.of("/api/status", "/api/client-devices/capabilities",

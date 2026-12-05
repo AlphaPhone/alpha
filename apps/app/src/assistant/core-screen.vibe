@@ -12,6 +12,7 @@ module native {
   interface CoreScreenBridge {
     addListener(event: "turn" | "stop", heard: (value: unknown) => void): Promise<{ remove(): Promise<void> }>
     ready(): Promise<void>
+    stopped(input: { id: string }): Promise<void>
     current(input: { id: string; lease: string }): Promise<{ current: boolean }>
     review(input: { id: string; title: string; detail: string }): Promise<{ approved: boolean }>
     reply(input: { id: string; kind: "preview" | "finished" | "unavailable" | "failed"; text?: string }): Promise<void>
@@ -113,11 +114,15 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
 export async function attachCoreScreen() {
   const port = bridge()
   let active: { readonly id: string; readonly controller: TurnController } | undefined
+  let stopping = Promise.resolve()
   await port.addListener("stop", (value) => {
-    const interrupted = active
-    if (interrupted !== undefined && typeof value === "object" && value !== null && "id" in value && interrupted.id === value.id) {
-      void interrupted.controller.interrupt().catch(() => undefined)
-    }
+    if (typeof value !== "object" || value === null || !("id" in value) || typeof value.id !== "string") return
+    const id = value.id
+    const interrupted = active?.id === id ? active.controller : undefined
+    stopping = stopping.then(async () => {
+      await interrupted?.interrupt().catch(() => undefined)
+      await port.stopped({ id }).catch(() => undefined)
+    })
   })
   await port.addListener("turn", (value) => {
     const decoded = turn(value)
@@ -132,7 +137,7 @@ export async function attachCoreScreen() {
       if (active?.id === input.id) active = undefined
       void port.reply({ id: input.id, ...answer }).catch(() => undefined)
     }
-    void Effect.runPromise(work).then(finish, () => finish({ kind: posted ? "failed" : "unavailable" }))
+    void stopping.then(() => Effect.runPromise(work)).then(finish, () => finish({ kind: posted ? "failed" : "unavailable" }))
   })
   await port.ready()
 }
