@@ -24,6 +24,8 @@ export interface Form {
   readonly notes: string
 }
 
+type ReviewedSave = { readonly id: number; readonly form: Form; readonly current: () => Promise<boolean> }
+
 /** What Contacts counts, kept beside it: the rows listed, any Alpha filter query, the open contact as the phone holds it, the form, and the number to reach. */
 export interface Book {
   readonly rows: ReadonlyArray<AddressBookContact>
@@ -41,11 +43,12 @@ export interface Book {
   } | undefined
   readonly problem: ContactDraftProblem | "stale" | "not-found" | undefined
   readonly refusedWrite: number | undefined
+  readonly reviewedSave: ReviewedSave | undefined
 }
 
 export const blankForm: Form = { givenName: "", familyName: "", phones: [""], emails: [""], notes: "" }
 
-const empty: Book = { rows: [], next: undefined, sought: "", card: undefined, editBase: undefined, form: blankForm, reach: undefined, problem: undefined, refusedWrite: undefined }
+const empty: Book = { rows: [], next: undefined, sought: "", card: undefined, editBase: undefined, form: blankForm, reach: undefined, problem: undefined, refusedWrite: undefined, reviewedSave: undefined }
 
 /** The contacts behind Contacts' counts. */
 export service Rows {
@@ -116,6 +119,15 @@ function linesOfForm(form: Form, card: ContactDetail | undefined): Lines {
     name: unrenamed && card !== undefined ? card.displayName : [form.givenName, form.familyName].filter((part) => part.trim() !== "").join(" "),
     given: form.givenName, family: form.familyName, phones: form.phones, emails: form.emails, notes: form.notes,
   }
+}
+
+/** The validated name fields that may appear in a local review of a new contact. */
+export function reviewedContactNames(form: Form): string | undefined {
+  const lines = linesOfForm(form, undefined)
+  if (lines.phones.some((value) => value.trim() !== "") || lines.emails.some((value) => value.trim() !== "")
+    || form.notes !== "" || contactDraftProblem(draftFrom(undefined, lines), { create: true }) !== null) return undefined
+  return [form.givenName.trim() === "" ? undefined : `First name “${form.givenName}”`,
+    form.familyName.trim() === "" ? undefined : `Last name “${form.familyName}”`].filter((part) => part !== undefined).join(" · ")
 }
 
 /** Page forward through the phone's address book until at least one new accepted row arrives, with cursor-cycle protection. */
@@ -219,18 +231,28 @@ export effect function removeContact(card: Pick<ContactDetail, "id" | "version">
 }
 
 // spec/app/contacts/index.md, "One change is written at a time, never while the last one's outcome is unknown, and never during a call that may be an emergency call"
-effect function written(id: number, change: Change, contact: string): Event!!(Telephony | Rows | Time) {
+effect function written(id: number, change: Change, contact: string): Event!!(Telephony | Rows | Time | Device | Contacts.Machine | PhoneMachine | Shell) {
   const store = try Rows
   const held = try store.get()
+  const reviewed = change === "Create" && held.reviewedSave?.id === id ? held.reviewedSave : undefined
   const card = change === "Rewrite" ? held.editBase : change === "Remove" ? held.card : undefined
   const outcome = effect {
+    if (reviewed !== undefined) {
+      try store.set({ reviewedSave: undefined })
+      const approved = tryPromise(reviewed.current) catch () => false
+      if (!approved || !(try (try Device).showing()) || !clear(try (try PhoneMachine).get())
+        || !showing(try (try Shell).get(), "Contacts")) return answered(false)
+      const live = try (try Contacts.Machine).get()
+      if (!Contacts.pending(live) || live.write.id !== id || live.form !== "Adding" || live.brought
+        || (try store.get()).form !== reviewed.form) return answered(false)
+    }
     if (change === "Remove") {
       if (card === undefined || card.id !== contact) return answered(false)
       const outcome = try removeContact(card)
       return { made: outcome === "deleted", known: outcome !== "unknown" }
     }
     if (change === "Rewrite" && (card === undefined || card.id !== contact)) return answered(false)
-    const draft = draftFrom(card, linesOfForm(held.form, card))
+    const draft = draftFrom(card, linesOfForm(reviewed?.form ?? held.form, card))
     const problem = contactDraftProblem(draft, { create: change === "Create" })
     if (problem !== null) {
       try store.set({ problem })
@@ -247,6 +269,30 @@ effect function written(id: number, change: Change, contact: string): Event!!(Te
   } catch (failure) => answered(false, failure)
   if (change !== "Remove") try store.set({ refusedWrite: !outcome.made && outcome.known ? id : undefined })
   return { type: "writeAnswered", id, ...outcome }
+}
+
+// spec/app/contacts/index.md, "The phone's answer ends the change it names"
+/** Saves the currently reviewed new-contact form and awaits that exact native write. */
+export effect function saveReviewedContact(form: Form, current: () => Promise<boolean>): ("applied" | "refused" | "uncertain")!!(Device | Rows | PhoneMachine | Shell | Contacts.Machine) {
+  if (reviewedContactNames(form) === undefined || !(try (try Device).showing()) || !(try tryPromise(current))
+    || !showing(try (try Shell).get(), "Contacts")) return "refused"
+  const contacts = try Contacts.Machine
+  const phoneClear = clear(try (try PhoneMachine).get())
+  const state = try contacts.get()
+  const store = try Rows
+  if (state.form !== "Adding" || state.brought || !Contacts.canSave(state, phoneClear) || (try store.get()).form !== form) return "refused"
+  const intent: ReviewedSave = { id: state.write.id + 1, form, current }
+  try store.set({ reviewedSave: intent })
+  return try ensuring(effect {
+    if (!(try contained(contacts.send({ type: "save", clear: phoneClear }, From.owner), "saving the reviewed contact"))) return "refused" as const
+    const wait = Stream.filter(contacts.changes, (next) => next.write.id >= intent.id && !Contacts.pending(next))
+    const settled = timeout(Stream.runHead(wait), "5 seconds") catch () => Option.none()
+    const result = Option.getOrUndefined(settled)
+    if (result === undefined || result.write.id !== intent.id || result.write.outcome === "Unknown") return "uncertain" as const
+    return result.write.outcome === "Confirmed" ? "applied" as const : "refused" as const
+  }, effect {
+    if ((try store.get()).reviewedSave === intent) try store.set({ reviewedSave: undefined })
+  })
 }
 
 // spec/app/contacts/index.md, "Call and Message open Phone or Messages with the number filled in, and do nothing else"
@@ -358,7 +404,7 @@ effect function handBack(): void!!(Shell | Callers | Comms.Machine) {
   if (try contained(shell.send(back, (where) => where.route === before.route), "handing back to Messages")) try (try Callers).returned(before.route + 1)
 }
 
-function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | SystemSettings | Dialer | PhoneMachine | Shell | Callers | Time | Comms.Machine, []> {
+function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | SystemSettings | Dialer | PhoneMachine | Shell | Callers | Time | Comms.Machine | Device, []> {
   return match (fx) {
     when { tag: "Fetch", let source, let ticket, let further }: source === "Listing"
       ? answer("list", listed(ticket, further), { type: "listed", ticket, ok: false, grant: "Unasked", count: 0, further: false, editable: false })

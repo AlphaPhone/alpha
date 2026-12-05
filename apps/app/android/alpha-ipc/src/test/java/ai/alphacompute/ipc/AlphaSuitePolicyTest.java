@@ -37,6 +37,21 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(other, offer, reviewJson));
     }
 
+    @Test public void reviewedSaveMatchesOnlyTheNewContactsForm() {
+        var contacts = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
+        String offerJson = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"contacts","layer":"contacts-new","revision":5,
+             "controls":[{"role":"button","label":"Save","consequence":"outward"}]}
+            """;
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String reviewJson = """
+            {"layer":"contacts-new","revision":5,"controls":[{"id":"%s","label":"Save"}]}
+            """.formatted(handle);
+        assertEquals(Map.of("Save", handle), ThinNotesObservation.reviewOffer(contacts, ThinNotesObservation.offer(contacts, offerJson), reviewJson));
+        var edit = ThinNotesObservation.offer(contacts, offerJson.replace("contacts-new", "contacts-edit"));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(contacts, edit, reviewJson.replace("contacts-new", "contacts-edit")));
+    }
+
     @Test public void defaultsContainCoreAndAllEighteenViews() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         assertEquals(19, policy.allRules().size());
