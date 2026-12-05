@@ -87,6 +87,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private final AutoCloseable callStateWatch;
     private final ContentObserver preferencesObserver;
     private volatile boolean closed;
+    private AlphaVoiceInteractionSession screenSession;
 
     private AlphaOverlayCapacitorBridge(
         Context context,
@@ -243,6 +244,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  { name: 'AlphaOverlayHost', methods: ["
             + "   { name: 'setTouchableRegions', rtype: 'promise' }, { name: 'setFocusable', rtype: 'promise' },"
             + "   { name: 'dismiss', rtype: 'promise' }, { name: 'openAppIntent', rtype: 'promise' },"
+            + "   { name: 'getNativeScreen', rtype: 'promise' }, { name: 'performNativeScreenAction', rtype: 'promise' },"
             + "   { name: 'addListener' }, { name: 'removeListener' }"
             + "  ]},"
             + "  { name: 'AlphaVoiceCloud', methods: ["
@@ -388,16 +390,20 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         deliverEnvelope(envelope);
     }
 
-    void onSessionShow() {
+    void onSessionShow(AlphaVoiceInteractionSession session) {
+        screenSession = session;
         speechHost.onOverlayShow();
     }
 
-    void onSessionHide() {
+    void onSessionHide(AlphaVoiceInteractionSession session) {
+        if (screenSession != session) return;
+        screenSession = null;
         speechHost.onOverlayHide();
     }
 
     @Override public void close() {
         closed = true;
+        screenSession = null;
         AgentService.channel().abandon(owner);
         speechHost.close();
         try {
@@ -913,6 +919,21 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     ? options.optString("payloadJson", null) : null;
                 boolean opened = host != null && host.openAppIntent(uri, claimId, payloadJson);
                 resolveCall(callId, jsonObject("opened", opened));
+            }
+            case "getNativeScreen" -> {
+                AlphaVoiceInteractionSession session = screenSession;
+                if (session == null || session != host) resolveCall(callId, new JSONObject());
+                else session.nativeScreen().read(data -> resolveCall(callId, data));
+            }
+            case "performNativeScreenAction" -> {
+                AlphaVoiceInteractionSession session = screenSession;
+                if (session == null || session != host) {
+                    resolveCall(callId, jsonObject("applied", false));
+                } else {
+                    session.nativeScreen().perform(options,
+                        applied -> resolveCall(callId, jsonObject("applied", applied)),
+                        () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
+                }
             }
             default -> rejectCall(callId, "UNIMPLEMENTED", "Unsupported AlphaOverlayHost method: " + method);
         }

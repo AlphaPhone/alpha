@@ -134,17 +134,17 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
                 + " window.dispatchEvent(new CustomEvent('alpha-insets', { detail })); })()");
         }
 
-        void onSessionShow() {
+        void onSessionShow(AlphaVoiceInteractionSession session) {
             AlphaOverlayCapacitorBridge bridge = capacitorBridge;
             if (bridge != null) {
-                bridge.onSessionShow();
+                bridge.onSessionShow(session);
             }
         }
 
-        void onSessionHide() {
+        void onSessionHide(AlphaVoiceInteractionSession session) {
             AlphaOverlayCapacitorBridge bridge = capacitorBridge;
             if (bridge != null) {
-                bridge.onSessionHide();
+                bridge.onSessionHide(session);
             }
         }
 
