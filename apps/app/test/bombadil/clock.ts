@@ -8,14 +8,22 @@ const clockAlerts = extract(({ document }) =>
 const openSheets = extract(({ document }) => {
   const inClock = document.querySelector("[aria-label='Clock'], main[aria-label='Clock']") !== null;
   if (!inClock) return 0;
+  const view = document.defaultView;
   return [...document.querySelectorAll<HTMLElement>("[role=dialog]")].filter((dialog) => {
     const label = dialog.getAttribute("aria-label") ?? "";
-    return label !== "All apps" && label !== "Ask Alpha";
+    if (label === "All apps" || label === "Ask Alpha") return false;
+    if (dialog.closest("[aria-hidden='true'],[inert]") === null || dialog.contains(document.activeElement)) return true;
+    if (dialog.closest("[inert]") !== null) return false;
+    return view === null || [dialog, ...dialog.querySelectorAll("*")].some((surface) => {
+      if (surface.closest("[inert]") !== null || surface.getClientRects().length === 0) return false;
+      const style = view.getComputedStyle(surface);
+      return style.pointerEvents !== "none" && style.visibility === "visible";
+    });
   }).length;
 });
 
 /** At most one ringing Clock alert dialog is shown at any time (alarms take priority over timers). */
 export const clockAtMostOneRingingAlert = always(() => clockAlerts.current <= 1);
 
-/** At most one modal Clock sheet or dialog is stacked at a time. */
+/** At most one Clock sheet or dialog can receive owner input at a time. */
 export const clockAtMostOneModalSheet = always(() => openSheets.current <= 1);
