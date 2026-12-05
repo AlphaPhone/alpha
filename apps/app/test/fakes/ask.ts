@@ -1,5 +1,5 @@
 // spec/app/ask/index.md, "Story: Talk to my agent"
-import type { TurnReply } from "@elizaos/agent";
+import type { ShownStep, TurnReply } from "@elizaos/agent";
 import type { DraftAddress } from "../../src/assistant/draft-device.vibe";
 import type { Faked } from "./phone.ts";
 import type { Route } from "./routes.ts";
@@ -69,6 +69,8 @@ export interface AskScene {
   holdReady?: Promise<void>;
   /** The next reply's tools ran while the stream was busy, so only the newest waiting tool frame is written, as eliza's reply stream writes progress. */
   nextNewestProgressOnly?: boolean;
+  /** The lists of its steps the next reply's agent tells after its tool frames, each the whole list so far, as eliza's reply stream writes them. */
+  nextSteps?: readonly (readonly ShownStep[])[];
   /** The agent is older than any direct-request mode: a turn that states one is refused whole, as eliza's agent refuses an invalid voice view context. */
   knowsNoActionMode?: boolean;
   /** The fake native store, which survives disposal of the WebView runtime. */
@@ -179,6 +181,8 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
   const readyCue = scene.acknowledgeWithReady;
   let cancelled = false;
   const newestOnly = scene.nextNewestProgressOnly === true;
+  const steps = scene.nextSteps ?? [];
+  scene.nextSteps = undefined;
   scene.nextNewestProgressOnly = undefined;
   scene.nextReplyChunks = undefined;
   scene.nextReplyProvisional = undefined;
@@ -217,6 +221,7 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
         for (const { action } of newestOnly ? ran.slice(-1) : ran) {
           if (typeof action === "string") controller.enqueue(frame({ type: "tool", name: action, label: "Working" }));
         }
+        for (const told of steps) controller.enqueue(frame({ type: "steps", steps: told }));
         if (custom !== undefined && custom.length > 0) {
           for (const piece of custom) controller.enqueue(frame({ type: "token", text: piece, ...(provisional ? { provisional } : {}) }));
           const full = settledAs ?? custom.join("");

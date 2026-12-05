@@ -1,5 +1,5 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"
-import { BrowserPage, type ClientMessageId, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type PhoneStatus, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
+import { BrowserPage, type ClientMessageId, type ShownStep, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type PhoneStatus, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
 import { systemNoticeText } from "@elizaos/core"
 import type { NoteFolder } from "@elizaos/plugin-notes-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
@@ -1048,6 +1048,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const outsideOrigin = mayAskFiles && !lookingAtFiles ? try review.filesOrigin() : undefined
     const voicemail = enrolled === undefined ? undefined : try review.voicemailTarget()
     try ignore(reply.send({ type: "begin", turn: ticket }))
+    board.change({ steps: [] })
     const transcript = staged?.transcript
     const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
     const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined)
@@ -1156,6 +1157,11 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         if (board.draftSeat !== seat) return
         show({ type: "toolStarts", turn: ticket }, (sent) => { if (sent) showStatus(label ?? `Using ${name}`) })
       },
+      // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
+      onSteps: (steps: readonly ShownStep[]) => {
+        if (board.draftSeat !== seat) return
+        show({ type: "showSteps", turn: ticket, told: steps.length }, (sent) => { if (sent) board.change({ steps }) })
+      },
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown at once, so Stop keeps it.
       // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement names its untold steps, drawn at once with its text.
       onReady: (fullText: string, ran: ReadonlyArray<Ran>) => {
@@ -1221,7 +1227,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const ending = replied(ticket, result, untold)
     const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
     show(ending, () => board.change({
-      ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "",
+      ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
       ...(ending.type === "failed" ? { failure: {
         kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
       } } : {}),

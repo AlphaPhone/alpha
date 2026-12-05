@@ -1,6 +1,6 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"
 import {
-  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, AssistantTranscript, Button, Sheet, SheetContent, SmsReviewCard, Textarea,
+  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, AssistantSteps, AssistantTranscript, Button, Sheet, SheetContent, SmsReviewCard, Textarea,
   type AssistantTurnNoteProps,
 } from "@repo/ui";
 import type { MapsCard } from "@elizaos/plugin-maps-client";
@@ -272,7 +272,7 @@ const whole = (writing: Writing | undefined) => writing;
 const writingLive = (reply: Parameters<typeof replyLive>[0] | undefined) => reply !== undefined && replyLive(reply);
 /** The board's words the transcript draws: never what is typed, so a keystroke leaves it alone. */
 const shownSeen = (seen: Seen) => ({
-  pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, failure: seen.failure,
+  pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, steps: seen.steps, failure: seen.failure,
   media: seen.media, mediaNotes: seen.mediaNotes, recordingSummary: seen.recordingSummary, emailDrafts: seen.emailDrafts,
 });
 
@@ -386,6 +386,10 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     id: "reply", author: "alpha", text: replyWords, streaming: true, onOpenLink,
     ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
   } as const] : [], [onOpenLink, replyWords, seen.replyUntold]);
+  // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
+  const stepsShown = useMemo(() => !writingNow || seen.steps.length < 2 ? [] : [{
+    id: "steps", author: "alpha", text: "", children: <AssistantSteps steps={seen.steps} />,
+  } as const], [seen.steps, writingNow]);
   const sensitive = talking?.context.sensitive === true;
   const standing = useMemo(() => {
     const inlineSlots = !sensitive && (contactReview !== undefined || availabilityReview !== undefined || messagingDrafts !== undefined);
@@ -481,7 +485,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
         messagesAfterLater={rows.messagesAfterLater && under(rows.messagesAfterLater)}
         holdMessage={open ? holdMessage : undefined}
         briefing={briefing}
-        liveMessages={[...writingReply, ...failed, ...unplacedMediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
+        liveMessages={[...writingReply, ...stepsShown, ...failed, ...unplacedMediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
         standing={standing}
         interim={open && shown.around === 0 && !talking.context.sensitive ? interim : undefined}
         position={{ page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later }}
