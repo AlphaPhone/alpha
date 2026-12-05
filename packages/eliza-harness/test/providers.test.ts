@@ -101,8 +101,13 @@ it("matches the owner's scripted prompt across standalone agent-host notes", asy
       messages: [{ role: "system", content: system }, ...messages],
     }, headers);
 
+    const fallback = { status: 200, json: { choices: [{ message: { content: "[answer] You said: " } }] } };
     await postJson(`${provider.origin}/operator/model`, { system, prompt, reply: { kind: "text", parts: [answer] } });
-    expect(await chat(progressNote, repairNote)).toMatchObject({ status: 200, json: { choices: [{ message: { content: "[answer] You said: " } }] } });
+    expect(await chat(progressNote, repairNote)).toMatchObject(fallback);
+    expect(await chat(user(prompt), user([
+      { type: "text", text: "Note from the agent host, not the person:\nAn image is attached." },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+    ]), repairNote)).toMatchObject(fallback);
     expect(await chat(user("An earlier question"), user([{ type: "text", text: prompt }]), progressNote, repairNote))
       .toMatchObject({ status: 200, json: { choices: [{ message: { content: answer } }] } });
   } finally {
