@@ -1324,6 +1324,32 @@ function drawnTiming(form: Element) {
 
 type CalendarStartStep = { readonly press: () => void; readonly thin?: CalendarTimeRowProps["thinEarlier"] };
 
+function bindStartStep(button: HTMLButtonElement | null, { runtime, day, ready, fields, edit }: {
+  runtime: CalendarProps["runtime"];
+  day: number;
+  ready: string;
+  fields: Pick<Fields, "begin" | "end">;
+  edit: Extract<Editor.Event, { type: "setTiming" }>;
+}) {
+  if (!button) return undefined;
+  const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+  return thinScreenDestination(button, () => {
+    const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
+    const drawn = form && drawnTiming(form);
+    const before = readEditor();
+    if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
+      || editorReady(before) !== ready || before.day !== day || before.allDay || before.extras || before.unreadable
+      || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
+    const expected = editorReady(Editor.setTiming(before, edit.start, edit.end));
+    return (arrived) => {
+      if (arrived !== form || form.getAttribute("data-alpha-thin-ready") !== expected || !drawn({ begin: edit.start, end: edit.end })) return false;
+      const after = readEditor();
+      return editorReady(after) === expected && after.day === before.day && after.kept
+        && after.start === edit.start && after.end === edit.end;
+    };
+  }, JSON.stringify([ready, fields.begin, fields.end]));
+}
+
 function FormTimingCard({
   fields, reminder, canEdit, thin, startDay, endDay, inclusiveEndDay, length, lengthMinutes, setWall, setWallError, retime, startAt, lasting,
 }: {
@@ -1409,7 +1435,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const peopleScope = editorLayer === undefined ? undefined : { layer: editorLayer, ready: editorReady(e) };
   const thinDraft = peopleScope !== undefined && picking === undefined;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
-  const timing = (begin: number, end: number): Editor.Event => ({ type: "setTiming", start: begin, end });
+  const timing = (begin: number, end: number) => ({ type: "setTiming" as const, start: begin, end });
   const retime = (begin: number, end: number) => {
     if (!Number.isFinite(begin) || !Number.isFinite(end) || end <= begin || !timingChangeAllowed(locked, true) || !editor.can(timing(begin, end))) return;
     setWallError("");
@@ -1445,37 +1471,15 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const startAt = (minutes: number): CalendarStartStep | undefined => {
     if (locked || !canEdit) return undefined;
     const resolved = localWallTime(startDay, Math.floor(minutes / 60), minutes % 60);
-    const next = { begin: resolved.ms, end: resolved.ms + length };
+    const edit = timing(resolved.ms, resolved.ms + length);
     const press = () => {
       if (!wallTimeSavable(resolved.kind)) { setWallError(wallMessage(resolved.kind)); return; }
-      retime(next.begin, next.end);
+      retime(edit.start, edit.end);
     };
-    const edit = timing(next.begin, next.end);
     if (!thinNew || !thinDraft || peopleScope === undefined || fields.allDay || e.extras || e.unreadable
       || e.owner !== viewOwner || e.banner !== "NoBanner" || minutes === minutesOf(fields.begin)
       || !wallTimeSavable(resolved.kind) || !editor.can(edit)) return { press };
-    const ready = peopleScope.ready;
-    const source = JSON.stringify([ready, fields.begin, fields.end]);
-    const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
-    const bind = (button: HTMLButtonElement | null) => {
-      if (!button) return;
-      return thinScreenDestination(button, () => {
-        const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
-        const drawn = form && drawnTiming(form);
-        const before = readEditor();
-        if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
-          || editorReady(before) !== ready || before.day !== e.day || before.allDay || before.extras || before.unreadable
-          || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
-        const expected = editorReady(Editor.setTiming(before, next.begin, next.end));
-        return (arrived) => {
-          if (arrived !== form || form.getAttribute("data-alpha-thin-ready") !== expected || !drawn(next)) return false;
-          const after = readEditor();
-          return editorReady(after) === expected && after.day === before.day && after.kept
-            && after.start === next.begin && after.end === next.end;
-        };
-      }, source);
-    };
-    return { press, thin: { layer: newEventLayer, ref: bind } };
+    return { press, thin: { layer: newEventLayer, ref: (button) => bindStartStep(button, { runtime, day: e.day, ready: peopleScope.ready, fields, edit }) } };
   };
   const lasting = (minutes: number) => retimer(fields.begin, fields.begin + minutes * 60_000);
   const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
