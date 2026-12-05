@@ -2987,6 +2987,8 @@ describe("Browser hit-test", () => {
     const endTime = draft.getByLabelText("End time", { exact: true });
     const earlier = draft.getByRole("button", { name: "Start earlier", exact: true });
     const later = draft.getByRole("button", { name: "Start later", exact: true });
+    const endEarlier = draft.getByRole("button", { name: "End earlier", exact: true });
+    const endLater = draft.getByRole("button", { name: "End later", exact: true });
     await actThin("Start time", "10:30");
     await expect.element(startTime).toHaveValue("10:30");
     await expect.element(endTime).toHaveValue("11:30");
@@ -3003,7 +3005,6 @@ describe("Browser hit-test", () => {
     const timingOffer = thinOffer();
     const staleTime = timingOffer?.controls.find(({ label }) => label === "Start later")?.id ?? "";
     expect(staleTime).not.toBe("");
-    expect(timingOffer?.controls.some(({ label }) => label === "End earlier" || label === "End later")).toBe(false);
     expect(JSON.stringify(timingOffer)).not.toMatch(/10:45|11:45|2026-11-26/);
     await earlier.click();
     expect(thinBridge()?.perform(staleTime)).toBe("refused");
@@ -3015,6 +3016,19 @@ describe("Browser hit-test", () => {
     await expect.element(draft.getByLabelText("End date", { exact: true })).toHaveValue("2026-11-27");
     await expect.element(later).toBeDisabled();
     expect(thinOffer()?.controls.some(({ label }) => label === "Start later")).toBe(false);
+    await actThin("End time", "00:00");
+    await expect.element(endEarlier).toBeDisabled();
+    expect(thinOffer()?.controls.some(({ label }) => label === "End earlier")).toBe(false);
+    await endLater.click();
+    await expect.element(endTime).toHaveValue("00:15");
+    await actThin("End earlier");
+    await expect.element(startTime).toHaveValue("23:59");
+    await expect.element(endTime).toHaveValue("00:00");
+    await actThin("End later");
+    await expect.element(endTime).toHaveValue("00:15");
+    await actThin("End earlier");
+    await expect.element(endEarlier).toBeDisabled();
+    await expect.element(draft.getByLabelText("End date", { exact: true })).toHaveValue("2026-11-27");
     await actThin("Start time", "10:30");
     await actThin("Start later");
     expect(activity()).toEqual(beforeTime);
@@ -3041,7 +3055,7 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
     await expect.element(title).toHaveValue("Private calendar fixture");
     await expect.element(startTime).toHaveValue("10:45");
-    await expect.element(endTime).toHaveValue("11:45");
+    await expect.element(endTime).toHaveValue("10:46");
     expect(thinBridge()?.perform(staleTitle, "Stale title")).toBe("refused");
     await actThin("Back to calendar");
     expect(world.calendar.phoneEvents).toEqual([]);
