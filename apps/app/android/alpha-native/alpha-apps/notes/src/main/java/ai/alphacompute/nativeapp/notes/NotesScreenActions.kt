@@ -13,6 +13,9 @@ internal sealed interface NotesScreenControl {
     data object MORE_OPTIONS : Fixed("More options")
     data object TITLE : Fixed("Title")
     data object BODY : Fixed("Note")
+    data object PIN : NotesScreenControl
+    data object CHECKLIST : Fixed("Add checklist")
+    data object ADD_ITEM : Fixed("List item")
     data class ChecklistField(val itemId: String) : NotesScreenControl
 }
 
@@ -42,6 +45,8 @@ internal class NotesScreenFrames {
 
 internal fun notesLayoutLabel(isGridMode: Boolean) =
     if (isGridMode) "Single column view" else "Grid view"
+
+internal fun pinNoteLabel(pinned: Boolean) = if (pinned) "Unpin note" else "Pin note"
 
 internal fun checklistItemLabel(index: Int) = "Checklist item ${index + 1}"
 
@@ -77,6 +82,24 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 add(ScreenControl.Field(NotesScreenControl.BODY.label, multiline = true) { value ->
                     updateNoteBody(note.id, value)
                     uiState.value.editingNote?.body == value
+                })
+            }
+            if (NotesScreenControl.PIN in visible) {
+                add(ScreenControl.Button(pinNoteLabel(note.isPinned)) {
+                    togglePin(note.id)
+                    uiState.value.editingNote?.isPinned == !note.isPinned
+                })
+            }
+            if (NotesScreenControl.CHECKLIST in visible) {
+                add(ScreenControl.Button(NotesScreenControl.CHECKLIST.label) {
+                    addToChecklist(note.id)
+                    uiState.value.editingNote?.checklist?.size?.let { it > note.checklist.size } == true
+                })
+            }
+            if (NotesScreenControl.ADD_ITEM in visible && note.checklist.isNotEmpty()) {
+                add(ScreenControl.Button(NotesScreenControl.ADD_ITEM.label) {
+                    addChecklistItem(note.id)
+                    uiState.value.editingNote?.checklist?.size == note.checklist.size + 1
                 })
             }
             note.checklist.forEachIndexed { index, item ->

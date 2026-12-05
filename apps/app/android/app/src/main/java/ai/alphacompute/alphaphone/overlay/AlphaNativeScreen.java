@@ -59,7 +59,9 @@ final class AlphaNativeScreen {
                 "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
                     new Control("button", "Single column view"), new Control("button", "Grid view")),
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
-                    new Control("button", "Back"), new Control("button", "More options")))),
+                    new Control("button", "Back"), new Control("button", "More options"),
+                    new Control("button", "Pin note"), new Control("button", "Unpin note"),
+                    new Control("button", "Add checklist"), new Control("button", "List item")))),
         new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of("phone-recents", PHONE_SEARCH, "phone-contacts", PHONE_SEARCH, "phone-keypad", PHONE_TABS)),
         new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
@@ -159,8 +161,8 @@ final class AlphaNativeScreen {
             if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer)) return "destructive";
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
-                if ("field".equals(control.role())) return "outward";
-                if ("Back".equals(control.label())) return "destructive";
+                if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
+                if (!"More options".equals(control.label())) return "outward";
             }
             return "notes-list".equals(layer) && "New note".equals(control.label()) ? "outward" : null;
         }

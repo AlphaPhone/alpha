@@ -178,7 +178,7 @@ class NotesLogicTest {
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
         val frames = NotesScreenFrames()
-        var placed = setOf(NotesScreenControl.NEW_NOTE)
+        var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE)
         fun frame() = frames.capture(store.uiState.value, placed)
         fun offer() = actions.offer(assistant, frame())
         fun perform(action: String, input: ScreenInput) = actions.perform(assistant, frame(), action, input)
@@ -217,14 +217,23 @@ class NotesLogicTest {
         val saved = persistence.loadAll().single { it.id == noteId }
         assertEquals("Prototype note" to body, saved.title to saved.body)
 
-        store.convertBodyToChecklist(noteId)
+        placed = setOf(NotesScreenControl.PIN, NotesScreenControl.CHECKLIST)
+        val editorActions = requireNotNull(offer())
+        assertTrue(perform(editorActions.id("Pin note"), ScreenInput.Press))
+        assertTrue(persistence.loadAll().single { it.id == noteId }.isPinned)
+        assertFalse(perform(editorActions.id("Add checklist"), ScreenInput.Press))
+        val pinned = requireNotNull(offer())
+        assertTrue(pinned.targets.any { it.label == "Unpin note" })
+        assertTrue(perform(pinned.id("Add checklist"), ScreenInput.Press))
+        placed = setOf(NotesScreenControl.ADD_ITEM)
+        assertTrue(perform(requireNotNull(offer()).id("List item"), ScreenInput.Press))
         val checklist = persistence.loadAll().single { it.id == noteId }.checklist
         placed = setOf(NotesScreenControl.BACK, NotesScreenControl.ChecklistField(checklist[1].id))
         val drawnChecklist = requireNotNull(offer())
         assertEquals(setOf("Back", "Checklist item 2"), drawnChecklist.targets.map { it.label }.toSet())
         assertTrue(perform(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("Pack the adapter")))
         val settled = persistence.loadAll().single { it.id == noteId }
-        assertEquals(listOf("A locally saved example", "Pack the adapter"), settled.checklist.map { it.text })
+        assertEquals(listOf("A locally saved example", "Pack the adapter", ""), settled.checklist.map { it.text })
         placed = setOf(NotesScreenControl.BACK, NotesScreenControl.ChecklistField(checklist[0].id))
         assertFalse(perform(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("Retired checklist field")))
 

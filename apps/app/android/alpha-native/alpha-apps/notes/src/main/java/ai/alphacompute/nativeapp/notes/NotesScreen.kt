@@ -110,7 +110,7 @@ internal fun NotesScreen(
     onAddChecklistItem: (String) -> Unit,
     onUpdateChecklistItemText: (String, String, String) -> Unit,
     onRemoveChecklistItem: (String, String) -> Unit,
-    onConvertBodyToChecklist: (String) -> Unit,
+    onAddToChecklist: (String) -> Unit,
     onDeleteNote: (String) -> Unit,
     onAskAlpha: (String) -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
@@ -145,7 +145,7 @@ internal fun NotesScreen(
                 onAddChecklistItem = { onAddChecklistItem(editingNote.id) },
                 onUpdateChecklistItemText = { itemId, text -> onUpdateChecklistItemText(editingNote.id, itemId, text) },
                 onRemoveChecklistItem = { itemId -> onRemoveChecklistItem(editingNote.id, itemId) },
-                onConvertBodyToChecklist = { onConvertBodyToChecklist(editingNote.id) },
+                onAddToChecklist = { onAddToChecklist(editingNote.id) },
                 onDeleteNote = { onDeleteNote(editingNote.id) },
                 onAskAlpha = { onAskAlpha(editingNote.id) },
                 onDismissAlphaAnalysis = onDismissAlphaAnalysis,
@@ -376,7 +376,7 @@ private fun NoteEditorScreen(
     onAddChecklistItem: () -> Unit,
     onUpdateChecklistItemText: (String, String) -> Unit,
     onRemoveChecklistItem: (String) -> Unit,
-    onConvertBodyToChecklist: () -> Unit,
+    onAddToChecklist: () -> Unit,
     onDeleteNote: () -> Unit,
     onAskAlpha: () -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
@@ -407,21 +407,23 @@ private fun NoteEditorScreen(
                 },
                 title = {},
                 actions = {
-                    IconButton(onClick = onTogglePin) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.PIN, it) },
+                    ) {
                         Icon(
                             imageVector = if (note.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                            contentDescription = if (note.isPinned) "Unpin note" else "Pin note",
+                            contentDescription = pinNoteLabel(note.isPinned),
                             tint = if (note.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     IconButton(
-                        onClick = {
-                            if (note.checklist.isEmpty()) onConvertBodyToChecklist() else onAddChecklistItem()
-                        },
+                        onClick = onAddToChecklist,
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.CHECKLIST, it) },
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.CheckBox,
-                            contentDescription = "Add checklist",
+                            contentDescription = NotesScreenControl.CHECKLIST.label,
                         )
                     }
                     Box {
@@ -570,6 +572,7 @@ private fun NoteEditorScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onAddChecklistItem)
+                            .onGloballyPositioned { onControlPlaced(NotesScreenControl.ADD_ITEM, it) }
                             .padding(horizontal = 4.dp, vertical = 10.dp),
                     ) {
                         Icon(
@@ -580,7 +583,7 @@ private fun NoteEditorScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "List item",
+                            text = NotesScreenControl.ADD_ITEM.label,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

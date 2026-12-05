@@ -338,7 +338,12 @@ class NotesStore(
         }
     }
 
-    fun convertBodyToChecklist(noteId: String) {
+    fun addToChecklist(noteId: String) {
+        val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
+        if (note.checklist.isEmpty()) convertBodyToChecklist(noteId) else addChecklistItem(noteId)
+    }
+
+    private fun convertBodyToChecklist(noteId: String) {
         mutateNote(noteId) { note ->
             if (note.checklist.isNotEmpty()) return@mutateNote note
             val lines = note.body.lines()
