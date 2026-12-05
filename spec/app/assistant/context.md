@@ -606,7 +606,13 @@ kind of review. The owner sees the exact first and last name. An edit or a
 retired form ends that approval. The receipt comes from Contacts' pending
 write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
-Confirming a rename is consequential. Reminders
+Confirming a rename is consequential. A packaged Files tools menu can
+open Filter files for the folder or category it shows. The resulting
+form offers the Filter field and Close filter controls. Its offer follows
+the same listing and draft, and carries no query, folder or result names.
+Filling drafts text in the form. Closing discards it without running a
+search. The owner submits a filter from the form.
+Reminders
 can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 Contacts can name the parts of an open new-contact draft without sharing

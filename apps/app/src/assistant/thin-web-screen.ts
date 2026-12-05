@@ -36,7 +36,7 @@ const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, DestinationReadback>();
 
 /** Binds a navigation control to the mounted destination it expects to draw. */
-export function thinScreenDestination(element: HTMLButtonElement, capture: DestinationReadback): () => void {
+export function thinScreenDestination(element: HTMLElement, capture: DestinationReadback): () => void {
   destinations.set(element, capture);
   return () => { if (destinations.get(element) === capture) destinations.delete(element); };
 }

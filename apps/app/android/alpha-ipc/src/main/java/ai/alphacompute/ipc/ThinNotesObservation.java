@@ -84,10 +84,13 @@ public final class ThinNotesObservation {
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
+            boolean fileFilter = "files-filter".equals(layer);
+            if (fileFilter && !files) return null;
             if (controls.length() == 0 && !fileActions) return null;
             String publicTitle = switch (layer) {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
+                case "files-filter" -> "Filter files";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 default -> null;
@@ -101,6 +104,8 @@ public final class ThinNotesObservation {
                     || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
+                if (fileFilter && !("field".equals(role) && "Filter".equals(label))
+                    && !("button".equals(role) && "Close filter controls".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;

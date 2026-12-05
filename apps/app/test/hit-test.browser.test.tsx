@@ -735,7 +735,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-  it('Works thin naming drafts (spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
+  it('Works thin naming and filter drafts (spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
     await page.viewport(390, 844);
     const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
       const dialog = page.getByRole("dialog", { name: heading, exact: true });
@@ -760,6 +760,39 @@ describe("Browser hit-test", () => {
     const original = paths();
     const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
     await expect.element(page.getByRole("button", { name: "Files tools", exact: true })).toBeVisible();
+    const initialCalls = library.files.calls.length;
+    const filter = page.getByRole("searchbox", { name: "Filter", exact: true });
+    const closeFilter = page.getByRole("button", { name: "Close filter controls", exact: true });
+    const openFilter = async () => {
+      await actThin("Files tools");
+      await expect.element(page.getByRole("menuitem", { name: "Filter files", exact: true })).toBeVisible();
+      await actThin("Filter files");
+      await expect.element(filter).toBeVisible();
+    };
+    await openFilter();
+    await actThin("Filter", "Alpha private filter draft");
+    await expect.element(filter).toHaveValue("Alpha private filter draft");
+    await expect.element(page.getByRole("button", { name: "Filter", exact: true })).toBeEnabled();
+    const filterOffer = thinOffer();
+    expect(filterOffer).toMatchObject({ view: "files", layer: "files-filter", controls: [
+      { label: "Filter", role: "field", id: expect.any(String) },
+      { label: "Close filter controls", role: "button", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(filterOffer)).not.toMatch(/Alpha private filter draft|notes\.txt|Documents|Internal storage/u);
+    await actThin("Close filter controls");
+    await expect.element(filter).not.toBeInTheDocument();
+    await openFilter();
+    await expect.element(filter).toHaveValue("");
+    const stale = thinOffer()?.controls.find(({ label }) => label === "Filter")?.id;
+    expect(stale).toBeDefined();
+    await filter.fill("Current owner draft");
+    expect(thinBridge()?.perform(stale ?? "", "Stale private filter draft")).toBe("refused");
+    await expect.element(filter).toHaveValue("Current owner draft");
+    const closed = thinOffer()?.controls.find(({ label }) => label === "Filter")?.id;
+    expect(closed).toBeDefined();
+    await closeFilter.click();
+    expect(thinBridge()?.perform(closed ?? "", "Stale private filter draft")).toBe("refused");
+    expect(library.files.calls.slice(initialCalls)).toEqual([]);
     await actThin("Files tools");
     await expect.element(page.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
     await actThin("New folder");

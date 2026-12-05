@@ -67,6 +67,16 @@ public final class AlphaSuitePolicyTest {
         assertEquals(handle, card.controls().getFirst().id());
         assertNull(ThinNotesObservation.offer(files, offered.replace("files-preview-options", "files-preview-details")));
         assertNull(ThinNotesObservation.offer(files, details.replace("Close details", "Share")));
+
+        String filter = actions.replace("files-preview-options", "files-filter")
+            .replace("\"button\",\"label\":\"Details\"", "\"field\",\"label\":\"Filter\"");
+        var form = ThinNotesObservation.offer(files, filter);
+        assertNotNull(form);
+        assertEquals("Filter files", form.publicTitle());
+        assertEquals(handle, form.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, filter.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(files, filter.replace("\"Filter\"", "\"Folder contents\"")));
+        assertNull(ThinNotesObservation.offer(notes, filter.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
