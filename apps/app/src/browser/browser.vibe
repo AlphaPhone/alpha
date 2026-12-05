@@ -748,7 +748,10 @@ export effect function openFindFromMenu(tab: number) {
   }
   if (!(try contained(tabs.send({ type: "uncover" }, (before) => before.layer === "Menu" && before.selected === tab), "closing the Browser menu"))) return false
   if (!showing(try (try Shell).get(), "Browser") || (try tabs.get()).selected !== tab) return false
-  return try tellPage(tab, page.finding ? { type: "typeFind", empty: true } : { type: "openFind" })
+  const current = try pageOf(tab)
+  if (current.phase !== "Shown" || current.load !== page.load) return false
+  try (try Pages).seek(tab, "")
+  return try tellPage(tab, current.finding ? { type: "typeFind", empty: true } : { type: "openFind" })
 }
 
 // spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"

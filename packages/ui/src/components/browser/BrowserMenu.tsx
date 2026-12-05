@@ -12,8 +12,8 @@ type BrowserMenuRow = {
 };
 
 export type BrowserMenuItem = BrowserMenuRow & (
-  | { onSelect: () => void; disabled?: boolean; reason?: never; thinLibrary?: Ref<HTMLButtonElement> }
-  | { reason: string; onSelect?: never; disabled?: never; thinLibrary?: never }
+  | { onSelect: () => void; disabled?: boolean; reason?: never; thin?: { readonly layer: "browser-library" | "browser-find"; readonly ref: Ref<HTMLButtonElement> } }
+  | { reason: string; onSelect?: never; disabled?: never; thin?: never }
 );
 
 export type BrowserMenuProps = {
@@ -43,7 +43,7 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
   }, [layerRef]);
   return (
     <div className="pointer-events-none absolute inset-0"
-      data-alpha-thin-layer={thinClose !== undefined || items.some(({ thinLibrary }) => thinLibrary !== undefined) ? "browser-menu" : undefined}>
+      data-alpha-thin-layer={thinClose !== undefined || items.some(({ thin }) => thin !== undefined) ? "browser-menu" : undefined}>
       <button ref={thinClose} type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose}
         data-alpha-thin-control={thinClose === undefined ? undefined : "browser-page"}
         className="pointer-events-auto absolute inset-x-0 top-0 bottom-[max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))] z-dialog bg-transparent" />
@@ -68,8 +68,8 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
             <span aria-hidden className="line-through">{item.label}</span>
           </p>
         ) : (
-          <button key={item.name ?? item.label} ref={item.thinLibrary} type="button" aria-label={item.name ?? item.label} disabled={item.disabled} onClick={item.onSelect}
-            data-alpha-thin-control={item.thinLibrary === undefined ? undefined : "browser-library"}
+          <button key={item.name ?? item.label} ref={item.thin?.ref} type="button" aria-label={item.name ?? item.label} disabled={item.disabled} onClick={item.onSelect}
+            data-alpha-thin-control={item.thin?.layer}
             className={cn(focusRing, "flex min-h-12.5 shrink-0 items-center gap-3.5 rounded-action px-3.5 text-left text-base transition-colors duration-fast ease-standard motion-reduce:transition-none active:bg-accent disabled:opacity-45 [&_svg:not([class*='size-'])]:size-5 [&_svg]:shrink-0")}>
             <span aria-hidden className="flex shrink-0">{item.icon}</span>{item.label}
           </button>

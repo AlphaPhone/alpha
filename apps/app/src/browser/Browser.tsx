@@ -1,7 +1,7 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
 import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
 import { type BrowserPageBinding, sensitiveReadingUrl } from "@elizaos/os-bridges";
-import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
+import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Search, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
 import { use, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { canCancelErase, canConfirmErase, canOpenTab, openTab } from "../../gen/app__browser.ts";
@@ -32,7 +32,7 @@ import { desktopPreview } from "../shell/index.vibe";
 import { StandaloneView } from "../surface.ts";
 import type { ManagedRuntime } from "effect";
 import { Reviewing, approve, decline } from "./agent.vibe";
-import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openDownloads, openPasswords, placed } from "./browser.vibe";
+import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openDownloads, openFindFromMenu, openPasswords, placed } from "./browser.vibe";
 import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./library.vibe";
 import { askAboutPage, PageReading, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
@@ -143,7 +143,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const reader = useReader(runtime);
   const pages = runtime.runSync(Pages);
   const libraryRows = runtime.runSync(LibraryRows);
-  useSyncExternalStore(pages.subscribe, pages.version, pages.version);
+  const pagesRevision = useSyncExternalStore(pages.subscribe, pages.version, pages.version);
   const bookmarks = useSyncExternalStore(libraryRows.subscribe, libraryRows.snapshot, libraryRows.snapshot);
   const [draft, setDraft] = useState<{ readonly text: string; readonly revision: number; readonly page: BrowserPageBinding | undefined }>({ text: "", revision: 0, page: undefined });
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
@@ -151,11 +151,11 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     setDraft((current) => ({ ...current, text, revision: current.revision + 1 }));
     setRefusal(undefined);
   };
-  const [finding, setFinding] = useState("");
   const browserRoot = useRef<HTMLDivElement>(null);
   const { review } = runtime.runSync(PageReading);
   if (!state) return null;
   const tab = tabs.selected;
+  const finding = runtime.runSync(pages.sought(tab));
   const findShown = state.finding && tabs.layer === "Uncovered";
   const tabHost = runtime.runSync(TabHost);
   const nativePage = tabHost.web === undefined ? tabHost.session.info(idOf(tab)) : undefined;
@@ -232,8 +232,15 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const readingNotice = readingPage?.purpose === "Aloud" ? undefined : reader.state?.phase === "Blocked" ? SENSITIVE_READING_MESSAGE : reader.state?.phase === "Unavailable"
     ? readingPage === undefined && reader.state.purpose === "Ask" ? "HTTPS page required" : "Page reading unavailable" : undefined;
   const seek = (text: string) => {
-    setFinding(text);
-    void runtime.runPromise(pages.seek(tab, text)).then(() => { if (can({ type: "typeFind", empty: text === "" })) return send({ type: "typeFind", empty: text === "" }); });
+    const change = { type: "typeFind", empty: text === "" } as const;
+    if (!can(change)) return;
+    runtime.runSync(pages.seek(tab, text));
+    void send(change);
+  };
+  const closeFind = () => {
+    if (!can({ type: "closeFind" })) return;
+    runtime.runSync(pages.seek(tab, ""));
+    void send({ type: "closeFind" });
   };
   const findStatus = finding === "" ? "" : state.find.status === "Loading" ? "Searching…" : state.matches > 0 ? `${state.position} of ${state.matches}` : "No matches";
   const cards = tabs.open.map((one) => {
@@ -249,17 +256,20 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   const thinBlank = state.phase === "Blank" && !screenWithheld && shownAddress === undefined;
   const thinSearch = thinBlank && tabs.layer === "Uncovered";
-  const loadedControls = !screenWithheld && !state.finding && tabs.erasing === "Kept"
+  const committed = !screenWithheld && tabs.erasing === "Kept"
     && state.phase === "Shown" && state.secure && shownAddress !== undefined && nativePage?.navigation !== undefined;
+  const loadedControls = committed && !state.finding;
   const tabId = idOf(tab);
-  const loadedPage = standalone && hasLibrary && loadedControls && share.state?.handoff.showing !== true
+  const committedPage = standalone && hasLibrary && committed && share.state?.handoff.showing !== true
     && reviewed === undefined && readingPage === undefined
     ? tabHost.session.pageBinding(tabId, { https: true }) : undefined;
+  const loadedPage = loadedControls ? committedPage : undefined;
+  const findPage = findShown ? committedPage : undefined;
   const addressPage = editing && loadedPage !== undefined && draft.page !== undefined && tabHost.session.current(draft.page, tabId)
     ? draft.page : undefined;
   const libraryInFront = standalone && tabs.layer === "Library" && library.state?.confirming === false
     && reviewed === undefined && readingPage === undefined;
-  const loadedLayer = !loadedControls ? undefined
+  const loadedLayer = findPage !== undefined ? "browser-find" : !loadedControls ? undefined
     : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher"
       : addressPage !== undefined ? "browser-loaded-address"
       : libraryInFront ? "browser-library" : undefined;
@@ -275,16 +285,16 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       return current() ? (anchor) => current() && root.contains(anchor) : undefined;
     });
   };
-  const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address" | "Switcher" | "Menu") => {
+  const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address" | "Switcher" | "Menu", finding = false) => {
     if (browserRoot.current !== root || root.dataset.alphaThinReady !== loadedVisit) return undefined;
     const [current, sharing] = runtime.runSync(Effect.all([
       Effect.flatMap(Machine, (tabs) => tabs.get()), Effect.flatMap(ShareMachine, (share) => share.get()),
     ]));
     const shown = page.runSync(Effect.flatMap(PageMachine, (model) => model.get()));
     const ready = !sharing.handoff.showing && review.held === undefined && current.selected === tab && current.layer === layer && current.erasing === "Kept"
-      && shown.load === state.load && shown.phase === "Shown" && shown.secure && !shown.finding
+      && shown.load === state.load && shown.phase === "Shown" && shown.secure && shown.finding === finding
       && tabHost.session.current(captured, idOf(current.selected));
-    return ready ? current : undefined;
+    return ready ? { tabs: current, page: shown } : undefined;
   };
   const bindMenuClose = (button: HTMLButtonElement | null) => {
     if (button === null || loadedPage === undefined) return;
@@ -335,7 +345,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     if (button === null || loadedPage === undefined) return;
     return thinScreenDestination(button, () => {
       const root = browserRoot.current;
-      const before = root === null ? undefined : currentLoadedVisit(root, loadedPage, "Switcher");
+      const before = root === null ? undefined : currentLoadedVisit(root, loadedPage, "Switcher")?.tabs;
       if (before === undefined || !canOpenTab(before, "Normal")) return undefined;
       const started = openTab(before, "Normal");
       return (anchor) => {
@@ -351,12 +361,51 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       };
     });
   };
+  const bindFindOpen = (button: HTMLButtonElement | null) => {
+    if (button === null || loadedPage === undefined) return;
+    return thinScreenDestination(button, () => {
+      const root = browserRoot.current;
+      if (root === null || currentLoadedVisit(root, loadedPage, "Menu") === undefined) return undefined;
+      return (anchor) => anchor === root && currentLoadedVisit(root, loadedPage, "Uncovered", true) !== undefined
+        && anchor.querySelector('input[type="search"][data-alpha-thin-control]') !== null;
+    });
+  };
+  const bindFindField = (input: HTMLInputElement | null) => {
+    if (input === null || findPage === undefined) return;
+    return bindScreenFill(input, (text) => {
+      const root = browserRoot.current;
+      if (root === null || input.value !== finding || runtime.runSync(pages.sought(tab)) !== finding) return undefined;
+      const before = currentLoadedVisit(root, findPage, "Uncovered", true)?.page;
+      if (before === undefined) return undefined;
+      return {
+        apply: () => seek(text),
+        confirmed: () => {
+          const current = currentLoadedVisit(root, findPage, "Uncovered", true)?.page;
+          return input.value === text && runtime.runSync(pages.sought(tab)) === text && current !== undefined
+            && (text === "" ? current.find.status === "Idle" && current.matches === 0 && current.position === 0
+              : current.find.ticket === before.find.ticket + 1);
+        },
+      };
+    });
+  };
+  const bindFindClose = (button: HTMLButtonElement | null) => {
+    if (button === null || findPage === undefined) return;
+    return thinScreenDestination(button, () => {
+      const root = browserRoot.current;
+      if (root === null || currentLoadedVisit(root, findPage, "Uncovered", true) === undefined) return undefined;
+      return (anchor) => anchor === root && currentLoadedVisit(root, findPage, "Uncovered") !== undefined
+        && runtime.runSync(pages.sought(tab)) === "";
+    });
+  };
   const offered: (BrowserMenuItem | false)[] = [
     (native || can({ type: "reload" })) && { label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } },
     canOpenTab(tabs, "Normal") && { label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.() },
     canOpenTab(tabs, "Private") && { label: "Private tab", name: "New private tab", icon: <PrivateMark aria-hidden className="size-5" />, onSelect: () => opening("Private")?.() },
     hasLibrary && { label: booked ? "Bookmarked" : "Bookmark", icon: <Star fill={booked ? "currentColor" : "none"} />, disabled: !canBookmark, onSelect: chooseBookmark },
-    hasLibrary && { label: "Library", name: "Library, bookmarks and history", icon: <Clock />, onSelect: openLibrary, thinLibrary: menuInFront ? bindMenuDestination : undefined },
+    hasLibrary && { label: "Library", name: "Library, bookmarks and history", icon: <Clock />, onSelect: openLibrary,
+      thin: menuInFront ? { layer: "browser-library", ref: bindMenuDestination } : undefined },
+    native && { label: "Find in page", icon: <Search />, onSelect: () => void runtime.runPromise(openFindFromMenu(tab)),
+      thin: menuInFront ? { layer: "browser-find", ref: bindFindOpen } : undefined },
     native && canShare && { label: "Share", icon: <Share2 />, onSelect: () => void runtime.runPromise(offerShare("System", binding)) },
     !native && canShare && binding !== undefined && { label: "Copy link", icon: <Link />, onSelect: () => void runtime.runPromise(offerShare("Copy", binding)) },
     { label: "Passwords", name: "Password manager", icon: <Lock />, onSelect: () => void runtime.runPromise(openPasswords) },
@@ -423,9 +472,10 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       {editing && <AddressChoices runtime={runtime} query={draft.text} privateTab={privateTab} privateNotice={privateNotice} refusal={state.refused && refusal?.from === "Address" ? refusal.message : undefined} onOpen={submit} />}
       {findShown && (
         <BrowserFindBar value={finding} onValueChange={seek} status={findStatus}
+          thin={findPage === undefined ? undefined : { revision: pagesRevision, fieldRef: bindFindField, closeRef: bindFindClose }}
           onPrevious={can({ type: "findNext", forward: false }) ? () => void send({ type: "findNext", forward: false }) : undefined}
           onNext={can({ type: "findNext", forward: true }) ? () => void send({ type: "findNext", forward: true }) : undefined}
-          onClose={() => { if (can({ type: "closeFind" })) void send({ type: "closeFind" }); }} />
+          onClose={closeFind} />
       )}
       {tabs.layer === "Menu" && <BrowserMenu items={offered.filter((item) => item !== false)} onClose={uncover}
         thinClose={menuInFront ? bindMenuClose : undefined} />}

@@ -2447,7 +2447,7 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneEvents).toEqual([event]);
   }, 30_000);
 
-  // spec/app/browser/library.md, "Story: Keep bookmarks"; spec/app/browser/address.md, "Story: Watch a page load"
+  // spec/app/browser/library.md, "Story: Keep bookmarks"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Find in page"
   it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -2560,7 +2560,7 @@ describe("Browser hit-test", () => {
       const offered = thinOffer();
       const labels = layer === "browser-page" ? ["Edit address", label, "Menu"]
         : layer === "browser-switcher" ? [label, "New tab"]
-          : layer === "browser-menu" ? ["Close menu", label] : [label];
+          : layer === "browser-menu" ? ["Close menu", label, "Find in page"] : [label];
       expect(offered).toMatchObject({ view: "browser", layer });
       expect(offered?.controls.map(({ role, label }) => ({ role, label }))).toEqual(labels.map((label) => ({ role: "button", label })));
       expect(offered?.controls.every(({ id }) => typeof id === "string")).toBe(true);
@@ -2662,6 +2662,39 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(earlierClose ?? "")).toBe("refused");
     await actThin("Close menu");
     await expect.element(menuPanel).not.toBeInTheDocument();
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
+
+    const findMenu = menuPanel.getByRole("button", { name: "Find in page", exact: true });
+    const findBar = page.getByRole("search", { name: "Find in page", exact: true });
+    const findField = findBar.getByRole("searchbox", { name: "Find in page", exact: true });
+    const closeFind = findBar.getByRole("button", { name: "Close find in page", exact: true });
+    await openMenu();
+    await expect.element(findMenu).toBeEnabled();
+    await findMenu.click();
+    await expect.element(findField).toHaveValue("");
+    const earlierFind = thinOffer()?.controls.find(({ role }) => role === "field")?.id;
+    expect(earlierFind).toBeTypeOf("string");
+    await findField.fill("content");
+    expect(thinBridge()?.perform(earlierFind ?? "", "retired search")).toBe("refused");
+    await actThin("Find in page", "article");
+    await expect.element(findField).toHaveValue("article");
+    await expect.element(findBar.getByRole("status")).toHaveTextContent("1 of 1");
+    const offeredFind = thinOffer();
+    expect(offeredFind).toMatchObject({ view: "browser", layer: "browser-find", controls: [
+      { role: "field", label: "Find in page", id: expect.any(String) },
+      { role: "button", label: "Close find in page", id: expect.any(String) },
+    ] });
+    for (const hidden of ["article", loadedContent, loadedTitle, loadedUrl, "1 of 1", "retained-search"]) {
+      expect(JSON.stringify(offeredFind)).not.toContain(hidden);
+    }
+    await closeFind.click();
+    await expect.element(findBar).not.toBeInTheDocument();
+    await openMenu();
+    await actThin("Find in page");
+    await expect.element(findField).toHaveValue("");
+    await actThin("Close find in page");
+    await expect.element(findBar).not.toBeInTheDocument();
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
     expect(visits()).toEqual(before);
 
@@ -2771,6 +2804,11 @@ describe("Browser hit-test", () => {
     await openLibraryAsOwner();
     expect(thinOffer()).toBeUndefined();
     await backToPage.click();
+    await menu.click();
+    await findMenu.click();
+    await expect.element(findField).toHaveValue("");
+    expect(thinOffer()).toBeUndefined();
+    await closeFind.click();
     await page.getByRole("button", { name: /^Edit address .*account\.example\.test/u }).click();
     await expect.element(address).toBeVisible();
     expect(thinOffer()).toBeUndefined();

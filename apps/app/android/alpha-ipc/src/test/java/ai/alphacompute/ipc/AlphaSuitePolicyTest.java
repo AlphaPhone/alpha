@@ -268,6 +268,17 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Close menu", "Library, bookmarks and history"), menu.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(otherCarrier, menuOffer));
         assertNull(ThinNotesObservation.offer(browser, menuOffer.replace("Close menu", "Share")));
+        assertNotNull(ThinNotesObservation.offer(browser, menuOffer.replace("Close menu", "Find in page")));
+
+        String findOffer = offered.replace("browser-switcher", "browser-find").replace("Back to page", "Close find in page")
+            .replace("\"role\":\"button\",\"label\":\"New tab\"", "\"role\":\"field\",\"label\":\"Find in page\"");
+        var find = ThinNotesObservation.offer(browser, findOffer);
+        assertNotNull(find);
+        assertEquals("Find in page", find.publicTitle());
+        assertEquals(List.of("Close find in page", "Find in page"), find.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, findOffer));
+        assertNull(ThinNotesObservation.offer(browser, findOffer.replace("Close find in page", "Next match")));
+        assertNull(ThinNotesObservation.offer(browser, findOffer.replace("\"label\":\"Find in page\"", "\"label\":\"Find in page\",\"value\":\"private query\"")));
     }
 
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
