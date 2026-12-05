@@ -238,9 +238,11 @@ pure def sometimesAReadFailed(s: Calendar): bool = s.phone.status == R::Failed a
 > when the screen stays on past midnight.
 
 Ask Alpha is available inside the open month dialog. It can fill Calendar
-month or Calendar year and press a named day. The days and their controls
-behind the dialog stay outside that turn, and closing and reopening the
-dialog retires a turn's earlier choice of control.
+month or Calendar year and press a named day. In the standalone app it can
+also press Previous month or Next month. The press confirms the exact month
+drawn in the same chooser and keeps the selected day. The days and their
+controls behind the dialog stay outside that turn. Closing and reopening
+the dialog retires a turn's earlier choice of control.
 
 ### The agenda always starts today
 

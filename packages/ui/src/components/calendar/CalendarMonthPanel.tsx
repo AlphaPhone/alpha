@@ -38,6 +38,8 @@ export type CalendarMonthPanelProps = Omit<ComponentProps<"div">, "children"> & 
   onRestoreFocus?: () => void;
   /** Standalone screen scope after picking a day or closing the chooser. */
   closeLayer?: string;
+  /** Standalone screen scope and rendered month expected after each available month step. */
+  thinMonthStep?: { readonly layer: string; readonly current: string; readonly previous: string | undefined; readonly next: string | undefined };
   /** The weeks of the month shown, Monday first. */
   days: ReadonlyArray<CalendarMonthDay>;
   /** Under the grid: the layouts and what else the calendar offers. */
@@ -47,12 +49,13 @@ export type CalendarMonthPanelProps = Omit<ComponentProps<"div">, "children"> & 
 };
 
 /** The month dialog under Calendar's title: choose a month and a year, step through months, and pick a day. */
-export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear, onPrevious, onNext, onClose, onRestoreFocus, closeLayer, days, wide, className, children, ...props }: CalendarMonthPanelProps) {
+export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear, onPrevious, onNext, onClose, onRestoreFocus, closeLayer, thinMonthStep, days, wide, className, children, ...props }: CalendarMonthPanelProps) {
   const select = cn(focusRing, "min-h-11 min-w-0 rounded-sm border-0 bg-transparent text-lead leading-plain text-foreground");
   const icon = cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent [&_svg]:size-5.5");
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent withAskAlpha aria-modal="true" aria-describedby={undefined} data-alpha-calendar-month=""
+        data-alpha-thin-layer={thinMonthStep?.layer} data-alpha-thin-ready={thinMonthStep?.current}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           const owner = event.currentTarget instanceof HTMLElement ? event.currentTarget.ownerDocument : document;
@@ -68,8 +71,10 @@ export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear
             <select aria-label="Calendar year" data-alpha-thin-control={closeLayer === undefined ? undefined : ""} value={year} onChange={(event) => onYear(Number(event.target.value))} className={cn(select, "w-auto min-w-18.5")}>
               {years.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
             </select>
-            <button type="button" aria-label="Previous month" onClick={onPrevious} className={icon}><ChevronLeft aria-hidden /></button>
-            <button type="button" aria-label="Next month" onClick={onNext} className={icon}><ChevronRight aria-hidden /></button>
+            <button type="button" aria-label="Previous month" onClick={onPrevious} className={icon}
+              data-alpha-thin-control={thinMonthStep?.previous === undefined ? undefined : thinMonthStep.layer} data-alpha-thin-ready={thinMonthStep?.previous}><ChevronLeft aria-hidden /></button>
+            <button type="button" aria-label="Next month" onClick={onNext} className={icon}
+              data-alpha-thin-control={thinMonthStep?.next === undefined ? undefined : thinMonthStep.layer} data-alpha-thin-ready={thinMonthStep?.next}><ChevronRight aria-hidden /></button>
             <DialogClose className={icon} aria-label="Close month" data-alpha-thin-control={closeLayer}><X aria-hidden /></DialogClose>
           </div>
           <div className="grid grid-cols-7 gap-y-0.5">

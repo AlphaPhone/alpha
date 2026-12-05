@@ -2032,15 +2032,43 @@ describe("Browser hit-test", () => {
     const chooser = page.getByRole("dialog", { name: "Choose calendar date", exact: true });
     await expect.element(chooser).toBeVisible();
     expect(thinOffer()?.layer).toBe("calendar-date");
+    const month = chooser.getByRole("combobox", { name: "Calendar month", exact: true });
+    const year = chooser.getByRole("combobox", { name: "Calendar year", exact: true });
+    const next = chooser.getByRole("button", { name: "Next month", exact: true });
+    await expect.element(next).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Next month"))
+      .toMatchObject({ role: "button", label: "Next month", id: expect.any(String) });
+    await actThin("Next month");
+    await expect.element(month).toHaveValue("11");
+    await expect.element(year).toHaveValue("2026");
+    await actThin("Next month");
+    await expect.element(month).toHaveValue("0");
+    await expect.element(year).toHaveValue("2027");
+    await expect.element(chooser.getByRole("button", { name: "Friday January 15", exact: true })).toBeVisible();
+    await actThin("Previous month");
+    await expect.element(month).toHaveValue("11");
+    await expect.element(year).toHaveValue("2026");
+    const staleNext = thinOffer()?.controls.find(({ label }) => label === "Next month")?.id ?? "";
+    expect(staleNext).not.toBe("");
+    await chooser.getByRole("button", { name: "Previous month", exact: true }).click();
+    await expect.element(month).toHaveValue("10");
+    expect(thinBridge()?.perform(staleNext)).toBe("refused");
+    await chooser.getByRole("button", { name: "Close month", exact: true }).click();
+    await expect.element(chooser).not.toBeInTheDocument();
+    await actThin("Choose date: November");
+    await expect.element(chooser.getByRole("button", { name: "Wednesday November 25", exact: true })).toHaveAttribute("aria-current", "date");
+    expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
+
     await actThin("Calendar year", "2027");
-    await expect.element(chooser.getByRole("combobox", { name: "Calendar year", exact: true })).toHaveValue("2027");
+    await expect.element(year).toHaveValue("2027");
     await actThin("Calendar year", "2026");
     await actThin("Calendar month", "December");
-    await expect.element(chooser.getByRole("combobox", { name: "Calendar month", exact: true })).toHaveValue("11");
+    await expect.element(month).toHaveValue("11");
     await actThin("Tuesday December 8");
     await expect.element(chooser).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: /^December date fixture,/ })).toBeVisible();
     expect(world.calendar.phoneEvents).toHaveLength(1);
+    expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
   }, 30_000);
 
   it('Fills a new event in the packaged Calendar view (spec/app/calendar/editor.md, "Story: Write an event")', async () => {

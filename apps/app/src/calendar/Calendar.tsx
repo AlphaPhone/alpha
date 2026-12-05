@@ -659,12 +659,17 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus }: CalendarP
   const s = view.state;
   if (!s) return null;
   const first = monthStart(s.anchor, shift);
+  const following = monthStart(s.anchor, shift + 1);
   const firstDate = dateOf(first);
   const year = firstDate.getFullYear();
   const firstYear = Math.max(1, year - 50);
   const lastYear = Math.min(9999, year + 50);
   const lead = (firstDate.getDay() + 6) % 7;
-  const cells = monthCells(monthStart(s.anchor, shift + 1) - first, lead);
+  const cells = monthCells(following - first, lead);
+  const monthMark = (day: number) => {
+    const shownYear = dateOf(day).getFullYear();
+    return shownYear >= 1 && shownYear <= 9999 ? String(day) : undefined;
+  };
   const anchorDate = dateOf(s.anchor);
   const toMonth = (year: number, month: number) => setShift((year - anchorDate.getFullYear()) * 12 + month - anchorDate.getMonth());
   const canClose = view.can({ type: "closeOverlay" });
@@ -683,7 +688,8 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus }: CalendarP
   };
   const selected = s.layout === "Columns" ? "Timeline" : s.layout;
   return (
-    <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} data-alpha-thin-layer="calendar-date" closeLayer="calendar-day"
+    <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} closeLayer="calendar-day"
+      thinMonthStep={{ layer: "calendar-date", current: String(first), previous: monthMark(monthStart(s.anchor, shift - 1)), next: monthMark(following) }}
       months={monthChoices}
       years={Array.from({ length: lastYear - firstYear + 1 }, (_, at) => firstYear + at).map((option) => ({ value: option, label: String(option) }))}
       onMonth={(month) => toMonth(year, month)} onYear={(nextYear) => toMonth(nextYear, firstDate.getMonth())}
