@@ -426,13 +426,13 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const count = !listing && !largeAgenda && s.wide ? daysFor(room, layout?.textScale ?? 100) : 1;
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
   return (
-    <div ref={surface} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
+    <div ref={surface} data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
       <div className="relative shrink-0">
         <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
           {month ? null : view.can({ type: "goToday" }) ? <CalendarHeaderAction aria-label="Today" onClick={send({ type: "goToday" })}><CalendarDays aria-hidden /></CalendarHeaderAction> : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
-            <CalendarHeaderAction aria-label="Search events" onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
+            <CalendarHeaderAction aria-label="Search events" data-alpha-thin-control={searching ? undefined : "calendar-search"} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
           ) : null}
           {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
             <CalendarHeaderAction aria-label="Calendars" onClick={() => { if (s.overlay !== "CalendarsSheet") void view.send({ type: "openCalendars" }); }}><Layers aria-hidden /></CalendarHeaderAction>
@@ -969,7 +969,7 @@ function Searching({ runtime, rows, from, until, disconnected }: CalendarProps &
   if (s === undefined || open === undefined) return null;
   return (
     <>
-      <CalendarSearchBar aria-label="Search events" placeholder="Search events" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
+      <CalendarSearchBar aria-label="Search events" data-alpha-thin-control="" closeLayer="calendar" placeholder="Search events" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
         onClose={() => void send({ type: "closeOverlay" })} />
       <CalendarList aria-label="Search results" className={dockClearance} range={`Searching ${monthDayYear.format(from)} – ${monthDayYear.format(until - 1)}`}>
         <Days rows={found} today={s.today} from={from} open={open} empty={disconnected ? "Not connected" : typed.length > 0 ? "No matching events" : "No events"} />

@@ -539,6 +539,9 @@ The Files naming cards can offer their name field and cancellation.
 Creating a folder or confirming a rename is consequential. Reminders
 can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
+Contacts can name the parts of an open new-contact draft without sharing
+their values, and saving is consequential. Calendar and Maps can offer
+their open search fields without attaching the search query to the turn.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. Core
