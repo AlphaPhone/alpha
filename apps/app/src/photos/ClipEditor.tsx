@@ -3,6 +3,7 @@ import { Crop, Pause, Play, RotateCw } from "lucide-react";
 import { useRef, type PointerEvent } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import type { Edit } from "../../gen/app__photos__viewer.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
 
 interface Props {
   readonly duration: number;
@@ -24,6 +25,13 @@ function clock(tenths: number): string {
   const minutes = Math.floor(tenths / 600);
   const seconds = ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
   return `${minutes}:${seconds}`;
+}
+
+function trimSeconds(text: string): number | undefined {
+  const decimal = /^(\d+)(?:\.(\d))?$/u.exec(text);
+  if (decimal === null) return undefined;
+  const tenths = Number(decimal[1]) * 10 + Number(decimal[2] ?? 0);
+  return Number.isSafeInteger(tenths) ? tenths : undefined;
 }
 
 /** Trim, preview, rotate and center crop the exact clip on screen. */
@@ -61,6 +69,14 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, onTri
           const min = start ? 0 : Math.min(duration, edit.start + 1);
           const max = start ? Math.max(0, edit.end - 1) : duration;
           return <div key={handle} role="slider" tabIndex={!canTrim ? -1 : 0} aria-label={start ? "Start seconds" : "End seconds"}
+            ref={(node) => node && canTrim ? bindScreenFill(node, (text) => {
+              const requested = trimSeconds(text);
+              if (requested === undefined || requested < min || requested > max) return undefined;
+              return {
+                apply: () => trim(handle, requested),
+                confirmed: () => node.getAttribute("aria-valuenow") === String(requested / 10),
+              };
+            }) : undefined}
             aria-valuenow={value / 10} aria-valuemin={min / 10} aria-valuemax={Math.max(min, max) / 10}
             aria-valuetext={`${(value / 10).toFixed(1)} seconds`} aria-disabled={!canTrim || undefined}
             className={cn(focusRing, "absolute top-0 z-10 flex h-14 w-11 -translate-x-1/2 touch-none cursor-ew-resize items-center justify-center rounded-md")}

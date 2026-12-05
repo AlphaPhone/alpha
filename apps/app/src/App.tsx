@@ -786,7 +786,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           hidden={assistantHidden}
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
           className={cn(
-            "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-photos-clip-editor]:invisible in-data-[alpha-covers-assistant]:invisible",
+            "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-covers-assistant]:invisible",
             comms && "shrink-0",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
             !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",

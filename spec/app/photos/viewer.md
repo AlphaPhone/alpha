@@ -514,6 +514,11 @@ pure def sometimesMovedOn(s: Viewer): bool = s.open == 2 and s.read.ticket >= 2 
 > a video and play the part I kept, see the result, and save it as a copy or
 > in place of the photo, knowing that what is saved is what I saw.
 
+Ask Alpha stays available while a video is open for editing. It can fill
+Start seconds and End seconds to tenths of a second within the range shown
+by the trim handles. Saving the video copy requires the owner's review of
+the current edit.
+
 ### The editor opens over an item read, untouched, never from the lock screen, while no earlier save is unresolved
 
 ```quint
