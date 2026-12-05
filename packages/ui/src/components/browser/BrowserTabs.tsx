@@ -45,7 +45,7 @@ export function BrowserTabs({ leading, tabs, onPick, onClose, onNew, onNewPrivat
       <div className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5")}>
         <div className="grid grid-cols-2 gap-3">
           {tabs.map((tab, position) => (
-            <div key={tab.id} className={cn("relative overflow-hidden rounded-tile bg-secondary p-1.5", tab.current && "ring-2 ring-primary ring-inset")}>
+            <div key={tab.id} data-screen-withheld={tab.private ? "" : undefined} className={cn("relative overflow-hidden rounded-tile bg-secondary p-1.5", tab.current && "ring-2 ring-primary ring-inset")}>
               <button type="button" aria-current={tab.current || undefined} onClick={() => onPick?.(tab.id)} disabled={onPick === undefined} className={cn(focusRing, "block w-full rounded-lg text-left focus-visible:-outline-offset-focus")}>
                 <div className={cn("h-37.5 rounded-lg border border-border", tab.private ? "bg-foreground opacity-85" : "bg-secondary")} />
                 <div className="p-2">
