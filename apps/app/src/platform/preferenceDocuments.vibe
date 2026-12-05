@@ -1,11 +1,10 @@
 // spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/settings/preferences.md, "What the phone could not read is taken as asking first, loading no images and sharing nothing"
-import { newPhone, type Share } from "../../gen/app__settings__preferences.effect.vibe"
+import { Schemas, newPhone, type Chosen, type Share } from "../../gen/app__settings__preferences.effect.vibe"
 
 /** Where the phone keeps the appearance and the device preferences, and where the previous Alpha kept its own. */
 export const preferenceKeys = { appearance: "alpha.appearance", choices: "alpha.preferences", previousAppearance: "alpha.appearance.v1", previousChoices: "alpha.browser.device.v1" }
 
 export schema Appearance { theme: "System" | "Light" | "Dark"; legible: boolean }
-export schema Choices { askFirst: boolean; images: boolean; shares: ReadonlyArray<"AgentLocation" | "BrowserPage" | "GmailChanges" | "CalendarEdits" | "TelegramContext" | "SlackContext"> }
 schema PreviousChoices {
   askBeforeAgentActions?: boolean
   agentLocationEnabled?: boolean
@@ -16,7 +15,7 @@ schema PreviousChoices {
 }
 
 // spec/app/settings/preferences.md, "A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail and Calendar"
-export const fresh: Choices = newPhone
+export const fresh: Chosen = newPhone
 
 const json = <A>(schema: Schema.Codec<A, A>) => Schema.fromJsonString(schema)
 
@@ -29,8 +28,8 @@ export function appearanceDocument(own: string | undefined, previous: string | u
 }
 
 /** Decodes saved sharing choices; a present unreadable document keeps the existing refusal of sharing. */
-export function choicesDocument(own: string | undefined, previous: string | undefined): Choices | undefined {
-  if (own !== undefined) return Schema.decodeUnknownOption(json(Choices))(own) |> Option.getOrUndefined(%)
+export function choicesDocument(own: string | undefined, previous: string | undefined): Chosen | undefined {
+  if (own !== undefined) return Schema.decodeUnknownOption(json(Schemas.Chosen))(own) |> Option.getOrUndefined(%)
   if (previous === undefined) return fresh
   const was = Schema.decodeUnknownOption(json(PreviousChoices))(previous)
   if (Option.isNone(was)) return undefined

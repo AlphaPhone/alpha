@@ -3,6 +3,7 @@ import { Button, Dialog, DialogContent, DialogTitle, Input, SearchField, Skeleto
 import { Check, ChevronLeft, ChevronRight, File as FileIcon, Folder, Image, X } from "lucide-react";
 import { memo, useCallback, useRef } from "react";
 import type { Tab } from "../../gen/app__assistant__attachments.ts";
+import type { Status } from "../../gen/kit__read.ts";
 import { native } from "../platform/index.vibe";
 
 /** A source row already admitted by the picker for this view. */
@@ -26,7 +27,7 @@ export interface AttachmentSourcesProps {
   readonly rows: readonly AttachmentSourceRow[];
   readonly selected: number;
   readonly reading: boolean;
-  readonly status: "Idle" | "Loading" | "Loaded" | "Failed";
+  readonly status: Status;
   readonly problem?: string;
   readonly truncated?: boolean;
   readonly access?: { readonly label: string; readonly run: () => void };

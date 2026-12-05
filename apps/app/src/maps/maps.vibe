@@ -18,7 +18,7 @@ import { Machine as Shell, homeShowing, showing } from "../../gen/app__shell.eff
 import { readSignInStatus, signInBridge } from "../account/bridge.vibe"
 import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting, networkSighting, roughPosition } from "../platform/index.vibe"
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
-import { Atlas, type AtlasStore, type Coverage, type Spot, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
+import { Atlas, type AtlasStore, type Coverage, type Spot, type FirstAnswer, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
 import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
 import { dropHandedQuery, handedQuery, offerHandedQuery, watchHandoff } from "./handoff.ts"
 
@@ -115,6 +115,12 @@ effect function askedUnder<A>(call: (client: CloudClient, signal: AbortSignal) =
 
 const asked = <A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>) => askedUnder(call, held)
 
+/** The first tile of a coverage's map asked of Cloud through `client`, with when Cloud answered it. */
+effect function firstTile(client: CloudClient, tile: ReturnType<typeof tileUnder>, hold: typeof held): FirstAnswer!Unanswered!(Cloud | Time | Screen.Machine) {
+  const answer = try askedUnder((_, signal) => client.mapsTile(tile, { signal }), hold)
+  return { ...answer, at: try (try Time).now() }
+}
+
 function offerOf(coverage: Coverage): Offer {
   if (!coverage.available) return noOffer
   const modes: ReadonlyArray<string> = coverage.capabilities.modes
@@ -130,11 +136,15 @@ export function coverageOf(state: State, store: AtlasStore): Coverage | undefine
   return state.link.provider === 0 ? undefined : store.coverage(state.link.coverage.ticket)
 }
 
-// spec/app/maps/connection.md, "Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account"; spec/app/maps/connection.md, "Opening Maps, regaining the network or Retry reads the coverage again only when no provider is working"
+/** A tile's key, as the atlas keeps it: `z/x/y`. */
+const tileKey = (tile: { readonly z: number; readonly x: number; readonly y: number }): string => `${tile.z}/${tile.x}/${tile.y}`
+
+// spec/app/maps/connection.md, "Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account"; spec/app/maps/connection.md, "Opening Maps, regaining the network or Retry reads the coverage again only when no provider is working"; spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
 effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | Atlas) {
   const cloud = try Cloud
   const store = try Atlas
   const { link } = try (try Screen.Machine).get()
+  const asked = store.takeFirst()
   return effect {
     const boundTo = store.readAheadCredential(link.account)
     const credential = boundTo === undefined ? undefined : try readAheadCredential()
@@ -150,13 +160,16 @@ effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | At
     if (!found.available) return { type: "answerCoverage", ticket, ok: true, covered: false, google: false, offer: noOffer }
     if (found.capabilities.map && found.tiles !== undefined) {
       const first = tileUnder(openingOf(store.snapshot().view, "raster"), found.tiles)
+      const key = tileKey(first)
+      const early = asked !== undefined && asked.credential === boundTo && asked.key === key ? asked : undefined
       const probe = effect {
-        const answer = try askedUnder((_, signal) => client.mapsTile(first, { signal }), tileHeld)
-        return { ok: true as const, bytes: answer.bytes, maxAge: answer.maxAgeSeconds }
+        const answer = try (early === undefined ? firstTile(client, first, tileHeld) : Fiber.join(early.read))
+        return { ok: true as const, bytes: answer.bytes, maxAge: answer.maxAgeSeconds, at: answer.at }
       } catch (failed) => ({ ok: false as const, cause: failed.cause })
+      if (!probe.ok && early !== undefined) try tileHeld(probe.cause, link.account)
       const current = (try (try Screen.Machine).get()).link
       if (current.account !== link.account || current.coverage.ticket !== ticket) throw new Unanswered({ cause: "The Maps coverage read retired" })
-      if (probe.ok) store.putTile(`${first.z}/${first.x}/${first.y}`, probe.bytes, probe.maxAge, try (try Time).now())
+      if (probe.ok) store.putTile(key, probe.bytes, probe.maxAge, probe.at)
       else if (boundTo !== undefined && probe.cause instanceof CloudError && probe.cause.failure.tag === "CloudCredentialInvalid") {
         try accountRead()
         throw new Unanswered({ cause: probe.cause })
@@ -729,27 +742,40 @@ export effect function tileAhead(z: number, x: number, y: number): void!!(Cloud 
   if (Option.isSome(found) && tileReadKey(current, key) === readKey) store.putTile(key, found.value.bytes, found.value.maxAgeSeconds, try (try Time).now())
 }
 
+/** Who `client` says is signed in, by the atlas's number: 0 where Cloud refused the credential, nothing where it could not tell. */
+effect function whoIs(client: CloudClient): (number | undefined)!!Atlas {
+  const store = try Atlas
+  return try (tryPromise({ try: (signal) => client.account({ signal }), catch: (cause) => new Unanswered({ cause }) })
+    |> Effect.match(%, {
+      onSuccess: (owner): number | undefined => store.accountOf(owner.id),
+      onFailure: (failure): number | undefined => (failure.cause instanceof CloudError && failure.cause.failure.tag === "CloudCredentialInvalid" ? 0 : undefined),
+    }))
+}
+
+/** What Cloud said of the account when it was asked together with the coverage, and whether both were held for the reads that take them. */
+interface Together {
+  readonly account: number | undefined
+  readonly kept: boolean
+}
+
 // spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"; spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance"
-/** Reads who is signed in, using the fresh answer read ahead for the current credential. */
-effect function accountRead(): void!!(Cloud | Time | Screen.Machine | Atlas) {
+/** Reads who is signed in, using the fresh answer read ahead for the current credential, or what the opening's own read said. */
+effect function accountRead(early?: Fiber.Fiber<Together>): void!!(Cloud | Time | Screen.Machine | Atlas) {
   const { client } = try Cloud
   const store = try Atlas
   const pending = store.openingReadAhead()
   if (pending !== undefined) try Deferred.await(pending)
+  const said = early === undefined ? undefined : try join early
   try Semaphore.withPermit(store.accountReads, effect {
     const credential = store.hasReadAhead(try (try Time).now()) ? try readAheadCredential() : undefined
     const ahead = credential === undefined ? undefined : store.takeAccountAhead(try (try Time).now(), credential)
     if (ahead === undefined) store.retireReadAhead()
-    const number = ahead ?? try (tryPromise({ try: () => client.account(), catch: (cause) => new Unanswered({ cause }) })
-      |> Effect.match(%, {
-        onSuccess: (owner): number | undefined => store.accountOf(owner.id),
-        onFailure: (failure): number | undefined => (failure.cause instanceof CloudError && failure.cause.failure.tag === "CloudCredentialInvalid" ? 0 : undefined),
-      }))
+    const number = ahead ?? (said?.kept === false ? said.account : try whoIs(client))
     if (number === undefined) return
     const screen = try Screen.Machine
     const { link } = try screen.get()
     if (link.known && link.account === number) return
-    store.forget()
+    store.forget(ahead === undefined ? undefined : credential)
     try ignore(screen.send({ type: "changeAccount", account: number }))
   })
 }
@@ -759,6 +785,19 @@ effect function readAheadCredential(): (CredentialId | undefined)!!Cloud {
   if (signInBridge() === undefined) return undefined
   const status = Option.getOrUndefined(try readSignInStatus())
   return status?.account.kind === "signedIn" ? status.account.credentialId : undefined
+}
+
+/** Asks Cloud through `credential` for the account and its coverage at once, and holds both for the reads that take them while a signed-in account answered. */
+effect function readTogether(credential: CredentialId, client: CloudClient): Together!!(Time | Atlas) {
+  const store = try Atlas
+  const [account, coverage] = try Effect.all([
+    whoIs(client),
+    tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
+      |> Effect.match(%, { onFailure: (): Coverage | undefined => undefined, onSuccess: (found): Coverage | undefined => found }),
+  ], { concurrency: "unbounded" })
+  const kept = account !== undefined && account !== 0
+  if (kept) store.readAhead(try (try Time).now(), account, credential, coverage)
+  return { account, kept }
 }
 
 /** Asks Cloud for the account and coverage through the same credential when Home has an idle turn. */
@@ -771,18 +810,41 @@ export effect function readAhead(): void!!(Cloud | Time | Atlas | Shell) {
   if (credential === undefined || client === undefined || !homeShowing(home) || home.assistant !== "Bar") return
   const store = try Atlas
   const done = try Deferred.make<void>()
-  const prepare = effect {
-    const [owner, coverage] = try Effect.all([
-      tryPromise({ try: (signal) => client.account({ signal }), catch: (cause) => new Unanswered({ cause }) }),
-      tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
-        |> Effect.match(%, { onFailure: (): Coverage | undefined => undefined, onSuccess: (found): Coverage | undefined => found }),
-    ], { concurrency: "unbounded" })
-    store.readAhead(try (try Time).now(), store.accountOf(owner.id), credential, coverage)
-  }
   try Effect.uninterruptibleMask((restore) => effect {
     if (!store.beginReadAhead(done)) return
-    try Effect.ensuring(restore(Effect.ignore(prepare)), Deferred.succeed(done, undefined))
+    try Effect.ensuring(restore(Effect.ignore(readTogether(credential, client))), Deferred.succeed(done, undefined))
   })
+}
+
+// spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"; spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
+/**
+ * An opening with no provider working, nothing read ahead still to take and no read ahead under way, once Cloud has named
+ * a signed-in account, asks for the account, the coverage and the coverage's first tile at once through the current
+ * credential, the tile under the raster the last coverage read ahead named while no wait holds Maps: the read of the account and
+ * coverage, if any.
+ */
+effect function readOnOpening(pending: Deferred.Deferred<void> | undefined): (Fiber.Fiber<Together> | undefined)!!(Cloud | Time | Screen.Machine | Atlas) {
+  const store = try Atlas
+  const { link } = try (try Screen.Machine).get()
+  const settled = pending === undefined || (try Deferred.isDone(pending))
+  if (link.provider !== 0 || link.coverage.status === "Loading" || !settled || !store.accountSeen() || store.hasReadAhead(try (try Time).now())) return undefined
+  try dropFirst()
+  const credential = try readAheadCredential()
+  const client = credential === undefined ? undefined : (try Cloud).clientFor(credential)
+  if (credential === undefined || client === undefined) return undefined
+  const raster = store.rasterOf(credential)
+  if (raster !== undefined && !holding(link)) {
+    const first = tileUnder(openingOf(store.snapshot().view, "raster"), raster)
+    const read = try fork firstTile(client, first, () => Effect.void)
+    store.askedFirst({ credential, key: tileKey(first), read })
+  }
+  return try fork readTogether(credential, client)
+}
+
+/** Stops and lets go of the first tile an opening asked for, which no coverage read took. */
+effect function dropFirst(): void!!Atlas {
+  const asked = (try Atlas).takeFirst()
+  if (asked !== undefined) try Fiber.interrupt(asked.read)
 }
 
 // spec/app/maps/connection.md, "A failed read is tried again"; spec/app/maps/connection.md, "Opening Maps, regaining the network or Retry reads the coverage again only when no provider is working"
@@ -818,13 +880,18 @@ const opening = started(effect {
   try Stream.runForEach(shell.changes |> Stream.map(%, (s) => showing(s, "Maps")) |> Stream.changes(%), effect (shown) => {
     if (!shown) return
     const pending = (try Atlas).openingReadAhead()
+    const early = try readOnOpening(pending)
     const grant = allowedOf(try location.permission())
     try ignore(screen.send({ type: "observeLocation", grant }))
     const caps = try device.capabilities()
     try ignore(screen.send({ type: "admitDialer", on: caps.image }))
     if (pending !== undefined) try Deferred.await(pending)
-    if (!showing(try shell.get(), "Maps")) return
-    try accountRead()
+    if (!showing(try shell.get(), "Maps")) {
+      try dropFirst()
+      if (early !== undefined) try join early
+      return
+    }
+    try accountRead(early)
     try ignore(screen.send({ type: "connect" }))
     try ignore(screen.send({ type: "quietFix" }))
   })

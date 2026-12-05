@@ -79,6 +79,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
   const mine = content.viewer === state.viewer && loaded(state);
+  const privateFile = state.secret || (state.kind === "Text" && !mine);
   const grant = recent.state.shown.key === state.item ? recent.state.shown.grant : 0;
   const file = Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))));
   const lapsedName = !usable(state) ? runtime.runSync(Effect.flatMap(Opened, (opened) => opened.nameAt(state.item))) : undefined;
@@ -139,7 +140,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           {owner({ type: "close" }) && <Button variant="ghost" size="icon" aria-label="Close" onClick={() => tell({ type: "close" })}><ChevronLeft /></Button>}
           <div className="flex-1" />
           {(askAlpha || openElsewhere || forget || email || owner(picture) || share || showDetails || (showRename && !renameTitle) || owner(move) || owner(trash)) && (
-            <Menu>
+            <Menu withheld={privateFile}>
               <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="File actions"><Ellipsis /></Button></MenuTrigger>
               <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel}>
                 {share && <MenuItem className={actionRow} onSelect={() => tell({ type: "shareFile" })}><Share2 />Share</MenuItem>}
@@ -156,7 +157,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             </Menu>
           )}
         </div>
-        <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-6 pt-1", dockClearance)}>
+        <div data-screen-withheld={privateFile ? "" : undefined} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-6 pt-1", dockClearance)}>
           <h2 aria-label={renameTitle ? name : undefined} className="font-display text-title font-light break-words">
             {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} className="block w-full text-left" onClick={startRename}>{name}</button> : name}
           </h2>
@@ -181,6 +182,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           {owner({ type: "selectAgain" }) && <Button size="sm" className="mt-3" onClick={() => tell({ type: "selectAgain" })}>Select again</Button>}
         </div>
         <FilesCard
+          screen={privateFile ? "withheld" : "reviewed"}
           open={renaming}
           onOpenChange={(open) => { if (!open) setRename(undefined); }}
           title="Rename"
@@ -213,7 +215,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             />
           </form>
         </FilesCard>
-        <FilesCard open={detailsOpen} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
+        <FilesCard screen={privateFile ? "withheld" : "reviewed"} open={detailsOpen} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
           <dl aria-label="File details" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
             <dt className="text-muted-foreground">Type</dt><dd className="wrap-anywhere">{kind}</dd>
             {bytes !== undefined && <><dt className="text-muted-foreground">Size</dt><dd className="wrap-anywhere">{bytes >= 1024 ? `${sized(bytes)} (${bytes.toLocaleString()} bytes)` : sized(bytes)}</dd></>}

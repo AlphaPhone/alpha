@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { screenShown } from "../src/assistant/screen-control.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
@@ -59,6 +60,8 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
     await fill("Phone number", "+15550101234");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    expect(screenShown("telegram", 1, false, true)).toBeUndefined();
     await press("Send code");
     await vi.waitFor(() => expect(shownText()).toContain("Enter the code"));
     await fill("Code", "12345");
@@ -617,7 +620,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Replying to Maya Lin"));
 
     await press("Attach media");
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-attach-sheet]")).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());
     expect(shownText()).toContain("Replying to Maya Lin");
 
     const photoInput = document.querySelector<HTMLInputElement>('input[aria-label="Choose photo"]')!;
@@ -644,7 +647,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Updated layout shot"));
 
     await press("Attach media");
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-attach-sheet]")).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());
     await pressOnTop("Voice note");
     await vi.waitFor(() => expect(shownText()).toContain("Choose an audio file instead."));
     const voiceInput = document.querySelector<HTMLInputElement>('input[aria-label="Choose voice note file"]')!;
@@ -660,5 +663,156 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
       mime: "audio/ogg",
       fileName: "status.ogg",
     });
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("keeps the open channel's title and handle when a chat-list refresh drops the page it was opened from", async () => {
+    const world = signedInWorld(1_700_000_800_000);
+    world.telegram.chatsPageSize = 1;
+    world.telegram.chats = [
+      chat("user:2", "Alex", { lastMessage: message(1, "user:2", "Top dialog") }),
+      chat("channel:2143108337", "Nub Catch Bot", {
+        kind: "BroadcastChannel",
+        username: "nubcatchbot",
+        canPost: false,
+        photoVersion: "901",
+        lastMessage: message(10, "channel:2143108337", "Daily catch"),
+      }),
+    ];
+    world.telegram.messages.set("user:2", [message(1, "user:2", "Top dialog")]);
+    world.telegram.messages.set("channel:2143108337", [
+      message(10, "channel:2143108337", "Daily catch", { from: "channel:2143108337", fromName: "Nub Catch Bot" }),
+    ]);
+
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) =>
+      drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Top dialog"));
+    await later(alpha, 50);
+    expect(shownText()).not.toContain("Nub Catch Bot");
+
+    await press("Load more");
+    await vi.waitFor(() => expect(shownText()).toContain("Nub Catch Bot"));
+    await press(/^Nub Catch Bot/);
+    await vi.waitFor(() => expect(shownText()).toContain("Daily catch"));
+    expect(document.querySelector("h1")?.textContent).toBe("Nub Catch Bot");
+    expect(shownText()).toContain("@nubcatchbot");
+
+    await desk((one) => one.look());
+    await vi.waitFor(() => {
+      const current = alpha.runtime.runSync(Effect.map(TelegramDesk, (d) => d.shown.get()));
+      expect(current.list.chats.map((one) => one.chat)).toEqual(["user:2"]);
+    });
+
+    expect(document.querySelector("h1")?.textContent).toBe("Nub Catch Bot");
+    expect(document.querySelector("h1")?.textContent).not.toContain("channel:2143108337");
+    expect(shownText()).toContain("@nubcatchbot");
+    const bridgeContext = alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().contexts.Telegram));
+    expect(bridgeContext?.conversation?.title).toBe("Nub Catch Bot");
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+  it("retries transient 429 Telegram media loads, keeps in-flight photos alive when new messages arrive, clears interrupted loads, and supports manual retry", async () => {
+    const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU6sAAAAASUVORK5CYII=";
+    const heldPhoto = Promise.withResolvers<Response | undefined>();
+    const interruptedPhoto = Promise.withResolvers<Response | undefined>();
+    let permanentRecovered = false;
+    const world = signedInWorld(1_700_000_900_000);
+    world.telegram.chats = [
+      chat("channel:2143108337", "Nub Catch Bot", {
+        kind: "BroadcastChannel",
+        username: "nubcatchbot",
+        canPost: false,
+        lastMessage: message(103, "channel:2143108337", "Unavailable photo"),
+      }),
+    ];
+    const channelPhoto = (msgId: number, text: string, mediaId: string) => message(msgId, "channel:2143108337", text, {
+      from: "channel:2143108337",
+      fromName: "Nub Catch Bot",
+      media: { kind: "photo", id: mediaId, mime: "image/png", size: 68, width: 1, height: 1 },
+    });
+    const deliverChannelPhoto = (msgId: number, text: string, mediaId: string, lastId: number) => {
+      const next = channelPhoto(msgId, text, mediaId);
+      world.telegram.messages.set("channel:2143108337", [next, ...(world.telegram.messages.get("channel:2143108337") ?? [])]);
+      world.telegram.chats = world.telegram.chats.map((one) =>
+        one.chat === "channel:2143108337" ? { ...one, lastMessage: { ...next, id: lastId } } : one,
+      );
+    };
+    world.telegram.messages.set("channel:2143108337", [
+      channelPhoto(103, "Unavailable photo", "704"),
+      channelPhoto(101, "Slow photo", "702"),
+      channelPhoto(100, "Busy photo", "701"),
+    ]);
+    world.telegram.mediaResponder = (key, attempt) => {
+      if (key === "channel:2143108337:100@701") {
+        if (attempt === 1) {
+          return Response.json(
+            { error: { code: "TELEGRAM_MEDIA_BUSY", message: "Other Telegram media is loading." } },
+            { status: 429 },
+          );
+        }
+        return Response.json({ media: { mime: "image/png", base64: tinyPng } });
+      }
+      if (key === "channel:2143108337:101@702") return heldPhoto.promise;
+      if (key === "channel:2143108337:102@703") {
+        return Response.json({ media: { mime: "image/png", base64: tinyPng } });
+      }
+      if (key === "channel:2143108337:103@704") {
+        return permanentRecovered
+          ? Response.json({ media: { mime: "image/png", base64: tinyPng } })
+          : Response.json({});
+      }
+      if (key === "channel:2143108337:104@705") {
+        return attempt === 1
+          ? interruptedPhoto.promise
+          : Response.json({ media: { mime: "image/png", base64: tinyPng } });
+      }
+      return undefined;
+    };
+
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) =>
+      drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
+    const mediaStatus = (msgId: number) =>
+      alpha.runtime.runSync(Effect.map(TelegramDesk, (d) => d.media.get().get(`channel:2143108337:${msgId}`)?.status));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Nub Catch Bot"));
+
+    await press(/^Nub Catch Bot/);
+    await vi.waitFor(() => expect(world.telegram.mediaReads).toContain("channel:2143108337:100@701"));
+    await vi.waitFor(() => expect(shownText()).toContain("Photo unavailable - Tap to retry"));
+    expect(world.telegram.mediaReads.filter((one) => one === "channel:2143108337:103@704").length).toBe(1);
+
+    await later(alpha, 350);
+    await vi.waitFor(() => {
+      expect(mediaStatus(100)).toBe("ready");
+      expect(mediaStatus(101)).toBe("loading");
+    });
+
+    deliverChannelPhoto(102, "Fresh photo", "703", 2001);
+    await desk((one) => one.look());
+    await vi.waitFor(() => {
+      expect(mediaStatus(102)).toBe("ready");
+      expect(mediaStatus(101)).toBe("loading");
+    });
+
+    await drawn(() => heldPhoto.resolve(Response.json({ media: { mime: "image/png", base64: tinyPng } })));
+    await vi.waitFor(() => expect(mediaStatus(101)).toBe("ready"));
+
+    permanentRecovered = true;
+    await press("Photo unavailable - Tap to retry");
+    await vi.waitFor(() => expect(mediaStatus(103)).toBe("ready"));
+    expect(shownText()).not.toContain("Photo unavailable - Tap to retry");
+
+    deliverChannelPhoto(104, "Interrupted photo", "705", 2002);
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(mediaStatus(104)).toBe("loading"));
+
+    await press("Back to chats");
+    await vi.waitFor(() => expect(mediaStatus(104)).toBeUndefined());
+
+    await press(/^Nub Catch Bot/);
+    await vi.waitFor(() => expect(mediaStatus(104)).toBe("ready"));
   });
 });

@@ -8,8 +8,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event.pull_request.merged == true && github.event.pull_request.number > 0 && github.run_attempt == '1' && format('promotion-refs/pull/{0}/merge', github.event.pull_request.number) || format('promotion-close-{0}-{1}', github.run_id, github.run_attempt) }}
-  cancel-in-progress: ${{ github.event.pull_request.merged == true && github.event.pull_request.number > 0 && github.run_attempt == '1' }}
+  group: promotion-refs/pull/${{ github.event.pull_request.number }}/merge
+  cancel-in-progress: true
 
 jobs:
   merged-pr-retired:

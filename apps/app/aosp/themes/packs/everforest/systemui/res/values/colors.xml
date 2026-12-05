@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (everforest -> systemui) -->
+<resources>
+  <color name="alpha_theme_accent">#3A4A4B</color>
+  <color name="alpha_theme_background">#1B2527</color>
+  <color name="alpha_theme_border">#425252</color>
+  <color name="alpha_theme_card">#232F31</color>
+  <color name="alpha_theme_destructive">#ED878B</color>
+  <color name="alpha_theme_foreground">#D9D1BA</color>
+  <color name="alpha_theme_muted">#2E3C3E</color>
+  <color name="alpha_theme_muted_foreground">#ADB2A2</color>
+  <color name="alpha_theme_ok">#A7C788</color>
+  <color name="alpha_theme_primary">#A7C788</color>
+  <color name="alpha_theme_primary_foreground">#101A1D</color>
+  <color name="alpha_theme_warn">#D9BE7C</color>
+  <color name="biometric_dialog_accent">#A7C788</color>
+  <color name="material_dynamic_primary80">#A7C788</color>
+  <color name="notification_shade_background_color">#1B2527</color>
+  <color name="qs_tile_icon_active">#101A1D</color>
+  <color name="shade_scrim_background_dark">#1B2527</color>
+</resources>

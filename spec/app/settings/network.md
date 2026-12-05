@@ -53,6 +53,18 @@ pure val atValues = Set(0, 4000, 20000)
 pure val nowValues = Set(0, 4000, 20000, 40000, 80000)
 ```
 
+### The owner joins a network; the phone opens and leaves the page and answers every scan, join and reading; both may scan again
+
+Only the owner's own tap hands a passphrase to Android: nothing the phone sends asks to join. The phone scans again by itself while the page shows, and the owner by Rescan.
+
+```quint
+type Sender = Owner | Phone
+
+pure def owns(by: Sender): bool = by == Owner
+
+pure def answers(by: Sender): bool = by == Phone
+```
+
 ### The passphrase leaves the page only for Android to join the network
 
 What the person typed is given to Android's join of the network they chose,
@@ -73,7 +85,9 @@ pure def readAgain(at: int, s: Network): Asked =
   val asking = T::ask(s.reading, at, limit)
   { state: { ...s, reading: asking }, out: List(ReadConnectivity({ reading: asking.read.ticket })) }
 
-pure def opened(s: Network, at: int): Asked =
+pure def canOpened(s: Network, by: Sender): bool = answers(by)
+
+pure def opened(s: Network, at: int, by: Sender): Asked =
   val scanned = if (T::busy(s.scanning)) { state: s, out: List() } else scanAgain(at, s)
   val read = if (T::busy(scanned.state.reading)) { state: scanned.state, out: List() } else readAgain(at, scanned.state)
   { state: read.state, out: scanned.out.concat(read.out) }
@@ -82,9 +96,9 @@ pure def opened(s: Network, at: int): Asked =
 ### The owner scans again once the last scan has ended
 
 ```quint
-pure def canRescan(s: Network, at: int): bool = not(T::busy(s.scanning))
+pure def canRescan(s: Network, at: int, by: Sender): bool = not(T::busy(s.scanning))
 
-pure def rescan(s: Network, at: int): Asked = scanAgain(at, s)
+pure def rescan(s: Network, at: int, by: Sender): Asked = scanAgain(at, s)
 ```
 
 ### Only the newest scan's answer is taken: the networks it found, or why it could not scan
@@ -93,19 +107,19 @@ pure def rescan(s: Network, at: int): Asked = scanAgain(at, s)
 pure val scanValues = Set(1, 2)
 pure val foundValues = Set(-1, 0, 3)
 
-pure def canScanned(s: Network, scan: int, result: Scan, found: int): bool =
-  T::canAnswer(s.scanning, scan) and result != NotScanned and (if (result == Found) found >= 0 else found == 0)
+pure def canScanned(s: Network, scan: int, result: Scan, found: int, by: Sender): bool =
+  answers(by) and T::canAnswer(s.scanning, scan) and result != NotScanned and (if (result == Found) found >= 0 else found == 0)
 
-pure def scanned(s: Network, scan: int, result: Scan, found: int): Network =
+pure def scanned(s: Network, scan: int, result: Scan, found: int, by: Sender): Network =
   { ...s, scanning: T::answer(s.scanning, result == Found), scan: result, found: found }
 ```
 
 ### A scan not answered within ten seconds is given up, and the phone could not scan
 
 ```quint
-pure def canGiveUpOnScan(s: Network, now: int): bool = T::canGiveUp(s.scanning, now)
+pure def canGiveUpOnScan(s: Network, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.scanning, now)
 
-pure def giveUpOnScan(s: Network, now: int): Network = { ...s, scanning: T::answer(s.scanning, false), scan: ScanUnavailable, found: 0 }
+pure def giveUpOnScan(s: Network, now: int, by: Sender): Network = { ...s, scanning: T::answer(s.scanning, false), scan: ScanUnavailable, found: 0 }
 ```
 
 ### Networks are listed only from a scan that found them
@@ -137,10 +151,10 @@ pure val nameValues = Set("", "home")
 pure val charactersValues = Set(0, 3, 8)
 pure val passphraseValues = Set("", "secret12")
 
-pure def canRequestJoin(s: Network, name: str, security: Security, characters: int, printable: bool, passphrase: SecretPassphrase, at: int): bool =
-  not(T::busy(s.joining)) and name != "" and fits(security, characters, printable)
+pure def canRequestJoin(s: Network, name: str, security: Security, characters: int, printable: bool, passphrase: SecretPassphrase, at: int, by: Sender): bool =
+  owns(by) and not(T::busy(s.joining)) and name != "" and fits(security, characters, printable)
 
-pure def requestJoin(s: Network, name: str, security: Security, characters: int, printable: bool, passphrase: SecretPassphrase, at: int): Asked =
+pure def requestJoin(s: Network, name: str, security: Security, characters: int, printable: bool, passphrase: SecretPassphrase, at: int, by: Sender): Asked =
   val asking = T::ask(s.joining, at, joinLimit)
   {
     state: { ...s, joining: asking, joined: NoJoin, secured: characters > 0 },
@@ -155,21 +169,21 @@ A network Android already saved is selected in its Internet panel.
 ```quint
 pure val joinValues = Set(1, 2)
 
-pure def canJoinAnswered(s: Network, join: int, joined: Joined, at: int): bool =
-  T::canAnswer(s.joining, join) and joined != NoJoin and (joined == WrongPassword implies s.secured)
+pure def canJoinAnswered(s: Network, join: int, joined: Joined, at: int, by: Sender): bool =
+  answers(by) and T::canAnswer(s.joining, join) and joined != NoJoin and (joined == WrongPassword implies s.secured)
 
 pure def readAfterJoin(at: int, s: Network): Asked = if (T::busy(s.reading)) { state: s, out: List() } else readAgain(at, s)
 
-pure def joinAnswered(s: Network, join: int, joined: Joined, at: int): Asked =
+pure def joinAnswered(s: Network, join: int, joined: Joined, at: int, by: Sender): Asked =
   readAfterJoin(at, { ...s, joining: T::answer(s.joining, joined == Connected or joined == Portal or joined == AlreadySaved), joined: joined })
 ```
 
 ### A join not answered within a minute is given up, and Alpha cannot tell whether it connected
 
 ```quint
-pure def canGiveUpOnJoin(s: Network, now: int): bool = T::canGiveUp(s.joining, now)
+pure def canGiveUpOnJoin(s: Network, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.joining, now)
 
-pure def giveUpOnJoin(s: Network, now: int, at: int): Asked =
+pure def giveUpOnJoin(s: Network, now: int, at: int, by: Sender): Asked =
   readAfterJoin(at, { ...s, joining: T::answer(s.joining, false), joined: Unverified })
 ```
 
@@ -235,10 +249,10 @@ pure def onlineOf(answered: bool, online: bool, validated: bool, portal: bool): 
   if (not(answered)) OnlineUnknown else if (portal) BehindPortal else if (not(online)) Offline
   else if (validated) Validated else UnvalidatedOnline
 
-pure def canConnectivityRead(s: Network, reading: int, answered: bool, online: bool, validated: bool, portal: bool): bool =
-  T::canAnswer(s.reading, reading)
+pure def canConnectivityRead(s: Network, reading: int, answered: bool, online: bool, validated: bool, portal: bool, by: Sender): bool =
+  answers(by) and T::canAnswer(s.reading, reading)
 
-pure def connectivityRead(s: Network, reading: int, answered: bool, online: bool, validated: bool, portal: bool): Network =
+pure def connectivityRead(s: Network, reading: int, answered: bool, online: bool, validated: bool, portal: bool, by: Sender): Network =
   { ...s, reading: T::answer(s.reading, answered), online: onlineOf(answered, online, validated, portal) }
 
 pure def lawAnUnansweredReadIsUnknown(online: bool, validated: bool, portal: bool): bool =
@@ -248,9 +262,9 @@ pure def lawAnUnansweredReadIsUnknown(online: bool, validated: bool, portal: boo
 ### A read not answered within ten seconds is given up as unknown
 
 ```quint
-pure def canGiveUpOnReading(s: Network, now: int): bool = T::canGiveUp(s.reading, now)
+pure def canGiveUpOnReading(s: Network, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.reading, now)
 
-pure def giveUpOnReading(s: Network, now: int): Network = { ...s, reading: T::answer(s.reading, false), online: OnlineUnknown }
+pure def giveUpOnReading(s: Network, now: int, by: Sender): Network = { ...s, reading: T::answer(s.reading, false), online: OnlineUnknown }
 
 pure def leadsToAReadEnds(s: Network, later: Network): bool = T::busy(s.reading) implies not(T::busy(later.reading))
 
@@ -260,9 +274,9 @@ pure val fair_giveUpOnReading = "weak"
 ### Leaving the page retires what it asked and forgets what it found; a join in flight is Android's and goes on
 
 ```quint
-pure def canLeave(s: Network): bool = T::busy(s.scanning) or T::busy(s.reading) or s.scan != NotScanned
+pure def canLeave(s: Network, by: Sender): bool = answers(by) and (T::busy(s.scanning) or T::busy(s.reading) or s.scan != NotScanned)
 
-pure def leave(s: Network): Network =
+pure def leave(s: Network, by: Sender): Network =
   { ...s, scanning: T::retire(s.scanning), scan: NotScanned, found: 0, reading: T::retire(s.reading), online: OnlineUnknown }
 ```
 

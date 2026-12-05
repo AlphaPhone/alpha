@@ -2,12 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
-import { adbFor, ALPHA_PACKAGE, isSerial, readySerials, versionCode } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, readySerials, versionCode } from "./device-adb.ts";
 import { list, record, text } from "./device-data.ts";
 import { type DeviceCaseResult, runDeviceCase } from "./device-run.ts";
 import { type PhoneSettings, readSettings, restoreSettings, type SideEffect, sideEffectsOf } from "./device-settings.ts";
-import { agentStateDir } from "./device-store.ts";
-import { conversations, loadMatrix, matrixDirectory, pickCases } from "./matrix.ts";
+import { agentStateDir, phoneClock } from "./device-store.ts";
+import { unjudged } from "./evaluate.ts";
+import { clockClause, conversations, loadMatrix, matrixDirectory, pickCases, type QaCase } from "./matrix.ts";
 
 /** A case's result in the report, with the Alpha version it ran on, since reruns into one directory add to it. */
 export type ReportedCase = DeviceCaseResult & { readonly alphaVersion: string };
@@ -46,6 +47,24 @@ export const deviceFlags = {
   matrix: { kind: "string", description: "Directory of matrix files (default: packages/cli/src/commands/qa/matrix)" },
 } as const satisfies FlagSpecs;
 
+/** Removes the screenshots of `result`, a record the report does not keep, so no picture outlives its record. */
+function dropScreenshots(result: DeviceCaseResult) {
+  for (const file of [result.device?.screenshot, result.device?.viewScreenshot, result.device?.reviewScreenshot]) if (file !== undefined) fs.rmSync(file, { force: true });
+}
+
+/** `qa` as skipped where the time of day its fixture asks for does not hold on the phone's clock, which keeps the phone's own time zone. */
+async function outOfHours(adb: Adb, qa: QaCase): Promise<DeviceCaseResult | undefined> {
+  const wanted = clockClause(qa.fixture);
+  if (wanted === undefined) return undefined;
+  const clock = await phoneClock(adb);
+  return wanted.holds(clock.minutes) ? undefined : { id: qa.id, area: qa.area, prompt: qa.prompt, status: "skipped", checks: [], skipped: `its fixture needs "${wanted.clause}", and the phone's clock reads ${clock.reads}` };
+}
+
+/** A case the matrix says the owner's own phone never hears, skipped with its reason. */
+function heldBack(qa: QaCase): DeviceCaseResult | undefined {
+  return qa.device.skip === undefined ? undefined : { id: qa.id, area: qa.area, prompt: qa.prompt, status: "skipped", checks: [], skipped: qa.device.skip };
+}
+
 function line(result: DeviceCaseResult): string {
   const seen = result.observed;
   const did = [...(seen?.actions ?? []), ...(result.device?.turn?.operations ?? []).map((operation) => `${operation.type}:${operation.phase}`)].join(", ");
@@ -80,29 +99,36 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
     let broken: string | undefined;
     for (const [at, qa] of talk.entries()) {
       const result: DeviceCaseResult = broken === undefined
-        ? await runDeviceCase(session, qa, at === 0)
+        ? heldBack(qa) ?? await outOfHours(adb, qa) ?? await runDeviceCase(session, qa, at === 0)
         : { id: qa.id, area: qa.area, prompt: qa.prompt, status: "skipped", checks: [], skipped: `It follows ${broken}, which could not run.` };
-      if (result.status === "error" || result.status === "needs-setup") broken = qa.id;
-      if (!chosen.has(qa.id) || results.has(qa.id)) continue;
+      if (result.status === "error" || result.status === "needs-setup" || result.status === "skipped") broken = qa.id;
+      if (!chosen.has(qa.id) || results.has(qa.id)) {
+        dropScreenshots(result);
+        continue;
+      }
       results.set(qa.id, result);
       if (!ctx.json) ctx.io.writeErr(`${line(result)}\n`);
     }
   }
-  const settings = { before, ...(await restoreSettings(adb, before)) };
+  const lit = [...results.values()].some((result) => (result.leftovers ?? []).some((left) => /torch|flashlight/i.test(left)));
+  const settings = { before, ...(await restoreSettings(adb, before, lit)) };
   const file = path.join(outDir, "report.json");
   const order = new Map(matrix.cases.map((one, at) => [one.id, at]));
-  const latest = new Map([...earlierResults(file), ...[...results.values()].map((result) => ({ ...result, alphaVersion }))].map((one) => [one.id, one]));
+  const earlier = earlierResults(file);
+  for (const replaced of earlier.filter((one) => results.has(one.id))) dropScreenshots(replaced);
+  const latest = new Map([...earlier, ...[...results.values()].map((result) => ({ ...result, alphaVersion }))].map((one) => [one.id, one]));
   const reported = [...latest.values()].sort((one, other) => (order.get(one.id) ?? order.size) - (order.get(other.id) ?? order.size));
   const tally = (of: readonly DeviceCaseResult[]) => Object.fromEntries(STATUSES.map((status) => [status, of.filter((result) => result.status === status).length])) as Record<DeviceCaseResult["status"], number>;
   const counts = tally(reported);
   const report: DeviceQaReport = { serial, alphaVersion, outDir, problems: matrix.problems, counts, results: reported, settings, sideEffects: sideEffectsOf(reported) };
   fs.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
-  const said = (of: Record<DeviceCaseResult["status"], number>, total: number) =>
-    `${String(of.pass)} passed, ${String(of.fail)} failed, ${String(of["needs-setup"])} need setup, ${String(of.error)} could not run, ${String(of.skipped)} skipped of ${String(total)}`;
+  const open = (of: readonly DeviceCaseResult[]) => of.filter((result) => result.status === "pass" && unjudged(result.checks).length > 0).length;
+  const said = (of: Record<DeviceCaseResult["status"], number>, total: number, left: number) =>
+    `${String(of.pass)} passed (${String(left)} with the state left to a person), ${String(of.fail)} failed, ${String(of["needs-setup"])} need setup, ${String(of.error)} could not run, ${String(of.skipped)} skipped of ${String(total)}`;
   const run = tally([...results.values()]);
   const summary = [
-    `${said(run, results.size)} on ${serial} (Alpha ${alphaVersion}); screenshots in ${outDir}`,
-    `report.json holds the latest result of ${String(reported.length)} cases: ${said(counts, reported.length)}`,
+    `${said(run, results.size, open([...results.values()]))} on ${serial} (Alpha ${alphaVersion}); screenshots in ${outDir}`,
+    `report.json holds the latest result of ${String(reported.length)} cases: ${said(counts, reported.length, open(reported))}`,
     settings.changed.length === 0 ? "the run changed none of the owner's settings" : `settings the run changed: ${settings.changed.join("; ")}${settings.notRestored.length === 0 ? ", all set back" : `; NOT set back: ${settings.notRestored.join("; ")}`}`,
     `${String(report.sideEffects.length)} side effects left on the phone or in the agent, listed in report.json sideEffects`,
     `${String([...results.values()].filter((result) => (result.leftovers ?? []).length > 0).length)} cases of this run left something on the phone, listed in each result's leftovers`,

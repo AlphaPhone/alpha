@@ -2,8 +2,9 @@
 import { ConversationRecord, TurnController, type TurnResult } from "@elizaos/agent"
 import * as Ask from "../../gen/app__ask.effect.vibe"
 import type { Effect as Out, Event } from "../../gen/app__ask.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import { Agent, ask, outcomeOf } from "../platform/index.vibe"
-import { type Job, answer, reacting, run, stream } from "../runtime/index.vibe"
+import { type Job, answer, reacting, receipted, receiptedStream, run, stream } from "../runtime/index.vibe"
 
 /**
  * The conversation's turns, in eliza's own protocol: its `TurnController` over the platform's agent. It posts each
@@ -54,16 +55,21 @@ function said(id: number, text: string): Stream.Stream<Event, never, Turns> {
 }
 
 // spec/app/ask/index.md, "The owner stops the reply under way once, and the agent is asked to stop that conversation's turn"
-const stopped = effect {
+effect function stopped(filed: () => unknown): void!!Turns {
   const { controller } = try Turns
-  try ignore(tryPromise(() => controller.interrupt()))
+  const asked = effect {
+    try tryPromise(() => controller.interrupt())
+    return true
+  } catch () => false
+  if (asked) filed()
 }
 
-function carry(fx: Out): Job<Event, Agent | Turns, []> {
+function carry(fx: Out, proof: Accepted<"app__ask", Event>): Job<Event, Agent | Turns, []> {
+  const filed = () => fileReceipt("app__ask", fx.tag, proof)
   return match (fx) {
-    when { tag: "Open", let id }: answer("open", opened(id), { type: "unopened", id, known: false });
-    when { tag: "Say", let id, let text }: stream("say", said(id, text), { type: "unanswered", id, known: false });
-    when { tag: "Stop" }: run("stop", stopped);
+    when { tag: "Open", let id }: answer("open", receipted(opened(id), (answered) => answered.type === "opened", filed), { type: "unopened", id, known: false });
+    when { tag: "Say", let id, let text }: stream("say", receiptedStream(said(id, text), (heard) => heard.type === "answered", filed), { type: "unanswered", id, known: false });
+    when { tag: "Stop" }: run("stop", stopped(filed));
   }
 }
 

@@ -13,9 +13,12 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
+import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { headingOf } from "../src/runtime/dateHeading.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, readInboxFirst, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
@@ -129,6 +132,11 @@ it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give
   expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg")), world.photos.promptCount]).toEqual([true, false, 1]);
   await hardware("back");
   await until(alpha, runtime, Library, (state) => !state.visible);
+  // spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it": with access granted again and asked from Home for the newest photo, Photos comes in front on its Library and opens the first item its grid lists
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  expect(await runtime.runPromise(agentAsks({ type: "photos_open", newest: true, kind: "image" }))).toEqual({ kind: "photos_open", opened: true });
+  const [library, viewer] = await Promise.all([runtime.runPromise(Effect.flatMap(Library, (machine) => machine.get())), runtime.runPromise(Effect.flatMap(Viewer, (machine) => machine.get()))]);
+  expect([library.visible, library.tab, viewer.open === library.rows[0], viewer.read.status]).toEqual([true, "Library", true, "Loaded"]);
 });
 
 it('Make an album beside the phone\'s own albums (spec/app/photos/albums.md, "Story: Keep albums")', async () => {
@@ -421,7 +429,7 @@ it('Check a saved copy the earlier Alpha left pending instead of forgetting it (
   await vi.waitFor(() => expect([world.photos.editLookups, world.photos.saves, localStorage.getItem(previous)]).toEqual([["alpha-test-photo-edit"], [], null]));
 });
 
-it('Shows and executes Ask Alpha review cards for selected-photo share and album creation (spec/app/photos/agent.md, "Story: Let Alpha read my library")', async () => {
+it('Shows and executes Ask Alpha review cards for selected-photo share and album creation, while the viewer\'s own Cancel edit closes its editor under Ask Alpha\'s sheet (spec/app/photos/agent.md, "Story: Let Alpha read my library"; spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
   const world = { ...scene(), phone: true, image: true };
   world.photos.access = { scope: "full", images: "full", videos: "full" };
   const review = textReview(world.notes.owner, "photos-share-selected", { type: "photos_share", selected: true });
@@ -438,6 +446,11 @@ it('Shows and executes Ask Alpha review cards for selected-photo share and album
   await until(alpha, askRuntime, Conversation, (c) => c.ready);
   await press("Open conversation");
   await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+  await press("Edit photo");
+  await until(alpha, runtime, Viewer, (state) => state.editing);
+  await press("Cancel edit");
+  await until(alpha, runtime, Viewer, (state) => !state.editing && state.open > 0);
+  expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).assistant).toBe("Sheet");
   world.ask.nextReplyChunks = ["Ready to share this photo."];
   world.ask.nextActions = () => [
     { action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } },
@@ -494,7 +507,7 @@ it('Show the Photos section requested from the Android assistant (spec/app/photo
   expect(world.photos.promptCount).toBe(0);
 });
 
-it('Only reports an agent filter or selection for the foreground Photos grid (spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs")', async () => {
+it('Only reports an agent filter or selection for the foreground Photos grid (spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
   const host = globalThis as { Capacitor?: { __alphaIOS?: boolean } };
   const capacitor = host.Capacitor ??= {};
   const previous = capacitor.__alphaIOS;
@@ -546,6 +559,85 @@ it('Only reports an agent filter or selection for the foreground Photos grid (sp
   await loaded();
   expect(await filter()).toEqual({ kind: "photos_filter", shown: 1, more: false });
   await drawn(() => vi.waitFor(() => expect(Boolean(button("Park.jpg"))).toBe(true)));
+  const clear = seeScreen(document)?.controls.find(({ control }) => control.label === "Clear filter")?.control;
+  expect([clear?.role, clear?.consequence]).toEqual(["button", undefined]);
   expect(await select()).toEqual({ kind: "photo_library_select", selected: 1, missing: 0 });
   await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("1 selected")));
+});
+
+it('Rejects unsupported browser image types and closes the browser chooser on Back (spec/app/photos/index.md, "Story: Choose an image in the browser")', async () => {
+  const browserWorld = { ...scene(), phone: false };
+  const browser = await open(browserWorld, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const browserRuntime = photosArea.runtime(browser.alpha);
+  await until(browser.alpha, browserRuntime, Library, (state) => state.visible && state.library.status !== "Loading");
+
+  await photoAction("Choose image", "Photos tools");
+  await until(browser.alpha, browserRuntime, Library, (state) => state.choosingImage);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Choose image");
+  expect([button("Save to Photos")?.disabled, button("Scan text")?.disabled]).toEqual([true, true]);
+
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Image file"]');
+  if (input === null) throw new Error("Browser image input missing");
+  const gif = new File([new Uint8Array([71, 73, 70])], "anim.gif", { type: "image/gif" });
+  Object.defineProperty(input, "files", { configurable: true, value: [gif] });
+  await drawn(() => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Image import status"]')?.textContent).toContain("JPEG, PNG, or WebP"));
+  expect(browserWorld.photos.saves).toEqual([]);
+
+  await hardware("back");
+  await until(browser.alpha, browserRuntime, Library, (state) => !state.choosingImage);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('Cancels a new album dialog on Back and adds a selected photo to an existing album (spec/app/photos/index.md, "Story: Change albums from what I am looking at")', async () => {
+  const { alpha, runtime, world } = await photosOpen((w) => {
+    w.photos.albums.push({ id: "album-1", name: "Trips", revision: "1", count: 0, memberIds: [] });
+    w.photos.changeAlbum = (change) => {
+      if (change.operation !== "add") return Promise.reject(new Error("Unsupported album operation"));
+      const album = w.photos.albums.find((entry) => entry.id === change.id);
+      if (album === undefined) return Promise.reject(new Error("Album not found"));
+      album.memberIds.push(change.mediaId);
+      album.count = album.memberIds.length;
+      album.revision = String(Number(album.revision) + 1);
+      return Promise.resolve({ status: "saved", id: album.id, revision: album.revision });
+    };
+  });
+
+  await press("Albums");
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded" && state.albums.length > 0);
+  await photoAction("New album", "Photos tools");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NewAlbum");
+  await hardware("back");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog");
+  expect(world.photos.albums).toHaveLength(1);
+
+  await press("Library");
+  await until(alpha, runtime, Library, (state) => state.tab === "Library" && state.library.status === "Loaded" && state.rows.length > 0);
+  await photoAction("Select", "Photos tools");
+  await press("Park.jpg");
+  await press("Add to album");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Trips");
+
+  await press("Trips");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog" && state.shelf.write.outcome === "Confirmed");
+  expect(world.photos.albums[0]?.memberIds).toHaveLength(1);
+});
+
+it('Restricts lock-screen secure viewing strictly to photos captured in that session (spec/app/photos/index.md, "Story: Look at what I just took on the lock screen"; spec/app/photos/index.md, "Story: See what Alpha took without library access")', async () => {
+  const { alpha, runtime } = await photosOpen(() => {});
+  await drawn(() => runtime.runPromise(Effect.gen(function* () {
+    const cache = yield* Catalog;
+    const [cameraRow] = yield* cache.lookup(["m:external_primary:i:2"]);
+    if (cameraRow === undefined) throw new Error("Camera.jpg missing from catalog");
+    const library = yield* Library;
+    yield* library.send({ type: "hideView" }, From.phone);
+    yield* library.send({ type: "showView", secure: true, only: [cameraRow] }, From.phone);
+  })));
+  await until(alpha, runtime, Library, (state) => state.secure && state.library.status === "Loaded");
+  await drawn(() => {
+    expect(document.body.textContent).toContain("Unlock to continue");
+    expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg"))]).toEqual([true, false]);
+  });
 });

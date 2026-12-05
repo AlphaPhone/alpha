@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
@@ -7,12 +7,15 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
-import { pixelObjectPrefix, pixelOtaAttemptKey, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
-import { bundleParts } from "../src/commands/pixel-bundle.ts";
+import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { bundleParts, openStable } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
 import { grade, gradePair, groupOutcome, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
+import type { QaCase } from "../src/commands/qa/matrix.ts";
+import { resultOf } from "../src/commands/qa/run.ts";
 import type { VoiceRecord } from "../src/commands/qa/voice-recorder.ts";
 import { stimulusPlaces } from "../src/commands/qa/voice-stimuli.ts";
 import {
@@ -28,6 +31,7 @@ import {
   discoverLocalModels,
   evaluatePixelCompatibility,
   extractPackageUid,
+  findWoff2Decompressor,
   inspectAccessibilityDump,
   inspectControlTelemetry,
   inspectCorePackageDump,
@@ -42,6 +46,7 @@ import {
   renderGcpBootstrapScript,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
+  resolveAapt2Path,
   resolveAndroidAvdHome,
   resolveBackupPaths,
   resolveInstalledBlockedGuards,
@@ -49,7 +54,6 @@ import {
   scanSecurityInvariants,
   sortApksCoreFirst,
   validateSuiteManifest,
-  type CliIo,
   type EmulatorE2eReport,
   type GcpAospReport,
   type PixelDeployReport,
@@ -58,6 +62,7 @@ import {
   type ValidateReport,
   type WalkthroughReport,
 } from "../src/index.ts";
+import { createRecorder, parseJson } from "./helpers.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -82,27 +87,6 @@ const ALL_18_VIEWS = [
   "Wallet",
   "Settings",
 ] as const;
-
-function createRecorder(): { readonly io: CliIo; readonly out: () => string; readonly err: () => string } {
-  const stdout: string[] = [];
-  const stderr: string[] = [];
-  return {
-    io: {
-      writeOut: (text) => {
-        stdout.push(text);
-      },
-      writeErr: (text) => {
-        stderr.push(text);
-      },
-    },
-    out: () => stdout.join(""),
-    err: () => stderr.join(""),
-  };
-}
-
-function parseJson(raw: string): unknown {
-  return JSON.parse(raw) as unknown;
-}
 
 function makeValidSuiteManifest() {
   return {
@@ -164,7 +148,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "capture", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate", "themes"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -177,7 +161,7 @@ describe("project CLI", () => {
         },
       },
     });
-    const alphaNextHelp = helpPayload.data.commands[1];
+    const [alphaNextHelp] = helpPayload.data.commands.filter((entry) => entry.name === "alpha-next");
     expect(alphaNextHelp).toBeDefined();
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
@@ -220,6 +204,74 @@ describe("project CLI", () => {
     const accounting = createRecorder();
     expect(await runCli({ argv: ["qa", "surface", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
     expect((parseJson(accounting.out()) as { data: { stale: readonly string[]; unclaimed: readonly string[] } }).data).toMatchObject({ stale: [], unclaimed: [] });
+  });
+
+  test('a canceled or handed-off Pixel build deletes only its own compiler (spec/release/os.md, "Story: Sign a preserving OS update")', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiler-lifecycle-"));
+    const vm = path.join(templateRoot, ".github/actions/pixel-vm/transport.sh");
+    const file = (name: string) => path.join(root, name);
+    const run = (step: string, attempt: number, options: Record<string, string> = {}) => spawnSync("bash", [vm, step], {
+      cwd: templateRoot, encoding: "utf8", env: {
+        ...process.env, PATH: `${root}:${process.env.PATH}`, CLOUD: root, RUNNER_TEMP: file(`runner-${attempt}`),
+        GITHUB_RUN_ID: "45", PIXEL_ROLE: "build", PIXEL_ATTEMPT: "1", GITHUB_RUN_ATTEMPT: String(attempt),
+        GITHUB_SHA: "d".repeat(40), GITHUB_OUTPUT: file("output"), PIXEL_RELEASE_IMAGE_ID: "123",
+        PIXEL_RELEASE_IMAGE: "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-image",
+        ...options,
+      },
+    });
+    try {
+      fs.writeFileSync(file("sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      fs.writeFileSync(file("gcloud"), `#!/bin/bash
+set -eu
+cd "$CLOUD"
+case "$2 $3" in
+  "images describe"|"disks describe") echo 123 ;;
+  "instances create")
+    for arg; do case "$arg" in --metadata=*) owner=\${arg##*,alpha-build-owner=} ;; esac; done
+    printf '%s' "$4" > "allocated-$GITHUB_RUN_ATTEMPT"
+    printf '%s' "$owner" > "$4"
+    if [[ -n "\${CANCEL_CREATE:-}" ]]; then touch "$4.pending"; kill -TERM "$PPID"; fi
+    ;;
+  "instances describe")
+    if [[ -f "$4.pending" || ! -f "$4" ]]; then
+      [[ ! -f "$4.pending" ]] || mv "$4.pending" "$4.visible-after-miss"
+      echo "The resource 'projects/alpha-aosp-lab-20261024/zones/us-east1-b/instances/$4' was not found" >&2
+      exit 1
+    fi
+    jq -n --arg owner "$(cat "$4")" '{id:"678",metadata:{items:[{key:"alpha-build-owner",value:$owner}]}}'
+    ;;
+  "instances delete") mv "$4" "$4.deleted" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+      expect(run("create", 1, { CANCEL_CREATE: "yes" }).signal).toBe("SIGTERM");
+      const claim = (attempt: number) => fs.readFileSync(file(`runner-${attempt}/pixel-build/claim`), "utf8").trim();
+      const machine = (attempt: number) => fs.readFileSync(file(`allocated-${attempt}`), "utf8");
+      const canceled = machine(1);
+      expect(fs.existsSync(file("runner-1/pixel-build/created"))).toBe(false);
+      expect(run("create", 2).status).toBe(0);
+      const successor = machine(2);
+      expect(run("delete", 1).status).toBe(0);
+      expect([fs.existsSync(file(canceled + ".visible-after-miss")), fs.existsSync(file(canceled + ".deleted")), fs.readFileSync(file(successor), "utf8")]).toEqual([true, true, claim(2)]);
+      fs.writeFileSync(file(successor), "different-owner");
+      const output = fs.readFileSync(file("output"), "utf8").trim();
+      expect(output).toBe(`owner=${claim(2)}`);
+      const finish = () => run("delete", 3, { PIXEL_BUILD_OWNER: output.slice("owner=".length) });
+      expect(finish().status).toBe(1);
+      expect(fs.existsSync(file(successor + ".deleted"))).toBe(false);
+      fs.writeFileSync(file(successor), claim(2));
+      expect(finish().status).toBe(0);
+      expect(fs.existsSync(file(successor + ".deleted"))).toBe(true);
+      expect(finish().status).toBe(0);
+      expect(run("create", 4, { CANCEL_CREATE: "yes" }).signal).toBe("SIGTERM");
+      fs.unlinkSync(file(machine(4)));
+      const unresolved = run("delete", 4);
+      expect(unresolved.status).toBe(1);
+      expect(unresolved.stderr).toContain("Unable to confirm cleanup");
+      expect(fs.existsSync(file(machine(4) + ".deleted"))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('Pixel signing rejects public delivery and build receipts for a different attempt, purpose, plan or bucket (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
@@ -426,19 +478,20 @@ if request == "sudo -n test -f /srv/alpha-release/keys-ready":
     sys.exit(0)
 sys.exit(2)
 `, { mode: 0o700 });
-      for (const role of ["build", "sign"]) {
-        fs.mkdirSync(path.join(root, "pixel-" + role), { recursive: true });
-        fs.writeFileSync(path.join(root, "pixel-" + role, "user"), "operator\n");
-      }
+      fs.writeFileSync(path.join(root, "pixel-sign/user"), "operator\n");
       const sentinel = "synthetic signing envelope\n";
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", GITHUB_RUN_ATTEMPT: "" })).toThrow();
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", PIXEL_ATTEMPT: "2", GITHUB_RUN_ATTEMPT: "1" })).toThrow();
-      const buildArgs = () => fs.readFileSync(path.join(root, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
-      run("transport.sh", ["build"], { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: "1" });
-      expect(buildArgs()).toEqual([product, "42", "1", "release"]);
-      run("transport.sh", ["build"], { PIXEL_ROLE: "build" });
-      expect(buildArgs()).toEqual([product, "42", "1", "release", "--job-attempt", "2"]);
-      expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject", PIXEL_ROLE: "build" }, sentinel)).toThrow();
+      for (const attempt of ["1", "2"]) {
+        const runner = path.join(root, "build-" + attempt);
+        const compiler = { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runner, GITHUB_OUTPUT: path.join(runner, "output"), TEST_BOOT_ID: "102" };
+        run("transport.sh", ["create"], compiler);
+        fs.writeFileSync(path.join(runner, "pixel-build/user"), "operator\n");
+        run("transport.sh", ["build"], compiler);
+        const buildArgs = fs.readFileSync(path.join(runner, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
+        expect(buildArgs).toEqual([product, "42", "1", "release", ...(attempt === "2" ? ["--job-attempt", "2"] : [])]);
+        expect(() => run("transport.sh", ["sign"], { ...compiler, TEST_GUEST: "reject" }, sentinel)).toThrow();
+      }
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject" }, sentinel)).toThrow();
       expect(fs.existsSync(path.join(root, "received"))).toBe(false);
       expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
@@ -481,6 +534,7 @@ sys.exit(2)
       const key = pixelOtaAttemptKey(run, "1", objectAttempt);
       const signed = { ...shared, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint, launcherSha256: digest(apk),
         image: stored(prefix + "fastboot-image.zip", Buffer.from("signed fastboot image " + run)),
+        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint } }))),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
       put("pins.json", { run, attempt: "1", signAttempt: signAttempt ?? "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
       put("manifest.json", { schema: 1, product: "alpha_stallion_phone", device: "stallion", sizeBytes: ota.length, sha256: digest(ota), buildFingerprint: fingerprint,
@@ -546,6 +600,7 @@ sys.exit(2)
       vi.stubGlobal("fetch", (target: string | URL, options: RequestInit) => {
         const url = new URL(target);
         if (url.hostname === "storage.googleapis.com") {
+          if (decodeURIComponent(url.pathname).includes("/pixel-stable-publications/v1/")) return new Response(null, { status: 404 });
           onObject?.(); onObject = undefined;
           expect(options.headers).toEqual({ authorization: "Bearer fixture" });
           expect(url.searchParams.get("generation")).toBe("77");
@@ -581,9 +636,18 @@ sys.exit(2)
       put("build-receipt.json", retriedBuild);
       put("sign-receipt.json", { ...retriedSigned, image: { ...retriedSigned.image, object: "pixel-builds/77/1/sign/fastboot-image.zip" } });
       expect((await execute("--check")).message).toContain("Unexpected production object");
+      put("sign-receipt.json", { ...retriedSigned, record: { ...retriedSigned.record, object: "pixel-builds/other/sign/release-record.json" } });
+      expect((await execute("--check")).message).toContain("Unexpected production object");
       put("sign-receipt.json", { ...retriedSigned, ota: { ...retriedSigned.ota, object: "signed/os-ota/" + digest(ota) + "/" + pixelOtaAttemptKey("77", "1", "1") + "/ota.zip" } });
       expect((await execute("--check")).message).toContain("Unexpected production object");
       const { signed, build } = prepare("77");
+      const stableManifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")) as { url: string };
+      expect((await execute("--stable-ota", path.join(dir, "ota.zip"))).message).toContain("Stable publication needs the protected signed Pixel release record");
+      put("manifest.json", { ...stableManifest, url: stableManifest.url.replace("/os-pilot/", "/os-stable/") });
+      expect((await execute()).message).toContain("Stable production publication requires --stable-ota");
+      expect((await execute("--stable-ota", path.join(dir, "ota.zip"))).message).toContain("Expected a release record");
+      expect(githubState().writes).toEqual([]);
+      prepare("77");
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")) as { sizeBytes: number };
       for (const bytes of [2 ** 31 - 1, 2 ** 31]) {
         put("manifest.json", { ...manifest, sizeBytes: bytes });
@@ -626,9 +690,15 @@ sys.exit(2)
       const first = githubState(), before = [...first.writes];
       expect(before.filter(x => x.startsWith("recover:"))).toEqual(["recover:avb_pkmd.bin"]);
       expect(before).not.toContain("publish:alpha-v1009");
-      expect(downloaded.sort()).toEqual(["alpha-phone-1009.apk", "alpha-pixel10a-alpha.77.1-fastboot.zip", "alpha-release-bundle.json", "alpha-release-source.json", "avb_pkmd.bin"]);
+      expect(downloaded.sort()).toEqual(["alpha-phone-1009.apk", "alpha-pixel10a-alpha.77.1-fastboot.zip", "alpha-release-bundle.json", "alpha-release-source.json", "avb_pkmd.bin", "release-record.json"]);
       expect((await execute()).code).toBe(0);
       expect(githubState().writes).toEqual(before);
+      put("github.json", { ...first, releases: first.releases.map(release => ({
+        ...release, assets: release.assets.filter(asset => asset.name !== "release-record.json"),
+      })) });
+      expect((await execute()).message).toContain("Incomplete public release");
+      expect(githubState().writes).toEqual(before);
+      put("github.json", first);
       prepare("78", { buildAttempt: "2", signAttempt: "3" });
       expect((await execute()).code).toBe(0);
       const final = githubState();
@@ -636,6 +706,25 @@ sys.exit(2)
       expect(final.releases[0].assets).toEqual(first.releases[0].assets);
       expect((await execute()).code).toBe(0);
       expect(githubState().writes).toEqual(final.writes);
+      await expect(openStable(templateRoot, pixel)).rejects.toThrow("A versioned Pixel release already exists");
+      expect(githubState().writes).toEqual(final.writes);
+      const fingerprint = (flavor: string) => "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/legacy:" + flavor;
+      const pilot = (flavor: string) => {
+        const pointer = Buffer.from(JSON.stringify({ sha256: digest(ota), buildFingerprint: fingerprint(flavor), product: "alpha_stallion_phone", device: "stallion" }));
+        fs.writeFileSync(path.join(dir, "252"), pointer);
+        put("github.json", { ...final, writes: [], releases: [{ id: 251, tag_name: "os-pilot", draft: false, target_commitish: source,
+          assets: [{ id: 252, name: "alpha-os-update.json", state: "uploaded", size: pointer.length, digest: "sha256:" + digest(pointer) }] }] });
+      };
+      pilot("user/release-keys");
+      await expect(openStable(templateRoot, pixel)).rejects.toThrow("does not identify the test-key pilot");
+      expect(githubState().writes).toEqual([]);
+      const withdrawnPilot = githubState();
+      put("github.json", { ...withdrawnPilot, releases: withdrawnPilot.releases.map(release => ({ ...release, assets: [] })) });
+      await expect(openStable(templateRoot, pixel)).rejects.toThrow("no public manifest to verify");
+      expect(githubState().writes).toEqual([]);
+      pilot("userdebug/test-keys");
+      await openStable(templateRoot, pixel);
+      expect(githubState().writes).toEqual(["create:os-stable"]);
       const image = Buffer.from("segment and reconstruct the signed image");
       fs.writeFileSync(path.join(dir, "factory"), image);
       const pieces = await bundleParts({ name: "factory", bytes: image.length, sha256: digest(image) }, dir, 16, 9);
@@ -646,6 +735,44 @@ sys.exit(2)
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 90_000);
+
+  test(`Verifies stable and qualification download hosts in a compiled updater APK (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiled-updater-"));
+    const aapt2 = resolveAapt2Path();
+    if (!aapt2) throw new Error("Android build tools are required to compile updater resources");
+    const tools = path.dirname(aapt2);
+    const sdk = path.resolve(tools, "../..");
+    const platform = fs.readdirSync(path.join(sdk, "platforms")).filter(name => /^android-[0-9]+$/.test(name))
+      .sort((one, two) => Number(two.slice(8)) - Number(one.slice(8)))[0];
+    if (!platform) throw new Error("Android platform resources are required to link the updater");
+    const manifest = path.join(directory, "AndroidManifest.xml");
+    const xml = path.join(directory, "res/values");
+    const cert = new X509Certificate(fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/signing/public/releasekey.x509.pem"))).raw;
+    const certificateSha256 = createHash("sha256").update(cert).digest("hex");
+    const stable = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
+    const lab = "https://pixel-lab.example.test/alpha-os-update.json";
+    const github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+    const build = (manifestUrl: string, hosts: readonly string[]) => {
+      const resource = '<resources><bool name="os_update_enabled">true</bool><string name="os_update_manifest">' + manifestUrl +
+        '</string><string name="os_update_ota_certificate">' + certificateSha256 + '</string><string name="os_update_owner_certificate">' +
+        cert.toString("base64") + '</string><string-array name="os_update_hosts">' + hosts.map(host => "<item>" + host + "</item>").join("") + "</string-array></resources>";
+      fs.writeFileSync(path.join(xml, "config.xml"), resource);
+      const compiled = path.join(directory, "resources.zip"), apk = path.join(directory, "updater.apk");
+      execFileSync(aapt2, ["compile", "--dir", path.join(directory, "res"), "-o", compiled]);
+      execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(sdk, "platforms", platform, "android.jar"), "-o", apk, compiled]);
+      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256 });
+    };
+    try {
+      fs.mkdirSync(xml, { recursive: true });
+      fs.writeFileSync(manifest, '<manifest package="ai.eliza.systemupdater"><application/></manifest>');
+      vi.stubEnv("PATH", tools + path.delimiter + process.env.PATH);
+      expect(build(stable, github)).not.toThrow();
+      expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
+      expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
+      expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
+      expect(build(lab, github)).toThrow("different download host list");
+    } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
+  });
 
   test('Pixel release maps the packaged APK and APEX keys (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-mapping-"));
@@ -898,10 +1025,14 @@ sys.exit(2)
   test("alpha-next sync-tokens, sync-fonts, and aapt2 compile work end-to-end without touching design-system fonts", async () => {
     const fontsBefore = fs.readdirSync(path.join(templateRoot, "packages/design-system/fonts")).sort();
     const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-tokens-"));
+    const requireWoff2 = Boolean(process.env.CI) || findWoff2Decompressor() !== undefined;
+    const requireAapt2 = Boolean(process.env.CI) || resolveAapt2Path() !== undefined;
     try {
       const writeRun = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "sync-tokens", "--write", "--with-fonts", "--out", tmpOut, "--json"],
+        argv: requireWoff2
+          ? ["alpha-next", "sync-tokens", "--write", "--with-fonts", "--out", tmpOut, "--json"]
+          : ["alpha-next", "sync-tokens", "--write", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -912,37 +1043,45 @@ sys.exit(2)
       expect(report.ok).toBe(true);
       expect(report.data.mode).toBe("write");
       expect(report.data.colorCounts).toEqual({ light: 41, dark: 28 });
-      expect(report.data.fontSync?.files.map((item) => item.relativePath)).toEqual([
-        "apps/app/aosp/launcher3/overlay/res/font/alpha_public_sans.ttf",
-        "apps/app/aosp/launcher3/overlay/res/font/fraunces_italic_400.ttf",
-        "apps/app/aosp/launcher3/overlay/res/xml/alpha_fonts.xml",
-      ]);
-      expect(report.data.fontSync?.files[0]?.sha256).toBe("bbf4e1f31aec30b8e0b06825f411666a8f7d7c6954c3ac61779bbaf789df1611");
+      if (requireWoff2) {
+        expect(report.data.fontSync?.files.map((item) => item.relativePath)).toEqual([
+          "apps/app/aosp/launcher3/overlay/res/font/alpha_public_sans.ttf",
+          "apps/app/aosp/launcher3/overlay/res/font/fraunces_italic_400.ttf",
+          "apps/app/aosp/launcher3/overlay/res/xml/alpha_fonts.xml",
+        ]);
+        expect(report.data.fontSync?.files[0]?.sha256).toBe("bbf4e1f31aec30b8e0b06825f411666a8f7d7c6954c3ac61779bbaf789df1611");
+      }
 
       const checkTokens = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "sync-tokens", "--check", "--with-fonts", "--out", tmpOut, "--json"],
+        argv: requireWoff2
+          ? ["alpha-next", "sync-tokens", "--check", "--with-fonts", "--out", tmpOut, "--json"]
+          : ["alpha-next", "sync-tokens", "--check", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
         io: checkTokens.io,
       })).toBe(0);
 
-      const checkFonts = createRecorder();
-      expect(await runCli({
-        argv: ["alpha-next", "sync-fonts", "--check", "--out", tmpOut, "--json"],
-        commands,
-        rootDir: templateRoot,
-        cwd: templateRoot,
-        io: checkFonts.io,
-      })).toBe(0);
-      const fontsParsed = parseJson(checkFonts.out()) as { readonly ok: boolean; readonly data: SyncFontsReport };
-      expect(fontsParsed.ok).toBe(true);
-      expect(fontsParsed.data.files).toHaveLength(3);
+      if (requireWoff2) {
+        const checkFonts = createRecorder();
+        expect(await runCli({
+          argv: ["alpha-next", "sync-fonts", "--check", "--out", tmpOut, "--json"],
+          commands,
+          rootDir: templateRoot,
+          cwd: templateRoot,
+          io: checkFonts.io,
+        })).toBe(0);
+        const fontsParsed = parseJson(checkFonts.out()) as { readonly ok: boolean; readonly data: SyncFontsReport };
+        expect(fontsParsed.ok).toBe(true);
+        expect(fontsParsed.data.files).toHaveLength(3);
+      }
 
       const validateAapt2 = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "validate", "--aapt2", "--out", tmpOut, "--json"],
+        argv: requireAapt2
+          ? ["alpha-next", "validate", "--aapt2", "--out", tmpOut, "--json"]
+          : ["alpha-next", "validate", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -952,8 +1091,10 @@ sys.exit(2)
       expect(validated.ok).toBe(true);
       expect(validated.data.tokensInSync).toBe(true);
       expect(validated.data.securityPassed).toBe(true);
-      expect(validated.data.aapt2?.ran).toBe(true);
-      expect(validated.data.aapt2?.passed).toBe(true);
+      if (requireAapt2) {
+        expect(validated.data.aapt2?.ran).toBe(true);
+        expect(validated.data.aapt2?.passed).toBe(true);
+      }
 
       const dimensPath = path.join(tmpOut, "apps/app/aosp/launcher3/overlay/res/values/dimens.xml");
       fs.writeFileSync(dimensPath, "<resources/>\n", "utf8");
@@ -1009,6 +1150,19 @@ sys.exit(2)
       }
       fs.writeFileSync(manifestFile, '<manifest android:sharedUserId="ai.alphacompute.shared" />', "utf8");
       fs.writeFileSync(playApk, "fake-apk", "utf8");
+      const observerRel = "apps/app/android/alpha-app-runtime/src/main/java/ai/alphacompute/runtime/AlphaBaseActivity.java";
+      const observer = path.join(tmpRoot, observerRel);
+      const packagedObserver = fs.readFileSync(path.join(templateRoot, observerRel), "utf8");
+      fs.mkdirSync(path.dirname(observer), { recursive: true });
+      fs.writeFileSync(observer, packagedObserver);
+      const ipcPassed = () => scanSecurityInvariants(tmpRoot).find((item) => item.id === "no-localhost-agent-ipc")?.passed;
+      expect(ipcPassed()).toBe(true);
+      fs.writeFileSync(ipcJava, packagedObserver);
+      expect(ipcPassed()).toBe(false);
+      fs.writeFileSync(ipcJava, "");
+      fs.appendFileSync(observer, '\nString host = "localhost";', "utf8");
+      expect(ipcPassed()).toBe(false);
+      fs.writeFileSync(observer, packagedObserver);
       fs.writeFileSync(ipcJava, 'String url = "http://127.0.0.1:8080";', "utf8");
       fs.writeFileSync(bridgeJava, "boolean captureSecureLayers = true;", "utf8");
 
@@ -1265,9 +1419,12 @@ sys.exit(2)
   });
 
   test("alpha-next validate --check --aapt2 passes against the live repository artifacts", async () => {
+    const requireAapt2 = Boolean(process.env.CI) || resolveAapt2Path() !== undefined;
     const liveValidate = createRecorder();
     expect(await runCli({
-      argv: ["alpha-next", "validate", "--check", "--aapt2", "--json"],
+      argv: requireAapt2
+        ? ["alpha-next", "validate", "--check", "--aapt2", "--json"]
+        : ["alpha-next", "validate", "--check", "--json"],
       commands,
       rootDir: templateRoot,
       cwd: templateRoot,
@@ -1281,7 +1438,9 @@ sys.exit(2)
     expect(report.data.tokensInSync).toBe(true);
     expect(report.data.manifestValid).toBe(true);
     expect(report.data.securityPassed).toBe(true);
-    expect(report.data.aapt2?.passed).toBe(true);
+    if (requireAapt2) {
+      expect(report.data.aapt2?.passed).toBe(true);
+    }
   });
 
   test("alpha-next gcp-aosp plan and bootstrap-script generate deterministic Pixel 10a build artifacts", async () => {
@@ -1559,6 +1718,47 @@ sys.exit(2)
     expect(statuses["os-publish-workflow"]).toBe("pass");
   });
 
+  test("qa judges what the owner saw, and coverage counts no line covered by passes whose state was left to a person", async () => {
+    const one = { id: "area.contact", area: "area", prompt: "Make a contact", startView: "Home", fixture: "", setup: {}, outward: false, device: { expect: {} },
+      expect: { operations: ["contact_create"], replyMatches: "(?i)coffee", replyNotMatches: "(?i)opened", state: "The new-contact form is open" } };
+    const seen: Observed = {
+      views: ["Home"], operations: ["contact_create"], actions: [], card: "none", cards: [], unapproved: [], state: {}, unmet: [], startedAt: 0, ms: 1,
+      reply: '[MAPSCARD]{"query":"coffee shop"}[/MAPSCARD] The form is ready for __ELIZA_CONTACT_92f69bf306d9ed44_3__.', shown: "The form is ready for __ELIZA_CONTACT_92f69bf306d9ed44_3__.",
+      receipts: [{ operation: "contact_create", outcome: "unknown", status: "unavailable" }],
+    };
+    const failing = judged(one, seen, "");
+    expect(failing.status).toBe("fail");
+    expect(failing.checks.filter((check) => check.verdict === "fail").map((check) => check.name)).toEqual(["privacy", "receipts", "replyMatches"]);
+    expect(judged({ ...one, expect: { ...one.expect, state: "The phone says the form is unavailable" } }, { ...seen, reply: "Done.", shown: "Coffee." }, "").status).toBe("pass");
+
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-coverage-"));
+    const was = process.env.HOME;
+    try {
+      const matrix = path.join(home, "matrix");
+      fs.mkdirSync(matrix);
+      fs.writeFileSync(path.join(matrix, "area.json"), JSON.stringify([
+        { id: "area.judged", prompt: "Judged", expect: { state: "held", stateMatches: "held" } },
+        { id: "area.open", prompt: "Open", expect: { state: "held" } },
+      ]));
+      const list = path.join(home, "qa-list.json");
+      fs.writeFileSync(list, JSON.stringify([{ section: "S", line: "judged", cases: ["area.judged"] }, { section: "S", line: "open", cases: ["area.open"] }]));
+      const runs = path.join(home, ".cache/alpha/qa/tree/runs/1");
+      fs.mkdirSync(runs, { recursive: true });
+      fs.writeFileSync(path.join(runs, "report.json"), JSON.stringify({ results: [
+        { id: "area.judged", status: "pass", checks: [{ name: "stateMatches", verdict: "pass", reason: "" }] },
+        { id: "area.open", status: "pass", checks: [{ name: "state", verdict: "unchecked", reason: "" }] },
+      ] }));
+      process.env.HOME = home;
+      const recorded = createRecorder();
+      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", path.join(home, "none")], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
+      const { data } = parseJson(recorded.out()) as { data: { lines: readonly { line: string; covered: string; cases: readonly { local?: { unjudged?: readonly string[] } }[] }[] } };
+      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([["judged", "local", []], ["open", "unjudged", ["state"]]]);
+    } finally {
+      process.env.HOME = was;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("ota verify-channel validates launcher and OS channels over real local HTTPS, rejecting tampered hashes and excessive redirects", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-cli-ota-test-"));
     try {
@@ -1677,6 +1877,34 @@ sys.exit(2)
   });
 });
 
+test("qa run fails a case whose setup step, said again before it, did not reach its state, naming that step ahead of the case's own checks", () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-run-"));
+  try {
+    const qa = (id: string, after?: string): QaCase => ({ id, area: "inbox", prompt: "Tap Discard", startView: "Inbox", fixture: "none", setup: {}, outward: false,
+      ...(after === undefined ? {} : { after }), expect: { operations: ["screen_press"], card: "review", replyMatches: "tapped" }, device: { expect: {} } });
+    const parent = qa("inbox.reply-discard");
+    const child = qa("inbox.reply-confirm-discard", parent.id);
+    const byId = new Map([[parent.id, parent], [child.id, child]]);
+    const seen = ({ card, operations, reply, unapproved = [] }: { card: "none" | "review"; operations: readonly string[]; reply: string; unapproved?: readonly string[] }) =>
+      ({ views: ["Inbox"], operations, actions: [], card, cards: [], reply, shown: reply, receipts: [], unapproved, state: {}, unmet: [], startedAt: 1, ms: 1 });
+    const replay = `${parent.id}.again-1.json`;
+    const childAfter = (parentSeen: ReturnType<typeof seen>, childSeen: ReturnType<typeof seen>) => {
+      fs.writeFileSync(path.join(out, replay), JSON.stringify({ id: parent.id, observed: parentSeen }));
+      fs.writeFileSync(path.join(out, `${child.id}.json`), JSON.stringify({ id: child.id, follows: replay, observed: childSeen }));
+      const result = resultOf(byId, child, out, () => "");
+      return [result.status, result.checks.map((check) => [check.name, check.verdict]), result.checks[0]?.reason];
+    };
+    expect(childAfter(seen({ card: "none", operations: [], reply: "Want me to tap it?" }),
+      seen({ card: "review", operations: ["screen_press"], reply: "I tapped Discard", unapproved: ["screen_press Discard"] })))
+      .toEqual(["fail", [["setup", "fail"], ["approval", "fail"], ["operations", "pass"], ["card", "pass"], ["replyMatches", "pass"]],
+        expect.stringMatching(/^setup step inbox\.reply-discard did not reach its state: operations: [^;]*; card: [^;]*$/u)]);
+    expect(childAfter(seen({ card: "review", operations: ["screen_press"], reply: "Done" }), seen({ card: "review", operations: ["screen_press"], reply: "I tapped Discard" })))
+      .toEqual(["pass", [["operations", "pass"], ["card", "pass"], ["replyMatches", "pass"]], expect.any(String)]);
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
 describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.md, "Story: Mute, interrupt and stop")', () => {
   const at = 1_800_000_000_000;
   const cloud = (ms: number, type: string, data: Record<string, unknown> = {}): VoiceRecord => ({ phoneMs: at + ms, kind: "event", plugin: "ElizaCloudSpeech", name: "cloudSpeechEvent", data: { ...data, type } });
@@ -1700,10 +1928,18 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
       call(1899, "AlphaVoiceCloud", "stopPlayback"), call(1899, "ElizaCloudSpeech", "cancelCloudSpeech", { utteranceId: "u1" }), cloud(8253, "speech-end", { text: "", final: true })]);
     const seenCough = observe(cough, [{ phoneMs: at + 1950, piid: 9, event: "paused" }], window);
     expect([seenCough.hushAt, seenCough.hushPath, seenCough.latencyMs, seenCough.osPaused, seenCough.peakDbfs, grade(seenCough, over(never)).outcome]).toEqual([1899, "sound", 1499, true, -23.5, "fail"]);
-    const owner = signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"),
+    const owner = signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"), cloud(760, "audio-end", { interrupted: true }),
       cloud(2100, "speech-end", { text: "Wait, what time is it?", final: true }), call(4400, "ElizaAgent", "requestStream", { path: "/api/conversations/c1/messages/stream", method: "POST", text: "Wait, what time is it?" })]);
     const seenOwner = observe(owner, undefined, window);
     expect([seenOwner.hushPath, seenOwner.latencyMs, seenOwner.sent, grade(seenOwner, over(words))]).toEqual(["soFar", 420, ["Wait, what time is it?"], passed]);
+  });
+
+  test("a hush passes only when Alpha's audio ends within 500 ms of it, and an OS stop counts as a pause", () => {
+    const hushed = (ended: readonly VoiceRecord[]) => observe(signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"), ...ended,
+      cloud(2100, "speech-end", { text: "Wait, what time is it?", final: true }), post(4400, "Wait, what time is it?")]), undefined, window);
+    expect([hushed([]), hushed([cloud(1520, "audio-end", { interrupted: true })]), hushed([cloud(920, "audio-end", { interrupted: true })])].map((seen) => grade(seen, over(words)).reasons))
+      .toEqual([["Alpha's audio never stopped after the hush"], ["Alpha's audio stopped only 800 ms after the hush"], []]);
+    expect(observe(signalsOf([...speaking, call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening")]), [{ phoneMs: at + 800, piid: 9, event: "stopped" }], window).osPaused).toBe(true);
   });
 
   test("a never-hush trial passes only when Alpha spoke all through a sound the phone heard, a stop that leaves Talk Speaking is no hush, and a hush before the words fails", () => {
@@ -1717,9 +1953,9 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
       grade(observe(signalsOf(speaking), undefined, window), { ...over(never), host: undefined }).outcome,
       observe(signalsOf(speaking), undefined, window).playbackGapMaxMs,
     ]).toEqual([1, "pass", "invalid", ["Talk ended while the stimulus sounded"], "unheard", undefined]);
-    const coughThenWait = observe(signalsOf([...speaking, cloud(250, "speech-start"), phase(280, "Listening"), call(290, "AlphaVoiceCloud", "stopPlayback"), cloud(2600, "speech-end", { text: "Wait." }), post(3000, "Wait.")]), undefined, { ...window, wordsAtMs: at + 1200 }, "wait");
+    const coughThenWait = observe(signalsOf([...speaking, cloud(250, "speech-start"), phase(280, "Listening"), call(290, "AlphaVoiceCloud", "stopPlayback"), cloud(330, "audio-end", { interrupted: true }), cloud(2600, "speech-end", { text: "Wait." }), post(3000, "Wait.")]), undefined, { ...window, wordsAtMs: at + 1200 }, "wait");
     expect(grade(coughThenWait, over({ hush: "must", turn: "text", turnText: "wait" })).reasons).toEqual(["Alpha was hushed 290 ms after the stimulus with no word heard yet, on sound alone", "Alpha was hushed 910 ms before the words, by the sound before them"]);
-    const blankThenHush = observe(signalsOf([...speaking, cloud(200, "speech-start"), cloud(300, "level", { peak: 0.2 }), cloud(900, "transcript", { text: "", final: false }), phase(920, "Listening"), call(940, "AlphaVoiceCloud", "stopPlayback"),
+    const blankThenHush = observe(signalsOf([...speaking, cloud(200, "speech-start"), cloud(300, "level", { peak: 0.2 }), cloud(900, "transcript", { text: "", final: false }), phase(920, "Listening"), call(940, "AlphaVoiceCloud", "stopPlayback"), cloud(980, "audio-end", { interrupted: true }),
       cloud(2600, "speech-end", { text: "Wait, what time is it?" }), post(3000, "Wait, what time is it?")]), undefined, window, "wait what time is it");
     expect([blankThenHush.hushPath, blankThenHush.interims, blankThenHush.noWordInterims, grade(blankThenHush, over(words)).reasons]).toEqual(["sound", [], 1, ["Alpha was hushed 940 ms after the stimulus with no word heard yet, on sound alone"]]);
     const missedOnOutage = observe(signalsOf([...speaking, ...heard, cloud(600, "error", { code: "unavailable" })]), undefined, window);

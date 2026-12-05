@@ -3,12 +3,16 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { alone, checkout, prepared } from "../src/checkout.ts";
-import { packEntryName, stagePackEntry } from "../src/pack.ts";
+import { alone, checkout, checkoutSource, pinBranchMembership, prepared } from "../src/checkout.ts";
+import { packEntryName, packRoot, stagePackEntry } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
+import { startProvider } from "../src/providers/provider-routes.ts";
+import { qaState } from "../src/qa.ts";
 import { type Cloud, type RealModel, said, scratch, startCloud } from "../src/services.ts";
 
 const repository = path.join(import.meta.dirname, "../../..");
@@ -19,16 +23,29 @@ const looseTool = { type: "function", function: { name: "RESTORE_CONTEXT", param
 const called = { id: "call_1", type: "function", function: { name: "CALCULATE", arguments: "{\"expression\":\"17 * 24\"}" } };
 const usage = { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 };
 
+const question = (model: string, tools: readonly object[], stream: boolean, said: string) =>
+  ({ model, messages: [{ role: "system", content: "You are Alpha." }, { role: "user", content: said }], tools, max_tokens: 64, stream });
+
+/** Post `body` to a chat route under `token`: its status and the whole of its answer, a stream's frames included, or only its first piece when the caller `leaves` once it arrives. */
+function ask(url: string, token: string, body: object, leaves = false) {
+  return new Promise<{ status: number; text: string; wait?: string }>((done, fail) => {
+    const asked = http.request(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` } }, (answer) => {
+      let text = "";
+      const settle = () => done({ status: answer.statusCode ?? 0, text, wait: answer.headers["retry-after"] });
+      answer.setEncoding("utf8").on("data", (part: string) => {
+        text += part;
+        if (!leaves) return;
+        asked.destroy();
+        settle();
+      }).on("close", settle);
+    });
+    asked.on("error", fail).end(JSON.stringify(body));
+  });
+}
+
 /** Ask `cloud`'s chat route as its owner's agent does, with `tools`: its status and the whole of its answer, a stream's frames included. */
 function chat(cloud: Cloud, tools: readonly object[], stream: boolean, said = "what's 17 times 24") {
-  const body = JSON.stringify({ model: cloud.model, messages: [{ role: "system", content: "You are Alpha." }, { role: "user", content: said }], tools, max_tokens: 64, stream });
-  return new Promise<{ status: number; text: string; wait?: string }>((done, fail) => {
-    const headers = { "content-type": "application/json", authorization: `Bearer ${cloud.owners.get(owner)!.token}` };
-    http.request(`${cloud.local}/api/v1/chat/completions`, { method: "POST", headers }, (answer) => {
-      let text = "";
-      answer.setEncoding("utf8").on("data", (part: string) => { text += part; }).on("end", () => done({ status: answer.statusCode ?? 0, text, wait: answer.headers["retry-after"] }));
-    }).on("error", fail).end(body);
-  });
+  return ask(`${cloud.local}/api/v1/chat/completions`, cloud.owners.get(owner)!.token, question(cloud.model, tools, stream, said));
 }
 
 /** A cloud of one funded owner over `real`, or the scripted model, given to `use` and stopped after it. */
@@ -45,10 +62,14 @@ async function withCloud<A>(real: RealModel | undefined, use: (cloud: Cloud, sta
 
 /**
  * A model provider in place of Cerebras: what each call it was sent carried, and a tool call for an answer, streamed
- * where asked; a rate limit for the owner who says "busy", and a stream cut off after its first piece for one who says "cut".
+ * where asked; a rate limit for the owner who says "busy", a stream cut off after its first piece for one who says "cut",
+ * a stream held open after its first piece until its caller leaves for one who says "held", whose leaving `left` keeps,
+ * and a connection dropped before any answer for one who says "refuse".
  */
 async function startUpstream() {
   const heard: { authorization?: string; body: { model: string; stream?: boolean; messages: { content: string }[]; tools?: { function: { strict?: boolean } }[] } }[] = [];
+  let leave: () => void = () => undefined;
+  const left = new Promise<void>((done) => { leave = done; });
   const server = http.createServer((incoming, outgoing) => {
     let text = "";
     incoming.setEncoding("utf8").on("data", (part: string) => { text += part; }).on("end", () => {
@@ -56,6 +77,7 @@ async function startUpstream() {
       heard.push({ authorization: incoming.headers.authorization, body });
       const named = { id: "chatcmpl-upstream", created: 1_790_000_000, model: body.model };
       const said = body.messages.at(-1)?.content;
+      if (said === "refuse") return void incoming.socket.destroy();
       if (said === "busy") return void outgoing.writeHead(429, { "content-type": "application/json", "retry-after": "7" }).end(JSON.stringify({ message: "Too many requests", type: "too_many_requests_error", code: "request_quota_exceeded" }));
       if (body.stream !== true) {
         return void outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...named, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [called] }, finish_reason: "tool_calls" }], usage }));
@@ -64,11 +86,12 @@ async function startUpstream() {
       const piece = (delta: object, finish: string | null) => frame({ ...named, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] });
       outgoing.writeHead(200, { "content-type": "text/event-stream" });
       if (said === "cut") return void outgoing.write(piece({ role: "assistant", content: "17" }, null), () => outgoing.destroy());
+      if (said === "held") return void outgoing.on("close", () => leave()).write(piece({ role: "assistant", content: "17" }, null));
       outgoing.end([piece({ role: "assistant", tool_calls: [{ index: 0, ...called }] }, null), piece({}, "tool_calls"), frame({ ...named, object: "chat.completion.chunk", choices: [], usage }), frame("[DONE]")].join(""));
     });
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, heard, stop: () => new Promise<void>((done) => server.close(() => done())) };
+  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, heard, left, stop: () => new Promise<void>((done) => server.close(() => done())) };
 }
 
 /** Every file under `directory` whose bytes hold `secret`. */
@@ -76,6 +99,140 @@ const holding = (directory: string, secret: string) => (fs.readdirSync(directory
   .filter((file) => fs.statSync(path.join(directory, file)).isFile() && fs.readFileSync(path.join(directory, file)).includes(secret));
 
 describe("the eliza harness", () => {
+  it("resolves shared checkout, pack, and QA cache paths from XDG_CACHE_HOME with clean fallback to ~/.cache", () => {
+    const keys = ["XDG_CACHE_HOME", "ALPHA_ELIZA_DIR", "ALPHA_ELIZA_PACK_DIR", "ALPHA_QA_STATE"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]])) as Record<(typeof keys)[number], string | undefined>;
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as { commit: string };
+    const shortLock = lock.commit.slice(0, 12);
+    const defaultBase = path.join(os.homedir(), ".cache");
+    const customBase = path.resolve(path.sep, "var", "cache", "alpha-depot");
+    const resolved = () => [checkout().root, packRoot(commit), qaState()];
+    const expectedUnder = (base: string) => [
+      path.join(base, "alpha", "eliza-vibestack", shortLock),
+      path.join(base, "alpha", "eliza-pack", commit.slice(0, 12)),
+      path.join(base, "alpha", "qa", "default"),
+    ];
+    try {
+      for (const key of keys) delete process.env[key];
+      expect(resolved()).toEqual(expectedUnder(defaultBase));
+
+      process.env.XDG_CACHE_HOME = `  ${customBase}  `;
+      expect(resolved()).toEqual(expectedUnder(customBase));
+
+      for (const invalid of ["", "   ", "relative/cache"]) {
+        process.env.XDG_CACHE_HOME = invalid;
+        expect(resolved()).toEqual(expectedUnder(defaultBase));
+      }
+
+      process.env.XDG_CACHE_HOME = customBase;
+      process.env.ALPHA_ELIZA_DIR = "   ";
+      process.env.ALPHA_ELIZA_PACK_DIR = "   ";
+      process.env.ALPHA_QA_STATE = "   ";
+      expect(resolved()).toEqual(expectedUnder(customBase));
+
+      const explicit = [
+        path.resolve(path.sep, "srv", "eliza"),
+        path.resolve(path.sep, "srv", "eliza-pack"),
+        path.resolve(path.sep, "srv", "qa-state"),
+      ];
+      [process.env.ALPHA_ELIZA_DIR, process.env.ALPHA_ELIZA_PACK_DIR, process.env.ALPHA_QA_STATE] = explicit;
+      expect(resolved()).toEqual(explicit);
+    } finally {
+      for (const key of keys) {
+        const value = saved[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('restores a pin whose cached commit lacks the SDK files and reuses it offline (spec/release/index.md, "Story: Build a candidate")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-partial-pin-"));
+    const source = path.join(dir, "source");
+    const root = path.join(dir, "checkout");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    try {
+      git(dir, "init", "-q", "-b", "develop", source);
+      git(source, "config", "uploadpack.allowFilter", "true");
+      fs.writeFileSync(path.join(source, "sdk"), "pinned SDK");
+      git(source, "add", "sdk");
+      git(source, "-c", "user.name=Alpha", "-c", "user.email=alpha@example.test", "commit", "-qm", "SDK");
+      const commit = git(source, "rev-parse", "HEAD");
+      git(dir, "clone", "-q", "--filter=blob:none", "--no-checkout", pathToFileURL(source).href, root);
+      git(root, "remote", "set-url", "origin", path.join(dir, "unavailable"));
+      expect(spawnSync("git", ["checkout", "-q", "--detach", commit], { cwd: root }).status).not.toBe(0);
+      await checkoutSource({ root, commit }, source);
+      expect(fs.readFileSync(path.join(root, "sdk"), "utf8")).toBe("pinned SDK");
+      fs.renameSync(source, path.join(dir, "disconnected"));
+      fs.rmSync(path.join(root, "sdk"));
+      await checkoutSource({ root, commit }, source);
+      expect(fs.readFileSync(path.join(root, "sdk"), "utf8")).toBe("pinned SDK");
+      expect(git(root, "rev-parse", "HEAD")).toBe(commit);
+      const pack = path.join(dir, "pack");
+      await checkoutSource({ root: pack, commit }, root);
+      expect(fs.readFileSync(path.join(pack, "sdk"), "utf8")).toBe("pinned SDK");
+      expect(git(pack, "rev-parse", "HEAD")).toBe(commit);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retains the real develop ancestry for offline Android builds and refuses a mirror’s unmerged pin (spec/release/index.md, "Story: Build a candidate")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-upstream-history-"));
+    const official = path.join(dir, "official");
+    const mirror = path.join(dir, "mirror");
+    const upstream = { remote: pathToFileURL(official).href, branch: "develop" };
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const commit = (cwd: string, name: string) => {
+      fs.writeFileSync(path.join(cwd, "sdk"), name);
+      git(cwd, "add", "sdk");
+      git(cwd, "-c", "user.name=Alpha", "-c", "user.email=alpha@example.test", "commit", "-qm", name);
+      return git(cwd, "rev-parse", "HEAD");
+    };
+    try {
+      git(dir, "init", "-q", "-b", "develop", official);
+      git(official, "config", "uploadpack.allowFilter", "true");
+      const previous = commit(official, "previous");
+      const merged = commit(official, "merged SDK");
+      commit(official, "develop advanced");
+      const seed = path.join(dir, previous.slice(0, 12));
+      git(dir, "clone", "-q", "--no-checkout", "--filter=tree:0", upstream.remote, seed);
+      git(seed, "checkout", "-q", "--detach", merged);
+      git(seed, "checkout", "-q", "--detach", previous);
+      fs.mkdirSync(path.join(seed, ".alpha"));
+      fs.writeFileSync(path.join(seed, ".alpha/ready.json"), JSON.stringify({ commit: previous }));
+      git(dir, "clone", "-q", upstream.remote, mirror);
+      const unmerged = commit(mirror, "mirror-only SDK");
+      git(mirror, "update-ref", "refs/remotes/origin/develop", unmerged);
+      const offline = path.join(dir, "disconnected");
+      fs.renameSync(official, offline);
+      const warm = { root: path.join(dir, merged.slice(0, 12)), commit: merged };
+      await checkoutSource(warm, upstream.remote, upstream);
+      fs.renameSync(seed, path.join(dir, "previous-cache-removed"));
+      expect(pinBranchMembership(warm, upstream)).toBe("reached");
+      const witness = git(warm.root, "for-each-ref", "--format=%(refname)", "refs/alpha/upstream");
+      git(mirror, "update-ref", witness.replace(merged, unmerged), unmerged);
+      const feature = { root: path.join(dir, "feature"), commit: unmerged };
+      await checkoutSource(feature, mirror, upstream);
+      git(feature.root, "update-ref", "refs/remotes/origin/develop", unmerged);
+      expect(pinBranchMembership(feature, upstream)).toBe("unavailable");
+      fs.renameSync(offline, official);
+      expect(pinBranchMembership(feature, upstream)).toBe("absent");
+      const restored = { root: path.join(dir, "formerly-ready"), commit: merged };
+      git(dir, "init", "-q", restored.root);
+      git(restored.root, "remote", "add", "origin", upstream.remote);
+      git(restored.root, "fetch", "-q", "--depth=1", upstream.remote, `+${previous}:refs/remotes/origin/develop`);
+      git(restored.root, "fetch", "-q", "--depth=1", upstream.remote, merged);
+      git(restored.root, "checkout", "-q", "--detach", merged);
+      expect(pinBranchMembership(restored, upstream)).toBe("reached");
+      fs.renameSync(official, offline);
+      expect(pinBranchMembership(restored, upstream)).toBe("reached");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("finds the pinned checkout built and linked as .eliza", async () => {
     const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as { commit: string };
     const at = prepared();
@@ -117,7 +274,7 @@ describe("the eliza harness", () => {
         { authorization: `Bearer ${key}`, model: "qwen-3.8-27b", stream: true, strict: [undefined, undefined] },
         { authorization: `Bearer ${key}`, model: "qwen-3.8-27b", stream: false, strict: [true, true] },
       ]);
-      expect({ status: busy.status, wait: busy.wait }).toEqual({ status: 429, wait: "7" });
+      expect({ status: busy.status, wait: busy.wait, sent: upstream.heard.filter(({ body }) => body.messages.at(-1)?.content === "busy").length }).toEqual({ status: 429, wait: "7", sent: 2 });
       expect([200, "reset"]).toContain(cut);
       expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
       expect(JSON.parse(answers[0].text)).toMatchObject({ model: "qwen-3.8-27b", choices: [{ message: { tool_calls: [called] }, finish_reason: "tool_calls" }] });
@@ -128,6 +285,44 @@ describe("the eliza harness", () => {
       await upstream.stop();
     }
   }, 300_000);
+
+  it("logs each call it forwards to a real model once, as it ends: answered whole, rate limited and retried, cut off by the model, left by its caller, or dropped before an answer", async () => {
+    const upstream = await startUpstream();
+    const state = scratch();
+    const log = path.join(state, "model.jsonl");
+    const key = `test-provider-${randomBytes(12).toString("hex")}`;
+    const provider = await startProvider(key, { baseUrl: upstream.baseUrl, model: "qwen-3.8-27b", defaultMaxTokens: 40_960, key: "test-upstream" }, undefined, undefined);
+    const before = process.env.ALPHA_MODEL_TIMING_LOG;
+    process.env.ALPHA_MODEL_TIMING_LOG = log;
+    try {
+      const url = `${provider.origin}/v1/chat/completions`;
+      const asked = (stream: boolean, said: string, leaves = false) => ask(url, key, question("qwen-3.8-27b", [strictTool], stream, said), leaves);
+      const whole = [(await asked(false, "what's 17 times 24")).status, (await asked(true, "what's 17 times 24")).status];
+      const busy = (await asked(false, "busy")).status;
+      const cut = await asked(true, "cut").then(({ status }) => status, () => "reset");
+      const held = (await asked(true, "held", true)).status;
+      await upstream.left;
+      const dropped = (await asked(false, "refuse")).status;
+      const rows = fs.readFileSync(log, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line) as { status?: number; complete: boolean; said: string; called: string[] });
+      expect({ whole, busy, held, dropped }).toEqual({ whole: [200, 200], busy: 429, held: 200, dropped: 502 });
+      expect([200, "reset"]).toContain(cut);
+      expect(rows.map(({ status, complete, said, called }) => ({ status, complete, said, called }))).toEqual([
+        { status: 200, complete: true, said: "", called: ["CALCULATE"] },
+        { status: 200, complete: true, said: "", called: ["CALCULATE"] },
+        { status: 429, complete: true, said: "", called: [] },
+        { status: 429, complete: true, said: "", called: [] },
+        { status: 200, complete: false, said: "17", called: [] },
+        { status: 200, complete: false, said: "17", called: [] },
+        { status: undefined, complete: false, said: "", called: [] },
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.ALPHA_MODEL_TIMING_LOG;
+      else process.env.ALPHA_MODEL_TIMING_LOG = before;
+      await provider.stop();
+      await upstream.stop();
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  });
 
   it("rejects Bun commands, runtime APIs, setup and lockfiles in the active tree", () => {
     const tree = scratch();

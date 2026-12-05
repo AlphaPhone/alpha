@@ -142,35 +142,6 @@ export async function startInboxBroker(zone: string) {
   };
 }
 
-/** Route the production Slack client's requests to the run's local emulated provider. */
-export function slackNetwork(origin: string): string {
-  const preload = `
-    const upstream = globalThis.fetch;
-    globalThis.fetch = (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      const slack = url.origin === "https://slack.com" && url.pathname.startsWith("/api/");
-      const broker = url.origin === "https://api.alphaphone.dev" && ["/.well-known/alpha-slack", "/api/slack/oauth", "/api/slack/events/read"].includes(url.pathname);
-      return upstream(slack || broker ? new URL(url.pathname + url.search, ${JSON.stringify(origin)}) : input, init);
-    };
-  `;
-  return `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`;
-}
-
-/** The synthetic workspace owner's browser approves the agent's own OAuth request. */
-export async function consentToSlack(origin: string, authorizeUrl: string, team?: string) {
-  const url = new URL(authorizeUrl);
-  const consent = new URL(url.pathname + url.search, origin);
-  if (team !== undefined) consent.searchParams.set("team", team);
-  const answer = await fetch(consent, { method: "POST", redirect: "manual" });
-  const location = answer.headers.get("location");
-  if (location === null) throw new Error(`Slack consent did not return: ${answer.status}`);
-  const returned = new URL(location);
-  const code = returned.searchParams.get("code");
-  const state = returned.searchParams.get("state");
-  if (!code || !state) throw new Error("Slack consent did not return a code and state");
-  return { code, state };
-}
-
 /** One agent process of the pack, as the phone runs it: the launch token it was given, and how it ended. */
 export interface Running {
   readonly token: string;

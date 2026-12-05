@@ -11,10 +11,13 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@repo/design-system": "workspace:*",
+    "vibestack": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "vibestack": "workspace:*",
     "vitest": "catalog:"
   }
 }

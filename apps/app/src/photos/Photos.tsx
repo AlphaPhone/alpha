@@ -8,7 +8,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { chooserTakes, chooserTypes, memoryShown, type Density, type Event } from "../../gen/app__photos.ts";
+import { chooserTakes, chooserTypes, memoryShown, type Density, type Event, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -184,11 +184,11 @@ function PhotosSectionTabs({
   onSelectTab,
   onOpenMemory,
 }: {
-  readonly activeTab: "Library" | "Albums";
+  readonly activeTab: Tab;
   readonly memoryOpen: boolean;
   readonly memoryAvailable: boolean;
   readonly hasPrompts: boolean;
-  readonly onSelectTab: (tab: "Library" | "Albums") => void;
+  readonly onSelectTab: (tab: Tab) => void;
   readonly onOpenMemory: () => void;
 }) {
   return (
@@ -446,7 +446,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           </Button>
         ))}
         {!inTrash && state.filter !== "Everything" && owner(clearFilter) &&
-          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(clearFilter)}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
+          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" clearConsequence="none" onClear={() => talk(clearFilter)}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
         {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
         {!inTrash && dialog === "NoDialog" && albumOutcome && <Alert className="mx-4 mb-2">{albumOutcome}</Alert>}
         {albumList && <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos">
@@ -486,7 +486,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
         </>}
       </div>
-      <ConfirmDialog open={request !== undefined} title={reviewTitle} withheld
+      <ConfirmDialog open={request !== undefined} title={reviewTitle} screen="withheld"
         confirmLabel={request?.change === "Share" ? "Share" : "Confirm"} destructive={request?.change === "Trash"}
         onConfirm={() => { const event = { type: "confirm", revision: state.revision } as const; if (agent.can(event, "Owner")) void agent.send(event, From.owner); }}
         onCancel={() => { if (agent.can({ type: "decline" }, "Owner")) void agent.send({ type: "decline" }, From.owner); }}>
@@ -515,10 +515,10 @@ export function Photos({ runtime, alpha }: PhotosProps) {
               {customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}
             </SheetContent>}
       </Sheet>
-      <ConfirmDialog open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
+      <ConfirmDialog screen="asks" open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
         loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })}>{albumOutcome}</ConfirmDialog>
-      <ConfirmDialog open={bin.confirm.showing} title="Delete photos forever" destructive={canConfirmForever} confirmLabel={canConfirmForever ? "Delete forever" : "OK"}
-        onConfirm={() => binTalk(canConfirmForever ? { type: "confirmForever" } : { type: "cancelForever" })} onCancel={() => binTalk({ type: "cancelForever" })}>
+      <ConfirmDialog screen="asks" open={bin.confirm.showing} title="Delete photos forever" destructive
+        {...(canConfirmForever ? { confirmLabel: "Delete forever", onConfirm: () => binTalk({ type: "confirmForever" }) } : { cancelLabel: "OK" })} onCancel={() => binTalk({ type: "cancelForever" })}>
         {canConfirmForever ? `${bin.prepared.length} ${bin.prepared.length === 1 ? "item" : "items"}` : "Selection changed"}
       </ConfirmDialog>
     </section>

@@ -42,6 +42,18 @@ export type LeaseStatus = "LeaseInactive" | "LeaseActive" | "LeaseRevoked";
 /** Execution outcome matching spec/app/control/index.md. */
 export type ExecutionOutcome = "done" | "refused" | "preempted";
 
+/** Execution mode matching spec/app/control/index.md. */
+export type ExecutionMode = "ModeForeground" | "ModeVirtualDisplay";
+
+/** Human takeover trigger matching spec/app/control/index.md. */
+export type TakeoverReason = "TakeoverNone" | "TakeoverAuth" | "TakeoverPayment" | "TakeoverPermission" | "TakeoverAmbiguous";
+
+/** Maximum AppFunctions surfaced per foreground package in the agent's context. */
+const MAX_SCOPED_APP_FUNCTIONS = 12;
+
+/** Maximum interactive UI tree nodes summarized in the agent's context. */
+const MAX_CONTEXT_UI_NODES = 20;
+
 /** Allowlisted hardware/navigation keycodes permitted for ui_key_event. */
 export const ALLOWLISTED_KEY_CODES = [
   "ENTER", "DEL", "TAB", "ESCAPE", "SPACE", "BACK", "SEARCH",
@@ -98,12 +110,36 @@ export const BLOCKED_ACTIVITY_SUBSTRINGS: ReadonlyMap<string, readonly string[]>
   ["com.google.android.gms", ["Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"]],
 ]);
 
-/** Discriminated union of the twelve closed external-app control operations. */
+/** Discovered Android AppFunction descriptor scoped to one package. */
+export interface DiscoveredAppFunction {
+  readonly functionId: string;
+  readonly packageName: string;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly parameters: readonly string[];
+}
+
+/** Normalized UI node reported by the native accessibility service. */
+export interface ObservedUiNode {
+  readonly nodeId: string;
+  readonly role: string;
+  readonly resourceId?: string;
+  readonly text?: string;
+  readonly contentDescription?: string;
+  readonly hintText?: string;
+  readonly bounds: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly clickable: boolean;
+  readonly editable: boolean;
+  readonly scrollable: boolean;
+  readonly sensitive: boolean;
+}
+
+/** Discriminated union of external-app control and virtual display operations. */
 export type ControlOpPayload =
-  | { readonly type: "app_launch_package"; readonly packageName: string }
+  | { readonly type: "app_launch_package"; readonly packageName: string; readonly displayId?: number; readonly activityName?: string }
   | { readonly type: "app_open_url"; readonly url: string; readonly packageName?: string }
   | { readonly type: "ui_read_tree"; readonly includeNonInteractive?: boolean; readonly maxNodes?: number }
-  | { readonly type: "ui_capture_screen"; readonly maxWidth?: number; readonly quality?: number }
+  | { readonly type: "ui_capture_screen"; readonly maxWidth?: number; readonly quality?: number; readonly displayId?: number }
   | {
     readonly type: "ui_click";
     readonly snapshotId: number;
@@ -112,6 +148,7 @@ export type ControlOpPayload =
     readonly x?: number;
     readonly y?: number;
     readonly longClick?: boolean;
+    readonly displayId?: number;
   }
   | {
     readonly type: "ui_set_text";
@@ -134,6 +171,7 @@ export type ControlOpPayload =
     readonly snapshotId: number;
     readonly expectedPackage: string;
     readonly keyCode: ControlKeyCode;
+    readonly displayId?: number;
   }
   | {
     readonly type: "ui_gesture";
@@ -159,22 +197,37 @@ export type ControlOpPayload =
     readonly expectedPackage: string;
     readonly functionId: string;
     readonly parameters: Readonly<Record<string, string | number | boolean>>;
-  };
-
-/** Normalized UI node reported by the native accessibility service. */
-export interface ObservedUiNode {
-  readonly nodeId: string;
-  readonly role: string;
-  readonly resourceId?: string;
-  readonly text?: string;
-  readonly contentDescription?: string;
-  readonly hintText?: string;
-  readonly bounds: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
-  readonly clickable: boolean;
-  readonly editable: boolean;
-  readonly scrollable: boolean;
-  readonly sensitive: boolean;
-}
+  }
+  | {
+    readonly type: "virtual_display_create";
+    readonly packageName: string;
+    readonly activityName?: string;
+    readonly width?: number;
+    readonly height?: number;
+    readonly densityDpi?: number;
+    readonly allowForegroundFallback?: boolean;
+  }
+  | { readonly type: "virtual_display_release"; readonly displayId?: number }
+  | {
+    readonly type: "virtual_display_launch";
+    readonly displayId: number;
+    readonly packageName: string;
+    readonly activityName?: string;
+  }
+  | {
+    readonly type: "profile_preview";
+    readonly profileId: string;
+    readonly displayName?: string;
+    readonly settings?: Readonly<Record<string, string>>;
+  }
+  | {
+    readonly type: "profile_apply";
+    readonly profileId: string;
+    readonly displayName?: string;
+    readonly settings?: Readonly<Record<string, string>>;
+    readonly durationMs?: number;
+  }
+  | { readonly type: "profile_restore"; readonly receiptId: string };
 
 /** Foreground snapshot held by the control coordinator. */
 export interface ForegroundObservation {
@@ -192,7 +245,7 @@ export interface ForegroundObservation {
   readonly observedAtMs: number;
 }
 
-/** Active or historical owner-approved control lease. */
+/** Active or historical owner-approved control lease (foreground or trusted VirtualDisplay). */
 export interface ActiveControlLease {
   readonly leaseId: number;
   readonly packageName: string;
@@ -200,6 +253,8 @@ export interface ActiveControlLease {
   readonly usedOps: number;
   readonly expiresAtMs: number;
   readonly status: LeaseStatus;
+  readonly mode: ExecutionMode;
+  readonly displayId: number;
 }
 
 /** Single in-flight external control operation awaiting native execution. */
@@ -241,15 +296,34 @@ export interface ControlCoordinatorState {
   readonly pending: PendingControlOp | null;
   readonly lastResult: ExecutionOutcome;
   readonly killed: boolean;
+  readonly needsReconcile: boolean;
+  readonly takeover: TakeoverReason;
+  readonly lastReadbackSnapId: number;
+  readonly appFunctions: readonly DiscoveredAppFunction[];
   readonly recentReceipts: readonly ControlReceiptRecord[];
 }
 
 const PACKAGE_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
+const ACTIVITY_PATTERN = /^[a-zA-Z0-9_.$]{1,220}$/;
 const NODE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const FUNCTION_ID_PATTERN = /^[A-Za-z0-9_.:/-]{1,160}$/;
+const PROFILE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
+const RECEIPT_ID_PATTERN = /^[a-zA-Z0-9._-]{1,96}$/;
 const CAPABILITY_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const PROFILE_SETTING_KEYS: ReadonlySet<string> = new Set([
+  "dnd_mode",
+  "media_volume",
+  "screen_timeout_seconds",
+  "auto_brightness",
+  "notification_silence",
+  "home_shortcuts",
+]);
+const MAX_PROFILE_SETTINGS = 6;
+const MAX_PROFILE_DURATION_MS = 86_400_000;
 const TIER_SET: ReadonlySet<string> = new Set(["TierNone", "TierAccessibility", "TierPrivileged"]);
+const MODE_SET: ReadonlySet<string> = new Set(["ModeForeground", "ModeVirtualDisplay"]);
 const PROTECTION_SET: ReadonlySet<string> = new Set(["ScreenClear", "ScreenLocked", "SecureFlag", "PrivateTab", "SensitiveView"]);
+const TAKEOVER_SET: ReadonlySet<string> = new Set(["TakeoverAuth", "TakeoverPayment", "TakeoverPermission", "TakeoverAmbiguous"]);
 const KEY_CODE_SET: ReadonlySet<string> = new Set(ALLOWLISTED_KEY_CODES);
 const DIRECTION_SET: ReadonlySet<string> = new Set(SCROLL_DIRECTIONS);
 const GESTURE_SET: ReadonlySet<string> = new Set(GESTURE_KINDS);
@@ -273,7 +347,21 @@ export function isBlockedTarget(packageName: string, activityName?: string): boo
 
 /** Whether `op` requires a live matching foreground snapshot before dispatch. */
 export function opRequiresSnapshot(op: ControlOpPayload): boolean {
-  return op.type !== "app_launch_package" && op.type !== "app_open_url" && op.type !== "app_functions_discover";
+  return op.type !== "app_launch_package"
+    && op.type !== "app_open_url"
+    && op.type !== "app_functions_discover"
+    && op.type !== "virtual_display_create"
+    && op.type !== "virtual_display_release"
+    && op.type !== "virtual_display_launch"
+    && op.type !== "profile_preview"
+    && op.type !== "profile_apply"
+    && op.type !== "profile_restore";
+}
+
+function isLeaseModeValid(tier: ControlTier, mode: ExecutionMode, displayId: number): boolean {
+  if (!Number.isSafeInteger(displayId)) return false;
+  if (mode === "ModeForeground") return displayId === 0;
+  return mode === "ModeVirtualDisplay" && tier === "TierPrivileged" && displayId > 0;
 }
 
 function parsePositiveInt(value: unknown): number | undefined {
@@ -282,6 +370,11 @@ function parsePositiveInt(value: unknown): number | undefined {
 
 function parseIntInRange(value: unknown, min: number, max: number): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
+}
+
+function parseOptionalDisplayId(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  return parseIntInRange(value, 0, 10_000) ?? null;
 }
 
 function parseHttpsUrl(value: unknown): string | undefined {
@@ -319,7 +412,7 @@ function parsePrimitiveParameters(input: unknown): Readonly<Record<string, strin
   return result;
 }
 
-/** Decode and strictly validate any of the twelve closed external-app control operations. */
+/** Decode and strictly validate any closed external-app or virtual-display operation. */
 export function parseControlOp(input: unknown): ControlOpPayload | undefined {
   const rec = asRecord(input);
   const type = readString(rec, "type");
@@ -327,7 +420,16 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
   switch (type) {
     case "app_launch_package": {
       const packageName = readString(rec, "packageName");
-      return packageName !== undefined && isValidPackageName(packageName) ? { type, packageName } : undefined;
+      const displayId = parseOptionalDisplayId(rec.displayId);
+      const activityName = readString(rec, "activityName");
+      if (packageName === undefined || !isValidPackageName(packageName) || displayId === null) return undefined;
+      if (rec.activityName !== undefined && (activityName === undefined || !ACTIVITY_PATTERN.test(activityName))) return undefined;
+      return {
+        type,
+        packageName,
+        ...(displayId === undefined ? {} : { displayId }),
+        ...(activityName === undefined ? {} : { activityName }),
+      };
     }
     case "app_open_url": {
       const url = parseHttpsUrl(rec.url);
@@ -352,10 +454,13 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       if (rec.maxWidth !== undefined && maxWidth === undefined) return undefined;
       const quality = rec.quality === undefined ? undefined : parseIntInRange(rec.quality, 40, 85);
       if (rec.quality !== undefined && quality === undefined) return undefined;
+      const displayId = parseOptionalDisplayId(rec.displayId);
+      if (displayId === null) return undefined;
       return {
         type,
         ...(maxWidth === undefined ? {} : { maxWidth }),
         ...(quality === undefined ? {} : { quality }),
+        ...(displayId === undefined ? {} : { displayId }),
       };
     }
     case "ui_click": {
@@ -372,11 +477,14 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       if (nodeId === undefined && !hasCoords) return undefined;
       const longClick = readBoolean(rec, "longClick");
       if (rec.longClick !== undefined && longClick === undefined) return undefined;
+      const displayId = parseOptionalDisplayId(rec.displayId);
+      if (displayId === null) return undefined;
       return {
         type, snapshotId, expectedPackage,
         ...(nodeId === undefined ? {} : { nodeId }),
         ...(hasCoords ? { x, y } : {}),
         ...(longClick === undefined ? {} : { longClick }),
+        ...(displayId === undefined ? {} : { displayId }),
       };
     }
     case "ui_set_text": {
@@ -415,11 +523,15 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       const snapshotId = parsePositiveInt(rec.snapshotId);
       const expectedPackage = readString(rec, "expectedPackage");
       const keyCode = readString(rec, "keyCode");
+      const displayId = parseOptionalDisplayId(rec.displayId);
       if (
         snapshotId === undefined || expectedPackage === undefined || !isValidPackageName(expectedPackage)
-        || keyCode === undefined || !KEY_CODE_SET.has(keyCode)
+        || keyCode === undefined || !KEY_CODE_SET.has(keyCode) || displayId === null
       ) return undefined;
-      return { type, snapshotId, expectedPackage, keyCode: keyCode as ControlKeyCode };
+      return {
+        type, snapshotId, expectedPackage, keyCode: keyCode as ControlKeyCode,
+        ...(displayId === undefined ? {} : { displayId }),
+      };
     }
     case "ui_gesture": {
       const snapshotId = parsePositiveInt(rec.snapshotId);
@@ -469,9 +581,95 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       ) return undefined;
       return { type, snapshotId, expectedPackage, functionId, parameters };
     }
+    case "virtual_display_create": {
+      const packageName = readString(rec, "packageName");
+      const activityName = readString(rec, "activityName");
+      const width = rec.width === undefined ? undefined : parseIntInRange(rec.width, 360, 1440);
+      const height = rec.height === undefined ? undefined : parseIntInRange(rec.height, 640, 3200);
+      const densityDpi = rec.densityDpi === undefined ? undefined : parseIntInRange(rec.densityDpi, 120, 640);
+      const allowForegroundFallback = readBoolean(rec, "allowForegroundFallback");
+      if (packageName === undefined || !isValidPackageName(packageName)) return undefined;
+      if (rec.activityName !== undefined && (activityName === undefined || !ACTIVITY_PATTERN.test(activityName))) return undefined;
+      if ((rec.width !== undefined && width === undefined) || (rec.height !== undefined && height === undefined) || (rec.densityDpi !== undefined && densityDpi === undefined)) return undefined;
+      if (rec.allowForegroundFallback !== undefined && allowForegroundFallback === undefined) return undefined;
+      return {
+        type,
+        packageName,
+        ...(activityName === undefined ? {} : { activityName }),
+        ...(width === undefined ? {} : { width }),
+        ...(height === undefined ? {} : { height }),
+        ...(densityDpi === undefined ? {} : { densityDpi }),
+        ...(allowForegroundFallback === undefined ? {} : { allowForegroundFallback }),
+      };
+    }
+    case "virtual_display_release": {
+      const displayId = parseOptionalDisplayId(rec.displayId);
+      if (displayId === null) return undefined;
+      return displayId === undefined ? { type } : { type, displayId };
+    }
+    case "virtual_display_launch": {
+      const displayId = parsePositiveInt(rec.displayId);
+      const packageName = readString(rec, "packageName");
+      const activityName = readString(rec, "activityName");
+      if (displayId === undefined || packageName === undefined || !isValidPackageName(packageName)) return undefined;
+      if (rec.activityName !== undefined && (activityName === undefined || !ACTIVITY_PATTERN.test(activityName))) return undefined;
+      return { type, displayId, packageName, ...(activityName === undefined ? {} : { activityName }) };
+    }
+    case "profile_preview":
+    case "profile_apply":
+      return parseProfileMutateOp(type, rec);
+    case "profile_restore": {
+      const receiptId = readString(rec, "receiptId");
+      if (receiptId === undefined || !RECEIPT_ID_PATTERN.test(receiptId)) return undefined;
+      return { type, receiptId };
+    }
     default:
       return undefined;
   }
+}
+
+function parseProfileSettings(raw: unknown): Readonly<Record<string, string>> | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0 || entries.length > MAX_PROFILE_SETTINGS) return undefined;
+  for (const [key, value] of entries) {
+    if (!PROFILE_SETTING_KEYS.has(key) || typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    if (trimmed === "" || trimmed.length > 64) return undefined;
+    out[key] = trimmed;
+  }
+  return out;
+}
+
+function parseProfileMutateOp(
+  type: "profile_preview" | "profile_apply",
+  rec: Record<string, unknown>,
+): ControlOpPayload | undefined {
+  const profileId = readString(rec, "profileId");
+  if (profileId === undefined || !PROFILE_ID_PATTERN.test(profileId)) return undefined;
+  const displayName = readString(rec, "displayName");
+  if (rec.displayName !== undefined && (displayName === undefined || displayName.length > 80)) return undefined;
+  const settings = rec.settings === undefined ? undefined : parseProfileSettings(rec.settings);
+  if (rec.settings !== undefined && settings === undefined) return undefined;
+  if (type === "profile_preview") {
+    return {
+      type,
+      profileId,
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(settings === undefined ? {} : { settings }),
+    };
+  }
+  const durationMs = rec.durationMs === undefined ? undefined : parseIntInRange(rec.durationMs, 0, MAX_PROFILE_DURATION_MS);
+  if (rec.durationMs !== undefined && durationMs === undefined) return undefined;
+  return {
+    type,
+    profileId,
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(settings === undefined ? {} : { settings }),
+    ...(durationMs === undefined ? {} : { durationMs }),
+  };
 }
 
 function parseObservedNode(input: unknown): ObservedUiNode | undefined {
@@ -508,11 +706,18 @@ function parseObservedNode(input: unknown): ObservedUiNode | undefined {
 function opTargetPackage(op: ControlOpPayload, foregroundPackage: string, activeLeasePackage: string): string {
   switch (op.type) {
     case "app_launch_package":
+    case "virtual_display_create":
+    case "virtual_display_launch":
       return op.packageName;
     case "app_open_url":
       return op.packageName ?? (activeLeasePackage !== "" ? activeLeasePackage : foregroundPackage);
     case "app_functions_discover":
       return op.packageName ?? (foregroundPackage !== "" ? foregroundPackage : activeLeasePackage);
+    case "virtual_display_release":
+    case "profile_preview":
+    case "profile_apply":
+    case "profile_restore":
+      return activeLeasePackage !== "" ? activeLeasePackage : foregroundPackage;
     case "ui_read_tree":
     case "ui_capture_screen":
       return foregroundPackage;
@@ -543,19 +748,54 @@ function opSnapshotId(op: ControlOpPayload, currentSnapId: number): number {
     case "app_launch_package":
     case "app_open_url":
     case "app_functions_discover":
+    case "virtual_display_create":
+    case "virtual_display_release":
+    case "virtual_display_launch":
+    case "profile_preview":
+    case "profile_apply":
+    case "profile_restore":
       return 0;
   }
 }
 
+function parseDiscoveredFunctionsFromResult(result: Record<string, unknown>): readonly DiscoveredAppFunction[] {
+  const rawList = Array.isArray(result.functions) ? result.functions : [];
+  const fallbackPkg = typeof result.packageName === "string" ? result.packageName.trim() : "";
+  const parsed: DiscoveredAppFunction[] = [];
+  for (const item of rawList.slice(0, 16)) {
+    const rec = asRecord(item);
+    const functionId = readString(rec, "functionId");
+    const packageName = readString(rec, "packageName") ?? fallbackPkg;
+    if (functionId === undefined || !FUNCTION_ID_PATTERN.test(functionId) || !isValidPackageName(packageName) || isBlockedTarget(packageName)) {
+      continue;
+    }
+    const displayName = readString(rec, "displayName");
+    const description = readString(rec, "description");
+    const rawParams = Array.isArray(rec.parameters) ? rec.parameters : [];
+    const parameters = rawParams.filter((p): p is string => typeof p === "string" && p.trim().length > 0).slice(0, 12);
+    parsed.push({
+      functionId,
+      packageName,
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(description === undefined ? {} : { description: description.slice(0, 120) }),
+      parameters,
+    });
+  }
+  return parsed;
+}
+
 /** Control effect emitted by coordinator transitions, matching spec/app/control/index.md. */
 export type CoordinatorEffect =
-  | { readonly tag: "DispatchOp"; readonly pending: PendingControlOp }
+  | { readonly tag: "DispatchOp"; readonly pending: PendingControlOp; readonly mode: ExecutionMode; readonly displayId: number }
   | { readonly tag: "HaltBridge"; readonly reason: string }
-  | { readonly tag: "ClearOverlay" };
+  | { readonly tag: "ClearOverlay" }
+  | { readonly tag: "PauseForTakeover"; readonly reason: TakeoverReason; readonly surfaceToForeground: boolean }
+  | { readonly tag: "ReleaseVirtualDisplay"; readonly displayId: number };
 
 /**
- * In-memory coordinator enforcing `spec/app/control/index.md` invariants across the
- * resident agent's overlay routes, native control bridge routes, and `DEVICE_CONTROL` action.
+ * In-memory coordinator enforcing `spec/app/control/index.md` v2 invariants (dual-mode execution,
+ * observed-readback completion, post-interrupt reconciliation, and human takeover pause) across
+ * overlay routes, native bridge routes, and `DEVICE_CONTROL`.
  */
 export class AlphaControlCoordinator {
   private tier: ControlTier = "TierNone";
@@ -581,17 +821,41 @@ export class AlphaControlCoordinator {
     usedOps: 0,
     expiresAtMs: 0,
     status: "LeaseInactive",
+    mode: "ModeForeground",
+    displayId: 0,
   };
   private leaseRequest: ControlLeaseRequest | null = null;
   private pending: PendingControlOp | null = null;
   private lastResult: ExecutionOutcome = "done";
   private lastOpId = 0;
   private killed = false;
+  private needsReconcile = false;
+  private takeover: TakeoverReason = "TakeoverNone";
+  private lastReadbackSnapId = 0;
+  private readonly appFunctionsByPackage = new Map<string, readonly DiscoveredAppFunction[]>();
   private readonly recentReceipts: ControlReceiptRecord[] = [];
   private readonly waiters = new Map<number, (receipt: ControlReceiptRecord) => void>();
 
+  /** Register discovered Android 16+/17 AppFunctions scoped to a single non-blocked package. */
+  registerDiscoveredFunctions(packageName: string, functions: readonly DiscoveredAppFunction[]): void {
+    const pkg = packageName.trim();
+    if (!isValidPackageName(pkg) || isBlockedTarget(pkg)) return;
+    const scoped = functions
+      .filter((fn) => fn.packageName === pkg && FUNCTION_ID_PATTERN.test(fn.functionId))
+      .slice(0, 16);
+    this.appFunctionsByPackage.set(pkg, scoped);
+  }
+
+  /** Return compact AppFunctions scoped exclusively to the active foreground or leased package. */
+  scopedAppFunctionsFor(packageName?: string): readonly DiscoveredAppFunction[] {
+    const target = (packageName ?? this.foreground.packageName) || this.lease.packageName;
+    if (target === "") return [];
+    return this.appFunctionsByPackage.get(target) ?? [];
+  }
+
   /** Read the current control state without advancing clock expiry. */
   readState(): ControlCoordinatorState {
+    const activePkg = this.foreground.packageName || this.lease.packageName;
     return {
       tier: this.tier,
       capabilities: [...this.capabilities],
@@ -601,6 +865,10 @@ export class AlphaControlCoordinator {
       pending: this.pending,
       lastResult: this.lastResult,
       killed: this.killed,
+      needsReconcile: this.needsReconcile,
+      takeover: this.takeover,
+      lastReadbackSnapId: this.lastReadbackSnapId,
+      appFunctions: activePkg === "" ? [] : [...(this.appFunctionsByPackage.get(activePkg) ?? [])],
       recentReceipts: [...this.recentReceipts],
     };
   }
@@ -621,34 +889,59 @@ export class AlphaControlCoordinator {
     return this.readState();
   }
 
-  /** Update the native control tier reported by the phone, revoking active work when dropping to TierNone. */
+  /** Update the native control tier reported by the phone, revoking incompatible leases and releasing virtual displays. */
   setTier(tier: ControlTier, nowMs = 0):
     | { readonly ok: true; readonly effects: readonly CoordinatorEffect[] }
     | { readonly ok: false; readonly code: string; readonly status: number } {
     if (!TIER_SET.has(tier) || tier === this.tier) {
       return { ok: false, code: "TIER_UNCHANGED", status: 409 };
     }
+    const hadPending = this.pending !== null;
+    const dropVirtual = tier !== "TierPrivileged"
+      && this.lease.status === "LeaseActive"
+      && this.lease.mode === "ModeVirtualDisplay";
+    const revoke = (tier === "TierNone" && this.lease.status === "LeaseActive") || dropVirtual;
+    const prevDisplayId = this.lease.displayId;
+    const releaseEffects: CoordinatorEffect[] = dropVirtual && prevDisplayId > 0
+      ? [{ tag: "ReleaseVirtualDisplay", displayId: prevDisplayId }]
+      : [];
+
     this.tier = tier;
     if (tier === "TierNone") {
-      const hadPending = this.pending !== null;
-      if (this.lease.status === "LeaseActive") {
-        this.lease = { ...this.lease, status: "LeaseRevoked" };
+      if (revoke) {
+        this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
       }
       if (hadPending) {
+        this.needsReconcile = true;
         this.settlePreempted("tier_disabled", nowMs, false);
       }
       this.leaseRequest = null;
       return {
         ok: true,
-        effects: hadPending
-          ? [{ tag: "HaltBridge", reason: "tier_disabled" }, { tag: "ClearOverlay" }]
-          : [{ tag: "ClearOverlay" }],
+        effects: [
+          ...(hadPending ? [{ tag: "HaltBridge" as const, reason: "tier_disabled" }, { tag: "ClearOverlay" as const }] : [{ tag: "ClearOverlay" as const }]),
+          ...releaseEffects,
+        ],
       };
     }
-    return { ok: true, effects: [] };
+
+    if (revoke) {
+      this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
+    }
+    if (dropVirtual && hadPending) {
+      this.needsReconcile = true;
+      this.settlePreempted("virtual_display_tier_lost", nowMs, false);
+    }
+    return {
+      ok: true,
+      effects: [
+        ...(dropVirtual && hadPending ? [{ tag: "HaltBridge" as const, reason: "virtual_display_tier_lost" }] : []),
+        ...releaseEffects,
+      ],
+    };
   }
 
-  /** Revoke an expired active lease and halt any in-flight operation. */
+  /** Revoke an expired active lease, release any virtual display, and halt any in-flight operation. */
   expireLease(nowMs: number):
     | { readonly ok: true; readonly effects: readonly CoordinatorEffect[] }
     | { readonly ok: false; readonly code: string; readonly status: number } {
@@ -656,25 +949,57 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "LEASE_NOT_EXPIRED", status: 409 };
     }
     const hadPending = this.pending !== null;
-    this.lease = { ...this.lease, status: "LeaseRevoked" };
+    const releaseVd = this.lease.mode === "ModeVirtualDisplay" && this.lease.displayId > 0;
+    const prevDisplayId = this.lease.displayId;
+    this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
     if (hadPending) {
+      this.needsReconcile = true;
       this.settlePreempted("lease_expired", nowMs, false);
     }
     return {
       ok: true,
-      effects: hadPending ? [{ tag: "HaltBridge", reason: "lease_expired" }] : [],
+      effects: [
+        ...(hadPending ? [{ tag: "HaltBridge" as const, reason: "lease_expired" }] : []),
+        ...(releaseVd ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
+      ],
     };
   }
 
-  /** Apply an owner-approved bounded lease for one non-blocked target package. */
+  private checkClearIdleForeground(): { readonly ok: false; readonly code: string; readonly status: number } | undefined {
+    if (this.pending !== null) return { ok: false, code: "OPERATION_IN_FLIGHT", status: 409 };
+    if (this.needsReconcile) return { ok: false, code: "RECONCILIATION_REQUIRED", status: 409 };
+    if (this.foreground.protection !== "ScreenClear") return { ok: false, code: "PROTECTED_SCREEN", status: 409 };
+    if (this.foreground.targetKind === "BlockedApp") return { ok: false, code: "BLOCKED_FOREGROUND", status: 403 };
+    return undefined;
+  }
+
+  private revokeLeaseAndPreempt(reason: string, nowMs: number, updateLastResult: boolean): void {
+    if (this.lease.status === "LeaseActive") {
+      this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
+    }
+    if (this.pending !== null) {
+      this.needsReconcile = true;
+      this.settlePreempted(reason, nowMs, updateLastResult);
+    }
+    this.leaseRequest = null;
+  }
+
+  /** Apply an owner-approved bounded foreground or virtual-display lease for one non-blocked package. */
   grantLease(
-    input: { readonly leaseId?: number; readonly packageName: string; readonly requestedAt?: number; readonly maxOps: number; readonly durationMs: number },
+    input: {
+      readonly leaseId?: number;
+      readonly packageName: string;
+      readonly requestedAt?: number;
+      readonly maxOps: number;
+      readonly durationMs: number;
+      readonly mode?: ExecutionMode;
+      readonly displayId?: number;
+    },
     nowMs: number,
   ): { readonly ok: true; readonly lease: ActiveControlLease } | { readonly ok: false; readonly code: string; readonly status: number } {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
-    if (this.pending !== null) return { ok: false, code: "OPERATION_IN_FLIGHT", status: 409 };
-    if (this.foreground.protection !== "ScreenClear") return { ok: false, code: "PROTECTED_SCREEN", status: 409 };
-    if (this.foreground.targetKind === "BlockedApp") return { ok: false, code: "BLOCKED_FOREGROUND", status: 403 };
+    const idleGuard = this.checkClearIdleForeground();
+    if (idleGuard !== undefined) return idleGuard;
     if (!isValidPackageName(input.packageName) || isBlockedTarget(input.packageName)) {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
@@ -683,6 +1008,11 @@ export class AlphaControlCoordinator {
     }
     if (!Number.isSafeInteger(input.durationMs) || input.durationMs < MIN_LEASE_DURATION_MS || input.durationMs > MAX_LEASE_DURATION_MS) {
       return { ok: false, code: "INVALID_DURATION", status: 400 };
+    }
+    const mode: ExecutionMode = input.mode ?? "ModeForeground";
+    const displayId = input.displayId ?? 0;
+    if (!MODE_SET.has(mode) || !isLeaseModeValid(this.tier, mode, displayId)) {
+      return { ok: false, code: "INVALID_EXECUTION_MODE", status: 409 };
     }
     if (input.requestedAt !== undefined && (this.leaseRequest?.packageName !== input.packageName || this.leaseRequest.requestedAt !== input.requestedAt)) {
       return { ok: false, code: "LEASE_REQUEST_CHANGED", status: 409 };
@@ -697,26 +1027,79 @@ export class AlphaControlCoordinator {
       usedOps: 0,
       expiresAtMs: nowMs + input.durationMs,
       status: "LeaseActive",
+      mode,
+      displayId,
     };
     this.leaseRequest = null;
     this.killed = false;
+    this.takeover = "TakeoverNone";
+    this.needsReconcile = false;
     return { ok: true, lease: this.lease };
   }
 
-  /** Engage the kill-switch immediately, revoking any active lease and preempting in-flight work. */
-  stop(reason: string, nowMs: number): { readonly state: ControlCoordinatorState; readonly effects: readonly CoordinatorEffect[] } {
-    if (this.lease.status === "LeaseActive") {
-      this.lease = { ...this.lease, status: "LeaseRevoked" };
+  /** Pause actuation for human takeover; a virtual-display lease is revoked and its display released and surfaced. */
+  pauseForTakeover(reason: TakeoverReason, nowMs: number):
+    | { readonly ok: true; readonly surfacedToForeground: boolean; readonly effects: readonly CoordinatorEffect[] }
+    | { readonly ok: false; readonly code: string; readonly status: number } {
+    if (!TAKEOVER_SET.has(reason)) {
+      return { ok: false, code: "INVALID_TAKEOVER_REASON", status: 400 };
     }
+    if (this.lease.status !== "LeaseActive" && this.pending === null) {
+      return { ok: false, code: "NO_ACTIVE_CONTROL", status: 409 };
+    }
+    const fromVirtual = this.lease.mode === "ModeVirtualDisplay" && this.lease.displayId > 0;
+    const prevDisplayId = this.lease.displayId;
+    if (fromVirtual) {
+      this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
+    }
+    if (this.pending !== null) {
+      this.settlePreempted("takeover_paused", nowMs, true);
+    } else {
+      this.lastResult = "preempted";
+    }
+    this.needsReconcile = true;
+    this.takeover = reason;
+    const effects: CoordinatorEffect[] = [
+      { tag: "PauseForTakeover", reason, surfaceToForeground: fromVirtual },
+      ...(fromVirtual ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
+    ];
+    return { ok: true, surfacedToForeground: fromVirtual, effects };
+  }
+
+  /** Owner resumes after completing human takeover once a fresh clear observation has reconciled state. */
+  resumeAfterTakeover():
+    | { readonly ok: true; readonly state: ControlCoordinatorState }
+    | { readonly ok: false; readonly code: string; readonly status: number } {
+    if (this.takeover === "TakeoverNone") return { ok: false, code: "NOT_PAUSED_FOR_TAKEOVER", status: 409 };
+    const idleGuard = this.checkClearIdleForeground();
+    if (idleGuard !== undefined) return idleGuard;
+    this.takeover = "TakeoverNone";
+    return { ok: true, state: this.readState() };
+  }
+
+  /** Engage the kill-switch immediately, revoking any active lease, releasing any VD, and preempting in-flight work. */
+  stop(reason: string, nowMs: number): { readonly state: ControlCoordinatorState; readonly effects: readonly CoordinatorEffect[] } {
+    const releaseVd = this.lease.mode === "ModeVirtualDisplay" && this.lease.displayId > 0;
+    const prevDisplayId = this.lease.displayId;
+    this.lease = this.lease.status === "LeaseActive"
+      ? { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 }
+      : { ...this.lease, mode: "ModeForeground", displayId: 0 };
     if (this.pending !== null) {
       this.settlePreempted(reason || "kill_switch", nowMs, false);
     }
     this.leaseRequest = null;
     this.killed = true;
-    return { state: this.readState(), effects: [{ tag: "HaltBridge", reason: reason || "kill_switch" }, { tag: "ClearOverlay" }] };
+    return {
+      state: this.readState(),
+      effects: [
+        { tag: "HaltBridge", reason: reason || "kill_switch" },
+        { tag: "ClearOverlay" },
+        ...(releaseVd ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
+      ],
+    };
   }
 
-  /** Record a fresh native observation from AlphaAccessibilityService. */
+  /** Record a fresh native observation from AlphaAccessibilityService, reconciling clear unblocked screens. */
   observe(input: Record<string, unknown>, nowMs: number):
     | {
       readonly ok: true;
@@ -762,9 +1145,7 @@ export class AlphaControlCoordinator {
     this.tier = tier;
     this.capabilities = capabilities;
     if (tier === "TierNone") {
-      if (this.lease.status === "LeaseActive") this.lease = { ...this.lease, status: "LeaseRevoked" };
-      if (this.pending !== null) this.settlePreempted("tier_disabled", nowMs, false);
-      this.leaseRequest = null;
+      this.revokeLeaseAndPreempt("tier_disabled", nowMs, false);
     }
     if (protection !== "ScreenClear" || targetKind === "BlockedApp") {
       this.leaseRequest = null;
@@ -790,17 +1171,26 @@ export class AlphaControlCoordinator {
       || (opRequiresSnapshot(this.pending.op) && (packageName !== this.pending.expectedPackage || targetKind !== "AllowedApp"))
     );
     if (mustPreempt) {
+      this.needsReconcile = true;
       this.settlePreempted("screen_changed", nowMs, true);
+    } else if (protection === "ScreenClear" && targetKind !== "BlockedApp") {
+      this.needsReconcile = false;
     }
-    if (protection === "ScreenLocked" && this.lease.status === "LeaseActive") {
-      this.lease = { ...this.lease, status: "LeaseRevoked" };
+    const revokeOnLock = protection === "ScreenLocked" && this.lease.status === "LeaseActive";
+    const releaseVd = revokeOnLock && this.lease.mode === "ModeVirtualDisplay" && this.lease.displayId > 0;
+    const prevDisplayId = this.lease.displayId;
+    if (revokeOnLock) {
+      this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
     }
     return {
       ok: true,
       snapshotId: nextSnapId,
       lease: this.lease,
       pendingOp: this.pending,
-      effects: mustPreempt ? [{ tag: "HaltBridge", reason: "screen_changed" }] : [],
+      effects: [
+        ...(mustPreempt ? [{ tag: "HaltBridge" as const, reason: "screen_changed" }] : []),
+        ...(releaseVd ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
+      ],
     };
   }
 
@@ -814,6 +1204,8 @@ export class AlphaControlCoordinator {
     | { readonly ok: false; readonly code: string; readonly status: number } {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
     if (this.pending !== null) return { ok: false, code: "OPERATION_IN_FLIGHT", status: 409 };
+    if (this.needsReconcile) return { ok: false, code: "RECONCILIATION_REQUIRED", status: 409 };
+    if (this.takeover !== "TakeoverNone") return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
     if (this.foreground.protection !== "ScreenClear") return { ok: false, code: "PROTECTED_SCREEN", status: 409 };
     if (this.foreground.targetKind === "BlockedApp") return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     if (overrides?.opId !== undefined && (!Number.isSafeInteger(overrides.opId) || overrides.opId <= this.lastOpId)) {
@@ -829,6 +1221,9 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "LEASE_REQUIRED", status: 403 };
     }
     if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
+    if (!isLeaseModeValid(this.tier, this.lease.mode, this.lease.displayId)) {
+      return { ok: false, code: "INVALID_EXECUTION_MODE", status: 409 };
+    }
     if (this.lease.usedOps >= this.lease.maxOps || nowMs >= this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
     }
@@ -863,7 +1258,11 @@ export class AlphaControlCoordinator {
       createdAtMs: nowMs,
     };
     this.pending = pending;
-    return { ok: true, pending, effects: [{ tag: "DispatchOp", pending }] };
+    return {
+      ok: true,
+      pending,
+      effects: [{ tag: "DispatchOp", pending, mode: this.lease.mode, displayId: this.lease.displayId }],
+    };
   }
 
   /** Return the current pending operation for the native executor, or null if idle/expired. */
@@ -872,7 +1271,7 @@ export class AlphaControlCoordinator {
     return this.pending;
   }
 
-  /** Record a native execution receipt for the currently in-flight operation. */
+  /** Record a native execution receipt for the currently in-flight operation, requiring observed readback for UI completion. */
   recordReceipt(input: Record<string, unknown>, nowMs: number):
     | { readonly ok: true; readonly receipt: ControlReceiptRecord; readonly effects: readonly CoordinatorEffect[] }
     | { readonly ok: false; readonly code: string; readonly status: number } {
@@ -885,43 +1284,73 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "NO_MATCHING_OPERATION", status: 409 };
     }
     const refusalCode = readString(input, "refusalCode");
-    const postSnapshotId = parsePositiveInt(input.postSnapshotId);
+    const rawPostSnap = input.postSnapshotId;
+    const postSnapshotId = rawPostSnap === undefined ? undefined : parseIntInRange(rawPostSnap, 0, Number.MAX_SAFE_INTEGER);
+    if (rawPostSnap !== undefined && postSnapshotId === undefined) {
+      return { ok: false, code: "INVALID_RECEIPT", status: 400 };
+    }
+    if (
+      outcomeRaw === "done"
+      && opRequiresSnapshot(this.pending.op)
+      && (postSnapshotId === undefined || postSnapshotId <= this.pending.boundSnapId)
+    ) {
+      return { ok: false, code: "READBACK_REQUIRED", status: 409 };
+    }
     const result = typeof input.result === "object" && input.result !== null && !Array.isArray(input.result)
       ? (input.result as Record<string, unknown>)
       : undefined;
+
+    const completedOp = this.pending.op;
+    const completedPkg = this.pending.expectedPackage;
     const record: ControlReceiptRecord = {
       opId,
       leaseId: this.pending.leaseId,
       snapshotId: this.pending.boundSnapId,
       outcome: outcomeRaw,
       ...(refusalCode === undefined ? {} : { refusalCode }),
-      ...(postSnapshotId === undefined ? {} : { postSnapshotId }),
+      ...(postSnapshotId !== undefined && postSnapshotId > 0 ? { postSnapshotId } : {}),
       ...(result === undefined ? {} : { result }),
       receivedAtMs: nowMs,
     };
     this.pending = null;
     this.lastResult = outcomeRaw;
+    let releaseVd = false;
+    const prevDisplayId = this.lease.displayId;
     if (outcomeRaw === "preempted") {
-      if (this.lease.status === "LeaseActive") this.lease = { ...this.lease, status: "LeaseRevoked" };
+      releaseVd = this.lease.mode === "ModeVirtualDisplay" && prevDisplayId > 0;
+      if (this.lease.status === "LeaseActive") {
+        this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
+      }
       this.killed = true;
+      this.needsReconcile = true;
+    } else if (outcomeRaw === "done") {
+      if (postSnapshotId !== undefined && postSnapshotId > this.lastReadbackSnapId) {
+        this.lastReadbackSnapId = postSnapshotId;
+      }
+      if (completedOp.type === "app_functions_discover" && result !== undefined) {
+        const discovered = parseDiscoveredFunctionsFromResult(result);
+        const pkg = typeof result.packageName === "string" && isValidPackageName(result.packageName)
+          ? result.packageName
+          : completedPkg;
+        if (isValidPackageName(pkg)) {
+          this.registerDiscoveredFunctions(pkg, discovered);
+        }
+      }
     }
     this.pushReceipt(record);
     return {
       ok: true,
       receipt: record,
-      effects: outcomeRaw === "preempted" ? [{ tag: "HaltBridge", reason: "preempted" }] : [],
+      effects: [
+        ...(outcomeRaw === "preempted" ? [{ tag: "HaltBridge" as const, reason: "preempted" }] : []),
+        ...(releaseVd ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
+      ],
     };
   }
 
   /** Handle an immediate native interrupt such as physical touch preemption or screen lock. */
   interrupt(reason: string, packageName: string | undefined, nowMs: number): ControlCoordinatorState {
-    if (this.lease.status === "LeaseActive") {
-      this.lease = { ...this.lease, status: "LeaseRevoked" };
-    }
-    if (this.pending !== null) {
-      this.settlePreempted(reason, nowMs, true);
-    }
-    this.leaseRequest = null;
+    this.revokeLeaseAndPreempt(reason, nowMs, true);
     this.killed = true;
     if (packageName !== undefined && isValidPackageName(packageName) && isBlockedTarget(packageName)) {
       this.foreground = {
@@ -990,6 +1419,11 @@ export class AlphaControlCoordinator {
   }
 }
 
+function clampText(text: string, maxLen: number): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return normalized.length <= maxLen ? normalized : `${normalized.slice(0, maxLen - 1)}…`;
+}
+
 function formatControlContext(state: ControlCoordinatorState): string {
   if (state.tier === "TierNone") {
     return "";
@@ -1001,32 +1435,43 @@ function formatControlContext(state: ControlCoordinatorState): string {
     return `External app control: foreground package ${state.foreground.packageName} is blocked from automation.`;
   }
   const remaining = state.lease.status === "LeaseActive" ? state.lease.maxOps - state.lease.usedOps : 0;
+  const activePkg = state.foreground.packageName || state.lease.packageName;
   const lines: string[] = [
-    `External app control: tier=${state.tier}, package=${state.foreground.packageName || "none"}, snapshotId=${state.foreground.snapId}`,
-    `Lease: status=${state.lease.status}, target=${state.lease.packageName || "none"}, remainingOps=${remaining}, killed=${state.killed}`,
+    `External app control: tier=${state.tier}, package=${state.foreground.packageName || "none"}, snapshotId=${state.foreground.snapId}, mode=${state.lease.mode}, displayId=${state.lease.displayId}`,
+    `Lease: status=${state.lease.status}, target=${state.lease.packageName || "none"}, remainingOps=${remaining}, killed=${state.killed}, needsReconcile=${state.needsReconcile}, takeover=${state.takeover}`,
   ];
   if (state.foreground.webUri !== null) {
-    lines.push(`Active web URL: ${state.foreground.webUri}`);
+    lines.push(`Active web URL: ${clampText(state.foreground.webUri, 256)}`);
   }
-  const interactive = state.foreground.nodes.filter((node) => node.clickable || node.editable || node.scrollable).slice(0, 20);
+  const scopedFunctions = state.appFunctions.filter((fn) => fn.packageName === activePkg).slice(0, MAX_SCOPED_APP_FUNCTIONS);
+  if (scopedFunctions.length > 0) {
+    lines.push(`AppFunctions (${activePkg}):`);
+    for (const fn of scopedFunctions) {
+      const desc = fn.description === undefined ? "" : ` - ${clampText(fn.description, 80)}`;
+      lines.push(`- ${fn.functionId}(${fn.parameters.slice(0, 8).join(", ")})${desc}`);
+    }
+  }
+  const interactive = state.foreground.nodes
+    .filter((node) => node.clickable || node.editable || node.scrollable)
+    .slice(0, MAX_CONTEXT_UI_NODES);
   if (interactive.length > 0) {
     lines.push("Visible interactive elements:");
     for (const node of interactive) {
-      const label = node.text ?? node.contentDescription ?? node.hintText ?? node.resourceId ?? node.role;
+      const label = clampText(node.text ?? node.contentDescription ?? node.hintText ?? node.resourceId ?? node.role, 64);
       lines.push(`- ${node.nodeId} [${node.role}] "${label}" (${node.bounds.left},${node.bounds.top},${node.bounds.right},${node.bounds.bottom})`);
     }
   }
   return lines.join("\n");
 }
 
-/** Provider exposing live foreground context and active lease state to the resident agent. */
+/** Provider exposing compact, dynamically-scoped foreground context, active AppFunctions, and lease state. */
 export function controlProvider(
   coordinator: AlphaControlCoordinator,
   now: () => number = () => Date.now(),
 ): AgentProvider {
   return {
     name: "alpha_device_control",
-    description: "Foreground Android app summary, active browser URL, snapshot id, and external control lease state.",
+    description: "Compact foreground Android app summary, scoped AppFunctions, active browser URL, snapshot id, and external control lease state.",
     get: () => Promise.resolve({ text: formatControlContext(coordinator.snapshot(now())) }),
   };
 }
@@ -1041,6 +1486,14 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "External app control is halted by the kill-switch.";
     case "OPERATION_IN_FLIGHT":
       return "Another external app control operation is already running.";
+    case "RECONCILIATION_REQUIRED":
+      return "External app control must observe fresh screen state to reconcile after an interruption before acting again.";
+    case "TAKEOVER_PAUSED":
+      return "External app control is paused for owner takeover.";
+    case "READBACK_REQUIRED":
+      return "UI action completion requires observed post-action screen readback.";
+    case "INVALID_EXECUTION_MODE":
+      return "Virtual display mode requires TierPrivileged and a valid owned virtual display.";
     case "PROTECTED_SCREEN":
       return "External app control is refused on a locked, private, or protected screen.";
     case "BLOCKED_PACKAGE":
@@ -1055,12 +1508,18 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "The target UI snapshot is no longer current; observe the foreground screen again.";
     case "SENSITIVE_VIEW":
       return "External app control is refused on a password or sensitive field.";
+    case "INVALID_PROFILE":
+      return "The requested reversible OS profile or setting override is invalid.";
+    case "PROFILE_WRITE_DENIED":
+      return "Android denied writing the requested profile settings on the device.";
+    case "RECEIPT_NOT_FOUND":
+      return "No applied reversible profile receipt was found on the device for that receiptId.";
     default:
       return `External app control refused (${code}).`;
   }
 }
 
-/** Action allowing the resident agent to execute bounded external-app operations through the control coordinator. */
+/** Action allowing the resident agent to execute bounded external-app and virtual-display operations. */
 export function controlActions(
   coordinator: AlphaControlCoordinator,
   now: () => number = () => Date.now(),
@@ -1068,12 +1527,12 @@ export function controlActions(
 ): readonly AgentAction[] {
   const action: AgentAction = {
     name: CONTROL_ACTION_NAME,
-    description: "Observe or act inside an owner-approved third-party Android app using one of the twelve closed typed control operations.",
+    description: "Observe or act inside an owner-approved third-party Android app, preferring its AppFunctions over the accessibility tree and the accessibility tree over a screenshot.",
     similes: ["CONTROL_APP", "OPERATE_APP", "BROWSER_EXTERNAL_CONTROL"],
     parameters: [
       {
         name: "op",
-        description: "Typed external control operation payload (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute).",
+        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore).",
         required: true,
         schema: { type: "object" },
       },
@@ -1107,7 +1566,11 @@ export function controlActions(
         return {
           success: true,
           text: `Queued ${parsed.type} for ${dispatched.pending.expectedPackage}.`,
-          data: { status: "queued", opId: dispatched.pending.opId, leaseId: dispatched.pending.leaseId },
+          data: {
+            status: "queued",
+            opId: dispatched.pending.opId,
+            leaseId: dispatched.pending.leaseId,
+          },
         };
       }
       const succeeded = receipt.outcome === "done";
@@ -1153,6 +1616,11 @@ export function controlRoutes(
       maxBodyBytes: 4096,
       handler: ({ body }) => {
         const rec = asRecord(body);
+        if (readBoolean(rec, "resumeTakeover") === true) {
+          const resumed = coordinator.resumeAfterTakeover();
+          if (!resumed.ok) return Promise.resolve({ status: resumed.status, body: { error: resumed.code } });
+          return Promise.resolve({ status: 200, body: { ...resumed.state } });
+        }
         const packageName = readString(rec, "packageName") ?? "";
         const maxOps = readNumber(rec, "maxOps") ?? 0;
         const durationMs = readNumber(rec, "durationMs") ?? 0;
@@ -1160,7 +1628,22 @@ export function controlRoutes(
         if (requestedAt !== undefined && (typeof requestedAt !== "number" || !Number.isSafeInteger(requestedAt))) {
           return Promise.resolve({ status: 400, body: { error: "INVALID_REQUEST_TIME" } });
         }
-        const result = coordinator.grantLease({ packageName, maxOps, durationMs, ...(requestedAt === undefined ? {} : { requestedAt }) }, now());
+        const rawMode = readString(rec, "mode");
+        if (rec.mode !== undefined && (rawMode === undefined || !MODE_SET.has(rawMode))) {
+          return Promise.resolve({ status: 400, body: { error: "INVALID_EXECUTION_MODE" } });
+        }
+        const rawDisplayId = rec.displayId;
+        if (rawDisplayId !== undefined && (typeof rawDisplayId !== "number" || !Number.isSafeInteger(rawDisplayId) || rawDisplayId < 0)) {
+          return Promise.resolve({ status: 400, body: { error: "INVALID_DISPLAY_ID" } });
+        }
+        const result = coordinator.grantLease({
+          packageName,
+          maxOps,
+          durationMs,
+          ...(requestedAt === undefined ? {} : { requestedAt }),
+          ...(rawMode === undefined ? {} : { mode: rawMode as ExecutionMode }),
+          ...(rawDisplayId === undefined ? {} : { displayId: rawDisplayId }),
+        }, now());
         if (!result.ok) return Promise.resolve({ status: result.status, body: { error: result.code } });
         return Promise.resolve({ status: 200, body: { lease: result.lease } });
       },
@@ -1206,6 +1689,18 @@ export function controlRoutes(
       maxBodyBytes: 2048,
       handler: ({ body }) => {
         const rec = asRecord(body);
+        const rawTakeover = readString(rec, "takeoverReason");
+        if (rec.takeoverReason !== undefined) {
+          if (rawTakeover === undefined || !TAKEOVER_SET.has(rawTakeover)) {
+            return Promise.resolve({ status: 400, body: { error: "INVALID_TAKEOVER_REASON" } });
+          }
+          const paused = coordinator.pauseForTakeover(rawTakeover as TakeoverReason, now());
+          if (!paused.ok) return Promise.resolve({ status: paused.status, body: { error: paused.code } });
+          return Promise.resolve({
+            status: 200,
+            body: { ...coordinator.snapshot(now()), surfacedToForeground: paused.surfacedToForeground },
+          });
+        }
         const reason = readString(rec, "reason") ?? "interrupted";
         const packageName = readString(rec, "packageName");
         return Promise.resolve({ status: 200, body: { ...coordinator.interrupt(reason, packageName, now()) } });

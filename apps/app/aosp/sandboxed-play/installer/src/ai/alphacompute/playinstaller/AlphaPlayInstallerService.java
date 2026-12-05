@@ -12,6 +12,11 @@ import android.content.pm.SigningInfo;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
+import android.os.RemoteException;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -57,22 +62,193 @@ public final class AlphaPlayInstallerService extends Service {
     static final String ALPHA_DEBUG_SIGNER_HEX =
             "227ddd0bf51116a69fb6f8f8ceb32ee2df9ed086471bceec4f9a26f48f31d5d5";
 
+    /** Cross-process Binder interface descriptor for verified Alpha install transactions. */
+    public static final String BINDER_DESCRIPTOR =
+            "ai.alphacompute.playinstaller.IAlphaPlayInstaller";
+
+    /** Binder transaction code for single-package verified APK installation via ParcelFileDescriptor. */
+    public static final int TRANSACTION_INSTALL_PACKAGE = IBinder.FIRST_CALL_TRANSACTION;
+
     private static final int COPY_BUFFER_BYTES = 64 * 1024;
+    private static final long MAX_IPC_APK_BYTES = 512L * 1024L * 1024L;
 
     private final LocalBinder localBinder = new LocalBinder();
 
-    /** Local service handle for verified callers. */
+    /** Service binder handling both local callers and cross-process AlphaPlayBridge IPC. */
     public final class LocalBinder extends Binder {
         /** Returns the hosting installer service after verifying caller identity. */
         public AlphaPlayInstallerService getVerifiedService() {
             enforceAlphaCaller();
             return AlphaPlayInstallerService.this;
         }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws RemoteException {
+            if (code == TRANSACTION_INSTALL_PACKAGE) {
+                data.enforceInterface(BINDER_DESCRIPTOR);
+                final String packageName = data.readString();
+                final long versionCode = data.readLong();
+                final String apkFileName = data.readString();
+                final String apkSha256 = data.readString();
+                final String signerSha256 = data.readString();
+                final long sizeBytes = data.readLong();
+                final ParcelFileDescriptor apkFd = data.readInt() != 0
+                        ? ParcelFileDescriptor.CREATOR.createFromParcel(data)
+                        : null;
+                final PlayPackageVerifier.PlayPackageEntry entry =
+                        new PlayPackageVerifier.PlayPackageEntry(
+                                packageName,
+                                versionCode,
+                                apkFileName,
+                                apkSha256,
+                                signerSha256,
+                                sizeBytes);
+                final PlayPackageVerifier.VerificationResult result;
+                try (ParcelFileDescriptor ownedFd = apkFd) {
+                    result = installVerifiedStagedApk(entry, ownedFd);
+                } catch (IOException closeError) {
+                    if (reply != null) {
+                        reply.writeNoException();
+                        reply.writeInt(0);
+                        reply.writeString("APK_FD_CLOSE_ERROR");
+                        reply.writeString(closeError.getMessage());
+                    }
+                    return true;
+                }
+                if (reply != null) {
+                    reply.writeNoException();
+                    reply.writeInt(result.ok() ? 1 : 0);
+                    reply.writeString(result.failureCode());
+                    reply.writeString(result.message());
+                }
+                return true;
+            }
+            return super.onTransact(code, data, reply, flags);
+        }
     }
 
     @Override
     public IBinder onBind(Intent intent) {
         return localBinder;
+    }
+
+    /**
+     * Verifies a single staged APK delivered across process boundaries via a read-only
+     * {@link ParcelFileDescriptor}, enforces strict GSF -> GMS -> Play Store ordering against
+     * already-installed packages, verifies SHA-256 and pinned official Google signing cert,
+     * and commits the package into {@code /data/app} via {@link PackageInstaller.Session}.
+     */
+    public PlayPackageVerifier.VerificationResult installVerifiedStagedApk(
+            PlayPackageVerifier.PlayPackageEntry entry, ParcelFileDescriptor apkFd) {
+        enforceAlphaCaller();
+        if (entry == null) {
+            return PlayPackageVerifier.VerificationResult.fail("NULL_ENTRY", "Package entry is null");
+        }
+        if (apkFd == null) {
+            return PlayPackageVerifier.VerificationResult.fail("MISSING_APK_FD", "Staged APK descriptor is missing");
+        }
+        if (entry.sizeBytes() <= 0L || entry.sizeBytes() > MAX_IPC_APK_BYTES) {
+            return PlayPackageVerifier.VerificationResult.fail("INVALID_SIZE", "APK size outside permitted bounds");
+        }
+        final String expectedNext = PlayPackageVerifier.nextRequiredPackage(installedPlayPackages());
+        if (expectedNext == null || !expectedNext.equals(entry.packageName())) {
+            return PlayPackageVerifier.VerificationResult.fail(
+                    "ORDER_INVARIANT_BROKEN",
+                    "Expected next install " + expectedNext + ", got " + entry.packageName());
+        }
+        final String safeName = entry.apkFileName();
+        if (safeName == null || safeName.contains("/") || safeName.contains("\\") || safeName.contains("..")) {
+            return PlayPackageVerifier.VerificationResult.fail("UNSAFE_FILENAME", "Unsafe APK filename: " + safeName);
+        }
+        final File cacheRoot = getCacheDir();
+        if (cacheRoot == null) {
+            return PlayPackageVerifier.VerificationResult.fail("CACHE_UNAVAILABLE", "Installer cache dir unavailable");
+        }
+        final Path tempDir;
+        try {
+            tempDir = Files.createTempDirectory(cacheRoot.toPath(), "alpha-play-ipc-");
+        } catch (IOException ioError) {
+            return PlayPackageVerifier.VerificationResult.fail(
+                    "IPC_STAGE_FAILED",
+                    "Failed creating IPC staging dir: " + ioError.getMessage());
+        }
+        final Path stagedFile = tempDir.resolve(safeName).normalize();
+        final PlayPackageVerifier.VerificationResult result = stageVerifyAndCommit(entry, apkFd, tempDir, stagedFile);
+        final List<String> cleanupFailures = new ArrayList<>();
+        for (Path staged : List.of(stagedFile, tempDir)) {
+            try {
+                Files.deleteIfExists(staged);
+            } catch (IOException cleanupError) {
+                cleanupFailures.add(staged.getFileName() + ": " + cleanupError.getMessage());
+            }
+        }
+        if (cleanupFailures.isEmpty()) {
+            return result;
+        }
+        return new PlayPackageVerifier.VerificationResult(
+                result.ok(),
+                result.failureCode(),
+                result.message() + "; staging cleanup failed: " + String.join(", ", cleanupFailures));
+    }
+
+    private PlayPackageVerifier.VerificationResult stageVerifyAndCommit(
+            PlayPackageVerifier.PlayPackageEntry entry, ParcelFileDescriptor apkFd, Path tempDir, Path stagedFile) {
+        if (!stagedFile.startsWith(tempDir.normalize())) {
+            return PlayPackageVerifier.VerificationResult.fail("PATH_ESCAPE", "APK escapes staging dir");
+        }
+        try {
+            final long copied = copyBounded(apkFd, stagedFile, entry.sizeBytes());
+            if (copied != entry.sizeBytes()) {
+                return PlayPackageVerifier.VerificationResult.fail(
+                        "APK_SIZE_MISMATCH",
+                        "Expected " + entry.sizeBytes() + " bytes, received " + copied);
+            }
+            final PlayPackageVerifier.ApkArchiveFacts facts = readArchiveFacts(stagedFile);
+            final PlayPackageVerifier.VerificationResult verified =
+                    PlayPackageVerifier.verifyApk(entry, stagedFile, facts);
+            if (!verified.ok()) {
+                return verified;
+            }
+            return commitUnprivilegedSession(entry, stagedFile);
+        } catch (IOException ioError) {
+            return PlayPackageVerifier.VerificationResult.fail(
+                    "IPC_STAGE_FAILED",
+                    "Failed staging IPC APK: " + ioError.getMessage());
+        }
+    }
+
+    private Set<String> installedPlayPackages() {
+        final Set<String> present = new HashSet<>();
+        final PackageManager pm = getPackageManager();
+        for (String pkg : PlayPackageVerifier.REQUIRED_INSTALL_ORDER) {
+            try {
+                if (pm.getPackageInfo(pkg, 0) != null) {
+                    present.add(pkg);
+                }
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
+        }
+        return present;
+    }
+
+    private static long copyBounded(ParcelFileDescriptor apkFd, Path destination, long expectedBytes)
+            throws IOException {
+        long total = 0L;
+        final long maxRead = expectedBytes + 1L;
+        final byte[] buffer = new byte[COPY_BUFFER_BYTES];
+        try (InputStream input = new FileInputStream(apkFd.getFileDescriptor());
+                OutputStream output = Files.newOutputStream(destination)) {
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > maxRead) {
+                    return total;
+                }
+                output.write(buffer, 0, read);
+            }
+        }
+        return total;
     }
 
     /**

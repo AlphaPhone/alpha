@@ -1,5 +1,5 @@
 // spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Keep what I am writing"
-import type { BrowserPage, ClientMessageId, ConversationRecord } from "@elizaos/agent"
+import type { BrowserPage, ClientMessageId, ConversationRecord, ShownStep } from "@elizaos/agent"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Binding } from "../../gen/app__assistant__composer.effect.vibe"
 import { sameArchiveAuthority, type ArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
@@ -157,8 +157,11 @@ export interface Seen {
   readonly replyUntold: readonly string[]
   /** What the agent says it is doing until its reply is written: its acknowledgment, its status or the app its tool uses. */
   readonly label: string
+  /** The steps of the turn under way or last ended, in the order they started, as the agent last told them. */
+  readonly steps: readonly ShownStep[]
   /** Why the last reply did not finish, the fix the agent named, how long the provider asked to wait (-1 if none), and whether an action took effect before it was cut off. */
   readonly failure: { readonly kind: Failure; readonly fix: Fix; readonly waitMs: number; readonly cutOff: CutOff; readonly messageId?: string } | undefined
+  readonly waitingToSend?: { readonly binding: Binding; readonly text: string }
   /** The text in the composer's box, which its slot keeps. */
   readonly typed: string
   readonly files: readonly Attached[]
@@ -243,6 +246,8 @@ export interface Board {
   /** The number of the conversation the agent names `record`, given the first time it is seen; its title where one is given. */
   numberOf(record: ConversationRecord, title?: string): number
   known(conversation: number): Known | undefined
+  /** The number given to the conversation the agent names `id`, or 0 for one never seen. */
+  conversationNamed(id: string): number
   /** The number of the message the agent names `id`, given the first time it is seen. */
   messageNumber(id: string): number
   /** The number given to the message the agent names `id`, or 0 for one never seen. */
@@ -344,7 +349,7 @@ function singlePendingPagePerChat(media: ReadonlyArray<MediaCard>): ReadonlyArra
 
 function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {
   return {
-    pages: new Map(), reply: "", replyUntold: [], label: "", failure: undefined, typed: "", files: [],
+    pages: new Map(), reply: "", replyUntold: [], label: "", steps: [], failure: undefined, waitingToSend: undefined, typed: "", files: [],
     filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined, page: undefined,
     attachmentNotice: "", preview: undefined, recordingSummary: undefined, media: [], mediaNotes: [],
     emailDrafts, saved: "", hits: [], titles, mending: undefined,
@@ -459,6 +464,7 @@ export const talk = Layer.effect(Talk, effect {
       return records.length
     },
     known: (conversation) => records[conversation - 1],
+    conversationNamed: (id) => records.findIndex((one) => one.record.id === id) + 1,
     messageNumber: (id) => {
       const number = numbers.get(id)
       if (number !== undefined) return number

@@ -3,7 +3,7 @@ import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListG
 import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, Play, QrCode, Trash2, Volume2 } from "lucide-react";
 import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
-import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
+import { sends, shows, type Mode, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import { Schemas as ProviderSchemas } from "../../gen/app__account__provider.effect.vibe";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
@@ -2689,7 +2689,7 @@ function IOSProviderExperience({
 }: {
   readonly runtime: AccountRuntime;
   readonly aiMode: AiMode;
-  readonly providerMode: "Undecided" | "CloudAi" | "OwnKey";
+  readonly providerMode: Mode;
   readonly signedInContact: string | undefined;
   readonly providerError: string | undefined;
   readonly providerChoiceOpen: boolean;
@@ -2984,7 +2984,7 @@ function LocalModelsSection({
         })}
       </ListGroup>
 
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={deleteTarget !== undefined}
         title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete model?"}
         confirmLabel="Delete model"

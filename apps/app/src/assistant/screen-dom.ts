@@ -10,6 +10,7 @@ export interface SeenControl {
 
 /** What the view in front draws: the chosen tab, the layer in front of the view, its first heading, its labeled controls in screen order and its visible text, and whether reading stopped before the end of a very large page. */
 export interface SeenScreen {
+  readonly root?: Element;
   readonly tab?: string;
   readonly layer?: string;
   readonly heading?: string;
@@ -19,15 +20,17 @@ export interface SeenScreen {
 }
 
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
-const withheldView = "[data-screen-withheld-view]";
-const withheld = "[data-screen-withheld],[data-screen-withheld-view],[data-alpha-review],[data-alpha-review-send]";
+const withheldView = "[data-screen-withheld-view],[data-alpha-sensitive='true']";
+const withheld = `[data-screen-withheld],${withheldView},[data-alpha-review],[data-alpha-review-send]`;
 const beside = "[data-alpha-assistant-host],[data-alpha-top-alerts]";
 const outside = `${beside},${withheld}`;
 const away = "[inert]:not([data-screen-shown]),[aria-hidden='true'],[hidden]";
+const coveredPage = "[data-alpha-shell-page][data-screen-lowers]";
 const unseen = `${outside},${away},script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
 const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
-const typed = new Set(["", "text", "search", "email", "url", "tel", "number", "date", "time", "datetime-local", "month", "week"]);
+const textInputs = new Set(["", "text", "search", "email", "url", "tel"]);
+const typed = new Set([...textInputs, "number", "date", "time", "datetime-local", "month", "week"]);
 const pressed = new Set(["button", "submit", "reset", "image"]);
 const secretFill = /(?:^|\s)(?:(?:current-|new-)?password|one-time-code|cc-[^\s]+)(?:\s|$)/i;
 const outwardWords = /^(?:send|resend|call|video call|dial|answer|accept|join|pay|buy|purchase|order|post|publish|share|forward|transfer|approve|allow|grant|authorize|submit|place call|reply all|invite|subscribe|upgrade|check ?out|open in (?:browser|another browser|external)|choose browser|leave private|unlock|reveal|copy password|export|redeem|add funds|finish payment|continue to stripe|verify code|confirm (?:send|call|pay|purchase|order|transfer|submit|sign in|second factor))\b|\b(?:send|call|pay|purchase|transfer)\b/i;
@@ -43,6 +46,22 @@ const controlsMost = 80;
 const screenBytes = 8192;
 const elementsMost = 6000;
 const besideMost = 6;
+const layerVisits = new WeakMap<Element, () => number>();
+
+/** The lifetime of a portal layer, including close and reopen that reuse its node. @throws {never} */
+export function layerVisit(root: Element): number | undefined {
+  if (root.getAttribute("data-state") === "closed" || root.hasAttribute("hidden")) return undefined;
+  const earlier = layerVisits.get(root);
+  if (earlier !== undefined) return earlier();
+  const Observer = root.ownerDocument.defaultView?.MutationObserver;
+  if (Observer === undefined) return undefined;
+  let visit = 0;
+  const observer = new Observer((changes) => { visit += changes.length; });
+  observer.observe(root, { attributes: true, attributeFilter: ["data-state", "hidden"] });
+  const current = () => { visit += observer.takeRecords().length; return visit; };
+  layerVisits.set(root, current);
+  return current();
+}
 
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */
 export function frontDocument(): Document | undefined {
@@ -130,7 +149,8 @@ function visibleSurface(root: Element) {
       if (selected.hasAttribute("label")) return selected.getAttribute("label") ?? "";
     }
     if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
-    return Array.from(element.childNodes, (child) => collect(child)).join(" ");
+    const parts = Array.from(element.childNodes, (child) => ({ text: collect(child), joined: child.nodeType === 3 && child.previousSibling?.nodeType === 3 }));
+    return parts.map(({ text, joined }, at) => (at === 0 || joined ? text : ` ${text}`)).join("");
   }
 
   function words(element: Element | null | undefined, selectedOption = false): string {
@@ -226,7 +246,7 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
   }
   if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
-  if (role !== "field") return undefined;
+  if (role !== "field" || element.hasAttribute("data-screen-value-withheld")) return undefined;
   if (element instanceof HTMLSelectElement) {
     const selected = element.selectedOptions[0];
     return cut(plain(surface.words(selected, true)), valueUnits);
@@ -235,8 +255,14 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
   return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element)), valueUnits);
 }
 
+/** Whether `element` takes no tap only because Ask Alpha stands at full height over the whole page it is on, which a press or fill lowers first; a page Talk covers beside Home stays out of reach. @throws {never} */
+export function screenCovered(element: Element): boolean {
+  return element.closest("[inert]")?.matches(coveredPage) === true;
+}
+
 function disabledOf(element: Element): boolean {
-  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true'],[inert]") !== null;
+  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true']") !== null
+    || (element.closest("[inert]") !== null && !screenCovered(element));
 }
 
 function consequenceOf(element: Element, role: Role, label: string): ScreenControl["consequence"] {
@@ -320,9 +346,20 @@ function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: bool
   if (block && !quiet) breakLine(reading);
 }
 
+function menuTriggerLabel(layer: Element): string {
+  const id = layer.getAttribute("aria-labelledby")?.trim();
+  if (!id || layer.id === "") return "";
+  const trigger = layer.ownerDocument.getElementById(id);
+  if (!(trigger instanceof HTMLButtonElement) || !trigger.matches("[aria-haspopup='dialog'][aria-expanded='true']")
+    || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],[inert]`) !== null
+    || !rendered(trigger)) return "";
+  return plain(trigger.getAttribute("aria-label") ?? "");
+}
+
 function layerName(surface: VisibleSurface): string {
   const layer = surface.root;
   const stated = surface.referenced(layer) || plain(layer.getAttribute("aria-label") ?? "");
+  if (layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
   return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
 }
 
@@ -331,7 +368,8 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
   if (page === undefined || page.querySelector(withheldView) !== null) return undefined;
   const front = Array.from(doc.querySelectorAll(layers))
-    .filter((layer) => !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
+    .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
+      && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const root = front ?? page;
   const rawControls: SeenControl[] = [];
@@ -342,6 +380,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const controls = toldApart(rawControls);
   const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
   return {
+    root,
     ...(tab === undefined ? {} : { tab }),
     ...(front === undefined ? {} : { layer: layerName(surface) }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
@@ -440,29 +479,46 @@ function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
 }
 
+function fieldValue(element: HTMLElement, value: string): string | undefined {
+  if (element.closest("[readonly],[aria-readonly='true']") !== null) return undefined;
+  if (element instanceof HTMLSelectElement) {
+    if (element.multiple) return undefined;
+    const options = Array.from(element.options);
+    const choices = options.filter((option) => !option.disabled && option.closest("optgroup[disabled]") === null);
+    const exact = choices.filter((option) => option.value === value);
+    const matching = exact.length > 0 ? exact : choices.filter((option) => sameWords(option.textContent ?? "", value));
+    const option = matching.length === 1 ? matching[0] : undefined;
+    return option !== undefined && options.find((entry) => entry.value === option.value) === option ? option.value : undefined;
+  }
+  if (element instanceof HTMLInputElement) {
+    if (secret(element) || (!typed.has(element.type) && element.type !== "range")) return undefined;
+    if (textInputs.has(element.type) && element.maxLength >= 0 && value.length > element.maxLength) return undefined;
+    const detached = element.cloneNode();
+    if (!(detached instanceof HTMLInputElement)) return undefined;
+    detached.value = value;
+    return detached.value === value ? value : undefined;
+  }
+  const text = value.replace(/\r\n?/g, "\n");
+  if (element instanceof HTMLTextAreaElement) return element.maxLength < 0 || text.length <= element.maxLength ? text : undefined;
+  return element.isContentEditable ? text : undefined;
+}
+
 /** Types `value` into `element` in place of what it held, as typing does, and tells whether the field took it: its own input handlers decide what is kept, and nothing is submitted. @throws {never} */
 export function fillElement(element: HTMLElement, value: string): boolean {
   const view = element.ownerDocument.defaultView;
-  if (view === null) return false;
-  if (element.getAttribute("aria-readonly") === "true" || ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.readOnly)) return false;
+  const next = fieldValue(element, value);
+  if (view === null || next === undefined) return false;
   element.focus({ preventScroll: true });
-  if (element instanceof HTMLSelectElement) {
-    const option = Array.from(element.options).find((one) => sameWords(one.textContent ?? "", value) || one.value === value);
-    if (option === undefined) return false;
-    Object.getOwnPropertyDescriptor(view.HTMLSelectElement.prototype, "value")?.set?.call(element, option.value);
+  if (element instanceof HTMLSelectElement || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    const proto = element instanceof HTMLSelectElement ? view.HTMLSelectElement.prototype
+      : element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, next);
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  }
-  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-    const proto = element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, value);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
+    return element.value === next;
   }
   if (!element.isContentEditable) return false;
-  element.textContent = value;
-  element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
-  return true;
+  element.textContent = next;
+  element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: next }));
+  return element.textContent === next;
 }

@@ -18,6 +18,7 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as FilesBrowser } from "../gen/app__files.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import files from "../src/files/index.tsx";
 import { readAgentSms } from "../src/messages/agent-send.vibe";
@@ -249,8 +250,13 @@ describe("Messages on an Alpha image", () => {
     // spec/app/messages/composer.md, "Typing changes the draft and makes it the owner's; emptying it leaves no draft"
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.thread > 0 && s.recipients === 1);
 
+    const attachTrigger = button("Message attachments")!;
+    await drawn(() => attachTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect([...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((one) => one.textContent)).toEqual(["Add media", "Camera"]);
+    await press("Close message attachments");
+
     // spec/app/messages/composer.md, "Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is"; spec/app/messages/composer.md, "Undo takes Alpha's draft away"
-    await composeAction("Let Alpha suggest a reply");
+    await alpha.runtime.runPromise(Composer.use((machine) => machine.send({ type: "suggest" })));
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.slot.author === "AlphaWrote" && s.suggestion.status === "Loaded");
     expect([world.telephony.asked, (document.querySelector("textarea[aria-label='Text Maya']") as HTMLTextAreaElement).value, world.telephony.sent]).toEqual([
       [{ participant: "+14155550100", messages: [{ direction: "in", date: 1_700_000_050_000, body: "See you at five" }], truncated: false }], "Five works, see you there", [],
@@ -704,6 +710,8 @@ describe("Messages on an Alpha image", () => {
     await press("Maya Chen");
     await ready(restarted.alpha.runtime, Composer, "picture restored while waiting for the original receipt", (state) => state.thread === state.outgoing.thread && state.pictures === 1 && state.outgoing.op.outcome === "Unknown");
     expect(button("Remove photo.gif")?.disabled).toBe(true);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a picture's Remove is consequential, unlike a filter's clear.
+    expect(seeScreen(document)?.controls.find(({ control }) => control.label === "Remove photo.gif")?.control.consequence).toBe("destructive");
     const priorReads = world.telephony.mmsQueries.length;
     await press("Check send status");
     await ready(restarted.alpha.runtime, Composer, "original picture confirmed and saved attachment removed", (state) => state.outgoing.op.outcome === "Confirmed" && state.pictures === 0 && state.pendingClear.id === 0);
@@ -1772,5 +1780,20 @@ describe("Messages search", () => {
     await ready(area, Conversation, "Retried Messages turn completed", (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
     await vi.waitFor(() => expect(commsField()?.value).toBe(""));
     expect(world.ask.said).toEqual(["Shaw walters", "Shaw walters"]);
+
+    // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": on Messages' sheet the live notice goes once a different message is sent and answered.
+    const failureRow = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id='failure']");
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    await fill("Ask Alpha", "Shaw walters again");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(area, Conversation, "Second provider error settled", (state) => state.turn.send.id === 3 && state.turn.reply === "Complete");
+    await vi.waitFor(() => expect([failureRow() !== null, Boolean(button("Try again"))]).toEqual([true, true]));
+    world.ask.refusal = undefined;
+    await fill("Ask Alpha", "Is Maya free tonight?");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(area, Conversation, "Different Messages turn completed", (state) => state.turn.send.id === 4 && state.turn.reply === "Complete");
+    await vi.waitFor(() => expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null]));
   });
 });

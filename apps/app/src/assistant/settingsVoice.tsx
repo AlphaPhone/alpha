@@ -13,19 +13,19 @@ const ways: Record<Way, string> = {
 };
 
 /** Privacy's Voice row: where the owner's speech goes, as the voice area holds its route. */
+function SettingsVoice({ runtime, onPhone }: { runtime: ReturnType<typeof assistant.runtime>; onPhone: boolean }) {
+  const voice = useVoice(runtime).state;
+  if (!voice) return null;
+  const way = chosen(voice.route);
+  return (
+    <ListGroup>
+      <SettingsFactRow title="Voice" reading={{ word: "reported", value: way === "OnPhone" && !onPhone ? "In this app" : ways[way] }} />
+    </ListGroup>
+  );
+}
+
 export default {
   open(alpha) {
-    const runtime = assistant.runtime(alpha);
-    const onPhone = native();
-    return function SettingsVoice() {
-      const voice = useVoice(runtime).state;
-      if (!voice) return null;
-      const way = chosen(voice.route);
-      return (
-        <ListGroup>
-          <SettingsFactRow title="Voice" reading={{ word: "reported", value: way === "OnPhone" && !onPhone ? "In this app" : ways[way] }} />
-        </ListGroup>
-      );
-    };
+    return <SettingsVoice runtime={assistant.runtime(alpha)} onPhone={native()} />;
   },
 } satisfies Area;

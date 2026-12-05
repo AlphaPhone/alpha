@@ -5,13 +5,14 @@ import type * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Reminders from "../../gen/app__reminders.effect.vibe"
 import * as Alerts from "../../gen/app__reminders__alerts.effect.vibe"
 import type { AlertEffect as Out, Event } from "../../gen/app__reminders__alerts.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import { Agent } from "../platform/index.vibe"
 import { PhoneReminders } from "../platform/index.vibe"
 import { attemptedWith, outcomeOf } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, reacting, receipted, run, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { alertInstantMs, dueInstantMs, snoozeTargetMs } from "./recurrence.ts"
 import { AlertBannerShelf, RemindersLedger, RemindersShelf } from "./shelf.vibe"
@@ -39,20 +40,23 @@ effect function syncBannerFromMachine(): void!!(Alerts.Machine | AlertBannerShel
   }
 }
 
-effect function armNative(id: number, at: number): void!!(PhoneReminders | RemindersShelf | RemindersLedger) {
+/** Arm the phone's alarm for reminder `id` at `at`: whether the phone took it. */
+effect function armNative(id: number, at: number): boolean!!(PhoneReminders | RemindersShelf | RemindersLedger) {
   const store = (try RemindersShelf).store
   const ledger = try RemindersLedger
   const item = store.findItemBySpecId(id)
-  if (item === undefined) return
+  if (item === undefined) return false
   const phone = try PhoneReminders
-  if (phone.present) {
-    const dueAt = item.snoozedUntilMs === null ? dueInstantMs(item.dueDate, item.dueMinute) ?? at : at
-    const occurrenceId = `${item.id}:${at}`
-    const revision = String(item.revision)
-    const bindingHash = `${item.id}:${revision}:${at}`
-    ledger.armedNative.set(item.id, { occurrenceId, bindingHash, revision })
-    try ignore(phone.schedule({ id: item.id, title: item.title, body: item.notes, at, dueAt, alertMinutes: item.alertMinutes }))
-  }
+  if (!phone.present) return false
+  const dueAt = item.snoozedUntilMs === null ? dueInstantMs(item.dueDate, item.dueMinute) ?? at : at
+  const occurrenceId = `${item.id}:${at}`
+  const revision = String(item.revision)
+  const bindingHash = `${item.id}:${revision}:${at}`
+  ledger.armedNative.set(item.id, { occurrenceId, bindingHash, revision })
+  return effect {
+    const scheduled = try phone.schedule({ id: item.id, title: item.title, body: item.notes, at, dueAt, alertMinutes: item.alertMinutes })
+    return scheduled.status === "scheduled" || scheduled.status === "pending"
+  } catch () => false
 }
 
 module binding {
@@ -66,21 +70,24 @@ module binding {
 }
 import { hash } from binding
 
-effect function snoozeNative(id: number, at: number, itemRevision: number, attemptId: number): void!!(PhoneReminders | Attempts | RemindersShelf) {
+/** Snooze the phone's alarm of reminder `id` to `at`: whether the phone took it. */
+effect function snoozeNative(id: number, at: number, itemRevision: number, attemptId: number): boolean!!(PhoneReminders | Attempts | RemindersShelf) {
   const store = (try RemindersShelf).store
   const item = alertedItem(store, id, itemRevision)
   const phone = try PhoneReminders
-  if (item === undefined || item.snoozedUntilMs !== at || !phone.present) return
+  if (item === undefined || item.snoozedUntilMs !== at || !phone.present) return false
   const dueAt = dueInstantMs(item.dueDate, item.dueMinute)
   const list = phone.list() catch () => undefined
   const alarm = list?.reminders.find((row) => row.id === item.id && row.target.reminderId === item.id && row.target.occurrenceId === row.occurrenceId
     && !row.undated && row.dueAt === dueAt && row.title === item.title && row.body === item.notes && row.alertMinutes === item.alertMinutes)
-  if (alarm === undefined) return
+  if (alarm === undefined) return false
   const operation: AndroidReminderOperation = { type: "reminder_snooze", target: alarm.target }
   const operationId = try (try Attempts).key(attemptId)
   const bindingHash = tryPromise(() => hash(operation)) catch () => undefined
-  if (bindingHash === undefined || alertedItem(store, id, itemRevision)?.snoozedUntilMs !== at) return
-  try ignore(phone.operate({ operationId, bindingHash, operation }))
+  if (bindingHash === undefined || alertedItem(store, id, itemRevision)?.snoozedUntilMs !== at) return false
+  return effect {
+    return (try phone.operate({ operationId, bindingHash, operation })).status === "succeeded"
+  } catch () => false
 }
 
 effect function cancelNative(item: ReminderItemRecord): void!!(PhoneReminders | RemindersLedger) {
@@ -269,16 +276,26 @@ export effect function snoozeAlertFromBanner(
   return true
 }
 
-function carry(fx: Out): Job<Event, Agent | Time | Attempts | KeyValueStore.KeyValueStore | RemindersShelf | Reminders.Machine | Alerts.Machine | AlertBannerShelf | PhoneReminders | RemindersLedger | Toasts | Said, []> {
+/** Whether an answer says the agent saved what the alert asked. */
+const agentSaved = (said: Event): boolean => said.type === "syncAnswered" && said.confirmed
+
+function carry(fx: Out, proof: Accepted<"app__reminders__alerts", Event>): Job<Event, Agent | Time | Attempts | KeyValueStore.KeyValueStore | RemindersShelf | Reminders.Machine | Alerts.Machine | AlertBannerShelf | PhoneReminders | RemindersLedger | Toasts | Said, []> {
+  const filed = () => fileReceipt("app__reminders__alerts", fx.tag, proof)
   return match (fx) {
-    when { tag: "RingBanner" }: run("ring", syncBannerFromMachine());
-    when { tag: "ClearBanner" }: run("clear", syncBannerFromMachine());
-    when { tag: "Arm", let id, let at }: run(`arm ${id}`, armNative(id, at));
-    when { tag: "ArmCalendarSnooze", let id, let at, let itemRevision, let attemptId }: run(`arm ${id}`, snoozeNative(id, at, itemRevision, attemptId));
-    when { tag: "SyncComplete", let id, let attemptId }: answer(`complete ${attemptId}`, syncComplete(id, attemptId), { type: "syncAnswered", id, attemptId, confirmed: false, known: false });
-    when { tag: "SyncSnooze", let id, let until, let attemptId }: answer(`snooze ${attemptId}`, syncSnooze(id, until, attemptId), { type: "syncAnswered", id, attemptId, confirmed: false, known: false });
-    when { tag: "StoreCalendarSnooze", let id, let itemRevision, let until, let attemptId }: answer(`snooze selected ${attemptId}`, storeCalendarSnooze(id, itemRevision, until, attemptId), { type: "calendarSnoozeSaved", id, attemptId, itemRevision, stored: false, confirmed: false, known: false });
-    when { tag: "SyncDismiss", let id, let attemptId }: answer(`dismiss ${attemptId}`, syncDismiss(id, attemptId), { type: "syncAnswered", id, attemptId, confirmed: false, known: false });
+    when { tag: "RingBanner" }: run("ring", effect {
+      try syncBannerFromMachine()
+      filed()
+    });
+    when { tag: "ClearBanner" }: run("clear", effect {
+      try syncBannerFromMachine()
+      filed()
+    });
+    when { tag: "Arm", let id, let at }: run(`arm ${id}`, effect { if (try armNative(id, at)) filed() });
+    when { tag: "ArmCalendarSnooze", let id, let at, let itemRevision, let attemptId }: run(`arm ${id}`, effect { if (try snoozeNative(id, at, itemRevision, attemptId)) filed() });
+    when { tag: "SyncComplete", let id, let attemptId }: answer(`complete ${attemptId}`, receipted(syncComplete(id, attemptId), agentSaved, filed), { type: "syncAnswered", id, attemptId, confirmed: false, known: false });
+    when { tag: "SyncSnooze", let id, let until, let attemptId }: answer(`snooze ${attemptId}`, receipted(syncSnooze(id, until, attemptId), agentSaved, filed), { type: "syncAnswered", id, attemptId, confirmed: false, known: false });
+    when { tag: "StoreCalendarSnooze", let id, let itemRevision, let until, let attemptId }: answer(`snooze selected ${attemptId}`, receipted(storeCalendarSnooze(id, itemRevision, until, attemptId), (said) => said.type === "calendarSnoozeSaved" && said.stored && said.confirmed, filed), { type: "calendarSnoozeSaved", id, attemptId, itemRevision, stored: false, confirmed: false, known: false });
+    when { tag: "SyncDismiss", let id, let attemptId }: answer(`dismiss ${attemptId}`, receipted(syncDismiss(id, attemptId), agentSaved, filed), { type: "syncAnswered", id, attemptId, confirmed: false, known: false });
   }
 }
 

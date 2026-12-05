@@ -6,8 +6,10 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
-import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
-import { scene } from "./fakes/scene.ts";
+import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -30,10 +32,121 @@ function numericZIndex(element: Element | null): number {
 }
 
 describe("Browser hit-test", () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable"
+  it('Asks from the Alarm snooze choices (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const review = textReview(world.notes.owner, "press-snooze-duration", { type: "screen_press", label: "20m" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Clock"));
+    await coverLifted(alpha);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Clock" })));
+    await page.getByRole("tab", { name: "Alarms", exact: true }).click();
+    await page.getByRole("button", { name: "Add alarm", exact: true }).click();
+    const alarm = page.getByRole("dialog", { name: "New alarm", exact: true });
+    const snooze = alarm.getByRole("combobox", { name: "Snooze duration", exact: true });
+    await snooze.click();
+    await expect.element(page.getByRole("option", { name: "10m", exact: true })).toHaveFocus();
+    const choice = page.getByRole("dialog", { name: "Snooze duration", exact: true });
+    const dock = choice.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(dock.getByRole("button", { name: "Open conversation" }), { timeout: 2_000 }).toBeVisible();
+
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await expect.element(choice).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveFocus();
+    await expect.element(snooze).toHaveTextContent("15m");
+    await userEvent.keyboard("{ArrowDown}");
+    const openComposer = async () => {
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      const field = dock.getByRole("textbox", { name: "Message Alpha" });
+      await field.click();
+      return field;
+    };
+    const composer = await openComposer();
+    await userEvent.keyboard("keep this open");
+    await expect.element(composer).toHaveValue("keep this open");
+    await expect.element(choice.getByRole("option", { name: "15m", exact: true })).toHaveAttribute("aria-selected", "true");
+    await composer.fill("");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(choice).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(choice).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveFocus();
+
+    await snooze.click();
+    const fresh = await openComposer();
+    await fresh.fill("Press 20m");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Setting the draft snooze duration."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-snooze-duration" })]);
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "clock", layer: "Snooze duration" } });
+    expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "20m", role: "option" })]));
+    await expect.element(choice).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveTextContent("20m");
+    expect(world.clock.alarms).toEqual([]);
+    await alarm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(alarm).not.toBeInTheDocument();
+    expect(world.clock.alarms).toEqual([]);
+  });
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Asks from the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const review = textReview(world.notes.owner, "fill-city-search", { type: "screen_fill", label: "Search cities", value: "Tokyo" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Clock"));
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Clock" })));
+
+    const worldTab = page.getByRole("tab", { name: "World", exact: true });
+    await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("button", { name: "Add city", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
+    const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
+    const london = sheet.getByRole("button", { name: /^London\b/ });
+    await expect.element(search).toHaveValue("");
+    await expect.element(london).toBeInTheDocument();
+
+    const dock = sheet.getByRole("region", { name: "Ask Alpha", exact: true });
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    const composer = dock.getByRole("textbox", { name: "Message Alpha" });
+    await composer.click();
+    await userEvent.keyboard("Fill Search cities with Tokyo");
+    await expect.element(composer).toHaveValue("Fill Search cities with Tokyo");
+    await expect.element(search).toHaveValue("");
+    await expect.element(sheet).toBeVisible();
+
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Searching for Tokyo."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-city-search" })]);
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "clock", layer: "Add city" } });
+    expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Search cities", role: "field" })]));
+    await expect.element(search).toHaveValue("Tokyo");
+    await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
+    await expect.element(london).not.toBeInTheDocument();
+    expect(world.clock.world).toEqual([]);
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(sheet).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(sheet).not.toBeInTheDocument();
+  });
+
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
     await page.viewport(390, 844);
-    const { alpha } = await open(scene(), only("home", "assistant", "notice", "view:Browser", "view:Settings"));
+    const { alpha } = await open(scene(), only("home", "assistant", "notice", "view:Browser", "view:Settings", "settings/account"));
     const notesTile = page.getByRole("button", { name: "Notes" });
     await expect.element(notesTile).toBeVisible();
     await coverLifted(alpha);
@@ -84,6 +197,21 @@ describe("Browser hit-test", () => {
     const shrink = page.getByRole("button", { name: "Shrink chat" });
     await expect.element(shrink).toBeVisible();
     expect(hitAtCenter(shrink.element())).toContain(shrink.element());
+
+    // spec/app/notices/toasts.md, "A toast that is not held goes in time"
+    await later(alpha, 2_000);
+    await expect.element(toast).not.toBeInTheDocument();
+    // spec/app/settings/index.md, "Story: Find a setting and come back": Account opens over Settings as a page of its own and leaves Ask Alpha in reach, at rest and raised.
+    await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "openView", view: "Settings" })));
+    const accountRow = page.getByRole("button", { name: /^Account/ });
+    await expect.element(accountRow).toBeVisible();
+    await accountRow.click();
+    await expect.element(page.getByRole("button", { name: "Back to Settings" })).toBeVisible();
+    await expect.element(openConv).toBeVisible();
+    expect(openConv.element().contains(hitAtCenter(openConv.element())[0] ?? null)).toBe(true);
+    await openConv.click();
+    await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.assistant === "Sheet"))));
+    expect(hitAtCenter(composer!)).toContain(composer!);
   });
 
   // spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/notices/toasts.md, "Story: Keep an Undo in reach"; spec/app/shell/keyboard.md, "Ask Alpha's footprint is what it covers now and its bar alone, which is never more; while nothing of Ask Alpha shows, the last footprint stays"

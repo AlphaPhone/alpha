@@ -1,5 +1,6 @@
 // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
 import {
+  AttachMediaSheet as AttachSheet,
   Avatar,
   Banner,
   Button,
@@ -69,9 +70,9 @@ function photoSrcOf(photos: TelegramPhotos, peer: string, revision: string | und
   return entry !== undefined && entry.revision === revision ? entry.src : undefined;
 }
 
-export function SavedMessagesBadge({ size = "md" }: { size?: "sm" | "md" | "lg" }) {
-  const box = size === "lg" ? "size-16" : size === "sm" ? "size-8" : "size-10";
-  const icon = size === "lg" ? "size-7" : size === "sm" ? "size-4" : "size-5";
+export function SavedMessagesBadge({ size = "md" }: { size?: "sm" | "md" | "chat" | "lg" }) {
+  const box = size === "lg" ? "size-16" : size === "chat" ? "size-12" : size === "sm" ? "size-8" : "size-10";
+  const icon = size === "lg" ? "size-7" : size === "chat" ? "size-5.5" : size === "sm" ? "size-4" : "size-5";
   return (
     <span
       role="img"
@@ -644,9 +645,9 @@ export function PinnedMessageBanner({
   return (
     <div
       data-alpha-telegram-pinned-banner=""
-      className="mx-auto flex min-h-11 w-full max-w-(--breakpoint-md) shrink-0 items-center gap-2 border-b border-border/60 bg-secondary/50 px-3 py-1.5"
+      className="mx-auto flex min-h-11 w-full max-w-(--breakpoint-md) shrink-0 items-center gap-2.5 border-b border-border/55 bg-background/95 px-3 py-1.5"
     >
-      <span aria-hidden className="h-7 w-0.5 shrink-0 rounded-full bg-primary" />
+      <span aria-hidden className="h-7 w-[3px] shrink-0 rounded-full bg-primary" />
       <button
         type="button"
         onClick={onJump}
@@ -655,9 +656,11 @@ export function PinnedMessageBanner({
           "flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-left transition-colors duration-fast ease-standard hover:bg-accent/40",
         )}
       >
-        <Pin aria-hidden className="size-3.5 shrink-0 text-primary" />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="text-2xs leading-tight font-semibold text-primary">Pinned message</span>
+          <span className="flex items-center gap-1 text-2xs leading-tight font-semibold text-primary">
+            <Pin aria-hidden className="size-3 shrink-0" />
+            <span>Pinned message</span>
+          </span>
           <span className="truncate text-xs leading-snug text-foreground">{excerpt}</span>
         </span>
       </button>
@@ -766,13 +769,8 @@ export function AttachMediaSheet({
       : (result.reason || "Couldn't send attachment."));
   };
 
-  const tileClass = cn(
-    focusRing,
-    "flex min-h-20 flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-secondary/60 px-2 py-3 text-sm font-medium text-foreground transition-colors duration-fast ease-standard hover:bg-accent active:bg-accent disabled:pointer-events-none disabled:opacity-50",
-  );
-
   return (
-    <Sheet
+    <AttachSheet
       open={open}
       onOpenChange={(next) => {
         if (!next) {
@@ -780,130 +778,77 @@ export function AttachMediaSheet({
           onClose();
         }
       }}
+      title={`Send to ${chatTitle}`}
+      sheetDataAttr="telegram"
+      context={replySender ? { label: `Replying to ${replySender}`, excerpt: replyExcerpt } : undefined}
+      error={error}
+      tiles={[
+        { id: "photo", label: "Photo", icon: <Image aria-hidden className="size-5 text-primary" />, disabled: recording, onSelect: () => photoInputRef.current?.click() },
+        { id: "file", label: "File", icon: <FileText aria-hidden className="size-5 text-primary" />, disabled: recording, onSelect: () => fileInputRef.current?.click() },
+        {
+          id: "voice",
+          label: recording ? "Stop" : "Voice note",
+          icon: recording ? <Square aria-hidden className="size-5 fill-current" /> : <Mic aria-hidden className="size-5 text-primary" />,
+          active: recording,
+          onSelect: () => void toggleRecording(),
+        },
+      ]}
+      footerHint={(
+        <>
+          <span>Max 4 MB per attachment</span>
+          <button
+            type="button"
+            disabled={recording}
+            onClick={() => voiceInputRef.current?.click()}
+            className={cn(focusRing, "rounded-sm font-medium text-primary hover:underline disabled:opacity-50")}
+          >
+            Choose audio file
+          </button>
+        </>
+      )}
+      staged={staged === undefined ? undefined : {
+        fileName: staged.fileName,
+        detail: [sized(staged.size), staged.mime, staged.duration !== undefined ? `${staged.duration}s` : undefined].filter(Boolean).join(" · "),
+        previewSrc: staged.previewSrc,
+        icon: staged.kind === "voice" ? <Mic aria-hidden className="size-5 text-primary" /> : <FileText aria-hidden className="size-5 text-primary" />,
+        caption,
+        onCaptionChange: setCaption,
+        onClear: () => {
+          setStaged(undefined);
+          setError(undefined);
+        },
+        sending,
+        submitLabel: staged.kind === "photo" ? "Send photo" : staged.kind === "voice" ? "Send voice note" : "Send file",
+        onSubmit: () => void submit(),
+      }}
     >
-      <SheetContent
-        title={`Send to ${chatTitle}`}
-        closeLabel="Close attachments"
-        className="bottom-0"
-        actions={staged === undefined ? undefined : (
-          <Button variant="primary" loading={sending} disabled={sending} onClick={() => void submit()}>
-            {staged.kind === "photo" ? "Send photo" : staged.kind === "voice" ? "Send voice note" : "Send file"}
-          </Button>
-        )}
-      >
-        <div data-alpha-telegram-attach-sheet="" className="flex flex-col gap-3 pb-1">
-          <Input
-            ref={photoInputRef}
-            type="file"
-            hidden
-            aria-label="Choose photo"
-            accept="image/jpeg,image/png,image/webp"
-            className="hidden"
-            onChange={(event) => void pickFile(event, "photo")}
-          />
-          <Input
-            ref={fileInputRef}
-            type="file"
-            hidden
-            aria-label="Choose file"
-            accept=".pdf,.txt,.csv,.json,image/jpeg,image/png,image/webp,image/gif,audio/ogg,audio/mpeg,audio/mp4,audio/webm"
-            className="hidden"
-            onChange={(event) => void pickFile(event, "file")}
-          />
-          <Input
-            ref={voiceInputRef}
-            type="file"
-            hidden
-            aria-label="Choose voice note file"
-            accept="audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/webm"
-            className="hidden"
-            onChange={(event) => void pickFile(event, "voice")}
-          />
-
-          {replySender ? (
-            <div className="flex flex-col gap-0.5 rounded-xl border-l-2 border-primary bg-secondary/60 px-3 py-1.5 text-left">
-              <span className="truncate text-xs font-semibold text-foreground">Replying to {replySender}</span>
-              {replyExcerpt ? <span className="truncate text-xs text-muted-foreground">{replyExcerpt}</span> : null}
-            </div>
-          ) : null}
-
-          {error ? <Banner variant="destructive">{error}</Banner> : null}
-
-          {staged === undefined ? (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-stretch gap-2">
-                <button type="button" disabled={recording} onClick={() => photoInputRef.current?.click()} className={tileClass}>
-                  <Image aria-hidden className="size-5 text-primary" />
-                  <span>Photo</span>
-                </button>
-                <button type="button" disabled={recording} onClick={() => fileInputRef.current?.click()} className={tileClass}>
-                  <FileText aria-hidden className="size-5 text-primary" />
-                  <span>File</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void toggleRecording()}
-                  className={cn(tileClass, recording && "border-destructive/60 bg-destructive/10 text-destructive")}
-                >
-                  {recording ? <Square aria-hidden className="size-5 fill-current" /> : <Mic aria-hidden className="size-5 text-primary" />}
-                  <span>{recording ? "Stop" : "Voice note"}</span>
-                </button>
-              </div>
-              <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-                <span>Max 4 MB per attachment</span>
-                <button
-                  type="button"
-                  disabled={recording}
-                  onClick={() => voiceInputRef.current?.click()}
-                  className={cn(focusRing, "rounded-sm font-medium text-primary hover:underline disabled:opacity-50")}
-                >
-                  Choose audio file
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-3 rounded-xl border border-border/70 bg-secondary/50 p-2.5">
-                {staged.previewSrc ? (
-                  <img src={staged.previewSrc} alt={staged.fileName} className="size-14 shrink-0 rounded-lg object-cover" />
-                ) : (
-                  <span className="flex size-12 shrink-0 items-center justify-center rounded-lg bg-background">
-                    {staged.kind === "voice" ? <Mic aria-hidden className="size-5 text-primary" /> : <FileText aria-hidden className="size-5 text-primary" />}
-                  </span>
-                )}
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm font-medium text-foreground">{staged.fileName}</span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    {[sized(staged.size), staged.mime, staged.duration !== undefined ? `${staged.duration}s` : undefined].filter(Boolean).join(" · ")}
-                  </span>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={sending}
-                  onClick={() => {
-                    setStaged(undefined);
-                    setError(undefined);
-                  }}
-                >
-                  Change
-                </Button>
-              </div>
-              <SheetField id="telegram-media-caption" label="Caption" hint={`${caption.length}/1024`}>
-                <Input
-                  id="telegram-media-caption"
-                  aria-label="Caption"
-                  maxLength={1024}
-                  placeholder="Add a caption (optional)"
-                  disabled={sending}
-                  value={caption}
-                  onChange={(event) => setCaption(event.target.value)}
-                />
-              </SheetField>
-            </div>
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
+      <Input
+        ref={photoInputRef}
+        type="file"
+        hidden
+        aria-label="Choose photo"
+        accept="image/jpeg,image/png,image/webp"
+        className="hidden"
+        onChange={(event) => void pickFile(event, "photo")}
+      />
+      <Input
+        ref={fileInputRef}
+        type="file"
+        hidden
+        aria-label="Choose file"
+        accept=".pdf,.txt,.csv,.json,image/jpeg,image/png,image/webp,image/gif,audio/ogg,audio/mpeg,audio/mp4,audio/webm"
+        className="hidden"
+        onChange={(event) => void pickFile(event, "file")}
+      />
+      <Input
+        ref={voiceInputRef}
+        type="file"
+        hidden
+        aria-label="Choose voice note file"
+        accept="audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/webm"
+        className="hidden"
+        onChange={(event) => void pickFile(event, "voice")}
+      />
+    </AttachSheet>
   );
 }

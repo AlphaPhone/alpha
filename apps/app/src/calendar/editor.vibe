@@ -10,7 +10,7 @@ import type { Effect as Out, Event, Scope, Write } from "../../gen/app__calendar
 import * as View from "../../gen/app__calendar.effect.vibe"
 import * as Held from "../../gen/app__calendar__deletions.effect.vibe"
 import { loadedReads } from "./deletions.vibe"
-import { editForm } from "../../gen/app__calendar__sharing.effect.vibe"
+import { editForm, namedTarget } from "../../gen/app__calendar__sharing.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
 import { type Readback, type WriteKind, agentCalendarAccepts, answerReadback, defaultStart, deviceRoute, newEventTarget, readbackSeen } from "../../gen/app__calendar__writing.effect.vibe"
 import { Agent } from "../platform/index.vibe"
@@ -29,7 +29,8 @@ import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
 import { type Target, eventKey, originOwner, storeOrigin } from "./noteOrigin.vibe"
 import { OwnerReady } from "./owner.vibe"
-import { type EventEdit, candidates, civilOf, pointedAt, retimed, sharedEvent } from "./pointed.ts"
+import { type EventEdit, candidates, civilOf, namedExactly, pointedAt, retimed, sharedEvent } from "./pointed.ts"
+import { type CalendarSubject, calendarSubjects } from "./selection.ts"
 import { type Row, androidWindowOf, deletionScope, pickOf } from "./shown.ts"
 import { Shown } from "./stores.vibe"
 import { civilDay, feedParams, readHolds, utcStart, wallDateTime, zone } from "./time.ts"
@@ -300,6 +301,28 @@ effect function rowsAround(day: number) {
   if (Option.isNone(read)) return undefined
   const rows: ReadonlyArray<Row> = (try Shown).visible(read.value.hidden, allows(read.value.access), read.value.connected)
   return rows
+}
+
+// spec/app/calendar/sharing.md, "An event the owner named with nothing open is the one event Calendar shows under that title, opened before it is changed or deleted"
+/** Bring Calendar to the front and open the one event it shows titled as `asked` names, on the day and at the start it gives, else from today on; or say none or several are, or that Calendar could not look. */
+export effect function openNamed(asked: EventEdit["event"] & { readonly title: string }, current: () => Promise<boolean>) {
+  const form = try (try Editor.Machine).get()
+  if (form.form !== "NoForm" || !(try calendarReadable()) || !(try calendarForward(current))) return "Unavailable" as const
+  const today = civilDay(try (try Time).latest())
+  const rows = try rowsAround(today)
+  if (rows === undefined) return "Unavailable" as const
+  const found = namedExactly(rows, asked, today)
+  const verdict = namedTarget(false, found.length)
+  const [row] = found
+  if (verdict !== "OpenTheOneFound" || row === undefined) return verdict
+  const view = try View.Machine
+  const local = row.source === "Phone"
+  const web = row.link !== ""
+  if (!View.canOpenEvent(try view.get(), row.id, local, web)
+    || !(try contained(view.send({ type: "openEvent", id: row.id, place: row.place !== "", video: row.video !== "", local, web }), "opening the event the owner named"))) return "Unavailable" as const
+  const shown = timeout(Stream.runHead(Stream.filter(view.changes, (state) => View.selectedEvent(state) === row.id)), readsSettleWithin) catch () => Option.none<View.Calendar>()
+  const given = timeout(Stream.runHead(Stream.filter(calendarSubjects, (subject) => subject.event?.kind === "calendar-event")), readsSettleWithin) catch () => Option.none<CalendarSubject>()
+  return Option.isSome(shown) && Option.isSome(given) ? verdict : "Unavailable" as const
 }
 
 /** Whether Calendar's own form may change `row`: an event Alpha writes, which the phone saves without Android Calendar's editor. */

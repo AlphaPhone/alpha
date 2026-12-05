@@ -1,0 +1,2 @@
+-keep class ai.alphacompute.playbridge.AlphaPlayBridge { *; }
+-keep class ai.alphacompute.playbridge.SandboxedPlayPolicy { *; }

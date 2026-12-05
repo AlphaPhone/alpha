@@ -1,9 +1,9 @@
 {
   "key": "alpha/app/reminders/editor@1",
   "spec": "spec/app/reminders/editor.md",
-  "shape": "23760a7764f9cdb9",
+  "shape": "0812377f02752940",
   "sealed": {
-    "shape": "23760a7764f9cdb9",
+    "shape": "0812377f02752940",
     "state": "b46cbe3a97eb0efc"
   },
   "state": {

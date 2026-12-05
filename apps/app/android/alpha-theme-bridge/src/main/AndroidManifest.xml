@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />
+    <queries>
+        <package android:name="ai.alphacompute.alpha.theme.inkdark.framework" />
+        <package android:name="ai.alphacompute.alpha.theme.inkdark.systemui" />
+        <package android:name="ai.alphacompute.alpha.theme.inkdark.launcher3" />
+        <package android:name="ai.alphacompute.alpha.theme.inkdark.settings" />
+        <package android:name="ai.alphacompute.alpha.theme.crisplight.framework" />
+        <package android:name="ai.alphacompute.alpha.theme.crisplight.systemui" />
+        <package android:name="ai.alphacompute.alpha.theme.crisplight.launcher3" />
+        <package android:name="ai.alphacompute.alpha.theme.crisplight.settings" />
+        <package android:name="ai.alphacompute.alpha.theme.tokyonight.framework" />
+        <package android:name="ai.alphacompute.alpha.theme.tokyonight.systemui" />
+        <package android:name="ai.alphacompute.alpha.theme.tokyonight.launcher3" />
+        <package android:name="ai.alphacompute.alpha.theme.tokyonight.settings" />
+        <package android:name="ai.alphacompute.alpha.theme.gruvbox.framework" />
+        <package android:name="ai.alphacompute.alpha.theme.gruvbox.systemui" />
+        <package android:name="ai.alphacompute.alpha.theme.gruvbox.launcher3" />
+        <package android:name="ai.alphacompute.alpha.theme.gruvbox.settings" />
+        <package android:name="ai.alphacompute.alpha.theme.catppuccin.framework" />
+        <package android:name="ai.alphacompute.alpha.theme.catppuccin.systemui" />
+        <package android:name="ai.alphacompute.alpha.theme.catppuccin.launcher3" />
+        <package android:name="ai.alphacompute.alpha.theme.catppuccin.settings" />
+        <package android:name="ai.alphacompute.alpha.theme.everforest.framework" />
+        <package android:name="ai.alphacompute.alpha.theme.everforest.systemui" />
+        <package android:name="ai.alphacompute.alpha.theme.everforest.launcher3" />
+        <package android:name="ai.alphacompute.alpha.theme.everforest.settings" />
+        <package android:name="ai.alphacompute.alpha.navmode.stockrecents" />
+        <package android:name="ai.alphacompute.alpha.navmode.focusedhomeback" />
+    </queries>
+</manifest>

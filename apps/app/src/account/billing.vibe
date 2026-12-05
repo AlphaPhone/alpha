@@ -4,6 +4,7 @@ import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import type { AccountIdentity } from "./bridge.vibe"
 import { changeIsOpen } from "./change.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
+import type { Tier } from "../../gen/app__account__plan.effect.vibe"
 import { type Account, ask, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, registered } from "../platform/index.vibe"
 import { billReturned, Device, takeBillingReturn } from "../platform/index.vibe"
 import { attemptedUsing } from "../platform/index.vibe"
@@ -25,8 +26,6 @@ const custody = Layer.sync(Purchases, () => {
   let held: Purchase | undefined
   return { get: () => sync(() => held), hold: (purchase: Purchase | undefined) => sync(() => { held = purchase }) }
 })
-
-type Tier = "Plus" | "Pro"
 
 export const tierOf = (offer: PlanOffer): Tier => offer.key === "pro_monthly" ? "Pro" : "Plus"
 

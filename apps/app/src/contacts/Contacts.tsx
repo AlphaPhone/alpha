@@ -1,11 +1,11 @@
 // spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/contacts/index.md, "Story: Give Alpha access to my contacts"; spec/app/contacts/index.md, "Story: Look at one contact"; spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/contacts/index.md, "Story: Delete a contact"; spec/app/contacts/index.md, "Story: Know what happened to my change"
-import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, EmptyState, Input, ListGroup, ListRow, Spinner, Tabs, TabsContent, Textarea, cn } from "@repo/ui";
+import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, EmptyState, Input, ListGroup, ListRow, Spinner, Tabs, TabsContent, Textarea, cn, dockClearance } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_NUMBER, type ContactDetail } from "@elizaos/os-bridges";
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
 import { memo, useCallback, useMemo, useRef } from "react";
 import type { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { type Contacts as ContactsState, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
@@ -139,12 +139,12 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const content = (
     <section aria-label="Contacts" className="flex min-h-0 flex-1 flex-col">
       <Layers>
-        <Under covered={state.opened || editing}>
+        <Under covered={state.opened || editing} className={dockClearance}>
           {!phoneTabs && header}
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
             <div className="px-4 pb-2">
-              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={can({ type: "clearFilter" }) ? () => void send({ type: "clearFilter" }) : undefined} clearLabel={`Clear filter ${query}`}>
+              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={can({ type: "clearFilter" }) ? () => void send({ type: "clearFilter" }) : undefined} clearLabel={`Clear filter ${query}`} clearConsequence="none">
                 <span className="truncate">{query} · <span className="tabular-nums">{state.rows}</span></span>
               </Chip>
             </div>
@@ -192,7 +192,7 @@ function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: 
   const compact = useCommsDock(runtime).open;
   const card = useStore(useBook(runtime), cardOf);
   if (!state) return null;
-  const reach = (how: "Call" | "Message", number: string) => {
+  const reach = (how: Reach, number: string) => {
     if (route === undefined) return;
     const request = { how, route, contact: state.contact, card: state.card.ticket, number };
     runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ reach: request })));
@@ -321,7 +321,7 @@ function Editor({ runtime }: ContactsProps) {
   const locked = pending(state);
   const canSave = problem !== "stale" && problem !== "not-found" && can({ type: "save", clear: safe });
   const addBlankSlot = (next: Form) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })));
-  const update = (next: Form, part: "Names" | "Phones" | "Emails" | "Notes") => {
+  const update = (next: Form, part: Part) => {
     const sheet = sheetOf(next);
     const count = part === "Names" ? sheet.names : part === "Phones" ? sheet.phones : part === "Emails" ? sheet.emails : sheet.notes;
     const event = { type: "fill", part, count } as const;
@@ -332,7 +332,7 @@ function Editor({ runtime }: ContactsProps) {
       if (Exit.isFailure(outcome)) runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set(before)));
     });
   };
-  const title = state.form === "Adding" ? "New contact" : "Edit contact";
+  const title = state.form === "Changing" ? "Edit contact" : "New contact";
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -346,7 +346,7 @@ function Editor({ runtime }: ContactsProps) {
           <h1 className="min-w-0 flex-1 truncate font-display text-surface font-light">{title}</h1>
           <Button type="submit" size="sm" aria-label="Save" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave}><Check className="size-4" />Save</Button>
         </div>
-        <div className="flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4 pb-4">
+        <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
           {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
           <Input className={nameField} aria-label="First name" placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />

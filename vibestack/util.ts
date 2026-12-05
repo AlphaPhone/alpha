@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import type * as TS from "typescript";
 import { isExcludedSpecPath, loadConfig, type ResolvedVibestackConfig } from "./config.ts";
@@ -32,6 +33,20 @@ export async function allDone(promises: readonly unknown[]): Promise<unknown[]> 
     if (r.status === "rejected") throw r.reason;
     return r.value;
   });
+}
+
+/** What `work` gives for each item, with at most `concurrency` of them running at once: a failure is thrown only once every lane has stopped. */
+export async function pool<T, R>(items: readonly T[], work: (item: T) => Promise<R>, concurrency = os.availableParallelism() * 2): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await work(items[i]);
+    }
+  };
+  await allDone(Array.from({ length: Math.min(items.length, Math.max(1, concurrency)) }, lane));
+  return results;
 }
 
 /** Files and symbolic links below a project directory, excluding directory entries. */
@@ -877,10 +892,55 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
     };
     const keep = (file: string) => reads[read](file) && (own || (served(file) && !file.startsWith(`${specDir}/`) && !file.startsWith("gen/") && (!file.endsWith(".md") || /(?:^|\/)fixtures\//.test(file))));
     const pkg = manifest(from);
-    if ([pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies].some((deps) =>
-      Object.values(deps ?? {}).some((version) => typeof version === "string" && version.startsWith("link:")))) {
-      if (memoKey) memo!.testInputs.set(memoKey, undefined);
-      return undefined;
+    const linkedEntries = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies]
+      .flatMap((deps) => Object.entries(deps ?? {}))
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].startsWith("link:"))
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (linkedEntries.length > 0) {
+      let pinnedElizaRoot: string | undefined;
+      let dir = from;
+      for (;;) {
+        if (fs.existsSync(path.join(dir, "eliza.lock.json"))) {
+          pinnedElizaRoot = dir;
+          break;
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+      let allPinned = pinnedElizaRoot !== undefined;
+      if (allPinned && pinnedElizaRoot) {
+        const lockFile = path.join(pinnedElizaRoot, "eliza.lock.json");
+        const elizaDir = path.join(pinnedElizaRoot, ".eliza");
+        const readyFile = path.join(elizaDir, ".alpha/ready.json");
+        try {
+          const lockJson = JSON.parse(fs.readFileSync(lockFile, "utf8")) as { readonly commit?: string };
+          const readyJson = JSON.parse(fs.readFileSync(readyFile, "utf8")) as { readonly commit?: string };
+          const elizaReal = fs.realpathSync(elizaDir);
+          if (typeof lockJson.commit !== "string" || lockJson.commit !== readyJson.commit) {
+            allPinned = false;
+          } else {
+            hash.update(`eliza-lock\0${fileDigest(lockFile)}\0${fileDigest(readyFile)}\0`);
+            for (const [depName, version] of linkedEntries) {
+              const target = path.resolve(from, version.slice("link:".length));
+              const targetReal = fs.realpathSync(target);
+              const rel = path.relative(elizaReal, targetReal);
+              if (rel.startsWith("..") || path.isAbsolute(rel)) {
+                allPinned = false;
+                break;
+              }
+              const depManifest = path.join(targetReal, "package.json");
+              hash.update(`link:${depName}\0${rel}\0${fileDigest(depManifest)}\0`);
+            }
+          }
+        } catch {
+          allPinned = false;
+        }
+      }
+      if (!allPinned) {
+        if (memoKey) memo!.testInputs.set(memoKey, undefined);
+        return undefined;
+      }
     }
     let gen = own || /(?:^|["/.])gen\//.test(JSON.stringify([pkg.exports, pkg.main, pkg.module, pkg.types]));
     for (const file of own ? packageFiles(from, keep, { fixtures: true }) : dependencyFiles(from, keep)) {
@@ -899,6 +959,8 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
 
 /** A successful complete Node test run, also restored by the Turbo test task. */
 export const testReceipt = (root: string, mode: TestProfile = "normal") => path.join(root, ".cache", `test-result-${mode}.json`);
+
+export const testInventory = (modules: Iterable<string>) => digest(JSON.stringify([...modules].sort()));
 
 const specDirContext = new AsyncLocalStorage<string>();
 export const withSpecDir = <T>(specDir: string, run: () => T): T => specDirContext.run(specDir, run);
@@ -1009,7 +1071,7 @@ export function packageCode(root: string): string[] {
   return packageFiles(root, (file) => /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file) && !SIDECAR.test(file) && !ignored.has(file), { enters: (dir) => !ignored.has(`${dir}/`) });
 }
 
-function findGitTopLevel(root: string): string | undefined {
+export function findGitTopLevel(root: string): string | undefined {
   let dir: string;
   try { dir = fs.realpathSync(path.resolve(root)); } catch { dir = path.resolve(root); }
   for (;;) {

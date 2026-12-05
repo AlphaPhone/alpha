@@ -51,6 +51,7 @@ function createInitialState() {
     assistantTab: "chat",
     assistantDraft: "",
     assistantStreaming: false,
+    assistantActivity: "",
     assistantQuote: null,
     assistantAttachments: [],
     attachPickerOpen: false,

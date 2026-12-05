@@ -1,6 +1,7 @@
 // spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"
 import type { TurnResult } from "@elizaos/agent"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
+import * as Chats from "../../gen/app__assistant__chats.effect.vibe"
 import * as ClockView from "../../gen/app__clock.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import { screenViews } from "../../gen/app__assistant.effect.vibe"
@@ -11,17 +12,19 @@ import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__
 import { showClockTab } from "../clock/clock.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
-import { readOperation } from "@elizaos/agent"
+import { appOpenAcknowledgment, readOperation } from "@elizaos/agent"
+import { catalog } from "../home/catalog.vibe"
 import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
 import { AccountSections, accountSections } from "../account/sections.vibe"
 import { FilesPlaces, filesPlaces } from "../files/places.vibe"
 import { PhotosTabs, photosTabs } from "../photos/places.vibe"
+import { BrowserLibrary, browserLibrary } from "../browser/places.vibe"
 import { checkFromAgent, updatesViewId } from "../update/agent.vibe"
 import { agentNewReminder, agentReminderLists } from "../reminders/agent.vibe"
-import { contained, started, together } from "../runtime/index.vibe"
+import { contained, externalStore, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
-import { MapsContext, openMapsDirections, type MapsStart } from "./maps-context.vibe"
+import { MapsContext, openMapsDirections, type MapsShown } from "./maps-context.vibe"
 import { accountLayerId } from "./account-context.ts"
 
 module web {
@@ -55,7 +58,9 @@ const Claimed = Schema.Struct({ claimId: Schema.String, target: Schema.optionalK
 schema Answered { readonly ok: boolean }
 schema PhotoTabReceipt { readonly photoTab: string }
 const photoTabReceiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(PhotoTabReceipt))
+const browserLibraryReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ browserLibrary: Schema.String })))
 const preparedOf = Schema.decodeUnknownOption(Prepared)
+const chatsReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ chats: Schema.Boolean })))
 const clockTabReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ clockTab: Schema.String })))
 const reminderFormReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ reminderForm: Schema.Literal("new") })))
 
@@ -71,7 +76,7 @@ export interface PageHeld {
   readonly page: AgentPage
 }
 
-type DirectionsHeld = { readonly asked: number; readonly directions: MapsStart }
+type DirectionsHeld = { readonly asked: number; readonly directions: MapsShown }
 
 type HeldReply = Held | PageHeld | DirectionsHeld
 
@@ -98,6 +103,12 @@ const clockTabs: ReadonlyMap<string, ClockView.Tab> = new Map([["world", "World"
 /** Reminders' blank New Reminder form, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
 const newReminderViewId = "new-reminder"
 
+/** Ask Alpha's own conversations, which open as Agent activity with them listed (spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"). */
+const chatsViewId = "chats"
+
+/** The ticket of the list read Ask Alpha's chats view asked for, which Agent activity lists as History's own until another read is asked. */
+export const chatsRead = externalStore<number>(0)
+
 /** The addressable Settings section each Settings section view opens on (spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"). */
 const settingsSections: ReadonlyMap<string, Pages.Page> = new Map([
   ["general", "General"],
@@ -107,6 +118,7 @@ const settingsSections: ReadonlyMap<string, Pages.Page> = new Map([
   ["battery", "Battery"],
   ["privacy", "Privacy"],
   ["permissions", "Permissions"],
+  [chatsViewId, "Activity"],
 ])
 
 /** The place an agent's view id names: Home by its id, Clock for one of its tabs, Reminders for its New Reminder form, Settings for a section of the account, Alpha updates or one of its addressable sections, else the app of the same name, compared without its case, as the shell's own events name views. */
@@ -116,6 +128,7 @@ function viewPlace(viewId: string): Place | undefined {
   if (clockTabs.has(lowered)) return "Clock"
   if (filesPlaces.has(lowered)) return "Files"
   if (photosTabs.has(lowered)) return "Photos"
+  if (browserLibrary.has(lowered)) return "Browser"
   if (accountSections.has(lowered) || lowered === updatesViewId || settingsSections.has(lowered)) return "Settings"
   if (lowered === newReminderViewId) return "Reminders"
   const opened = parseEvent({ type: "openView", view: `${viewId.charAt(0).toUpperCase()}${viewId.slice(1).toLowerCase()}` })
@@ -153,7 +166,12 @@ export service Views {
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
 /** The ids the agent declares the views of a shell that is or is not an image, and does or does not admit Contacts, by. */
 export function screenViewIds(image: boolean, contacts: boolean): readonly string[] {
-  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
+  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Browser" ? ["browser", ...browserLibrary.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
+}
+
+/** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
+export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
+  return appOpenAcknowledgment(text, shown) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -325,6 +343,7 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
   const binding = held.handoff.navigationBinding
   const viewId = binding.viewId.toLowerCase()
   const photoTab = photosTabs.get(viewId)
+  const librarySection = browserLibrary.get(viewId)
   const saved = held.handoff.subview === "saved-note-v1"
   const filesPlace = filesPlaces.get(viewId)
   const claim = ask(Agent, HttpClientRequest.post("/api/views/interact-claim") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, ...(saved ? { targetProtocol: "saved-note-v1" } : {}) }), Claimed) catch () => undefined
@@ -332,7 +351,7 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
   const current = Effect.map((try Views).current(), (asked) => asked === held.asked)
   const target = claim.target
   let done: { readonly switched: boolean; readonly opened: boolean }
-  if (photoTab !== undefined && !(try current)) {
+  if ((photoTab !== undefined || librarySection !== undefined) && !(try current)) {
     done = { switched: false, opened: false }
   } else if (currentSurface().mode === "overlay") {
     const place = placeFor(held.handoff)
@@ -348,26 +367,32 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
       const payload = JSON.stringify({
         view: place,
         ...(photoTab === undefined ? {} : { photoTab: viewId }),
+        ...(librarySection === undefined ? {} : { browserLibrary: viewId }),
         ...(clockTab === undefined ? {} : { clockTab }),
         ...(opensReminder ? { reminderForm: "new" } : {}),
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
         ...(filesPlace === undefined ? {} : { filesPlace }),
         ...(accountView === undefined ? {} : { accountView }),
+        ...(viewId === chatsViewId ? { chats: true } : {}),
       })
       const targetTimeout = filesPlace !== undefined ? 9_000
-        : photoTab !== undefined || clockTab !== undefined || opensReminder ? 20_000 : undefined
+        : photoTab !== undefined || librarySection !== undefined || clockTab !== undefined || opensReminder ? 20_000 : undefined
       const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, targetTimeout)
       const switched = receipt.switched
         && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
         && (photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId)
+        && (librarySection === undefined || Option.getOrUndefined(browserLibraryReceipt(receipt.resultJson))?.browserLibrary === viewId)
         && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
+        && (viewId !== chatsViewId || Option.getOrUndefined(chatsReceipt(receipt.resultJson))?.chats === true)
         && (clockTab === undefined || Option.getOrUndefined(clockTabReceipt(receipt.resultJson))?.clockTab === clockTab)
         && (!opensReminder || Option.isSome(reminderFormReceipt(receipt.resultJson)))
       done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
   } else if (photoTab !== undefined) {
     done = { switched: (try front) && (try (try PhotosTabs).show(photoTab, current)), opened: false }
+  } else if (librarySection !== undefined) {
+    done = { switched: (try front) && (try (try BrowserLibrary).show(librarySection, current)), opened: false }
   } else {
     done = !saved ? { switched: try front, opened: false }
       : target === undefined ? { switched: false, opened: false }
@@ -392,8 +417,18 @@ effect function settingsSection(section: Pages.Page | undefined) {
   return try contained(settings.value.send({ type: "openSection", page: section }), "showing the Settings section a reply named")
 }
 
+// spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
+/** Show Agent activity with the conversations read again and listed, as Ask Alpha's chats view opens it; whether it shows. */
+export effect function listedChats() {
+  const chats = Context.getOption(try Effect.context<never>(), Chats.Machine)
+  if (Option.isNone(chats) || !(try settingsSection("Activity"))) return false
+  if (!(try contained(chats.value.send({ type: "browse" }), "reading the conversations Ask Alpha's chats view lists"))) return false
+  chatsRead.set((try chats.value.get()).list.ticket)
+  return true
+}
+
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"; spec/app/reminders/editor.md, "Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable"
-/** Bring the held view to the front and open its destination when named: one of Clock's tabs, Reminders' blank New Reminder form or its lists, a Files place, a section of the account over Settings, Alpha updates with a check started, or one of Settings' addressable sections; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
+/** Bring the held view to the front and open its destination when named: one of Clock's tabs, Reminders' blank New Reminder form or its lists, a Files place, a section of the account over Settings, Alpha updates with a check started, Agent activity with the conversations listed, or one of Settings' addressable sections; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
 effect function inTab<R>(held: Held, front: boolean!!R) {
   if (!(try front)) return false
   const { handoff } = held
@@ -407,6 +442,7 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
   const accountSection = accountSections.get(handoff.navigationBinding.viewId.toLowerCase())
   if (accountSection !== undefined) return try (try AccountSections).show(accountSection)
   if (handoff.navigationBinding.viewId.toLowerCase() === updatesViewId) return try checkFromAgent()
+  if (handoff.navigationBinding.viewId.toLowerCase() === chatsViewId) return try listedChats()
   const section = settingsSections.get(handoff.navigationBinding.viewId.toLowerCase())
   if (section !== undefined || handoff.navigationBinding.viewId.toLowerCase() === "settings") return try settingsSection(section)
   const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
@@ -416,9 +452,9 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
   return try showClockTab(view.value, tab)
 }
 
-// spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives"
-/** Prepare directions on the in-process Maps screen after the reply's own navigation brought it forward. */
-effect function openDirections<R>(directions: MapsStart, front: boolean!!R) {
+// spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives"; spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation"
+/** Prepare directions or show the place on the in-process Maps screen after the reply's own navigation brought it forward. */
+effect function openDirections<R>(directions: MapsShown, front: boolean!!R) {
   const navigate = (try MapsContext).navigate
   if (navigate !== undefined && (try front)) try navigate(directions, true)
 }

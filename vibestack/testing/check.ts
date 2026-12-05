@@ -9,7 +9,7 @@ import { loadConfig } from "../config.ts";
 import { InstallationChanged } from "../installed.ts";
 import { heading, isKind, isStd, type Spec } from "../parse.ts";
 import { escapeRegex, exec, relativeTo } from "../run.ts";
-import { cachedFileCitations, fileDigest, fileDigestIfExists, fileStampText, indent, invalidateCheckInputs, isTestFile, manifest, missingCitations, owner, packageCode, packageManager, packageRunsFormalTools, packageScripts, readFileWithDigest, testInputs, testReceipt, tokenize, tsApi, writeWhole, type Citation, type Remember, type Reported } from "../util.ts";
+import { cachedFileCitations, fileDigest, fileDigestIfExists, fileStampText, indent, invalidateCheckInputs, isTestFile, manifest, missingCitations, owner, packageCode, packageManager, packageRunsFormalTools, packageScripts, readFileWithDigest, testInputs, testInventory, testReceipt, tokenize, tsApi, writeWhole, type Citation, type Remember, type Reported } from "../util.ts";
 import type { TestProfile } from "./profile.ts";
 
 /** The configuration every package shares (vibestack/testing/vitest.ts): `spec init` writes it, and `check` where test/ has nothing to run it. */
@@ -188,7 +188,35 @@ export async function tests(
           said.push([true, "tests", "pass: the test runner recorded success for these inputs"]);
           return said;
         }
-      } catch { /* no matching successful test run */ }
+      } catch {
+        void 0;
+      }
+      try {
+        const cacheDir = path.dirname(testReceipt(root, mode));
+        const shardFiles = fs.existsSync(cacheDir)
+          ? fs.readdirSync(cacheDir).filter((name) => name.startsWith(`test-result-${mode}-shard-`) && name.endsWith(".json"))
+          : [];
+        const groups = new Map<string, { count: number; inventory: string; shards: number; modules: string[] }>();
+        for (const name of shardFiles) {
+          const record: Record<string, unknown> | null = JSON.parse(fs.readFileSync(path.join(cacheDir, name), "utf8"));
+          if (record?.fingerprint !== fingerprint || typeof record.inventory !== "string" || !Array.isArray(record.modules)
+            || !record.modules.every((id: unknown) => typeof id === "string") || typeof record.count !== "number" || !Number.isSafeInteger(record.count)
+            || typeof record.shard !== "number" || !Number.isSafeInteger(record.shard) || record.shard < 1 || record.shard > record.count
+            || name !== `test-result-${mode}-shard-${record.shard}-of-${record.count}.json`) continue;
+          const key = `${record.count}:${record.inventory}`;
+          const group = groups.get(key) ?? { count: record.count, inventory: record.inventory, shards: 0, modules: [] };
+          group.shards++;
+          group.modules.push(...record.modules);
+          groups.set(key, group);
+        }
+        if ([...groups.values()].some(({ count, shards, inventory, modules }) => shards === count
+          && new Set(modules).size === modules.length && testInventory(modules) === inventory)) {
+          said.push([true, "tests", "pass: the test runner recorded success for these inputs"]);
+          return said;
+        }
+      } catch {
+        void 0;
+      }
     }
     const runTests = async (): Promise<Reported<"tests">> => {
       const { NODE_TEST_CONTEXT: _, ...env } = process.env;

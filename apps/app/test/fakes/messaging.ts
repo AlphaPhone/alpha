@@ -40,6 +40,16 @@ export interface SlackScene {
   readonly started: Set<string>;
   readonly marked: string[];
   readonly posted: SlackSendRequest[];
+  readonly uploadedFiles: Array<{
+    readonly accountId: string;
+    readonly channelId: string;
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly base64: string;
+    readonly comment?: string | undefined;
+    readonly threadTs?: string | undefined;
+  }>;
+  failUpload?: { readonly status: number; readonly code: string; readonly message?: string | undefined };
   revoked: string[];
   /** What the messages were searched for, in order. */
   readonly searched: string[];
@@ -55,7 +65,7 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     approveCalls: 0,
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
-    started: new Set(), marked: [], posted: [], revoked: [], searched: [], userLookups: [],
+    started: new Set(), marked: [], posted: [], uploadedFiles: [], revoked: [], searched: [], userLookups: [],
   };
 }
 
@@ -262,6 +272,53 @@ export function slackRoutes(scene: SlackScene): Route[] {
           }
           return Response.json({ channel });
         }
+        if (!get && path[2] === "channels" && path[4] === "files" && path.length === 5) {
+          if (scene.failUpload !== undefined) {
+            const msg = scene.failUpload.message ?? scene.failUpload.code;
+            return Response.json(
+              { error: msg, code: scene.failUpload.code, message: msg },
+              { status: scene.failUpload.status },
+            );
+          }
+          const channelId = path[3] ?? "";
+          const fileName = typeof body.fileName === "string" ? body.fileName : "";
+          const mimeType = typeof body.mimeType === "string" ? body.mimeType : "";
+          const base64 = typeof body.base64 === "string" ? body.base64 : "";
+          const comment = typeof body.comment === "string" ? body.comment : typeof body.initialComment === "string" ? body.initialComment : undefined;
+          const threadTs = typeof body.threadTs === "string" ? body.threadTs : undefined;
+          if (!fileName || !mimeType || !base64) return refused(400, "SLACK_BAD_REQUEST");
+          const size = Math.floor((base64.replace(/=+$/u, "").length * 3) / 4);
+          if (size <= 0 || size > 4 * 1024 * 1024) return refused(413, "SLACK_FILE_TOO_LARGE");
+          const ts = `1700002${String(scene.uploadedFiles.length).padStart(3, "0")}.000100`;
+          const fileId = `F${scene.uploadedFiles.length + 1}`;
+          scene.uploadedFiles.push({
+            accountId: owner.accountId,
+            channelId,
+            fileName,
+            mimeType,
+            base64,
+            ...(comment === undefined ? {} : { comment }),
+            ...(threadTs === undefined ? {} : { threadTs }),
+          });
+          const text = comment ? `${comment} (${fileName})` : fileName;
+          const uploadedMessage: SlackMessageView = {
+            ts,
+            user: owner.userId,
+            userName: owner.userName,
+            text,
+            replyCount: 0,
+            reactions: [],
+            edited: false,
+            own: true,
+            ...(threadTs === undefined ? {} : { threadTs }),
+          };
+          const shown = scene.messages.get(key(owner.accountId, channelId)) ?? [];
+          scene.messages.set(key(owner.accountId, channelId), [
+            uploadedMessage,
+            ...shown.map((one) => one.ts === threadTs ? { ...one, replyCount: one.replyCount + 1, latestReply: ts } : one),
+          ]);
+          return Response.json({ ok: true, fileId, fileName, mimeType, size, channelId, ...(threadTs === undefined ? {} : { threadTs }), ts });
+        }
         if (!get && rest === "messages") {
           const sent = body as unknown as SlackSendRequest;
           const ts = `1700001${String(scene.posted.length).padStart(3, "0")}.000100`;
@@ -306,10 +363,12 @@ export interface TelegramScene {
   me: Person;
   meAbout?: string;
   chats: TelegramChat[];
+  chatsPageSize?: number;
   readonly photos: Map<string, TelegramChatPhoto | Promise<TelegramChatPhoto | undefined>>;
   readonly photoReads: string[];
   readonly media: Map<string, TelegramMediaData | Promise<TelegramMediaData | undefined>>;
   readonly mediaReads: string[];
+  mediaResponder?: (key: string, attempt: number) => Promise<Response | undefined> | Response | undefined;
   readonly profiles: Map<string, TelegramPeerProfile>;
   readonly profileReads: string[];
   readonly meProfileUpdates: UpdateMeProfileInput[];
@@ -393,13 +452,23 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "media": {
             const key = `${chat}:${url.searchParams.get("message") ?? ""}@${url.searchParams.get("id") ?? ""}`;
             scene.mediaReads.push(key);
+            const attempt = scene.mediaReads.filter((seen) => seen === key).length;
+            const custom = await scene.mediaResponder?.(key, attempt);
+            if (custom !== undefined) return custom;
             const media = await scene.media.get(key);
             return Response.json(media === undefined ? {} : { media });
           }
           case "chats": {
             const filter = url.searchParams.get("filter") ?? "all";
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
-            return Response.json(page(scene.chats.filter((one) => (filter === "unread" ? one.unread > 0 : filter === "archived" ? one.archived : !one.archived) && one.title.toLowerCase().includes(query))));
+            const filtered = scene.chats.filter((one) => (filter === "unread" ? one.unread > 0 : filter === "archived" ? one.archived : !one.archived) && one.title.toLowerCase().includes(query));
+            const size = scene.chatsPageSize;
+            if (size === undefined || size <= 0) return Response.json(page(filtered));
+            const rawOffset = Number(url.searchParams.get("cursor") ?? "0");
+            const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+            const slice = filtered.slice(offset, offset + size);
+            const nextCursor = offset + size < filtered.length ? String(offset + size) : "";
+            return Response.json({ ...page(slice), cursor: nextCursor });
           }
           case "history": return Response.json({ messages: shown, cursor: "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
           case "search": {

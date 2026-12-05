@@ -1,9 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Schema } from "effect";
-import { alone, checkout, hasCommit, headCommit, repository, run } from "./checkout.ts";
+import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run } from "./checkout.ts";
 
 /**
  * A private clone of the pinned eliza that the agent pack is built from, as Alpha's old phone build prepared its own
@@ -25,7 +24,7 @@ const worktreeKey = createHash("sha256").update(repository).digest("hex").slice(
 
 /** Where the pack's clone for `commit` lives, shared across worktrees like `.eliza`, outside `node_modules` and outside the repo. @throws {never} */
 export function packRoot(commit = checkout().commit): string {
-  return process.env.ALPHA_ELIZA_PACK_DIR ?? path.join(os.homedir(), ".cache/alpha/eliza-pack", commit.slice(0, 12));
+  return alphaCacheDir("ALPHA_ELIZA_PACK_DIR", "eliza-pack", commit.slice(0, 12));
 }
 
 const stampOf = (root: string) => path.join(root, ".alpha/pack.json");
@@ -89,21 +88,7 @@ async function prepare(root: string, commit: string, plugins: readonly string[])
   if (packReady(plugins, commit)) return;
   const shared = checkout().root;
   const source = process.env.ALPHA_ELIZA_SOURCE ?? (fs.existsSync(path.join(shared, ".git")) ? shared : undefined);
-  const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as { remote: string; branch: string };
-  if (!fs.existsSync(path.join(root, ".git"))) {
-    fs.rmSync(root, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(root), { recursive: true });
-    await run(path.dirname(root), "git", "clone", "-q", "--no-checkout", ...(source === undefined ? ["--branch", lock.branch, lock.remote] : ["--shared", source]), root);
-  }
-  if (!hasCommit(root, commit)) {
-    const fetchSource = source ?? lock.remote;
-    try {
-      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, commit);
-    } catch {
-      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, lock.branch);
-    }
-  }
-  await run(root, "git", "checkout", "-q", "--detach", commit);
+  await checkoutSource({ root, commit }, source);
   const before = stamped(root);
   if (before.commit !== commit) {
     seedSpecCache(shared, root);

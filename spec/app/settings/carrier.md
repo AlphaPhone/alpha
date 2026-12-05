@@ -59,18 +59,30 @@ pure def forgotten(showing: bool, s: Carrier): Carrier =
   { ...initial, showing: showing, read: T::retire(s.read), eidRead: T::retire(s.eidRead), copying: T::retire(s.copying) }
 ```
 
+### The owner asks for the identifiers, the EID and a copy; the phone shows and hides the page and answers each read and copy
+
+Nothing the phone sends reads an identifier or copies one: each read and copy starts from the owner's own tap.
+
+```quint
+type Sender = Owner | Phone
+
+pure def owns(by: Sender): bool = by == Owner
+
+pure def answers(by: Sender): bool = by == Phone
+```
+
 ### Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused
 
 While the page is hidden, no identifier read is in flight.
 
 ```quint
-pure def canShow(s: Carrier): bool = not(s.showing)
+pure def canShow(s: Carrier, by: Sender): bool = answers(by) and not(s.showing)
 
-pure def show(s: Carrier): Carrier = forgotten(true, s)
+pure def show(s: Carrier, by: Sender): Carrier = forgotten(true, s)
 
-pure def canHideCarrier(s: Carrier): bool = s.showing
+pure def canHideCarrier(s: Carrier, by: Sender): bool = answers(by) and s.showing
 
-pure def hideCarrier(s: Carrier): Carrier = forgotten(false, s)
+pure def hideCarrier(s: Carrier, by: Sender): Carrier = forgotten(false, s)
 
 pure def alwaysAHiddenPageHasNoReadInFlight(s: Carrier): bool = not(s.showing) implies not(T::busy(s.read))
 ```
@@ -78,9 +90,9 @@ pure def alwaysAHiddenPageHasNoReadInFlight(s: Carrier): bool = not(s.showing) i
 ### The identifiers are read only when the owner taps Show identifiers, one read at a time, with ten seconds to answer, and a new read forgets the last
 
 ```quint
-pure def canShowIdentifiers(s: Carrier, at: int): bool = s.showing and not(T::busy(s.read))
+pure def canShowIdentifiers(s: Carrier, at: int, by: Sender): bool = owns(by) and s.showing and not(T::busy(s.read))
 
-pure def showIdentifiers(s: Carrier, at: int): Asked =
+pure def showIdentifiers(s: Carrier, at: int, by: Sender): Asked =
   val asking = T::ask(s.read, at, limit)
   {
     state: {
@@ -104,16 +116,16 @@ pure val identifiersValues = Set(
   List({ kind: Imei, index: 0, status: Returned, value: "356938035643809" }, { kind: Iccid, index: 1, status: Returned, value: "8901260000000000000" }, { kind: SmsRole, index: 0, status: Returned, value: "another app" }),
 )
 
-pure def canIdentifiersRead(s: Carrier, reading: int, ok: bool, identifiers: List[Field], esim: bool, smsChoice: bool): bool =
-  T::canAnswer(s.read, reading)
+pure def canIdentifiersRead(s: Carrier, reading: int, ok: bool, identifiers: List[Field], esim: bool, smsChoice: bool, by: Sender): bool =
+  answers(by) and T::canAnswer(s.read, reading)
 
-pure def identifiersRead(s: Carrier, reading: int, ok: bool, identifiers: List[Field], esim: bool, smsChoice: bool): Carrier =
+pure def identifiersRead(s: Carrier, reading: int, ok: bool, identifiers: List[Field], esim: bool, smsChoice: bool, by: Sender): Carrier =
   if (ok) { ...s, read: T::answer(s.read, true), fields: identifiers, esim: esim, smsChoice: smsChoice }
   else { ...s, read: T::answer(s.read, false) }
 
-pure def canGiveUpOnRead(s: Carrier, now: int): bool = T::canGiveUp(s.read, now)
+pure def canGiveUpOnRead(s: Carrier, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.read, now)
 
-pure def giveUpOnRead(s: Carrier, now: int): Carrier = { ...s, read: T::answer(s.read, false) }
+pure def giveUpOnRead(s: Carrier, now: int, by: Sender): Carrier = { ...s, read: T::answer(s.read, false) }
 ```
 
 ### Each field shows what Android returned, or why it returned nothing, and never a value Android did not return
@@ -144,20 +156,20 @@ be asked again.
 pure val eidReadingValues = Set(1, 2)
 pure val eidValues = Set(noEid, { kind: Imei, index: 0, status: Returned, value: "89049032000000000000000000000000" })
 
-pure def canAskEid(s: Carrier, at: int): bool = s.showing and s.read.read.status == R::Loaded and s.esim and not(T::busy(s.eidRead))
+pure def canAskEid(s: Carrier, at: int, by: Sender): bool = owns(by) and s.showing and s.read.read.status == R::Loaded and s.esim and not(T::busy(s.eidRead))
 
-pure def askEid(s: Carrier, at: int): Asked =
+pure def askEid(s: Carrier, at: int, by: Sender): Asked =
   val asking = T::ask(s.eidRead, at, limit)
   { state: { ...s, eidRead: asking }, out: List(ReadEid({ eidReading: asking.read.ticket })) }
 
-pure def canEidRead(s: Carrier, eidReading: int, eid: Field): bool = T::canAnswer(s.eidRead, eidReading)
+pure def canEidRead(s: Carrier, eidReading: int, eid: Field, by: Sender): bool = answers(by) and T::canAnswer(s.eidRead, eidReading)
 
-pure def eidRead(s: Carrier, eidReading: int, eid: Field): Carrier =
+pure def eidRead(s: Carrier, eidReading: int, eid: Field, by: Sender): Carrier =
   { ...s, eidRead: T::answer(s.eidRead, eid.status != NotRead), eid: if (eid.status == NotRead) noEid else eid }
 
-pure def canGiveUpOnEid(s: Carrier, now: int): bool = T::canGiveUp(s.eidRead, now)
+pure def canGiveUpOnEid(s: Carrier, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.eidRead, now)
 
-pure def giveUpOnEid(s: Carrier, now: int): Carrier = { ...s, eidRead: T::answer(s.eidRead, false), eid: noEid }
+pure def giveUpOnEid(s: Carrier, now: int, by: Sender): Carrier = { ...s, eidRead: T::answer(s.eidRead, false), eid: noEid }
 ```
 
 ### Copy puts one identifier Android returned on the clipboard, one copy at a time, and the page says whether it was copied
@@ -173,20 +185,20 @@ pure def copyable(s: Carrier, value: str): bool =
   value != "" and s.read.read.status == R::Loaded and s.showing
     and (s.fields.some(f => (f.kind == Imei or f.kind == Iccid) and shownValue(f) == value) or shownValue(s.eid) == value)
 
-pure def canCopyValue(s: Carrier, value: str, at: int): bool = copyable(s, value) and not(T::busy(s.copying))
+pure def canCopyValue(s: Carrier, value: str, at: int, by: Sender): bool = owns(by) and copyable(s, value) and not(T::busy(s.copying))
 
-pure def copyValue(s: Carrier, value: str, at: int): Asked =
+pure def copyValue(s: Carrier, value: str, at: int, by: Sender): Asked =
   val asking = T::ask(s.copying, at, limit)
   { state: { ...s, copying: asking, copied: NotCopied }, out: List(CopyIdentifier({ copy: asking.read.ticket, value: value })) }
 
-pure def canCopyAnswered(s: Carrier, copy: int, ok: bool): bool = T::canAnswer(s.copying, copy)
+pure def canCopyAnswered(s: Carrier, copy: int, ok: bool, by: Sender): bool = answers(by) and T::canAnswer(s.copying, copy)
 
-pure def copyAnswered(s: Carrier, copy: int, ok: bool): Carrier =
+pure def copyAnswered(s: Carrier, copy: int, ok: bool, by: Sender): Carrier =
   { ...s, copying: T::answer(s.copying, ok), copied: if (ok) CopiedIt else CopyFailed }
 
-pure def canGiveUpOnCopy(s: Carrier, now: int): bool = T::canGiveUp(s.copying, now)
+pure def canGiveUpOnCopy(s: Carrier, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.copying, now)
 
-pure def giveUpOnCopy(s: Carrier, now: int): Carrier = { ...s, copying: T::answer(s.copying, false), copied: CopyFailed }
+pure def giveUpOnCopy(s: Carrier, now: int, by: Sender): Carrier = { ...s, copying: T::answer(s.copying, false), copied: CopyFailed }
 ```
 
 ### Nothing is copied that the page does not show

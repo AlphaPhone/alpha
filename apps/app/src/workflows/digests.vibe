@@ -160,7 +160,7 @@ const Saved = Schema.Struct({ receipt: Schema.Struct({
 
 const HeldDigestChange = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int,
-  wanted: Schema.Literals(["Create", "Pause", "Resume", "Remove"]),
+  wanted: Plan.Schemas.Change,
   mutationId: Schema.NonEmptyString,
   workflowId: Schema.optionalKey(Schema.NonEmptyString),
   versionId: Schema.optionalKey(Schema.NonEmptyString),

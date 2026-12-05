@@ -7,12 +7,14 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Application;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -20,14 +22,18 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSettings;
 
 /**
  * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
@@ -43,7 +49,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> statusTexts = new ArrayList<>();
         final List<String> transcripts = new ArrayList<>();
 
-        @Override public void onAssistantDelta(String accumulatedText) {}
+        final List<String> assistantUpdates = new ArrayList<>();
+        @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
         @Override public void onAssistantDone(String finalText, boolean spoken) {}
         @Override public void onAssistantError(String message) {}
         @Override public void onVoiceState(boolean listening, String statusText) {
@@ -68,6 +75,49 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void tearDown() {
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
+    }
+
+    @Test
+    public void displaysProgressWithoutAddingItToTheStreamedReply() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            AlphaOverlayChatClient.StreamedReply reply = new AlphaOverlayChatClient.StreamedReply("Open Maps");
+            JSONObject cue = new JSONObject().put("type", "acknowledgment").put("text", "Sure.");
+            client.consumeEventObject(cue, reply, null, false);
+            client.consumeEventObject(cue, reply, null, false);
+            JSONObject parallel = steps("running", "running");
+            client.consumeEventObject(parallel, reply, null, false);
+            client.consumeEventObject(steps("done", "running"), reply, null, false);
+            JSONObject failed = steps("done", "not_done", "running");
+            client.consumeEventObject(failed, reply, null, false);
+            client.consumeEventObject(failed, reply, null, false);
+            client.consumeEventObject(steps("done", "not_done", "proposed", "running"), reply, null, false);
+            client.consumeEventObject(steps("done", "not_done", "proposed", "proposed", "running"), reply, null, false);
+            client.consumeEventObject(steps("done", "not_done", "proposed", "proposed", "done", "running"), reply, null, false);
+            client.consumeEventObject(new JSONObject().put("type", "token").put("text", "draft").put("provisional", true), reply, null, false);
+            assertEquals("", reply.words.toString());
+            client.consumeEventObject(new JSONObject().put("type", "token").put("text", "Ready."), reply, null, false);
+            assertEquals("Ready.", reply.words.toString());
+            client.consumeEventObject(new JSONObject().put("type", "done").put("fullText", ""), reply, null, false);
+            client.consumeEventObject(steps("done", "done", "done", "done", "done", "done", "running"), reply, null, false);
+            AlphaOverlayChatClient.StreamedReply quiet = new AlphaOverlayChatClient.StreamedReply("Check Maps without commentary");
+            client.consumeEventObject(cue, quiet, null, false);
+            client.consumeEventObject(failed, quiet, null, false);
+            assertEquals(List.of("Sure.", "That step didn’t finish. Next I’ll open Maps.",
+                "The view is ready to open. Next I’ll work in Notes.", "I’ve prepared that action. Next I’ll work in Notes.",
+                "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
+            assertEquals("", reply.words.toString());
+        }
+    }
+
+    private static JSONObject steps(String... statuses) throws Exception {
+        JSONArray steps = new JSONArray();
+        for (String status : statuses) {
+            boolean view = steps.length() == 2;
+            steps.put(new JSONObject().put("name", view ? "VIEWS" : "NOTES_CREATE")
+                .put("label", view ? "Using Maps" : "Using Notes").put("status", status));
+        }
+        return new JSONObject().put("type", "steps").put("steps", steps);
     }
 
     @Test
@@ -234,6 +284,27 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void supersededNarrationCannotPlayAfterTheFinalReply() throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "local"));
+        List<java.util.function.Consumer<JSONObject>> synthesis = new ArrayList<>();
+        List<String> played = new ArrayList<>();
+        List<String> cancelled = new ArrayList<>();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener(), (plugin, method, callId, options, resolve, reject) -> {
+            if ("synthesizeLocal".equals(method)) synthesis.add(resolve);
+            if ("play".equals(method)) played.add(options.optString("playbackId"));
+            if ("cancel".equals(method)) cancelled.add(options.optString("requestId"));
+            return true;
+        })) {
+            client.speakText("Sure.");
+            client.speakText("Opened Maps.");
+            synthesis.get(1).accept(new JSONObject().put("playbackId", "final"));
+            synthesis.get(0).accept(new JSONObject().put("playbackId", "late-cue"));
+            assertEquals(List.of("final"), played);
+            assertEquals(1, cancelled.size());
+        }
+    }
+
+    @Test
     public void speakTextTruncatesWithinLocalBridgeMaxLength() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "local"));
         AtomicReference<String> spokenText = new AtomicReference<>("");
@@ -269,6 +340,47 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.resolveRecordingId(null, "from-start")
         );
         assertEquals("", AlphaOverlayChatClient.resolveRecordingId(null, null));
+    }
+
+    @Test
+    public void resolveAppLabelMapsStandardHomeLaunchersAndCapitalizesHiddenFallbacks() {
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            assertEquals("Home", client.resolveAppLabel("com.google.android.apps.nexuslauncher"));
+            assertEquals("Home", client.resolveAppLabel("com.android.launcher3"));
+            assertEquals("Home", client.resolveAppLabel("com.android.launcher"));
+            assertEquals("Home", client.resolveAppLabel("  com.sec.android.app.launcher  "));
+            assertEquals("Hiddenapp", client.resolveAppLabel("com.example.hiddenapp"));
+            assertEquals("", client.resolveAppLabel(""));
+            assertEquals("", client.resolveAppLabel(null));
+        }
+    }
+
+    @Test
+    public void headlessOverlayQueuesPendingAssistExpandUntilAttachOrExpiry() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.hasPendingExpand());
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
+            assertFalse("A queued assist expand must expire when the overlay never attaches", controller.hasPendingExpand());
+
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue("Assist expand before window attach should queue pending expand", controller.hasPendingExpand());
+            assertFalse(controller.isSheetExpanded());
+
+            controller.attachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse("Queued assist expand should flush immediately on overlay attach", controller.hasPendingExpand());
+            assertTrue("Overlay sheet should expand after flushing queued assist request", controller.isSheetExpanded());
+        } finally {
+            controller.detachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            ShadowSettings.setCanDrawOverlays(false);
+        }
     }
 
     private static Set<String> pluginMethodNames(Class<?> pluginClass) {

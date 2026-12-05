@@ -1,0 +1,11 @@
+// spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/browser/library.md, "The Library shows Bookmarks or History, first Bookmarks, and its segments or an agent's view of one of them pick which"
+import type { Section } from "../../gen/app__browser__library.ts"
+
+/** The Library list each of Browser's library views opens on, by the id the launch declares it by. */
+export const browserLibrary: ReadonlyMap<string, Section> = new Map([["bookmarks", "Bookmarks"], ["browser-history", "History"]])
+
+/** Shows a list of the retained Browser's Library once Browser is in front, and says whether it shows. Where no Browser area is given, nothing shows. */
+export service BrowserLibrary {
+  show(section: Section, current: boolean!!): boolean!!
+  static readonly defaultValue = () => ({ show: () => succeed(false) })
+}

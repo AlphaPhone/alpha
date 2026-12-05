@@ -18,6 +18,7 @@ import type { Machine as CreditsMachine } from "../../gen/app__maps__credits.eff
 import { badgeOnly, holding, needsSettings } from "../../gen/app__maps__connection.ts";
 import { offers } from "../../gen/app__maps__navigation.ts";
 import type { Travel } from "../../gen/app__maps__navigation.ts";
+import { allows } from "../../gen/kit__permission.ts";
 import { hasRoom, servedHere } from "../../gen/app__maps__places.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
@@ -404,6 +405,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const retryMap = offer(screen, { type: "retryMap" });
   const refused = now === "Browse" && needsSettings(state.link);
   const myLocation = offer(screen, { type: "useMyLocation" });
+  const needsLocationOwner = !allows(state.link.location);
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
@@ -431,7 +433,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const statusActions: ReactNode[] = [
     disclosing && <MapsPillButton key="continue" className="text-sm font-normal" onClick={() => void send({ type: "continueDisclosure" })}>Continue</MapsPillButton>,
     signedOut && <MapsPillButton key="signIn" className="text-sm font-normal" onClick={() => void alpha.runtime.runPromise(openAccount("Inbox"))}>Sign in</MapsPillButton>,
-    (retryMap || refused) && myLocation && <MapsPillButton key="here" className="text-sm font-normal" onClick={myLocation}>My location</MapsPillButton>,
+    (retryMap || refused) && myLocation && <MapsPillButton key="here" className="text-sm font-normal" data-screen-withheld={needsLocationOwner ? "" : undefined} onClick={myLocation}>My location</MapsPillButton>,
     retryMap && <MapsPillButton key="map" tone="fill" aria-label="Retry map" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={retryMap}><RotateCw aria-hidden />Retry</MapsPillButton>,
     retryConnect && <MapsPillButton key="connect" tone="fill" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={() => void send({ type: "connect" })}><RotateCw aria-hidden />Retry</MapsPillButton>,
   ].filter(Boolean);
@@ -471,6 +473,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           lead={now === "Browse" ? "search" : "back"}
           onLead={now === "Browse" ? openSearch : leave}
           aria-label="Search Maps"
+          data-screen-value-withheld=""
           placeholder="Search"
           maxLength={300}
           // spec/app/maps/index.md, "Story: Look at a place": a place's field holds the query or stays empty under "Search", never the place's name, which the card's title carries, as v119 live (prototype/maps-adapter.ts:456 `q`)
@@ -495,7 +498,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
             </button>
           )}
           {showSaved && (
-            <nav aria-label="Saved places" className="pointer-events-auto flex min-w-0 flex-1 touch-pan-x gap-2 overflow-x-auto pb-2.5 [scrollbar-width:none]">
+            <nav data-screen-withheld="" aria-label="Saved places" className="pointer-events-auto flex min-w-0 flex-1 touch-pan-x gap-2 overflow-x-auto pb-2.5 [scrollbar-width:none]">
               {saved.map((entry) => (
                 <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can({ type: "pickSaved", place: entry.place })} onClick={offer(screen, { type: "pickSaved", place: entry.place })} />
               ))}
@@ -513,7 +516,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       )}
 
       {said.length > 0 && (
-        <MapsStatusCard role={disclosing ? "dialog" : "status"} aria-label={disclosing ? "Location" : "Maps status"}
+        <MapsStatusCard role={disclosing ? "dialog" : "status"} aria-label={disclosing ? "Location" : "Maps status"} data-screen-withheld-view={disclosing ? "" : undefined}
           className={cn(
             "absolute inset-x-5 max-h-[calc(100%-240px)] overflow-y-auto shadow-float dark:shadow-float-dark",
             compactSignInCard && "flex-row items-center justify-between gap-3 py-2.5 pr-2.5 pl-4 [&>div]:mt-0",
@@ -526,7 +529,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
 
       {now !== "Navigating" && now !== "Directions" && !hideFloatingForSheet && (
         <Floating at={floatBottom} className="absolute right-4 z-10 flex" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
-          <MapsRoundButton tone="float" size="md" aria-label="Recenter" onClick={locate}><LocateFixed /></MapsRoundButton>
+          <MapsRoundButton tone="float" size="md" aria-label="Recenter" data-screen-withheld={needsLocationOwner ? "" : undefined} onClick={locate}><LocateFixed /></MapsRoundButton>
         </Floating>
       )}
       {now === "Navigating" && can({ type: "recenter" }) && (
@@ -596,10 +599,10 @@ function SearchSheet({ screen, state, seen, store, saved, height, onRecent }: { 
           <div>
             <div className="flex items-center justify-between pr-3 pl-5">
               <span className="text-meta font-semibold text-muted-foreground">Recent</span>
-              {can({ type: "clearRecent" }) && <button type="button" aria-label="Clear recent searches" className={cn(focusRing, "min-h-12 rounded-md px-2 text-sm font-semibold text-primary")} onClick={() => void send({ type: "clearRecent" })}>Clear</button>}
+              {can({ type: "clearRecent" }) && <button type="button" aria-label="Clear recent searches" data-consequence="destructive" className={cn(focusRing, "min-h-12 rounded-md px-2 text-sm font-semibold text-primary")} onClick={() => void send({ type: "clearRecent" })}>Clear</button>}
             </div>
             {state.recent.map((query) => (
-              <button key={query} type="button" aria-label={`Search ${query}`} disabled={!can({ type: "search", query, chars: query.length })}
+              <button key={query} type="button" data-screen-withheld="" aria-label={`Search ${query}`} disabled={!can({ type: "search", query, chars: query.length })}
                 className={cn(focusRing, "flex min-h-12 w-full items-center gap-3.5 px-5 py-1 text-left active:bg-accent")}
                 onClick={() => { onRecent(query); void send({ type: "search", query, chars: query.length }); }}>
                 <Clock aria-hidden className="size-5 shrink-0 text-muted-foreground" /><span className="truncate text-md">{query}</span>
@@ -608,13 +611,13 @@ function SearchSheet({ screen, state, seen, store, saved, height, onRecent }: { 
           </div>
         )}
         {state.query === "" && saved.map((entry) => (
-          <MapsPlaceRow key={entry.place} aria-label={entry.name} name={shown(entry.name)} icon={<MapPin />}
+          <MapsPlaceRow key={entry.place} data-screen-withheld="" aria-label={entry.name} name={shown(entry.name)} icon={<MapPin />}
             disabled={!can({ type: "pickSaved", place: entry.place })} onClick={() => void send({ type: "pickSaved", place: entry.place })} />
         ))}
         {seen.results.slice(0, state.results).map((place) => {
           const found = store.spot(place);
           return found && (
-            <MapsPlaceRow key={place} aria-label={found.name} name={shown(found.name)} icon={<MapPin />}
+            <MapsPlaceRow key={place} data-screen-withheld="" aria-label={found.name} name={shown(found.name)} icon={<MapPin />}
               detail={[seen.here === undefined ? "" : distance(apart(degreesOf(seen.here.at), degreesOf(found.at))), found.address ?? "Selected location"].filter(Boolean).join(" · ")}
               disabled={!can({ type: "pickResult", place })} onClick={() => void send({ type: "pickResult", place })} />
           );
@@ -648,15 +651,15 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside }: { scre
   const apply = kept === undefined ? { type: "namePin", name: applied } as const : { type: "namePlace", name: applied } as const;
   const subtitle = subtitleOf(spot, kept !== undefined);
   return (
-    <MapsSheet aria-label={titleOf(spot, kept, state)} height={height} grows className="z-sheet">
+    <MapsSheet aria-label="Place details" height={height} grows className="z-sheet">
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-3xl font-light break-words">{titleOf(spot, kept, state)}</h2>
+            <h2 data-screen-withheld="" className="font-display text-3xl font-light break-words">{titleOf(spot, kept, state)}</h2>
             {can({ type: "startRenaming" }) && <button type="button" aria-label="Rename place" className={cn(focusRing, "min-h-12 rounded-md px-3 text-primary")} onClick={() => { setName(kept === undefined ? titleOf(spot, kept, state) : saveName); void send({ type: "startRenaming" }); }}>Rename</button>}
-            <div className="mt-1.5 text-sm text-muted-foreground">{subtitle ?? "Place"}</div>
-            {spot.hours !== undefined && <div className="mt-1 text-sm"><span className="font-semibold">Hours</span><span className="text-muted-foreground">{` · ${spot.hours}`}</span></div>}
+            <div data-screen-withheld="" className="mt-1.5 text-sm text-muted-foreground">{subtitle ?? "Place"}</div>
+            {spot.hours !== undefined && <div data-screen-withheld="" className="mt-1 text-sm"><span className="font-semibold">Hours</span><span className="text-muted-foreground">{` · ${spot.hours}`}</span></div>}
           </div>
           <MapsRoundButton tone="fill" size="sm" aria-label="Close place" className="-mt-0.5 -mr-1.5" disabled={!back} onClick={back}><X className="size-4.5" /></MapsRoundButton>
         </div>
@@ -664,22 +667,22 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside }: { scre
           {can({ type: "openDirections" }) && <MapsPillButton className="flex-1" aria-label="Directions" onClick={() => void send({ type: "openDirections" })}><Car aria-hidden className="size-5.5" />Directions</MapsPillButton>}
           {kept === undefined
             ? can({ type: "namePlace", name: saveName }) && <MapsRoundButton aria-label="Save" aria-pressed={false} onClick={() => void send({ type: "namePlace", name: saveName })}><Star /></MapsRoundButton>
-            : can({ type: "forgetPlace" }) && <MapsRoundButton aria-label="Remove from saved" aria-pressed className="text-primary" onClick={() => void send({ type: "forgetPlace" })}><Star className="fill-current" /></MapsRoundButton>}
+            : can({ type: "forgetPlace" }) && <MapsRoundButton aria-label="Remove from saved" aria-pressed data-consequence="destructive" className="text-primary" onClick={() => void send({ type: "forgetPlace" })}><Star className="fill-current" /></MapsRoundButton>}
           {shareTo.length > 0 && <MapsRoundButton aria-label="Share" onClick={() => setSharing(state.place)}><Share2 /></MapsRoundButton>}
-          {spot.website !== undefined && can({ type: "handOn", kind: "Website" }) && <MapsRoundButton aria-label="Website" onClick={() => void send({ type: "handOn", kind: "Website" })}><Globe /></MapsRoundButton>}
-          {outside && can({ type: "handOn", kind: "MapsApp" }) && <MapsRoundButton aria-label="Open in another app" onClick={() => void send({ type: "handOn", kind: "MapsApp" })}><ExternalLink /></MapsRoundButton>}
+          {spot.website !== undefined && can({ type: "handOn", kind: "Website" }) && <MapsRoundButton aria-label="Website" data-consequence="outward" onClick={() => void send({ type: "handOn", kind: "Website" })}><Globe /></MapsRoundButton>}
+          {outside && can({ type: "handOn", kind: "MapsApp" }) && <MapsRoundButton aria-label="Open in another app" data-consequence="outward" onClick={() => void send({ type: "handOn", kind: "MapsApp" })}><ExternalLink /></MapsRoundButton>}
         </div>
-        <div className="mt-5 flex items-center gap-2.5 text-sm text-muted-foreground"><MapPin aria-hidden className="size-4.5 shrink-0" />{spot.address ?? "Selected location"}</div>
+        <div data-screen-withheld="" className="mt-5 flex items-center gap-2.5 text-sm text-muted-foreground"><MapPin aria-hidden className="size-4.5 shrink-0" />{spot.address ?? "Selected location"}</div>
         {spot.phone !== undefined && (
           <div className="mt-1 flex min-h-12 items-center gap-2.5 text-sm text-muted-foreground">
-            <Phone aria-hidden className="size-4.5 shrink-0" /><span className="min-w-0 flex-1 text-foreground">{spot.phone}</span>
-            {can({ type: "handOn", kind: "Call" }) && <button type="button" aria-label={`Call ${spot.phone}`} className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "Call" })}>Call</button>}
-            {can({ type: "handOn", kind: "CopyNumber" }) && <button type="button" aria-label="Copy phone number" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "CopyNumber" })}>Copy</button>}
+            <Phone aria-hidden className="size-4.5 shrink-0" /><span data-screen-withheld="" className="min-w-0 flex-1 text-foreground">{spot.phone}</span>
+            {can({ type: "handOn", kind: "Call" }) && <button type="button" aria-label={`Call ${spot.phone}`} data-screen-withheld="" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "Call" })}>Call</button>}
+            {can({ type: "handOn", kind: "CopyNumber" }) && <button type="button" aria-label="Copy phone number" data-consequence="outward" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "CopyNumber" })}>Copy</button>}
           </div>
         )}
         {state.renaming && can(apply) && (
           <form className="mt-3.5 flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void send(apply); setName(""); }}>
-            <Input aria-label="Place name" placeholder={saveName} maxLength={300} value={name} onChange={(event) => setName(event.target.value)}
+            <Input aria-label="Place name" data-screen-value-withheld="" placeholder={saveName} maxLength={300} value={name} onChange={(event) => setName(event.target.value)}
               className="h-11 min-w-0 flex-1 rounded-full border-0 bg-secondary px-3.5" />
             <MapsPillButton tone="fill" size="md" type="submit" aria-label="Apply place name">Done</MapsPillButton>
             {can({ type: "goBack" }) && <MapsPillButton tone="fill" size="md" type="button" onClick={() => { setName(""); void send({ type: "goBack" }); }}>Cancel</MapsPillButton>}
@@ -724,13 +727,13 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverag
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           {(canSearchOrigin || canPlanCoords || canLocate) && (
             <form className="flex items-center gap-1.5 rounded-lg px-1 focus-within:ring-2 focus-within:ring-ring" onSubmit={(event) => { event.preventDefault(); startFrom(); }}>
-              <Input aria-label="Starting point" maxLength={300} value={start} disabled={!canSearchOrigin && !canPlanCoords} onChange={(event) => setStart(event.target.value)}
+              <Input aria-label="Starting point" data-screen-value-withheld="" maxLength={300} value={start} disabled={!canSearchOrigin && !canPlanCoords} onChange={(event) => setStart(event.target.value)}
                 placeholder={from === undefined ? "My location" : shown(from.name)}
                 className="h-11.5 min-w-0 flex-1 rounded-none border-0 bg-transparent px-0.5 text-body placeholder:text-foreground focus-visible:outline-none" />
-              {locate && <MapsRoundButton tone="plain" size="sm" aria-label="Use my location" onClick={locate}><LocateFixed /></MapsRoundButton>}
+              {locate && <MapsRoundButton tone="plain" size="sm" aria-label="Use my location" data-screen-withheld={allows(state.link.location) ? undefined : ""} onClick={locate}><LocateFixed /></MapsRoundButton>}
             </form>
           )}
-          <div className="flex h-8 items-center gap-3 text-md font-semibold"><MapPin aria-hidden className="size-4.5 text-primary" /><span className="truncate">{titleOf(spot, kept, state)}</span></div>
+          <div data-screen-withheld="" className="flex h-8 items-center gap-3 text-md font-semibold"><MapPin aria-hidden className="size-4.5 text-primary" /><span className="truncate">{titleOf(spot, kept, state)}</span></div>
         </div>
         <MapsRoundButton tone="plain" aria-label="Swap starting point and destination" aria-disabled={!swappable} className="size-12 aria-disabled:pointer-events-auto aria-disabled:opacity-40"
           onClick={swappable ? () => void send({ type: "swapEnds", lat: spot.at.lat, lng: spot.at.lng }) : undefined}><ArrowUpDown /></MapsRoundButton>
@@ -738,7 +741,7 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverag
       {state.origins.status === "Loading" && <Spinner className="mt-2 ml-2" label="Finding the starting point" />}
       {state.origins.status === "Loaded" && state.originsFound === 0 && <p className="mt-2 ml-2 text-sm text-muted-foreground">No origin found</p>}
       {options.map((entry) => can({ type: "startFrom", place: entry.place, lat: entry.spot.at.lat, lng: entry.spot.at.lng }) && (
-        <MapsPlaceRow key={entry.place} className="px-2" aria-label={`From ${entry.name}`} name={shown(entry.name)} icon={<MapPin />} onClick={() => { setStart(""); void send({ type: "startFrom", place: entry.place, lat: entry.spot.at.lat, lng: entry.spot.at.lng }); }} />
+        <MapsPlaceRow key={entry.place} data-screen-withheld="" className="px-2" aria-label={`From ${entry.name}`} name={shown(entry.name)} icon={<MapPin />} onClick={() => { setStart(""); void send({ type: "startFrom", place: entry.place, lat: entry.spot.at.lat, lng: entry.spot.at.lng }); }} />
       ))}
       <div role="group" aria-label="Travel mode" className="mt-2 ml-2 flex flex-wrap gap-1.5">
         {ways.map(({ travel, label, icon: Icon }) => {
@@ -768,34 +771,35 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height }: { 
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet" />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div role={way === undefined ? "status" : undefined} className="flex items-baseline gap-3">
-          <span className="font-display text-figure font-light">{way !== undefined ? minutes(way.seconds) : state.trip.plan.status === "Loading" ? "Planning…" : "No route"}</span>
-          {way !== undefined && <span className="text-base text-muted-foreground">{`${distance(way.meters)}${way.traffic === "live" ? "" : " · no live traffic"}`}</span>}
+          <span data-screen-withheld={way ? "" : undefined} className="font-display text-figure font-light">{way !== undefined ? minutes(way.seconds) : state.trip.plan.status === "Loading" ? "Planning…" : "No route"}</span>
+          {way !== undefined && <span data-screen-withheld="" className="text-base text-muted-foreground">{`${distance(way.meters)}${way.traffic === "live" ? "" : " · no live traffic"}`}</span>}
         </div>
-        <div className="mt-2 text-sm text-muted-foreground">{way === undefined ? "Choose a starting point" : `${from === undefined ? "" : `From ${shown(from.name)} · `}${way.turns[0]?.instruction ?? ""}`}</div>
+        <div data-screen-withheld={way ? "" : undefined} className="mt-2 text-sm text-muted-foreground">{way === undefined ? "Choose a starting point" : `${from === undefined ? "" : `From ${shown(from.name)} · `}${way.turns[0]?.instruction ?? ""}`}</div>
         {alternatives.length > 0 && (
           <fieldset aria-label="Routes" className="mt-3.5 flex min-w-0 flex-col gap-1.5">
             {alternatives.map((option, index) => {
               const on = index === state.chosen;
+              const label = index === 0 ? "Recommended" : `Alternative ${index}`;
               const routeKey = `${state.trip.route}:${option.seconds}:${option.meters}:${option.turns[0]?.instruction ?? ""}:${option.line.length}`;
               return (
                 <MapsPillButton key={routeKey} size="md" tone={on ? "accent" : "fill"} className="justify-between" aria-pressed={on}
-                  aria-label={`${index === 0 ? "Recommended" : `Alternative ${index}`}, ${minutes(option.seconds)}, ${distance(option.meters)}`}
+                  data-screen-label={label} aria-label={`${label}, ${minutes(option.seconds)}, ${distance(option.meters)}`}
                   disabled={!on && !can({ type: "chooseRoute", index, turns: Math.max(1, option.turns.length) })}
                   onClick={on ? undefined : () => void send({ type: "chooseRoute", index, turns: Math.max(1, option.turns.length) })}>
-                  <span>{index === 0 ? "Recommended" : `Alternative ${index}`}</span><span>{`${minutes(option.seconds)} · ${distance(option.meters)}`}</span>
+                  <span>{label}</span><span data-screen-withheld="">{`${minutes(option.seconds)} · ${distance(option.meters)}`}</span>
                 </MapsPillButton>
               );
             })}
           </fieldset>
         )}
         <div className="mt-5 flex shrink-0 gap-2">
-          <MapsPillButton size="xl" className="flex-1" disabled={!can({ type: "startGuidance" })} onClick={() => void send({ type: "startGuidance" })}><Navigation aria-hidden className="fill-current" />Start</MapsPillButton>
+          <MapsPillButton size="xl" className="flex-1" disabled={!can({ type: "startGuidance" })} data-consequence="outward" onClick={() => void send({ type: "startGuidance" })}><Navigation aria-hidden className="fill-current" />Start</MapsPillButton>
           {can({ type: "handOn", kind: "EtaShare" }) && <MapsRoundButton size="2xl" aria-label="Share route" onClick={() => void send({ type: "handOn", kind: "EtaShare" })}><Share2 /></MapsRoundButton>}
         </div>
         {way !== undefined && way.turns.length > 0 && (
           <details className="mt-3.5 shrink-0">
             <summary className={cn(focusRing, "min-h-12 cursor-pointer content-center rounded-md text-base font-semibold")}>Steps</summary>
-            <ol>
+            <ol data-screen-withheld="">
               {way.turns.map((step) => (
                 <li key={`${state.trip.route}:${state.chosen}:${step.at.lat}:${step.at.lng}:${step.meters}:${step.instruction}`} className="flex justify-between gap-3 border-t border-border py-3 text-sm"><span className="min-w-0">{step.instruction}</span><span className="shrink-0 text-muted-foreground">{distance(step.meters)}</span></li>
               ))}
@@ -826,7 +830,7 @@ function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: 
   const remaining = way === undefined ? undefined : remainingMetrics(way, state.trip.turn);
   return (
     <>
-      <div data-host-chrome="" role="status" className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
+      <div data-host-chrome="" data-screen-withheld="" role="status" className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
         {arrived ? <Check aria-hidden className="size-13 shrink-0" /> : <Manoeuvre maneuver={turn?.maneuver} className="size-13" />}
         <div className="min-w-0">
           <div className="font-display text-figure-lg font-light">{arrived ? "Arrived" : precise && remaining !== undefined ? distance(remaining.toTurn) : state.trip.rerouting ? "Rerouting…" : "Locating…"}</div>
@@ -836,7 +840,7 @@ function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: 
         </div>
       </div>
       {!arrived && after !== undefined && (
-        <div className="absolute top-[calc(var(--alpha-safe-top)+--spacing(39.5))] left-7 z-10 flex h-10 items-center gap-2 rounded-b-lg bg-alpha-deep px-3.5 text-sm font-semibold text-alpha-foreground motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(39.5))]">
+        <div data-screen-withheld="" className="absolute top-[calc(var(--alpha-safe-top)+--spacing(39.5))] left-7 z-10 flex h-10 items-center gap-2 rounded-b-lg bg-alpha-deep px-3.5 text-sm font-semibold text-alpha-foreground motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(39.5))]">
           Then<Manoeuvre maneuver={after.maneuver} className="size-5" /><span className="max-w-55 truncate">{after.instruction}</span>
         </div>
       )}
@@ -854,7 +858,7 @@ function GuidanceFooter({ screen, state, way, clockNow }: { screen: Screen; stat
       {/* eslint-disable-next-line better-tailwindcss/no-unknown-classes -- Guidance stays dark in both themes, as on develop; `dark` is the design system's theme class. */}
       <div data-host-chrome="bottom" className="dark absolute inset-x-3 bottom-[calc(var(--alpha-dock-overlap,5.75rem)+--spacing(2))] z-sheet grid grid-cols-[56px_minmax(0,1fr)_56px] items-center gap-3 rounded-bar bg-secondary p-2.5 text-secondary-foreground motion-safe:animate-rise">
         <MapsRoundButton tone="nightFill" size="2xl" aria-label="End navigation" disabled={!can({ type: "endGuidance" })} onClick={() => void send({ type: "endGuidance" })}><X /></MapsRoundButton>
-        <div className="min-w-0 text-center">
+        <div data-screen-withheld="" className="min-w-0 text-center">
           <div className="font-display text-figure-sm font-light">{arrived ? "Arrived" : remaining === undefined ? "" : minutes(remaining.secondsLeft)}</div>
           {arrived
             ? <div className="mt-0.75 text-meta leading-tight text-muted-foreground">Destination reached</div>

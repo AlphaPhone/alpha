@@ -610,7 +610,104 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Copy")).toBe(true);
     await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Reply in thread")?.click());
     await vi.waitFor(() => expect(button("Back to channel")).toBeDefined());
-    expect(shownText()).toContain("Also send to #design");
+    expect(shownText()).not.toContain("Also send to");
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
     expect(document.querySelector('[data-alpha-unified-composer]')).not.toBeNull();
+  });
+
+  // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"
+  it("opens the unified attach sheet from the Slack composer, rejects files over 4 MB, and uploads photos and thread files", async () => {
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000002.000100", "Share the latest screenshots here", { replyCount: 1, latestReply: "1700000003.000100" }),
+      message("1700000003.000100", "Thread started", { threadTs: "1700000002.000100" }),
+    ]);
+
+    await openSlackOnPhone(world, () => expect(shownText()).toContain("#design"));
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("Share the latest screenshots here"));
+
+    await press("Attach media");
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="slack"]')).not.toBeNull());
+    expect(button("Photo")).toBeDefined();
+    expect(button("File")).toBeDefined();
+    expect(shownText()).toContain("Max 4 MB per attachment");
+
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose file"]');
+    expect(fileInput).not.toBeNull();
+    const oversized = new File([new Uint8Array(4 * 1024 * 1024 + 1)], "huge.pdf", { type: "application/pdf" });
+    await drawn(() => {
+      Object.defineProperty(fileInput!, "files", { configurable: true, value: [oversized] });
+      fileInput!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(shownText()).toContain("Attachments must be 4 MB or smaller."));
+
+    const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose photo"]');
+    expect(photoInput).not.toBeNull();
+    const tinyPng = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkmP+/HgAEtAI1xQ0x2QAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+    await drawn(() => {
+      Object.defineProperty(photoInput!, "files", { configurable: true, value: [new File([tinyPng], "mockup.png", { type: "image/png" })] });
+      photoInput!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(shownText()).toContain("mockup.png"));
+    await fill("Caption", "Updated hero mockup");
+    await pressOnTop("Send photo");
+
+    await vi.waitFor(() => expect(world.slack.uploadedFiles).toHaveLength(1));
+    expect(world.slack.uploadedFiles[0]).toMatchObject({
+      accountId: "T1",
+      channelId: "C1",
+      fileName: "mockup.png",
+      mimeType: "image/png",
+      comment: "Updated hero mockup",
+    });
+    await vi.waitFor(() => expect(shownText()).toContain("Updated hero mockup (mockup.png)"));
+
+    await press(/1 repl/);
+    await vi.waitFor(() => expect(shownText()).toContain("Thread started"));
+    await press("Attach media");
+    await vi.waitFor(() => expect(shownText()).toContain("Replying in #design thread"));
+
+    const threadFileInput = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose file"]');
+    await drawn(() => {
+      Object.defineProperty(threadFileInput!, "files", { configurable: true, value: [new File(["hello world"], "notes.txt", { type: "text/plain" })] });
+      threadFileInput!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(shownText()).toContain("notes.txt"));
+    await pressOnTop("Send file");
+
+    await vi.waitFor(() => expect(world.slack.uploadedFiles).toHaveLength(2));
+    expect(world.slack.uploadedFiles[1]).toMatchObject({
+      accountId: "T1",
+      channelId: "C1",
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      threadTs: "1700000002.000100",
+    });
+  });
+
+  // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+  it("preserves thread replies when history finishes after replies on a cold-start thread deep-link", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const world = { ...scene(), phone: true };
+    const slowHistory = Promise.withResolvers<void>();
+    onTestFinished(() => slowHistory.resolve());
+    world.slack.holdHistory = slowHistory.promise;
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000003.000100", "Deep-linked thread reply stays intact", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Starter message for deep link", { replyCount: 1, latestReply: "1700000003.000100" }),
+    ]);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/C1/1700000002.000100");
+    const { alpha } = await open(world, only("home", "view:Slack"));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect(shownText()).toContain("Deep-linked thread reply stays intact"));
+    await drawn(() => slowHistory.resolve());
+    await vi.waitFor(() => expect(world.slack.marked).toEqual(["C1@1700000002.000100"]));
+    expect(shownText()).toContain("Deep-linked thread reply stays intact");
   });
 });

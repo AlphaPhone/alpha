@@ -20,21 +20,55 @@ export type ChatListProps = Omit<ComponentProps<"ul">, "children" | "onSelect"> 
   onSelect: (id: string) => void;
   /** Draws subtle hairlines between consecutive conversation rows. */
   dividers?: boolean;
+  /** Renders full-bleed mobile chat rows tucked 12px from screen edges with inset hairline dividers aligned under row text. */
+  edgeToEdge?: boolean;
+  /** Uses 48px circular avatars across every row when `"large"`. */
+  avatarSize?: "default" | "large";
 };
 
 const entryContainment = "[contain-intrinsic-size:auto_4.5rem] [content-visibility:auto] focus-within:[content-visibility:visible]";
+const insetDividers = "[&>li+li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:top-0 [&>li+li]:before:right-0 [&>li+li]:before:left-[4.5rem] [&>li+li]:before:h-px [&>li+li]:before:bg-border/50";
 
-const ChatListItem = memo(function ChatListItem({ id, selectable, onSelect, ...entry }: ChatListEntry & { onSelect: (id: string) => void }) {
-  return <ConversationRow {...entry} onSelect={selectable === false ? undefined : () => { onSelect(id); }} />;
+const ChatListItem = memo(function ChatListItem({
+  id,
+  selectable,
+  onSelect,
+  edgeToEdge,
+  avatarSize,
+  ...entry
+}: ChatListEntry & { onSelect: (id: string) => void; edgeToEdge: boolean; avatarSize: "default" | "large" }) {
+  return (
+    <ConversationRow
+      {...entry}
+      edgeToEdge={edgeToEdge}
+      avatarSize={avatarSize}
+      onSelect={selectable === false ? undefined : () => { onSelect(id); }}
+    />
+  );
 });
 
 /** A list of `ConversationRow`s whose rows are drawn again only when what they show changes, and skip layout and paint off screen. */
-export const ChatList = memo(function ChatList({ entries, onSelect, dividers = false, className, ...props }: ChatListProps) {
+export const ChatList = memo(function ChatList({
+  entries,
+  onSelect,
+  dividers = false,
+  edgeToEdge = false,
+  avatarSize = "default",
+  className,
+  ...props
+}: ChatListProps) {
   return (
-    <ul className={cn("flex flex-col", dividers ? "divide-y divide-border/50" : "gap-1", className)} {...props}>
+    <ul
+      className={cn(
+        "flex flex-col",
+        dividers ? (edgeToEdge ? insetDividers : "divide-y divide-border/50") : "gap-1",
+        className,
+      )}
+      {...props}
+    >
       {entries.map((entry) => (
         <li key={entry.id} className={entryContainment}>
-          <ChatListItem {...entry} onSelect={onSelect} />
+          <ChatListItem {...entry} edgeToEdge={edgeToEdge} avatarSize={avatarSize} onSelect={onSelect} />
         </li>
       ))}
     </ul>

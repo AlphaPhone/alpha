@@ -31,7 +31,7 @@ export type ReactionBarProps = Omit<ComponentProps<"div">, "children" | "onToggl
 export function ReactionBar({ reactions, onToggle, onAdd, disabled = false, className, ...props }: ReactionBarProps) {
   if (reactions.length === 0 && !onAdd) return null;
   return (
-    <div role="group" aria-label="Reactions" className={cn("flex flex-wrap items-center gap-2", className)} {...props}>
+    <div role="group" aria-label="Reactions" className={cn("flex flex-wrap items-center gap-1.5", className)} {...props}>
       {reactions.map((reaction) => (
         <button
           key={reaction.value ?? reaction.emoji}
@@ -42,14 +42,14 @@ export function ReactionBar({ reactions, onToggle, onAdd, disabled = false, clas
           onClick={() => onToggle?.(reaction.value ?? reaction.emoji)}
           className={cn(
             focusRing,
-            "relative inline-flex h-9 min-w-11 items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-fast ease-standard motion-reduce:transition-none before:absolute before:-inset-y-1 before:inset-x-0 disabled:pointer-events-none disabled:opacity-50",
+            "relative inline-flex h-7 min-w-9 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition-colors duration-fast ease-standard motion-reduce:transition-none before:absolute before:-inset-y-1.5 before:inset-x-0 disabled:pointer-events-none disabled:opacity-50",
             reaction.reacted
               ? "border-primary bg-primary text-primary-foreground"
-              : "border-border bg-secondary text-secondary-foreground hover:bg-accent",
+              : "border-border/60 bg-secondary/85 text-secondary-foreground hover:bg-accent",
           )}
         >
           <span aria-hidden>{reaction.emoji}</span>
-          <span>{reaction.count}</span>
+          <span className="tabular-nums">{reaction.count}</span>
         </button>
       ))}
       {onAdd ? (
@@ -60,10 +60,10 @@ export function ReactionBar({ reactions, onToggle, onAdd, disabled = false, clas
           onClick={onAdd}
           className={cn(
             focusRing,
-            "relative inline-flex size-9 items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent hover:text-foreground before:absolute before:-inset-1 disabled:pointer-events-none disabled:opacity-50",
+            "relative inline-flex size-7 items-center justify-center rounded-full border border-border/60 bg-background text-muted-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent hover:text-foreground before:absolute before:-inset-1.5 disabled:pointer-events-none disabled:opacity-50",
           )}
         >
-          <SmilePlus aria-hidden className="size-4" />
+          <SmilePlus aria-hidden className="size-3.5" />
         </button>
       ) : null}
     </div>

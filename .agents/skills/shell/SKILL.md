@@ -56,13 +56,12 @@ through. A sender never comes from what the caller sent, and `decodeSender`
 returns no `Sender`: it reads the one a stored log recorded. Import `Sender`,
 `authenticated`, `fileReceipt` and `fileDebt` from the package's own
 `gen/_machine.ts` by relative path (`../gen/_machine.ts`), never from another
-package's. `vibestack/examples/order/src/sign-in.auth.vibe` is the smallest
-such module; `apps/app/src/runtime/senders.auth.vibe` names the phone's own
-senders. A secret the outside world takes whole, a key for a header or a
-signer, leaves the same way through a `declassifyTo<Sink>` function of the
-spec, called only in a module named `*.egress.vibe` that hands what it returns
-straight to that sink (SPEC.md, "Secrets"). What `send` returns files a
-receipt:
+package's. `examples/order/src/sign-in.auth.vibe` in the vibestack
+repository is the smallest such module. A secret the outside world takes
+whole, a key for a header or a signer, leaves the same way through a
+`declassifyTo<Sink>` function of the spec, called only in a module named
+`*.egress.vibe` that hands what it returns straight to that sink
+(SPEC.md, "Secrets"). What `send` returns files a receipt:
 `fileReceipt("<name>", "notice", sent)`, or `fileDebt("<name>", "email")` for
 an effect the spec does not model
 ([SPEC.md, "Proofs, receipts and senders"](../../../SPEC.md#proofs-receipts-and-senders)).
@@ -143,7 +142,8 @@ exports it, a `Bound`, and returns what the program runs, a route or an
 action. Type it from the instance, so that what its handler may do is what
 the instance says: the event of its step alone, a sender of its own, the
 proof of that step to answer with. `route()` in
-`vibestack/examples/order/src/kinds/endpoint.vibe` is one:
+`examples/order/src/kinds/endpoint.vibe` of the vibestack repository is
+one:
 
 ```vibe
 export function route<I extends Endpoint, In, Ev extends { readonly type: string }, Proof extends Accepted<I["machine"]["spec"], Sends<I, Ev>>, Undecoded, Refused, Needs>(
@@ -199,7 +199,7 @@ must hold in every state the page reaches goes in `test/bombadil.ts`
 ([SPEC.md, "Exploring the page"](../../../SPEC.md#exploring-the-page)).
 
 `pnpm dev` serves on `localhost` only. Apps include `...vibestackVite()` from
-`vibestack/vite.ts` (the package's `./vite` export) in `vite.config.ts` (`vibelangHmrGuard` to preserve React Fast
+`vibestack/vite` in `vite.config.ts` (`vibelangHmrGuard` to preserve React Fast
 Refresh on `.tsx`/`.ts`/`.json` edits outside `.vibe` imports, `designTokens`
 to rebuild `generated/{tokens,theme}.css` live when `tokens.json` changes, and
 `mobileHmr` for `.local` host/Capacitor CORS defaults, safe-area-padded
@@ -211,7 +211,7 @@ spacing utilities) from `@repo/design-system`.
 A module that exports a component exports nothing else, or Fast Refresh reloads
 the whole page: the lint's `react-refresh/only-export-components` enforces it.
 In `src/main.tsx`, render the app once and accept each `.vibe` module the
-runtime is built from, as a scaffolded project's entry does:
+runtime is built from, as the template's entry does:
 `import.meta.hot?.accept("./greeter.vibe", (saved) => …)`, written out in
 full, because Vite finds the call by its text. A saved `.vibe` edit then hands
 the callback the new module and the entry does not run again: build a new
@@ -269,7 +269,10 @@ project's `pnpm cli device`:
   the machine's state is the new layer's.
 - `--https` serves it with a self-signed certificate, for what a phone's
   browser allows only on a secure page; `--ios` and `--android` refuse it,
-  since `localhost` is already secure.
+  since `localhost` is already secure. Android Chrome opens it from its
+  warning; Safari in the iOS Simulator shows an internal error until the
+  Simulator trusts the certificate:
+  `xcrun simctl keychain booted add-root-cert .cache/device-tls/cert.pem`.
 - For Capacitor apps, use a **Dev Shell APK/IPA** in local dev: hash native
   inputs (`android/`/`ios/`, manifests, native deps) and rebuild native binaries
   only when those change; point debug-only `server.url` at

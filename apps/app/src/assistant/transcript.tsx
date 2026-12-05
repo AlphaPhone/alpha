@@ -1,6 +1,7 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"
+import { openingReceipt, screenViewIds } from "./views.vibe";
 import {
-  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, AssistantTranscript, Button, Sheet, SheetContent, SmsReviewCard, Textarea,
+  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, AssistantSteps, AssistantTranscript, Button, Sheet, SheetContent, SmsReviewCard, Textarea,
   type AssistantTurnNoteProps,
 } from "@repo/ui";
 import type { MapsCard } from "@elizaos/plugin-maps-client";
@@ -68,9 +69,11 @@ function turnOf(talking: Talking, label: string, writing: boolean, live: boolean
   return undefined;
 }
 
+const withdrawnBecause = { ReviewWithdrawn: "the screen changed. Ask again from this screen", ReviewSuperseded: "a newer message was sent. Ask again to review it" } as const;
+
 /** A phone step Alpha asks the owner to review, drawn again only when the card changes. */
-const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { runtime: AssistantProps["runtime"]; card: MediaCard; withdrawn: boolean }) {
-  if (withdrawn) return <AssistantCard settled card={{ kind: "decision", variant: "proposal", title: card.title, detail: `${card.detail.replace(/\.$/u, "")}. Withdrawn because the screen changed. Ask again from this screen.` }} />;
+const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { runtime: AssistantProps["runtime"]; card: MediaCard; withdrawn?: keyof typeof withdrawnBecause }) {
+  if (withdrawn !== undefined) return <AssistantCard settled card={{ kind: "decision", variant: "proposal", title: card.title, detail: `${card.detail.replace(/\.$/u, "")}. Withdrawn because ${withdrawnBecause[withdrawn]}.` }} />;
   const decide = (approve: boolean, confirmation?: "Tap", contactCreateMode?: "save" | "edit") =>
     void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation, contactCreateMode)));
   const deciding = card.decision === "Deciding";
@@ -272,7 +275,7 @@ const whole = (writing: Writing | undefined) => writing;
 const writingLive = (reply: Parameters<typeof replyLive>[0] | undefined) => reply !== undefined && replyLive(reply);
 /** The board's words the transcript draws: never what is typed, so a keystroke leaves it alone. */
 const shownSeen = (seen: Seen) => ({
-  pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, failure: seen.failure,
+  waitingToSend: seen.waitingToSend, pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, steps: seen.steps, failure: seen.failure,
   media: seen.media, mediaNotes: seen.mediaNotes, recordingSummary: seen.recordingSummary, emailDrafts: seen.emailDrafts,
 });
 
@@ -386,6 +389,10 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     id: "reply", author: "alpha", text: replyWords, streaming: true, onOpenLink,
     ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
   } as const] : [], [onOpenLink, replyWords, seen.replyUntold]);
+  // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
+  const stepsShown = useMemo(() => !writingNow || seen.steps.length < 2 ? [] : [{
+    id: "steps", author: "alpha", text: "", children: <AssistantSteps steps={seen.steps} />,
+  } as const], [seen.steps, writingNow]);
   const sensitive = talking?.context.sensitive === true;
   const standing = useMemo(() => {
     const inlineSlots = !sensitive && (contactReview !== undefined || availabilityReview !== undefined || messagingDrafts !== undefined);
@@ -417,15 +424,23 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const earlier = page?.bounds?.earlier;
   const readEarlier = { type: "scroll", around: board.numbered(earlier ?? "") } as const;
   const readLater = { type: "scroll", around: board.numbered(later ?? "") } as const;
-  const told = turnOf(talking, seen.label, replyWords !== "", writingNow);
+  const waiting = seen.waitingToSend?.binding.owner === writing.binding.owner && seen.waitingToSend.binding.conversation === writing.binding.conversation
+    ? seen.waitingToSend.text : undefined;
+  const preparing = waiting !== undefined || board.sendWhenMade > 0 || writing.away === "Marking" || writing.away === "Asked";
+  const openingText = waiting ?? (board.sendWhenMade > 0 ? board.snapshot().typed : board.outgoing);
+  const opening = preparing && shell.state !== undefined && !talking.context.sensitive && openingText !== "" && replyWords === ""
+    ? openingReceipt(openingText, screenViewIds(shell.state.image, shell.state.contacts)) : undefined;
+  const label = seen.label || opening;
+  const told = turnOf(talking, label ?? "", replyWords !== "", writingNow) ?? (opening === undefined ? undefined : "sending");
   const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
   // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"; spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
   const activeMedia = seen.media.flatMap((card) => {
-    const how = reviewShown(card.revision, talking.context.revision, card.notice !== undefined, card.decision !== undefined);
-    return talking.context.sensitive || card.asked === true || card.conversation !== shown.chosen || how === "ReviewHeld" ? [] : [{ card, withdrawn: how === "ReviewWithdrawn" }];
+    const newerSent = card.spoken === undefined && card.spokenSms === undefined && card.reviewRequest !== undefined && card.reviewRequest !== board.lastSentId;
+    const how = reviewShown(card.revision, talking.context.revision, newerSent, card.notice !== undefined, card.decision !== undefined);
+    return talking.context.sensitive || card.asked === true || card.conversation !== shown.chosen || how === "ReviewHeld" ? [] : [{ card, withdrawn: how === "ReviewLive" ? undefined : how }];
   });
-  const mediaRow = ({ card, withdrawn }: { readonly card: MediaCard; readonly withdrawn: boolean }) => ({
+  const mediaRow = ({ card, withdrawn }: { readonly card: MediaCard; readonly withdrawn?: keyof typeof withdrawnBecause }) => ({
     id: `media ${card.id}`, author: "alpha" as const, text: "", children: <DeviceReview runtime={runtime} card={card} withdrawn={withdrawn} />,
   });
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
@@ -481,14 +496,14 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
         messagesAfterLater={rows.messagesAfterLater && under(rows.messagesAfterLater)}
         holdMessage={open ? holdMessage : undefined}
         briefing={briefing}
-        liveMessages={[...writingReply, ...failed, ...unplacedMediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
+        liveMessages={[...writingReply, ...stepsShown, ...failed, ...unplacedMediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
         standing={standing}
         interim={open && shown.around === 0 && !talking.context.sensitive ? interim : undefined}
         position={{ page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later }}
         visible={visible ?? open}
         // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read"
         status={pageLoading(shown) ? "loading" : shown.page.status === "Failed" ? "failed" : "loaded"}
-        turn={status === undefined ? undefined : { status, label: seen.label === "" ? undefined : seen.label, onCheck: checkable ? () => void conversation.send(check) : undefined }}
+        turn={status === undefined ? undefined : { status, label: label || undefined, onCheck: checkable ? () => void conversation.send(check) : undefined }}
         onRetry={chats.can({ type: "reread" }) ? () => void chats.send({ type: "reread" }) : undefined}
         onEarlier={earlier !== undefined && chats.can(readEarlier) ? () => void chats.send(readEarlier) : undefined}
         onLater={later !== undefined && chats.can(readLater) ? () => void chats.send(readLater) : undefined}

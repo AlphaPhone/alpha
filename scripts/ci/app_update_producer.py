@@ -187,10 +187,20 @@ def copy_verified(source, size, expected_digest, failure, destination=None):
     require(remaining == 0 and digest.hexdigest() == expected_digest, failure)
 
 
+RUN_ATTEMPT = re.compile(rf"repos/{re.escape(REPOSITORY)}/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*")
+completed_attempts = {}
+
+
 def gh_json(endpoint):
+    """Read one GitHub API document; a completed run attempt never changes, so one command reads it once."""
+    if endpoint in completed_attempts:
+        return completed_attempts[endpoint]
     result = subprocess.run(["gh", "api", endpoint], check=True, capture_output=True, timeout=60)
     require(len(result.stdout) <= 1024**2, "GitHub producer metadata exceeds bound")
-    return json.loads(result.stdout)
+    document = json.loads(result.stdout)
+    if RUN_ATTEMPT.fullmatch(endpoint) and document.get("status") == "completed":
+        completed_attempts[endpoint] = document
+    return document
 
 
 def verify_github_candidate(plan, api, artifact=None):
@@ -484,7 +494,7 @@ def published_launcher_attempt(release):
     return attempt
 
 
-def queue_pixel(publication):
+def queue_pixel(publication, identity_poll=2, identity_window=120):
     require(positive_id(publication), "Invalid launcher publication run")
     release = gh_json(f"repos/{REPOSITORY}/actions/runs/{publication}")
     require(release["id"] == int(publication) and release["event"] == "workflow_dispatch"
@@ -517,9 +527,9 @@ def queue_pixel(publication):
             run = {}
         pending = pixel_identity_pending(run, run_id, title)
         if pending:
-            require(run.get("status") != "completed" and time.monotonic() - started < 120,
+            require(run.get("status") != "completed" and time.monotonic() - started < identity_window,
                     f"GitHub did not confirm Pixel workflow {run_id} identity: {', '.join(pending)}")
-            time.sleep(2)
+            time.sleep(identity_poll)
             continue
         jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs")
         admitted = [j for j in jobs if j["name"] == "admit" and j["conclusion"] == "success"]

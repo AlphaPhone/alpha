@@ -8,12 +8,19 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import type { Canvas as CanvasState } from "../gen/app__shell__keyboard.ts";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { untoldStep } from "./fakes/ask.ts";
-import { scene } from "./fakes/scene.ts";
+import { alphaImage, holdHomeRole, scene } from "./fakes/scene.ts";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
+import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
-afterEach(closeAllDocks);
+afterEach(async () => {
+  await closeAllDocks();
+  await closeAll();
+});
 
 /** Wait until the dock's shell is in a state `ok` admits. */
 const shellReaches = (runtime: Awaited<ReturnType<typeof mountDock>>["runtime"], ok: (state: ShellState) => boolean) =>
@@ -79,6 +86,70 @@ async function minimizedInPlace(width: number, height: number) {
 }
 
 describe("Ask Alpha dock", () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Ask about the Notes menu (spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const review = textReview(world.notes.owner, "press-notes-new-folder", { type: "screen_press", label: "New folder" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Notes"));
+    await coverLifted(alpha);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Notes" })));
+
+    const opener = page.getByRole("button", { name: "Notes options", exact: true });
+    const menu = page.getByRole("dialog", { name: "Notes options", exact: true });
+    const actions = menu.getByRole("menu", { name: "Actions", exact: true });
+    const dock = menu.getByRole("region", { name: "Ask Alpha", exact: true });
+    const composer = dock.getByRole("textbox", { name: "Message Alpha" });
+    const draft = page.getByRole("textbox", { name: "Folder name", exact: true });
+    await expect.element(opener).toBeVisible();
+    const button = opener.element();
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Notes did not mount its options button");
+    button.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(actions.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
+    await expect.poll(() => actions.element().contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Tab}");
+    await expect.poll(() => dock.element().contains(document.activeElement)).toBe(true);
+
+    const openConversation = async () => {
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+      await composer.click();
+    };
+    await openConversation();
+    await userEvent.keyboard("New folder name");
+    await expect.element(composer).toHaveValue("New folder name");
+    await expect.element(draft).not.toBeInTheDocument();
+    const screen = seeScreen(document);
+    expect(screen?.layer).toBe("Notes options");
+    const names = screen?.controls.map(({ control }) => control.label) ?? [];
+    expect(names).toContain("New folder");
+    expect(names).not.toContain("Message Alpha");
+    await composer.fill("");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(opener).toHaveFocus();
+
+    await opener.click();
+    await openConversation();
+    await userEvent.keyboard("Press New folder");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening a new folder draft."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes-new-folder" })]);
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "notes", layer: "Notes options" } });
+    expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "New folder", role: "button" })]));
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(draft).toBeVisible();
+  });
+
   // spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
   it("Drag the Browser composer (spec/app/assistant/dock.md, \"An empty Browser composer can start a drag without taking focus\")", async () => {
     await page.viewport(390, 844);
@@ -643,6 +714,51 @@ describe("Ask Alpha dock", () => {
     await assertDockOnFrame(575);
     await page.viewport(412, 555);
     await assertDockOnFrame(555);
+  });
+
+  // spec/app/phone/comms.md, "Story: Address the person or Alpha from one bar"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Story: Type without losing the composer"
+  it("Phone's call bar opens the chat by a tap or a pull up, which keeps its top on screen while typing", async () => {
+    await page.viewport(390, 844);
+    const { runtime } = await mountDock({ view: "Phone", over: alphaImage() });
+    const phone = () => document.querySelector("section[aria-label='Phone']");
+    const section = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha']");
+    const dock = () => document.querySelector<HTMLElement>("[data-alpha-comms-dock]");
+    await expect.poll(() => phone() !== null && dock() !== null).toBe(true);
+    const flashes: string[] = [];
+    const watcher = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) if (node instanceof Element && (node.matches("section[aria-label='Phone']") || node.querySelector("section[aria-label='Phone']"))) flashes.push("Phone taken away");
+        for (const node of record.addedNodes) if (node instanceof Element && (node.matches("[data-home-tile]") || node.querySelector("[data-home-tile]"))) flashes.push("Home drawn");
+      }
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    await page.getByRole("button", { name: "Open Alpha" }).click();
+    await shellReaches(runtime, (s) => s.assistant === "Sheet");
+    await settled(section() ?? document.body);
+    watcher.disconnect();
+    expect([flashes, phone() !== null]).toEqual([[], true]);
+
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
+    await shellReaches(runtime, (s) => s.assistant === "Bar");
+    await expect.poll(() => dock() !== null).toBe(true);
+    const bar = dock()?.getBoundingClientRect() ?? new DOMRect();
+    const from = Math.round(bar.top + bar.height / 2);
+    const x = Math.round(bar.left + bar.width / 2);
+    const finger = (type: string, clientY: number) => (dock() ?? section())?.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY, pointerId: 21, pointerType: "touch", isPrimary: true, button: 0 }));
+    finger("pointerdown", from);
+    for (const y of [from - 20, 640, 520, 420]) finger("pointermove", y);
+    finger("pointerup", 420);
+    await shellReaches(runtime, (s) => s.assistant === "Sheet" || s.assistant === "Full");
+
+    const field = page.getByRole("textbox", { name: "Ask Alpha" });
+    await field.click();
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.field === "Composer"))));
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => m.send({ type: "resize", width: 390, height: 844, visible: 480 })));
+    await page.viewport(390, 480);
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.covered))));
+    await field.fill("Who called me last?");
+    await settled(section() ?? document.body);
+    expect(Math.round(section()?.getBoundingClientRect().top ?? -1)).toBeGreaterThanOrEqual(0);
   });
 
   it(`Message actions fit a 390-point phone (spec/app/assistant/chats.md, "Story: Reuse words from a message")`, async () => {

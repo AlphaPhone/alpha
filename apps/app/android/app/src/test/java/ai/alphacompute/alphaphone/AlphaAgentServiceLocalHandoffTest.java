@@ -25,6 +25,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -207,6 +211,159 @@ public final class AlphaAgentServiceLocalHandoffTest {
             launches.shutdown();
             assertTrue(launches.awaitTermination(10, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    public void stopDuringAsyncLaunchFailureNeverRevertsStatusFromStopped() throws Exception {
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AtomicBoolean stopped = new AtomicBoolean(false);
+        AtomicReference<String> violation = new AtomicReference<>();
+        CountDownLatch launchNotified = new CountDownLatch(1);
+        CountDownLatch stopNotified = new CountDownLatch(1);
+
+        try (AutoCloseable ignored = AlphaLocalAgentRunner.observe(() -> {
+            if (!runner.isActive()) {
+                JSONObject status = runner.statusJson();
+                String state = status.optString("state");
+                long epoch = status.optLong("epoch", -1L);
+                if (!"stopped".equals(state) || epoch != 0L || status.has("failure") || status.has("error")) {
+                    violation.compareAndSet(null, "Observed non-stopped snapshot while inactive: " + status);
+                }
+                if (stopped.get()) {
+                    stopNotified.countDown();
+                }
+            } else {
+                launchNotified.countDown();
+            }
+        })) {
+            runner.start(Map.of("ALPHA_LLM_MODE", "local"), null);
+            assertTrue("Expected async launch notification", launchNotified.await(5, TimeUnit.SECONDS));
+
+            stopped.set(true);
+            runner.stop();
+            assertStoppedSnapshot(runner);
+
+            assertTrue("Expected stop status notification", stopNotified.await(5, TimeUnit.SECONDS));
+        }
+
+        CountDownLatch notified = new CountDownLatch(1);
+        try (AutoCloseable ignored = AlphaLocalAgentRunner.observe(() -> {
+            if (!runner.isActive()) {
+                JSONObject status = runner.statusJson();
+                String state = status.optString("state");
+                long epoch = status.optLong("epoch", -1L);
+                if (!"stopped".equals(state) || epoch != 0L || status.has("failure") || status.has("error")) {
+                    violation.compareAndSet(null, "Observed non-stopped snapshot while draining: " + status);
+                }
+                notified.countDown();
+            }
+        })) {
+            runner.stop();
+            assertTrue("Expected stop status notification", notified.await(5, TimeUnit.SECONDS));
+            assertStoppedAfterLaunches(runner);
+        }
+
+        assertEquals(null, violation.get());
+        assertStoppedSnapshot(runner);
+    }
+
+    @Test
+    public void repeatedStartRestartStopCyclesKeepStoppedStateAndMonotonicEpochs() throws Exception {
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AtomicReference<String> violation = new AtomicReference<>();
+        // Even sequence means stop() has returned and no start()/restart() has begun yet.
+        AtomicLong testPhaseSeq = new AtomicLong(0L);
+
+        try (AutoCloseable ignored = AlphaLocalAgentRunner.observe(() -> {
+            long seqBefore = testPhaseSeq.get();
+            JSONObject status = runner.statusJson();
+            long seqAfter = testPhaseSeq.get();
+            String state = status.optString("state");
+            long epoch = status.optLong("epoch", -1L);
+            if ("stopped".equals(state)) {
+                if (epoch != 0L || status.has("failure") || status.has("error")) {
+                    violation.compareAndSet(null, "Inconsistent stopped snapshot: " + status);
+                }
+            } else if (epoch <= 0L) {
+                violation.compareAndSet(null, "Non-stopped snapshot missing positive epoch: " + status);
+            }
+            if (seqBefore == seqAfter && (seqBefore & 1L) == 0L) {
+                if (!"stopped".equals(state) || epoch != 0L || status.has("failure") || status.has("error")) {
+                    violation.compareAndSet(null, "Observed non-stopped snapshot while stopped: " + status);
+                }
+            }
+        })) {
+            long previousEpoch = 0L;
+            for (int i = 0; i < 60; i++) {
+                testPhaseSeq.incrementAndGet();
+                runner.start(Map.of("ALPHA_LLM_MODE", "local"), null);
+                assertTrue(runner.isActive());
+                JSONObject started = runner.statusJson();
+                assertNotEquals("stopped", started.optString("state"));
+                long startEpoch = started.optLong("epoch", 0L);
+                assertTrue("Epoch must advance monotonically across cycles", startEpoch > previousEpoch);
+                previousEpoch = startEpoch;
+
+                if ((i % 4) == 1) {
+                    Thread.yield();
+                } else if ((i % 4) == 2) {
+                    LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(150L));
+                } else if ((i % 4) == 3) {
+                    runner.restart(Map.of("ALPHA_LLM_MODE", "local"), null);
+                    assertTrue(runner.isActive());
+                    JSONObject restarted = runner.statusJson();
+                    assertNotEquals("stopped", restarted.optString("state"));
+                    long restartEpoch = restarted.optLong("epoch", 0L);
+                    assertTrue("restart() must advance epoch monotonically", restartEpoch > previousEpoch);
+                    previousEpoch = restartEpoch;
+                    LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(100L));
+                }
+
+                runner.stop();
+                testPhaseSeq.incrementAndGet();
+                assertStoppedSnapshot(runner);
+                if ((i % 3) == 0) {
+                    LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(150L));
+                    assertStoppedSnapshot(runner);
+                }
+            }
+        }
+
+        CountDownLatch notified = new CountDownLatch(1);
+        try (AutoCloseable ignored = AlphaLocalAgentRunner.observe(() -> {
+            if (!runner.isActive()) {
+                JSONObject status = runner.statusJson();
+                if (!"stopped".equals(status.optString("state"))
+                        || status.optLong("epoch", -1L) != 0L
+                        || status.has("failure")
+                        || status.has("error")) {
+                    violation.compareAndSet(null, "Observed stale state after final drain: " + status);
+                }
+                notified.countDown();
+            }
+        })) {
+            runner.stop();
+            assertTrue("Expected stop status notification", notified.await(5, TimeUnit.SECONDS));
+            assertStoppedAfterLaunches(runner);
+        }
+
+        assertEquals(null, violation.get());
+        assertStoppedSnapshot(runner);
+    }
+
+    private static void assertStoppedAfterLaunches(AlphaLocalAgentRunner runner) throws Exception {
+        ScheduledThreadPoolExecutor launches = ReflectionHelpers.getField(runner, "serial");
+        launches.submit(() -> assertStoppedSnapshot(runner)).get(5, TimeUnit.SECONDS);
+    }
+
+    private static void assertStoppedSnapshot(AlphaLocalAgentRunner runner) {
+        assertFalse(runner.isActive());
+        assertFalse(runner.isRunning());
+        JSONObject status = runner.statusJson();
+        assertEquals("stopped", status.optString("state"));
+        assertEquals(0L, status.optLong("epoch", -1L));
+        assertFalse("Stopped status must not expose a failure reason", status.has("failure"));
+        assertFalse("Stopped status must not expose an error detail", status.has("error"));
     }
 
     @Test

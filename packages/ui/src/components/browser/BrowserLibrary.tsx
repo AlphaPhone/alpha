@@ -21,6 +21,10 @@ export interface BrowserHistoryRange {
 }
 
 export interface BrowserLibraryProps {
+  /** The list showing, Bookmarks or History. */
+  section: BrowserLibrarySection;
+  /** Shows the other list; absent while it cannot be picked. */
+  onSection?: (section: BrowserLibrarySection) => void;
   bookmarks: readonly BrowserLibraryEntry[];
   history: readonly BrowserLibraryEntry[];
   loading: boolean;
@@ -41,6 +45,9 @@ export interface BrowserLibraryProps {
 
 const sections = ["Bookmarks", "History"] as const;
 
+/** One of the library's two lists. */
+export type BrowserLibrarySection = typeof sections[number];
+
 /**
  * Bookmarks and history from the phone's Browser session, as v119 (Alpha 45f6bed30
  * apps/app/src/prototype/template.html:1802-1846): the back control and the Bookmarks and History segments in a 56px
@@ -48,13 +55,12 @@ const sections = ["Bookmarks", "History"] as const;
  * time range is the repo's `Select` and the actions its `Button`, drawn as v119's: a 44px white field with a 14px corner
  * beside a dark Clear history, and Reset browser data as quiet text under them.
  */
-export function BrowserLibrary({ bookmarks, history, loading, failed, onBack, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
-  const [section, setSection] = useState<typeof sections[number]>("Bookmarks");
+export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
   const [clearOpen, setClearOpen] = useState(false);
   const [range, setRange] = useState(historyRanges[0]?.id ?? "");
   const historyShown = section === "History";
   return (
-    <Tabs value={section} onValueChange={(value) => { setSection(value as typeof section); setClearOpen(false); }} className="absolute inset-0 z-50 min-h-0 gap-0 bg-background motion-safe:animate-rise">
+    <Tabs value={section} onValueChange={(value) => { onSection?.(value as BrowserLibrarySection); setClearOpen(false); }} className="absolute inset-0 z-50 min-h-0 gap-0 bg-background motion-safe:animate-rise">
       <header data-host-chrome="" className="flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-2 in-data-[alpha-launcher]:pr-3">
         <h1 className="sr-only">Browser library</h1>
         <Button variant="ghost" size="icon" aria-label="Back to page" className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>

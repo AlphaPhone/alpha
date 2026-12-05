@@ -2,6 +2,7 @@
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Bell, Pencil } from "lucide-react";
+import { screen, userEvent } from "storybook/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mapState = vi.hoisted(() => ({
@@ -60,6 +61,7 @@ vi.mock("maplibre-gl", () => {
   };
 });
 
+import { AssistantChatActions, MessageAttachmentsMenu } from "../src/components/assistant/AssistantChatActions.tsx";
 import { AssistantDeviceReceipt } from "../src/components/assistant/AssistantDeviceReceipt.tsx";
 import { AssistantGrabber, type AssistantRelease } from "../src/components/assistant/AssistantGrabber.tsx";
 import { AssistantMessage } from "../src/components/assistant/AssistantMessage.tsx";
@@ -70,12 +72,15 @@ import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar
 import { CalendarChip, CalendarDayChips, CalendarFormPage } from "../src/components/calendar/CalendarForm.tsx";
 import { aboveDockFootPadding, dockReserve } from "../src/lib/styles.ts";
 import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
+import { InboxAccountList } from "../src/components/inbox/InboxAccountList.tsx";
 import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
 import { Avatar } from "../src/components/Avatar.tsx";
+import { AttachMediaSheet } from "../src/components/messaging/AttachMediaSheet.tsx";
 import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
+import { ChatList } from "../src/components/messaging/ChatList.tsx";
 import { ChatTimeline } from "../src/components/messaging/ChatTimeline.tsx";
 import { ConversationRow } from "../src/components/messaging/ConversationRow.tsx";
 import { formatDateDivider, formatListTime } from "../src/components/messaging/formatTime.ts";
@@ -275,7 +280,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/photos/index.md, "Story: Browse the library"
-  it("omits the calendar source row when source is absent and dismisses CalendarEventMenu and PhotosMenu on outside click or Escape", () => {
+  it("omits the calendar source row when source is absent and dismisses CalendarEventMenu and PhotosMenu on outside click or Escape", async () => {
     const page = render(
       <CalendarEventPage title="Dentist" onBack={() => undefined} when="10:00" day="Tue 17 Nov" />,
     );
@@ -286,18 +291,16 @@ describe("UI component contracts", () => {
       <CalendarEventMenu items={[{ label: "Edit", onSelect: () => undefined }]} />,
     );
     const trigger = menuHost.querySelector<HTMLButtonElement>('button[aria-label="Event actions"]')!;
-    act(() => { trigger.click(); });
-    expect(menuHost.querySelector('[role="menu"]')).not.toBeNull();
-    act(() => {
-      menuHost.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(menuHost.querySelector('[role="menu"]')).toBeNull();
+    const eventMenu = () => screen.queryByRole("menu", { name: "Event actions" });
+    await act(async () => { await userEvent.click(trigger); });
+    expect(eventMenu()).not.toBeNull();
+    await act(async () => { await userEvent.keyboard("{Escape}"); });
+    expect(eventMenu()).toBeNull();
 
-    act(() => { trigger.click(); });
-    const backdrop = menuHost.querySelector<HTMLButtonElement>('button[aria-label="Close menu"]');
-    expect(backdrop).not.toBeNull();
-    act(() => { backdrop!.click(); });
-    expect(menuHost.querySelector('[role="menu"]')).toBeNull();
+    await act(async () => { await userEvent.click(trigger); });
+    expect(eventMenu()).not.toBeNull();
+    await act(async () => { await userEvent.click(document.documentElement); });
+    expect(eventMenu()).toBeNull();
 
     const photosHost = render(
       <PhotosMenu label="Album actions" actions={[{ label: "Rename", icon: Pencil, onSelect: () => undefined }]} />,
@@ -725,6 +728,57 @@ describe("UI component contracts", () => {
     expect(onCompose).toHaveBeenCalledTimes(1);
   });
 
+  // spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers"
+  it("highlights the active Google account chip and renders the multi-account chooser inside main without duplicating top account chips", () => {
+    const onChooseAccount = vi.fn();
+    const onAddAccount = vi.fn();
+    const accounts = [
+      { id: "1", email: "personal@alpha.test", grant: { read: true, send: true, modify: true } },
+      { id: "2", email: "work@alpha.test", grant: { read: true, send: true, modify: true } },
+    ];
+
+    const chooserHost = render(
+      <InboxListScreen
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        accounts={accounts}
+        onChooseAccount={onChooseAccount}
+        onAddAccount={onAddAccount}
+        chooser={<InboxAccountList surface="card" accounts={accounts} onChoose={onChooseAccount} onAddAccount={onAddAccount} />}
+      />,
+    );
+    expect(chooserHost.querySelector('[role="group"][aria-label="Mail actions"]')).toBeNull();
+    const main = chooserHost.querySelector("main");
+    expect(main).not.toBeNull();
+    expect(main?.textContent).toContain("personal@alpha.test");
+    expect(main?.textContent).toContain("Add another Google account");
+    const workRow = [...(main?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((el) => el.textContent?.includes("work@alpha.test"));
+    expect(workRow).toBeDefined();
+    act(() => { workRow?.click(); });
+    expect(onChooseAccount).toHaveBeenCalledWith("2");
+
+    const activeHost = render(
+      <InboxListScreen
+        account="work@alpha.test"
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        accounts={accounts}
+        onChooseAccount={onChooseAccount}
+        onAddAccount={onAddAccount}
+      />,
+    );
+    const personalChip = activeHost.querySelector<HTMLButtonElement>('button[aria-label="personal@alpha.test"]');
+    const workChip = activeHost.querySelector<HTMLButtonElement>('button[aria-label="work@alpha.test"]');
+    expect(personalChip?.getAttribute("aria-pressed")).toBe("false");
+    expect(workChip?.getAttribute("aria-pressed")).toBe("true");
+    expect(workChip?.className).toContain("aria-pressed:bg-foreground");
+    expect(workChip?.className).toContain("aria-pressed:text-background");
+  });
+
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
   it("uses ChevronLeft for the AuthStepFrame back button", () => {
     const onBack = vi.fn();
@@ -876,5 +930,155 @@ describe("UI component contracts", () => {
     expect(onAttach).toHaveBeenCalledTimes(1);
     render(<div />);
     expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(false);
+  });
+
+  // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
+  it("renders unified bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
+    const onAttach = vi.fn();
+    const onSearch = vi.fn();
+    const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
+    const askTrigger = askHost.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]')!;
+    act(() => {
+      askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).not.toBeNull();
+    const askItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
+    act(() => { askItems[0].click(); });
+    expect(onAttach).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+
+    const onCamera = vi.fn();
+    const onFiles = vi.fn();
+    const msgHost = render(<MessageAttachmentsMenu media={{ camera: onCamera, files: onFiles }} />);
+    const msgTrigger = msgHost.querySelector<HTMLButtonElement>('button[aria-label="Message attachments"]')!;
+    act(() => { msgTrigger.click(); });
+    expect(document.querySelector('[data-alpha-attach-sheet="messages"]')).not.toBeNull();
+    const msgItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(msgItems.map((el) => el.textContent)).toEqual(["Add media", "Camera"]);
+    act(() => { msgItems[0].click(); });
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    const emptyMsgHost = render(<MessageAttachmentsMenu />);
+    expect(emptyMsgHost.querySelector('button[aria-label="Message attachments"]')).toBeNull();
+
+    const onComposerAttach = vi.fn();
+    const composerHost = render(
+      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onComposerAttach} attachLabel="Attach media" />,
+    );
+    const attachButton = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]')!;
+    expect(attachButton).not.toBeNull();
+    act(() => { attachButton.click(); });
+    expect(onComposerAttach).toHaveBeenCalledTimes(1);
+
+    const onSubmit = vi.fn();
+    render(
+      <AttachMediaSheet
+        open
+        onOpenChange={noop}
+        title="Send to #design"
+        tiles={[]}
+        staged={{
+          fileName: "spec.pdf",
+          detail: "2.1 MB · application/pdf",
+          icon: <Bell aria-hidden />,
+          caption: "Draft",
+          onCaptionChange: noop,
+          onClear: noop,
+          submitLabel: "Send file",
+          onSubmit,
+        }}
+      />,
+    );
+    const submitBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Send file");
+    expect(submitBtn).toBeDefined();
+    act(() => { submitBtn!.click(); });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("supports edge-to-edge Telegram chat list rows and broadcast channel cards with photo-only media and keyboard/tap action sheets", () => {
+    const onSelect = vi.fn();
+    const onForward = vi.fn();
+    const onReact = vi.fn();
+    const listHost = render(
+      <ChatList
+        aria-label="Telegram chats"
+        dividers
+        edgeToEdge
+        avatarSize="large"
+        entries={[
+          { id: "chat:1", title: "Design Systems", kind: "group", muted: true, time: "Thu", preview: "Tightened gutters" },
+        ]}
+        onSelect={onSelect}
+      />,
+    );
+    const listBtn = listHost.querySelector<HTMLButtonElement>("button");
+    expect(listBtn).not.toBeNull();
+    expect(listBtn!.querySelector('[role="img"][aria-label="Design Systems"]')).not.toBeNull();
+    expect(listBtn!.querySelector('[role="img"][aria-label="Muted"]')).not.toBeNull();
+    expect(listBtn!.textContent).toContain("Design Systems");
+    expect(listBtn!.textContent).toContain("Tightened gutters");
+    act(() => { listBtn!.click(); });
+    expect(onSelect).toHaveBeenCalledWith("chat:1");
+
+    const channelHost = render(
+      <ChatTimeline
+        layout="channel"
+        actionPresentation="sheet"
+        messages={[
+          {
+            id: 42,
+            sender: "Alpha Releases",
+            own: false,
+            showAvatar: true,
+            showSender: true,
+            time: "02:25 PM",
+            body: "",
+            mediaBleed: true,
+            media: <button type="button" aria-label="Open Photo"><img alt="Photo" src="data:image/jpeg;base64,AA==" /></button>,
+            edited: false,
+            reactions: [],
+            canReply: false,
+            canCopy: false,
+            canForward: true,
+            canPin: false,
+            canReact: true,
+            canEdit: false,
+            canRemove: false,
+          },
+        ]}
+        onReply={noop}
+        onForward={onForward}
+        onReact={onReact}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const article = channelHost.querySelector<HTMLElement>('[data-message-id="42"]');
+    expect(article).not.toBeNull();
+    expect(article!.querySelector('[role="img"][aria-label="Alpha Releases"]')).toBeNull();
+    expect(article!.querySelector('button[aria-label="Open Photo"]')).not.toBeNull();
+    expect(article!.textContent).toContain("02:25 PM");
+
+    const trigger = article!.querySelector<HTMLButtonElement>('button[aria-label="Message actions"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger!.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(trigger!.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      trigger!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(trigger!.getAttribute("aria-expanded")).toBe("true");
+    const fireReaction = document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="React with Fire"]');
+    expect(fireReaction).not.toBeNull();
+    act(() => { fireReaction!.click(); });
+    expect(onReact).toHaveBeenCalledWith(42, "\u{1F525}", true);
+
+    const card = article!.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]');
+    expect(card).not.toBeNull();
+    act(() => { card!.click(); });
+    const forwardItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Forward");
+    expect(forwardItem).toBeDefined();
+    act(() => { forwardItem!.click(); });
+    expect(onForward).toHaveBeenCalledWith(42);
   });
 });

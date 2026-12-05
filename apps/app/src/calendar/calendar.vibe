@@ -102,7 +102,7 @@ export effect function readFeed(day: number): Option.Option<ReadonlyArray<Read>>
 
 // spec/app/calendar/presentation.md, "A day is free only when the read covering it was complete"; spec/app/calendar/index.md, "Only the newest answer for each source is shown, and only while it may still be read"
 /** The agent's calendar for the window around `day`, whether Google gave only part of it, and whether the feed is for the window asked; none where no Google account is connected to the agent. */
-effect function readWhole(day: number): Option.Option<{ readonly rows: ReadonlyArray<Read>; readonly partial: boolean; readonly exact: boolean }>!Failure!Agent {
+export effect function readWhole(day: number): Option.Option<{ readonly rows: ReadonlyArray<Read>; readonly partial: boolean; readonly exact: boolean }>!Failure!Agent {
   const urlParams = feedParams(day)
   const feed = try ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/feed", { urlParams }), Feed)
   if (feed.state === "unavailable") return Option.none()
@@ -119,25 +119,26 @@ const decodeRevisions = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.
 /** What `source` holds for `day`, as the answer to the read numbered `ticket`. */
 effect function readDay(source: Source, ticket: number, day: number): Event!!(PhoneCalendar | Agent | View.Machine | KeyValueStore.KeyValueStore | Shown) {
   const shown = try Shown
+  const view = try View.Machine
   if (source === "Google") {
     return effect {
       const read = try readWhole(day)
+      if (!View.canGoogleAnswered(try view.get(), ticket)) return { type: "googleAnswered", ticket, ok: false, rows: 0, limited: false } as Event
       if (Option.isNone(read)) {
         shown.drop("Google")
-        return { type: "googleChanged", connected: false } as Event
+        return { type: "sourceUnavailable", source, ticket } as Event
       }
       if (!read.value.exact) return { type: "googleAnswered", ticket, ok: false, rows: 0, limited: false } as Event
       return { type: "googleAnswered", ticket, ok: true, rows: shown.keep("Google", day, read.value.rows, read.value.partial).length, limited: read.value.partial } as Event
     } catch () => ({ type: "googleAnswered", ticket, ok: false, rows: 0, limited: false })
   }
   const phone = try PhoneCalendar
-  const view = try View.Machine
   return effect {
     const listed = try phone.list(readWindow(day))
     if (!View.canPhoneAnswered(try view.get(), ticket)) return { type: "phoneAnswered", ticket, ok: false, rows: 0, limited: false } as Event
     if (listed.status !== "ready") {
       shown.drop("Phone")
-      return { type: "accessAnswered", grant: "Denied" } as Event
+      return { type: "sourceUnavailable", source, ticket } as Event
     }
     const rows = shown.keep("Phone", day, listed.events.map(phoneRow))
     try ignore((try KeyValueStore.KeyValueStore).set(revisionsKey, JSON.stringify(shown.revisions())))
@@ -170,14 +171,14 @@ effect function readEvent(ticket: number, id: number): Event!!(PhoneCalendar | A
       } catch () => Option.none<ReadonlyArray<Read>>())
   const found = Option.isSome(again) ? again.value.find((candidate) => occurrenceOf(row.source, candidate) === occurrenceOf(row.source, row)) : undefined
   if (found === undefined || !sameAsLeft(row, found)) return gone
-  if (row.source === "Phone" && !View.canEventFound(try (try View.Machine).get(), ticket, true)) return gone
+  if (!View.canEventFound(try (try View.Machine).get(), ticket, true)) return gone
   shown.mergeOne(row.source, found)
   return { type: "eventFound", ticket, exact: true }
 }
 
 // spec/app/calendar/index.md, "The video call is joined, and the event opened in Android Calendar, only from the event shown"; spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"
 /** Hand the open event to Maps, Android Calendar, Google Calendar or its video call. */
-effect function hand(id: number, to: "Maps" | "AndroidCalendar" | "VideoCall" | "GoogleCalendar") {
+effect function hand(id: number, to: View.Handoff) {
   const row = (try Shown).find(id)
   if (row === undefined) return
   if (to === "Maps") {

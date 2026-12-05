@@ -54,6 +54,7 @@ export type { PhotoAttachmentUse }
 
 module browser {
   import { Clock, Effect } from "effect"
+  import type { AlbumChange } from "../../gen/app__photos__albums.effect.vibe"
   import { browserPhotoThumbnail, type BrowserEditFrame } from "./photoCanvas.vibe"
 
   /** A browser capture, stored in the origin with its original pixels and optional camera thumbnail. */
@@ -207,7 +208,7 @@ module browser {
     readonly memberIds: readonly string[]
   }
   export type BrowserAlbumWrite = {
-    readonly change: "Create" | "Rename" | "Delete" | "Add" | "Remove"
+    readonly change: AlbumChange
     readonly album?: BrowserAlbum
     readonly name: string
     readonly items: readonly BrowserCapture[]

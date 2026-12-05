@@ -10,6 +10,8 @@ export interface PageControl {
 /** A button of a card; `sends` marks one that approves what the card proposes, or picks what it then proposes. */
 export interface CardControl extends PageControl {
   readonly sends: boolean;
+  /** One of the numbers a card offers to choose from before it shows what it proposes: a choice that leads to a review, and never sends or calls itself. */
+  readonly chooses: boolean;
 }
 
 /** A tab of the view in front. */
@@ -57,6 +59,8 @@ export interface PageState {
   /** The app the page draws by its own mark, or Home, whatever its heading says. */
   readonly drawn: string;
   readonly tabs: readonly PageTab[];
+  /** The chips each labelled field outside Ask Alpha shows, by the words of their Remove control: the To line of a mail being written holds its addresses. */
+  readonly chips: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Alpha's page on the phone, read and typed into over the WebView's debugging socket. */
@@ -75,6 +79,8 @@ export interface Page {
   readonly bind: (name: string, onCall: (payload: string) => void) => Promise<() => Promise<void>>;
   /** Whether the debugging socket is still open, so the page this lever reads is the one it opened. */
   readonly open: () => boolean;
+  /** The shown, enabled control outside Ask Alpha whose accessible name is exactly `label`, and whether it is checked. */
+  readonly control: (label: string) => Promise<(PageControl & { readonly checked: boolean }) | undefined>;
   readonly close: () => Promise<void>;
 }
 
@@ -85,7 +91,7 @@ const LOOK = String.raw`(prompt, known) => {
     return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
   };
   const name = (el) => ((el.getAttribute("aria-label") || el.innerText || "").trim().split("\n")[0] || "").trim();
-  const control = (el) => { const r = el.getBoundingClientRect(); return { label: name(el), x: (r.x + r.width / 2) * devicePixelRatio, y: (r.y + r.height / 2) * devicePixelRatio }; };
+  const control = (el) => { const r = el.getBoundingClientRect(); return { label: name(el), x: (r.x + r.width / 2 - visualViewport.offsetLeft) * visualViewport.scale * devicePixelRatio, y: (r.y + r.height / 2 - visualViewport.offsetTop) * visualViewport.scale * devicePixelRatio }; };
   const first = (...selectors) => selectors.map((selector) => [...document.querySelectorAll(selector)].find(seen)).find(Boolean);
   const sheet = document.querySelector('section[aria-label="Ask Alpha"]');
   const field = [...document.querySelectorAll('section[aria-label="Ask Alpha"] textarea[data-alpha-composer]')].find((el) => seen(el) && !el.disabled && !el.closest("[data-alpha-messages-composer]"));
@@ -108,12 +114,18 @@ const LOOK = String.raw`(prompt, known) => {
     kind: el.hasAttribute("data-alpha-email-review") ? "email-review" : "review",
     label: el.getAttribute("aria-label") || el.innerText.trim().split("\n")[0].trim(),
     text: el.innerText.trim().slice(0, 800),
-    controls: buttons(el).map((button) => ({ ...control(button), sends: button.hasAttribute("data-alpha-review-send") || !declines.test(name(button)) })),
+    controls: buttons(el).map((button) => ({ ...control(button), sends: button.hasAttribute("data-alpha-review-send") || !declines.test(name(button)),
+      chooses: !button.hasAttribute("data-alpha-review-send") && Boolean(button.closest('[role="group"][aria-label^="Choose"]')) })),
   })).filter((card) => card.controls.length > 0);
   const outside = (el) => seen(el) && !(sheet && sheet.contains(el));
   const all = (selector) => [...document.querySelectorAll(selector)].filter(outside);
   const marks = { "data-alpha-camera-root": "Camera", "data-alpha-browser-page": "Browser", "data-alpha-phone-tab": "Phone", "data-alpha-messages-composer": "Messages", "data-alpha-telegram-list": "Telegram", "data-alpha-telegram-conversation": "Telegram", "data-alpha-telegram-auth": "Telegram", "data-alpha-slack-list": "Slack", "data-alpha-slack-conversation": "Slack" };
   const marked = [...new Set(Object.entries(marks).filter(([attribute]) => all("[" + attribute + "]").length > 0).map(([, view]) => view))];
+  const chips = {};
+  for (const remove of all('[role="group"][aria-label] button[aria-label^="Remove "]')) {
+    const field = remove.closest('[role="group"][aria-label]').getAttribute("aria-label");
+    (chips[field] = chips[field] || []).push(remove.getAttribute("aria-label").replace(/^Remove (invalid address )?/, ""));
+  }
   const home = document.querySelector("[data-alpha-home-layer]");
   const named = all("[data-alpha-view]")[0];
   const heading = all("h1")[0];
@@ -141,6 +153,7 @@ const LOOK = String.raw`(prompt, known) => {
     voice: [...document.querySelectorAll("[data-alpha-voice-animation]")].map((el) => el.dataset.phase || "").find(Boolean) || "",
     drawn: [...document.querySelectorAll("[data-alpha-view]")].filter((el) => !el.closest("[inert],[hidden]")).map((el) => el.dataset.alphaView || "").findLast(Boolean) || (home && !home.inert ? "Home" : view),
     tabs: all('[role="tab"]').map((tab) => ({ ...control(tab), selected: tab.getAttribute("aria-selected") === "true" })),
+    chips,
   };
 }`;
 
@@ -154,7 +167,19 @@ const LOCATE = String.raw`(words) => {
   }).sort((a, b) => a.innerText.length - b.innerText.length)[0];
   if (!found) return null;
   const r = found.getBoundingClientRect();
-  return { label: found.innerText.trim().split("\n")[0], x: (r.x + r.width / 2) * devicePixelRatio, y: (r.y + r.height / 2) * devicePixelRatio };
+  return { label: found.innerText.trim().split("\n")[0], x: (r.x + r.width / 2 - visualViewport.offsetLeft) * visualViewport.scale * devicePixelRatio, y: (r.y + r.height / 2 - visualViewport.offsetTop) * visualViewport.scale * devicePixelRatio };
+}`;
+
+const CONTROL = String.raw`(label) => {
+  const sheet = document.querySelector('section[aria-label="Ask Alpha"]');
+  const found = [...document.querySelectorAll('button,[role="button"],[role="radio"],[role="switch"]')].find((el) => {
+    if (el.disabled || el.closest("[inert],[hidden]") || (sheet && sheet.contains(el)) || el.getAttribute("aria-label") !== label) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight;
+  });
+  if (!found) return null;
+  const r = found.getBoundingClientRect();
+  return { label, checked: found.getAttribute("aria-checked") === "true" || found.getAttribute("aria-pressed") === "true", x: (r.x + r.width / 2) * devicePixelRatio, y: (r.y + r.height / 2) * devicePixelRatio };
 }`;
 
 function controlOf(value: unknown): PageControl | undefined {
@@ -170,7 +195,7 @@ function cardOf(value: unknown): PageCard {
     text: text(body),
     controls: list(controls).flatMap((one) => {
       const control = controlOf(one);
-      return control ? [{ ...control, sends: record(one).sends === true }] : [];
+      return control ? [{ ...control, sends: record(one).sends === true, chooses: record(one).chooses === true }] : [];
     }),
   };
 }
@@ -200,6 +225,7 @@ function stateOf(value: unknown): PageState {
       const tab = controlOf(one);
       return tab ? [{ ...tab, selected: record(one).selected === true }] : [];
     }),
+    chips: Object.fromEntries(Object.entries(record(seen.chips)).map(([field, held]) => [field, texts(held)])),
   };
 }
 
@@ -243,6 +269,10 @@ export async function openPage(adb: Adb): Promise<Page> {
     waiting.clear();
   });
   const call = (method: string, params: Readonly<Record<string, unknown>>) => new Promise<Readonly<Record<string, unknown>>>((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      reject(new Error("The WebView debugging socket closed."));
+      return;
+    }
     sent += 1;
     waiting.set(sent, { resolve, reject });
     socket.send(JSON.stringify({ id: sent, method, params }));
@@ -272,6 +302,11 @@ export async function openPage(adb: Adb): Promise<Page> {
       };
     },
     open: () => socket.readyState === WebSocket.OPEN,
+    control: async (label) => {
+      const found = await evaluate(`(${CONTROL})(${JSON.stringify(label)})`);
+      const control = controlOf(found);
+      return control === undefined ? undefined : { ...control, checked: record(found).checked === true };
+    },
     close: async () => {
       socket.close();
       await adb.host(["forward", "--remove", `tcp:${String(port)}`]).catch(() => undefined);

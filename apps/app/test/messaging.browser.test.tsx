@@ -267,6 +267,17 @@ describe("Messaging E2E", () => {
     await expect.element(page.getByText("Zero centered gutters left!")).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 
+    const slackComposer = document.querySelector<HTMLElement>("[data-alpha-unified-composer]")!;
+    const slackAttach = page.getByRole("button", { name: "Attach media" });
+    await expect.element(slackAttach).toBeVisible();
+    expect(slackComposer.contains(slackAttach.element())).toBe(true);
+    await slackAttach.click();
+    await expect.element(page.getByRole("dialog", { name: "Send to #general" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Photo" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "File" })).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+    await page.getByRole("button", { name: "Close attachments" }).click();
+
     await page.viewport(320, 640);
     await expect.poll(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth).toBe(true);
   });

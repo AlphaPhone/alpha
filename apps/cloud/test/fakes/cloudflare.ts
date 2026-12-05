@@ -47,7 +47,15 @@ export async function startCloudflare(at: {
       if (url.pathname === "/zones") return answer(200, envelope(url.searchParams.get("name") === at.zone ? [{ id: zoneId, name: at.zone, account: { id: at.account } }] : []));
       if (url.pathname === `/accounts/${at.account}/hyperdrive/configs` && request.method === "GET") return answer(200, envelope(hyperdrives));
       if (url.pathname === `/accounts/${at.account}/hyperdrive/configs` && request.method === "POST") {
-        const asked = JSON.parse(body) as { name: string; origin: Record<string, unknown>; caching: { disabled: boolean } };
+        let asked: { name: string; origin: Record<string, unknown>; caching: { disabled: boolean } };
+        try {
+          asked = JSON.parse(body) as { name: string; origin: Record<string, unknown>; caching: { disabled: boolean } };
+        } catch {
+          return answer(400, JSON.stringify({ success: false, errors: [{ code: 10001, message: "invalid_json" }] }));
+        }
+        if (typeof asked !== "object" || asked === null || typeof asked.origin !== "object" || asked.origin === null) {
+          return answer(400, JSON.stringify({ success: false, errors: [{ code: 10001, message: "invalid_payload" }] }));
+        }
         const { password: _password, ...origin } = asked.origin;
         const created = { id: (hyperdrives.length + 1).toString(16).padStart(32, "b"), name: asked.name, origin, caching: asked.caching };
         hyperdrives.push(created);
@@ -60,5 +68,13 @@ export async function startCloudflare(at: {
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { base, hyperdrives, requests, stop: () => new Promise<void>((done) => server.close(() => done())) };
+  return {
+    base,
+    hyperdrives,
+    requests,
+    stop: () => new Promise<void>((done) => {
+      server.close(() => done());
+      server.closeAllConnections();
+    }),
+  };
 }

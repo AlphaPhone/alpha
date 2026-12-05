@@ -10,6 +10,7 @@ import { Machine as Listing } from "../gen/app__workflows__list.effect.vibe";
 import { Machine as Definition } from "../gen/app__workflows.effect.vibe";
 import { Machine as Automations } from "../gen/app__workflows__automations.effect.vibe";
 import { Machine as Builder } from "../gen/app__workflows__builder.effect.vibe";
+import { Machine as Generate } from "../gen/app__workflows__generate.effect.vibe";
 import { Machine as Runs } from "../gen/app__workflows__runs.effect.vibe";
 import { Machine as Sheet } from "../gen/app__workflows__sheet.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
@@ -24,12 +25,13 @@ import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
 import { refresh } from "../src/workflows/list.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import home from "../src/home/index.tsx";
 import { fromAreas } from "../src/home/cards.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
-import { button, closeAll, drawn, fill, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
@@ -43,19 +45,6 @@ const choose = (name: string) => drawn(() => {
   const row = rows().find((one) => one.textContent?.startsWith(name));
   if (!(row instanceof HTMLButtonElement)) throw new Error(`No workflow named ${name}`);
   row.click();
-});
-
-/** Open the workflow actions disclosure and choose its visible action. */
-const pressWorkflowAction = (name: string) => drawn(() => {
-  const opener = document.querySelector<HTMLElement>("summary[aria-label='Workflow actions']");
-  const menu = opener?.parentElement;
-  if (opener === null || !(menu instanceof HTMLDetailsElement)) throw new Error("no workflow actions disclosure");
-  expect(menu.open).toBe(false);
-  opener.click();
-  expect(menu.open).toBe(true);
-  const action = [...menu.querySelectorAll("button")].find((one) => one.textContent === name);
-  if (action === undefined) throw new Error(`no workflow action ${name}`);
-  action.click();
 });
 
 /** Press a button inside the open workflow change review. */
@@ -72,10 +61,10 @@ const write = (name: string, text: string) => drawn(() => {
   typeInto(found, text);
 });
 
-async function openWorkflows(world: Scene, withAssistant = false) {
+async function openWorkflowsMount(world: Scene, withAssistant = false) {
   const mounts = only("home", "view:Workflows", "notice", ...(withAssistant ? ["assistant" as const] : []));
-  const { alpha } = await open(world, mounts);
-  const runtime = home.runtime(alpha);
+  const mounted = await open(world, mounts);
+  const runtime = home.runtime(mounted.alpha);
   await vi.waitFor(async () => {
     await drawn(() => undefined);
     const state = await runtime.runPromise(Home.use((machine) => machine.get()));
@@ -83,15 +72,19 @@ async function openWorkflows(world: Scene, withAssistant = false) {
     expect(button("Workflows")).toBeDefined();
   }, { timeout: 15_000 });
   await press("Workflows");
-  return alpha;
+  return mounted;
+}
+
+async function openWorkflows(world: Scene, withAssistant = false) {
+  return (await openWorkflowsMount(world, withAssistant)).alpha;
 }
 
 /** Open Workflows on `world`, with Ask Alpha where `assistant` holds, and wait for its list: every page of it where `complete` holds. */
 async function onList(world: Scene, { assistant = false, complete = false } = {}) {
-  const alpha = await openWorkflows(world, assistant);
+  const { alpha, close } = await openWorkflowsMount(world, assistant);
   const area = workflows.runtime(alpha);
   await until(alpha, area, Listing, (state) => state.list.status === "Loaded" && (!complete || state.complete));
-  return { alpha, area };
+  return { alpha, area, close };
 }
 
 /** Open Workflows on a fresh scene, optionally configure it, and wait until the list has loaded. */
@@ -309,7 +302,7 @@ describe("Workflows", () => {
     for (const { id, displayName, ...timing } of existing) {
       await choose(displayName);
       await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-      await press("Edit prompt");
+      await chooseMenu("More automation actions", "Edit prompt");
       await fill("Instructions", "Review the updated details.");
       await press("Review");
       await pressOnTop("Save changes");
@@ -325,7 +318,7 @@ describe("Workflows", () => {
 
     await choose("Delivery review");
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-    await press("Edit prompt");
+    await chooseMenu("More automation actions", "Edit prompt");
     await press("Weekends");
     await press("Review");
     await pressOnTop("Save changes");
@@ -333,7 +326,7 @@ describe("Workflows", () => {
     expect(world.workflows.prompts.get("weekly-prompt")).toMatchObject({ cronExpression: "13 8 * * 0,6", revision: 3 });
 
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-    await press("Edit prompt");
+    await chooseMenu("More automation actions", "Edit prompt");
     await fill("Instructions", "One more update.");
     await press("Review");
     const current = world.workflows.prompts.get("weekly-prompt");
@@ -558,6 +551,8 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Builder, (state) => state.steps.length === 1 && state.name > 0 && state.draft.sync === "Kept");
     await press("Review workflow");
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Runs only when you start it. It starts turned off.");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": saving a workflow is withheld from the agent.
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
     await pressOnTop("Cancel");
     await until(alpha, area, Builder, (state) => !state.review.showing);
     expect(world.workflows.created).toEqual([]);
@@ -583,13 +578,13 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Definition, (state) => state.detail.status === "Loaded");
     await until(alpha, area, Sheet, (state) => state.history.status === "Loaded");
 
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     expect(document.querySelector("[aria-label='Review workflow change']")?.textContent).toContain("Keeps history; stops future runs.");
     await pressInReview("Cancel");
     await until(alpha, area, Definition, (state) => !state.review.showing);
     expect(world.workflows.changes).toEqual([]);
 
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     await pressInReview("Remove");
     await until(alpha, area, Definition, (state) => state.removed && state.detail.status === "Loaded" && !state.change.live);
     expect(world.workflows.changes).toEqual([{ operation: "remove", version: "monthly-statement-v3" }]);
@@ -605,7 +600,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
 
     await choose("Monthly statement");
     await until(alpha, area, Definition, (state) => state.detail.status === "Loaded" && state.removed);
-    await pressWorkflowAction("Restore workflow");
+    await chooseMenu("Workflow actions", "Restore workflow");
     expect(document.querySelector("[aria-label='Review workflow change']")?.textContent).toContain("Restore paused; review before enabling.");
     await pressInReview("Confirm restore");
     await until(alpha, area, Definition, (state) => !state.removed && state.detail.status === "Loaded" && !state.change.live);
@@ -763,7 +758,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     const changeKey = `alpha/workflows/change/${encodeURIComponent(scope)}/${encodeURIComponent("monthly-statement")}`;
     await area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) =>
       store.set(changeKey, JSON.stringify({ id: 1, mutation: "m-old", workflowId: "monthly-statement", version: "monthly-statement-v3", change: "Remove" }))));
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     await pressInReview("Remove");
     await until(alpha, area, Definition, (state) => state.change.attempt.outcome === "Sent" && !state.change.live);
     await area.runPromise(Effect.flatMap(Definition, (m) => Effect.all([
@@ -781,7 +776,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await press("Allow a different change");
     await until(alpha, area, Definition, (state) => !state.change.offered);
     await vi.waitFor(async () => expect(await area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) => store.get(changeKey)))).toBeUndefined());
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     await pressInReview("Remove");
     await until(alpha, area, Definition, (state) => state.change.attempt.id === 2 && state.change.attempt.outcome !== "Recorded" && !state.change.live);
     const afterChange = await area.runPromise(Effect.flatMap(Definition, (m) => m.get()));
@@ -1185,5 +1180,106 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await choose("Desk check");
     await until(alpha, area, Listing, (state) => state.place.tag === "ListingDetail");
     expectHeading("Desk check", "in-data-[alpha-launcher]:text-home-display");
+  });
+
+  async function switchWorkflowsOwner(
+    world: Scene,
+    alpha: Alpha,
+    area: ReturnType<typeof workflows.runtime>,
+    nextOwner: string,
+  ) {
+    const before = await area.runPromise(Effect.flatMap(Listing, (listing) => listing.get()));
+    world.notes.owner = nextOwner;
+    world.notes.ownerIdentity = nextOwner;
+    await seen(false);
+    await seen(true);
+    await until(alpha, area, Listing, (state) => state.owner > before.owner && state.list.status === "Loaded");
+  }
+
+  it('Configures a custom schedule, keeps builder drafts across restart, and closes generation prompts on Back or owner change (spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/builder.md, "Story: Keep the builder to its owner and through a restart"; spec/app/workflows/generate.md, "Story: Close the prompt")', async () => {
+    const world = scene();
+    const first = await onList(world);
+    await openStepsBuilder(first.alpha, first.area);
+    await until(first.alpha, first.area, Builder, (state) => state.open && state.offer.status === "Loaded");
+
+    await press("Custom");
+    await press("Wednesday");
+    const timeInput = document.querySelector<HTMLInputElement>('input[type="time"]');
+    if (timeInput === null) throw new Error("Schedule time input missing");
+    await drawn(() => typeInto(timeInput, "09:30"));
+    await until(first.alpha, first.area, Builder, (state) => state.when.preset === "Custom" && state.when.hour === 9 && state.when.minute === 30);
+    expect([button("Custom")?.getAttribute("aria-pressed"), button("Wednesday")?.getAttribute("aria-pressed")]).toEqual(["true", "true"]);
+
+    await write("Name", "Morning digest");
+    await write("Text", "Summarize today.");
+    await press("Add step");
+    await until(first.alpha, first.area, Builder, (state) => state.steps.length === 1 && state.draft.sync === "Kept");
+    await press("Review workflow");
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("09:30");
+    await pressOnTop("Cancel");
+    await until(first.alpha, first.area, Builder, (state) => !state.review.showing);
+
+    await drawn(() => first.area.runPromise(Generate.use((g) => g.send({ type: "describe", unlocked: true, generates: true }))));
+    await until(first.alpha, first.area, Generate, (state) => state.describing);
+    expect(document.body.textContent).toContain("Describe a workflow");
+    await write("What should it do?", "Read a daily summary aloud");
+    await hardware("back");
+    await until(first.alpha, first.area, Generate, (state) => !state.describing);
+    expect(document.body.textContent).not.toContain("Describe a workflow");
+
+    await first.close();
+    const { alpha } = await open(world, only("home", "view:Workflows", "notice"));
+    const area = workflows.runtime(alpha);
+    await until(alpha, area, Listing, (state) => state.list.status === "Loaded");
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded" && state.name === "Morning digest".length);
+    const nameInput = [...document.querySelectorAll("label")].find((one) => one.firstChild?.textContent?.trim() === "Name")?.querySelector<HTMLInputElement>("input");
+    expect(nameInput?.value).toBe("Morning digest");
+
+    await drawn(() => area.runPromise(Generate.use((g) => g.send({ type: "describe", unlocked: true, generates: true }))));
+    await until(alpha, area, Generate, (state) => state.describing);
+    await switchWorkflowsOwner(world, alpha, area, "builder-owner-two");
+    expect(document.body.textContent).not.toContain("Describe a workflow");
+    await press("Add to Workflows");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded");
+    const nextNameInput = [...document.querySelectorAll("label")].find((one) => one.firstChild?.textContent?.trim() === "Name")?.querySelector<HTMLInputElement>("input");
+    expect(nextNameInput?.value).toBe("");
+  });
+
+  it('Unwinds rename review on Back and clears list filters, workflow detail, approvals, and run history for another owner (spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"; spec/app/workflows/list.md, "Story: Keep the list to its owner"; spec/app/workflows/approvals.md, "Story: Keep approvals to their owner and through a restart"; spec/app/workflows/sheet.md, "Story: See a workflow\'s history"; spec/app/workflows/sheet.md, "Story: Keep the sheet to its owner")', async () => {
+    const { world, alpha, area } = await launchWorkflows((w) => {
+      w.workflows.run = true;
+      w.workflows.stage = "Waiting";
+    }, true);
+
+    await press("Filter workflows");
+    await pressOnTop("Workflows");
+    await pressOnTop("Done");
+    expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement"]);
+
+    await choose("Monthly statement");
+    await until(alpha, area, Definition, (state) => state.open && state.detail.status === "Loaded");
+    await until(alpha, area, Sheet, (state) => state.history.status === "Loaded" && state.shown === 1);
+    expect(document.querySelector("header h1")?.textContent).toBe("Monthly statement");
+
+    await chooseMenu("Workflow actions", "Change");
+    await fill("Workflow name", "Monthly brief");
+    await press("Review");
+    await until(alpha, area, Definition, (state) => state.review.showing);
+    expect(document.querySelector('[aria-label="Review workflow change"]')?.textContent).toContain("Monthly brief");
+    await hardware("back");
+    await until(alpha, area, Definition, (state) => !state.review.showing && state.open);
+    expect(document.querySelector('[aria-label="Review workflow change"]')).toBeNull();
+
+    await openFirstRunHistory();
+    await until(alpha, area, Approvals, (state) => state.approval === "Waiting" && state.sheet);
+    expect(document.querySelector('[aria-label="Workflow approval"]')?.textContent).toContain("Review the statement preview");
+
+    await switchWorkflowsOwner(world, alpha, area, "workflows-owner-two");
+    expect(document.querySelector('[aria-label="Workflow approval"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Run history"]')).toBeNull();
+    expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement", "Desk check"]);
   });
 });

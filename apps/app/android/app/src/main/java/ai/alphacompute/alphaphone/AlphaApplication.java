@@ -46,6 +46,9 @@ public final class AlphaApplication extends Application {
   });
   if (main) AlphaNotificationOwner.observe(this, reader, null);
   if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);
+  if (main && BuildConfig.ALPHA_CORE_HEADLESS) {
+   ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController.shared(this);
+  }
   AlphaNotificationChannels.describe(this);
  }
 

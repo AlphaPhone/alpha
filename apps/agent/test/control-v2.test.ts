@@ -1,0 +1,306 @@
+// spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
+import { describe, expect, it } from "vitest";
+import {
+  AlphaControlCoordinator,
+  CONTROL_ACTION_NAME,
+  type DiscoveredAppFunction,
+  type ObservedUiNode,
+  controlActions,
+  controlProvider,
+  controlRoutes,
+} from "../src/plugins/control.ts";
+import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
+
+async function callControlRoute(
+  routes: readonly AgentRoute[],
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+) {
+  const route = routes.find((candidate) => candidate.method === method && candidate.path === path);
+  if (route === undefined) throw new Error(`missing route ${method} ${path}`);
+  const result = await route.handler({
+    parameters: new Map(),
+    query: new Map(),
+    headers: new Map(),
+    body,
+    signal: new AbortController().signal,
+  });
+  if (Symbol.asyncIterator in result) throw new Error(`unexpected streaming route ${method} ${path}`);
+  return result;
+}
+
+async function startLeasedFirefoxSession(startMs: number) {
+  const clock = { now: startMs };
+  const coordinator = new AlphaControlCoordinator();
+  const routes = controlRoutes(coordinator, () => clock.now);
+  const [action] = controlActions(coordinator, () => clock.now, 5_000);
+  observeFirefox(coordinator, [], clock.now);
+  const granted = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+    packageName: FIREFOX,
+    maxOps: 6,
+    durationMs: 60_000,
+  });
+  expect(granted.status).toBe(200);
+  return { clock, coordinator, routes, action };
+}
+
+const emptyMessage = (text: string) => ({ content: { text } }) as unknown as Parameters<AgentAction["handler"]>[1];
+const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
+const fakeRuntime = {} as unknown as AgentRuntimeLike;
+const FIREFOX = "org.mozilla.firefox";
+
+const autoplaySwitch = (text: string): ObservedUiNode => ({
+  nodeId: "autoplay_toggle",
+  role: "Switch",
+  text,
+  bounds: { left: 20, top: 200, right: 400, bottom: 260 },
+  clickable: true,
+  editable: false,
+  scrollable: false,
+  sensitive: false,
+});
+
+const observeFirefox = (coordinator: AlphaControlCoordinator, nodes: readonly ObservedUiNode[], nowMs: number) => {
+  const observed = coordinator.observe({
+    tier: "TierPrivileged",
+    capabilities: ["ui.observe.v1", "ui.act.v1", "app.functions.v2", "ui.virtual_display.v1"],
+    packageName: FIREFOX,
+    activityName: "org.mozilla.fenix.SettingsActivity",
+    protection: "ScreenClear",
+    windowCount: 1,
+    nodes,
+  }, nowMs);
+  if (!observed.ok) throw new Error(`observation refused: ${observed.code}`);
+  return observed.snapshotId;
+};
+
+describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a third-party app within an owner-approved lease\")", () => {
+  // spec/app/control/index.md, "The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch"
+  it("tells the agent only the foreground app's AppFunctions, within its context budget", async () => {
+    const coordinator = new AlphaControlCoordinator();
+    for (let i = 0; i < 40; i += 1) {
+      const pkg = `com.other.app${i}`;
+      const bloatedFns: DiscoveredAppFunction[] = Array.from({ length: 16 }, (_, idx) => ({
+        functionId: `tool_${idx}.runAction`,
+        packageName: pkg,
+        description: "Very detailed tool schema description ".repeat(10),
+        parameters: ["argA", "argB", "argC", "argD"],
+      }));
+      coordinator.registerDiscoveredFunctions(pkg, bloatedFns);
+    }
+    coordinator.registerDiscoveredFunctions(FIREFOX, [
+      { functionId: "browser.openTab", packageName: FIREFOX, description: "Open an HTTPS URL in a new tab.", parameters: ["url"] },
+      { functionId: "browser.toggleAutoplay", packageName: FIREFOX, parameters: ["enabled"] },
+    ]);
+    observeFirefox(coordinator, Array.from({ length: 150 }, (_, idx) => ({
+      ...autoplaySwitch(`Interactive Control Element Number ${idx} ${"details ".repeat(30)}`),
+      nodeId: `n_${idx}`,
+    })), 1_000);
+
+    const context = (await controlProvider(coordinator, () => 1_000).get(fakeRuntime, emptyMessage("context"), emptyState)).text ?? "";
+
+    expect(context.length).toBeLessThan(10_000);
+    expect(context).toContain("browser.openTab");
+    expect(context).toContain("browser.toggleAutoplay");
+    expect(context).not.toContain("com.other.app0");
+    expect(context).not.toContain("tool_0.runAction");
+  });
+
+  // spec/app/control/index.md, "The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry"; spec/app/control/index.md, "Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming"
+  it("acts on a virtual display only with readback, and a takeover revokes the headless grant", async () => {
+    const clock = { now: 10_000 };
+    const coordinator = new AlphaControlCoordinator();
+    const [action] = controlActions(coordinator, () => clock.now, 5_000);
+    expect(action.name).toBe(CONTROL_ACTION_NAME);
+    const before = observeFirefox(coordinator, [autoplaySwitch("Autoplay: On")], clock.now);
+
+    const onAccessibility = new AlphaControlCoordinator();
+    onAccessibility.observe({ tier: "TierAccessibility", packageName: FIREFOX, protection: "ScreenClear", nodes: [] }, clock.now);
+    expect(onAccessibility.grantLease({
+      packageName: FIREFOX, maxOps: 4, durationMs: 60_000, mode: "ModeVirtualDisplay", displayId: 7,
+    }, clock.now)).toMatchObject({ ok: false, code: "INVALID_EXECUTION_MODE" });
+
+    expect(coordinator.grantLease({
+      packageName: FIREFOX, maxOps: 6, durationMs: 60_000, mode: "ModeVirtualDisplay", displayId: 7,
+    }, clock.now)).toMatchObject({ ok: true, lease: { mode: "ModeVirtualDisplay", displayId: 7 } });
+
+    const clicked = action.handler(fakeRuntime, emptyMessage("turn off autoplay"), emptyState, {
+      parameters: { op: { type: "ui_click", snapshotId: before, expectedPackage: FIREFOX, nodeId: "autoplay_toggle" } },
+    });
+    const pending = coordinator.nextPending(clock.now);
+    expect(pending?.op.type).toBe("ui_click");
+    expect(coordinator.recordReceipt({ opId: pending!.opId, outcome: "done" }, clock.now + 100))
+      .toMatchObject({ ok: false, code: "READBACK_REQUIRED" });
+    const after = observeFirefox(coordinator, [autoplaySwitch("Autoplay: Off")], clock.now + 120);
+    expect(coordinator.recordReceipt({ opId: pending!.opId, outcome: "done", postSnapshotId: after }, clock.now + 130).ok).toBe(true);
+    expect(await clicked).toMatchObject({ success: true, data: { status: "done", postSnapshotId: after } });
+
+    clock.now += 200;
+    expect(coordinator.pauseForTakeover("TakeoverPayment", clock.now)).toMatchObject({
+      ok: true,
+      surfacedToForeground: true,
+      effects: [
+        { tag: "PauseForTakeover", reason: "TakeoverPayment", surfaceToForeground: true },
+        { tag: "ReleaseVirtualDisplay", displayId: 7 },
+      ],
+    });
+    expect(coordinator.snapshot(clock.now)).toMatchObject({
+      takeover: "TakeoverPayment",
+      needsReconcile: true,
+      lease: { status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 },
+    });
+    expect(coordinator.resumeAfterTakeover()).toMatchObject({ ok: false, code: "RECONCILIATION_REQUIRED" });
+
+    const reconciled = observeFirefox(coordinator, [autoplaySwitch("Autoplay: Off")], clock.now + 100);
+    expect(coordinator.resumeAfterTakeover().ok).toBe(true);
+    expect(await action.handler(fakeRuntime, emptyMessage("scroll"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: reconciled, expectedPackage: FIREFOX, direction: "down" } },
+    })).toMatchObject({ success: false, data: { code: "LEASE_REQUIRED" } });
+  });
+
+  // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
+  it("releases the virtual display and revokes the lease when the owner stops control", () => {
+    const coordinator = new AlphaControlCoordinator();
+    observeFirefox(coordinator, [], 1_000);
+    coordinator.grantLease({ packageName: FIREFOX, maxOps: 4, durationMs: 60_000, mode: "ModeVirtualDisplay", displayId: 5 }, 1_000);
+
+    const stopped = coordinator.stop("owner_stop", 1_000);
+    expect(stopped.state).toMatchObject({ killed: true, lease: { status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 } });
+    expect(stopped.effects).toContainEqual({ tag: "ReleaseVirtualDisplay", displayId: 5 });
+  });
+
+  // spec/app/control/profile.md, "Story: Apply and restore reversible OS profiles while preserving manual edits"
+  it("routes profile_preview, profile_apply, and profile_restore through the native bridge and honors phone receipts", async () => {
+    const { routes, action } = await startLeasedFirefoxSession(20_000);
+
+    const previewCall = action.handler(fakeRuntime, emptyMessage("preview focus"), emptyState, {
+      parameters: { op: { type: "profile_preview", profileId: "focus" } },
+    });
+    const nextPreview = await callControlRoute(routes, "GET", "/api/alpha-control/next");
+    const previewOp = (nextPreview.body as { op: { opId: number; op: { type: string; profileId: string } } }).op;
+    expect(previewOp.op).toEqual({ type: "profile_preview", profileId: "focus" });
+    await callControlRoute(routes, "POST", "/api/alpha-control/receipt", {
+      opId: previewOp.opId,
+      outcome: "done",
+      result: { profileId: "focus", changes: [{ key: "dnd_mode", before: "off", target: "priority" }], unchanged: [] },
+    });
+    expect(await previewCall).toMatchObject({
+      success: true,
+      data: { status: "done", result: { profileId: "focus" } },
+    });
+
+    const deniedApply = action.handler(fakeRuntime, emptyMessage("apply focus denied"), emptyState, {
+      parameters: { op: { type: "profile_apply", profileId: "focus", durationMs: 30_000 } },
+    });
+    const nextDenied = await callControlRoute(routes, "GET", "/api/alpha-control/next");
+    const deniedOp = (nextDenied.body as { op: { opId: number; op: { type: string } } }).op;
+    expect(deniedOp.op.type).toBe("profile_apply");
+    await callControlRoute(routes, "POST", "/api/alpha-control/receipt", {
+      opId: deniedOp.opId,
+      outcome: "refused",
+      refusalCode: "PROFILE_WRITE_DENIED",
+      result: { failedKeys: ["dnd_mode", "notification_silence"] },
+    });
+    expect(await deniedApply).toMatchObject({
+      success: false,
+      data: { status: "refused", code: "PROFILE_WRITE_DENIED", result: { failedKeys: ["dnd_mode", "notification_silence"] } },
+    });
+
+    const appliedCall = action.handler(fakeRuntime, emptyMessage("apply focus"), emptyState, {
+      parameters: { op: { type: "profile_apply", profileId: "focus", settings: { dnd_mode: "priority" } } },
+    });
+    const nextApply = await callControlRoute(routes, "GET", "/api/alpha-control/next");
+    const applyOp = (nextApply.body as { op: { opId: number } }).op;
+    await callControlRoute(routes, "POST", "/api/alpha-control/receipt", {
+      opId: applyOp.opId,
+      outcome: "done",
+      result: { receiptId: "profile-1", profileId: "focus", entries: [{ key: "dnd_mode", baseline: "off", applied: "priority" }], failedKeys: [] },
+    });
+    expect(await appliedCall).toMatchObject({
+      success: true,
+      data: { status: "done", result: { receiptId: "profile-1" } },
+    });
+
+    const restoreCall = action.handler(fakeRuntime, emptyMessage("restore focus"), emptyState, {
+      parameters: { op: { type: "profile_restore", receiptId: "profile-1" } },
+    });
+    const nextRestore = await callControlRoute(routes, "GET", "/api/alpha-control/next");
+    const restoreOp = (nextRestore.body as { op: { opId: number; op: { type: string; receiptId: string } } }).op;
+    expect(restoreOp.op).toEqual({ type: "profile_restore", receiptId: "profile-1" });
+    await callControlRoute(routes, "POST", "/api/alpha-control/receipt", {
+      opId: restoreOp.opId,
+      outcome: "done",
+      result: { ok: true, receiptId: "profile-1", restoredKeys: ["dnd_mode"], preservedManualEdits: [] },
+    });
+    expect(await restoreCall).toMatchObject({
+      success: true,
+      data: { status: "done", result: { ok: true, receiptId: "profile-1", restoredKeys: ["dnd_mode"] } },
+    });
+
+    expect(await action.handler(fakeRuntime, emptyMessage("bad setting key"), emptyState, {
+      parameters: { op: { type: "profile_apply", profileId: "focus", settings: { unknown_key: "1" } } },
+    })).toMatchObject({ success: false, data: { code: "INVALID_OPERATION" } });
+  });
+
+  // spec/app/control/index.md, "Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming"
+  it("pauses an owner-granted virtual-display lease on a native takeover interrupt and resumes through the owner lease route after reconciliation", async () => {
+    const clock = { now: 30_000 };
+    const coordinator = new AlphaControlCoordinator();
+    const routes = controlRoutes(coordinator, () => clock.now);
+    observeFirefox(coordinator, [], clock.now);
+    const granted = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      packageName: FIREFOX,
+      maxOps: 6,
+      durationMs: 60_000,
+      mode: "ModeVirtualDisplay",
+      displayId: 7,
+    });
+    expect(granted).toMatchObject({
+      status: 200,
+      body: { lease: { status: "LeaseActive", mode: "ModeVirtualDisplay", displayId: 7 } },
+    });
+
+    const badTakeover = await callControlRoute(routes, "POST", "/api/alpha-control/interrupt", {
+      takeoverReason: "NotARealReason",
+    });
+    expect(badTakeover.status).toBe(400);
+
+    const paused = await callControlRoute(routes, "POST", "/api/alpha-control/interrupt", {
+      reason: "takeover_paused",
+      takeoverReason: "TakeoverPayment",
+      packageName: FIREFOX,
+    });
+    expect(paused.status).toBe(200);
+    expect(paused.body).toMatchObject({
+      takeover: "TakeoverPayment",
+      needsReconcile: true,
+      surfacedToForeground: true,
+      lease: { status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 },
+    });
+
+    const prematureResume = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      resumeTakeover: true,
+    });
+    expect(prematureResume.status).toBe(409);
+    expect(prematureResume.body).toEqual({ error: "RECONCILIATION_REQUIRED" });
+
+    clock.now += 100;
+    const reconciled = await callControlRoute(routes, "POST", "/api/alpha-control/observe", {
+      tier: "TierPrivileged",
+      packageName: FIREFOX,
+      protection: "ScreenClear",
+      nodes: [],
+    });
+    expect(reconciled.status).toBe(200);
+
+    const resumed = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      resumeTakeover: true,
+    });
+    expect(resumed.status).toBe(200);
+    expect(resumed.body).toMatchObject({
+      takeover: "TakeoverNone",
+      needsReconcile: false,
+    });
+  });
+});

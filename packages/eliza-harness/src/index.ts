@@ -1,7 +1,27 @@
-export { checkout, link, prepare, prepared, required } from "./checkout.ts";
+export { checkout, link, pinBranchMembership, prepare, prepared, required } from "./checkout.ts";
 export { owned } from "./owned.ts";
 export { isAlphaPackManifest, packCheckout, packWorkerDir, packagedWorkflowWorker } from "./pack.ts";
 export { NotBuilt, PackNotPrepared, pinnedCheckout, pinnedPack } from "./pinned.vibe";
+export {
+  DEFAULT_ANTHROPIC_MODELS,
+  DEFAULT_ANTHROPIC_VERSION,
+  type AnthropicContentBlock,
+  type AnthropicModel,
+  type AnthropicProviderOptions,
+  type AnthropicScriptedReply,
+  type RecordedAnthropicMessage,
+  type RunningAnthropicProvider,
+  startAnthropicProvider,
+} from "./providers/anthropic-provider.ts";
+export {
+  DEFAULT_CARTESIA_VOICE_ID,
+  type CartesiaVoice,
+  type CartesiaVoiceOptions,
+  type RecordedSynthesis,
+  type RecordedTranscription,
+  type RunningCartesiaVoiceProvider,
+  startCartesiaVoiceProvider,
+} from "./providers/cartesia-voice.ts";
 export {
   type FaultRule,
   type ProviderOptions,
@@ -9,19 +29,43 @@ export {
   type RunningProvider,
 } from "./providers/shared.ts";
 export {
+  type GmailAnswer,
+  type GmailSeed,
+  type GoogleAccountSeed,
+  type GoogleProviderOptions,
+  type SeededCalendar,
+  type SeededCalendarAttendee,
+  type SeededCalendarEvent,
+  type SeededCalendarEventTime,
+  type SeededDraft,
+  type SeededMail,
+  googleGmailFake,
+  qaGmail,
+  startGoogleProvider,
+} from "./providers/google-gmail.ts";
+export {
   type SlackChannel,
+  type SlackFile,
   type SlackMessage,
   type SlackReaction,
   type SlackUser,
   type SlackWorkspace,
+  consentToSlack,
+  slackNetwork,
+  startQaSlack,
   startSlackProvider,
 } from "./providers/slack-provider.ts";
+export { type LatLng, type MapsSeed, type SeededPlace, qaHere, qaMaps } from "./providers/google-maps.ts";
+export type { AgentAsked } from "./qa.ts";
 export { eliza } from "./serve.ts";
 export {
   type Agent,
   type Cloud,
   type DeviceKey,
+  type EmulatedSpeech,
+  type RealSpeech,
   type Reply,
+  type SpeechConfig,
   characterOf,
   said,
   scratch,

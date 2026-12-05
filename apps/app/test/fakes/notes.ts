@@ -1,9 +1,9 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
-import { parseNoteFormat } from "@elizaos/plugin-notes-client";
-import type { NotesSnapshot, StickyNote } from "@elizaos/plugin-notes-client";
+import { CleanupReceipt, TrashErase, parseNoteFormat, recordingIdPattern } from "@elizaos/plugin-notes-client";
+import type { NotesSnapshot, NotesTrashRecordingCleanup, StickyNote } from "@elizaos/plugin-notes-client";
 import { Schema } from "effect";
 import { type Faked, rejection } from "./phone.ts";
-import type { Route } from "./routes.ts";
+import { type Route, servedUnder } from "./routes.ts";
 
 /** The recording Android's Notes recorder holds, as its `status` reports it. */
 export interface Tape {
@@ -24,10 +24,15 @@ export interface NotesScene {
   ownerIdentity: string;
   trash: NonNullable<NotesSnapshot["trash"]>;
   creations: Map<string, string>;
-  readonly audio: Map<string, { readonly noteId: string; readonly durationMs: number }>;
+  /** The recordings of notes erased for good that their phone has not confirmed gone, as the agent keeps them. */
+  recordingCleanup?: NotesTrashRecordingCleanup[];
+  /** The recordings the phone has kept, by id. An erased one leaves what the phone knows of it, under the operation that erased it, as `RecordingStore` does. */
+  readonly audio: Map<string, { readonly noteId: string; readonly durationMs: number; readonly erased?: string }>;
   /** Android's Notes recorder: the tape it holds across restarts of Alpha, and each start or command it was given, in order. */
   tape: Tape;
   readonly told: string[];
+  /** Each text Android's note documents picker wrote to the file the owner picked, in order, where the scene has no `documents`. */
+  readonly saved: { readonly handle: string; readonly text: string }[];
   /** Reports the tape as it is now, as Android's recorder does when it changes by itself. */
   tapeChanged: () => void;
   /** The owner presses Pause or Resume in the recording's notification, which Android carries out without Alpha. */
@@ -55,8 +60,65 @@ export interface NotesScene {
   /** Holds each read of the store until it settles. */
   stateGate?: Promise<void>;
   viewClaimGate?: Promise<void>;
+  /** Whether Android fails to confirm that playback stopped, as a player that did not answer its halt. */
+  haltRefused?: boolean;
   /** Each claim and result a renderer sent eliza's views routes, in order. */
   readonly views: { readonly path: "claim" | "result"; readonly body: Record<string, unknown> }[];
+  /** Android's microphone and a recorder that runs on the wall clock, where a capture records on the phone; without it the microphone is granted and `tape` is the recorder. */
+  microphone?: PhoneMicrophone;
+  /** The notes this phone kept before Alpha's agent kept them, where it has any. */
+  previous?: PreviousStore;
+  /** What Android's document picker answers, where a capture sets it; without it the owner picks a new file at once. */
+  documents?: PhoneDocuments;
+  /** Whether Android confirms each erasure of a recording asked of it; otherwise it refuses them. */
+  purges?: boolean;
+  /** Tells the page what the recorder holds now, as Android does when the owner uses the recording's notification. */
+  tellRecorder?: () => void;
+  /** Ends the recording that plays, as one played to its end. */
+  endPlaying?: () => void;
+}
+
+/** A note of the phone's old store, as its JSON holds it. */
+export interface OldNote {
+  readonly id: string;
+  readonly kind: "text" | "list" | "voice" | "link";
+  readonly title: string;
+  readonly body?: string;
+  readonly items?: readonly { readonly t: string; readonly done?: boolean }[];
+  readonly lines?: readonly { readonly t: string }[];
+  readonly url?: string;
+}
+
+/** The phone's old notes and their old Recently deleted, null where the phone has no such store; a failing read rejects both. */
+export interface PreviousStore {
+  records: readonly OldNote[] | null;
+  trash: readonly OldNote[] | null;
+  failing: boolean;
+}
+
+type Grant = "prompt" | "granted" | "denied";
+
+/** The microphone grant Android reports, its prompt while open, how often its Settings were opened, and the one tape it records. */
+export interface PhoneMicrophone {
+  grant: Grant;
+  /** Answers Android's open prompt; a journey calls it as the person would tap Allow or Don't allow. */
+  answer?: (grant: Exclude<Grant, "prompt">) => void;
+  prompts: number;
+  settings: number;
+  tape?: { readonly recordingId: string; readonly ownerDigest: string; readonly folderId: string | null; state: "recording" | "paused" | "stopped"; heldMs: number; since: number; stopReason?: string; /** How long each segment is that was closed before the recorder was last stopped. */ segments?: number[]; /** Whether Alpha had already handed this recording to the store. */ saving?: boolean };
+  /** Holds a recording's start until it settles, as a microphone slow to open. */
+  startGate?: Promise<void>;
+}
+
+/** What the picker answers: at once, or held open until a journey calls `answer`; and each text written to a picked file. */
+export interface PhoneDocuments {
+  held: boolean;
+  next: { readonly status: "picked" | "cancelled" | "unreadable"; readonly text?: string; readonly handle?: string };
+  answer?: (result: PhoneDocuments["next"]) => void;
+  readonly picks: { readonly importing: boolean; readonly title: string }[];
+  readonly written: { readonly handle: string; readonly text: string }[];
+  /** What Android answers a write to a picked file with, where it is not "exported". */
+  wrote?: "failed" | "unverified";
 }
 
 /** What a VIEWS action that prepared a navigation for `clientId` hands back in a reply (`.eliza/packages/agent/src/views/show-action.vibe`). */
@@ -93,6 +155,7 @@ export function notesScene(now = Date.now()): NotesScene {
     audio: new Map(),
     tape: { state: "idle", durationMs: 0, segments: [] },
     told: [],
+    saved: [],
     tapeChanged: () => {},
     notification: () => {},
     rollover: () => {},
@@ -134,6 +197,159 @@ export function notesScene(now = Date.now()): NotesScene {
   };
 }
 
+/** About what `AlphaNoteRecorder.SEGMENT_BYTES` holds of 64 kbit/s audio. */
+const segmentMs = 22_000;
+
+type PhoneTape = NonNullable<PhoneMicrophone["tape"]>;
+
+/** How long `tape` has recorded, its pauses left out. */
+const durationOf = (tape: PhoneTape) => tape.heldMs + (tape.state === "recording" ? Date.now() - tape.since : 0);
+
+const total = (segments: readonly number[]) => segments.reduce((sum, one) => sum + one, 0);
+
+/** The segments `tape` has finished, and how long the one being written is. */
+function cut(tape: PhoneTape) {
+  const closed = tape.segments ?? [];
+  const since = durationOf(tape) - total(closed);
+  const full = Math.floor(since / segmentMs);
+  return { segments: [...closed, ...Array.from({ length: full }, () => segmentMs)], writing: since - full * segmentMs };
+}
+
+/** The recorder stopped writing: the segment being written is closed into the tape, or lost with it. */
+function stopWriting(tape: PhoneTape, kept: boolean) {
+  const { segments, writing } = cut(tape);
+  tape.segments = kept && writing > 0 ? [...segments, writing] : segments;
+  Object.assign(tape, { heldMs: total(tape.segments), since: Date.now() });
+}
+
+/** A recording a previous process left comes back paused with its finished segments, as `AlphaNoteRecorder.recover` finds it; one with none does not. */
+function recover(mic: PhoneMicrophone) {
+  if (mic.tape === undefined) return;
+  Object.assign(mic.tape, { heldMs: durationOf(mic.tape), since: Date.now(), state: "paused" });
+  delete mic.tape.stopReason;
+  stopWriting(mic.tape, false);
+  if (mic.tape.heldMs === 0) delete mic.tape;
+}
+
+/** The tape Android reports for `mic`'s recording, in segments as `AlphaNoteRecorder` cuts them: a pause or a stop closes the one being written, and a microphone that failed loses it. */
+function tapeOf(mic: PhoneMicrophone) {
+  const tape = mic.tape;
+  if (tape === undefined) return { state: "idle" };
+  if (tape.state !== "recording") stopWriting(tape, tape.state !== "stopped" || tape.stopReason !== "error");
+  const durationMs = durationOf(tape);
+  const segments = cut(tape).segments.map((one, at) => ({ segmentId: `${tape.recordingId}-s${at}`, durationMs: one }));
+  const peak = tape.state === "recording" ? 0.35 + 0.3 * Math.abs(Math.sin(Date.now() / 170)) : 0;
+  return { state: tape.state, recordingId: tape.recordingId, binding: { ownerDigest: tape.ownerDigest, folderId: tape.folderId }, durationMs, segments, peak, ...(tape.state === "stopped" ? { stopReason: tape.stopReason ?? "user" } : {}), ...(tape.saving === true ? { canonicalSavePending: true } : {}) };
+}
+
+/** Android's microphone prompt and recorder, as `AlphaNotes` answers for them: `publish` tells the page what the recorder holds after each change, before the call that made it answers. */
+function recorder(mic: PhoneMicrophone, audio: NotesScene["audio"], publish: () => void) {
+  recover(mic);
+  const published = () => {
+    publish();
+    return tapeOf(mic);
+  };
+  return {
+    permission: () => Promise.resolve({ grant: mic.grant }),
+    requestMicrophone: () => {
+      mic.prompts += 1;
+      if (mic.grant !== "prompt") return Promise.resolve({ grant: mic.grant });
+      return new Promise<{ grant: Grant }>((resolve) => {
+        mic.answer = (grant) => {
+          mic.grant = grant;
+          delete mic.answer;
+          resolve({ grant });
+        };
+      });
+    },
+    settings: () => {
+      mic.settings += 1;
+      return Promise.resolve();
+    },
+    status: () => Promise.resolve(tapeOf(mic)),
+    start: async ({ ownerDigest, folderId }: { ownerDigest: string; folderId?: string }) => {
+      await mic.startGate;
+      if (mic.grant !== "granted" || (mic.tape !== undefined && mic.tape.state !== "stopped")) throw rejection("The recorder is busy");
+      mic.tape = { recordingId: `phone-recording-${Date.now()}`, ownerDigest, folderId: folderId ?? null, state: "recording", heldMs: 0, since: Date.now() };
+      return published();
+    },
+    command: ({ recordingId, command }: { recordingId: string; command: "Pause" | "Resume" | "End" }) => {
+      const tape = mic.tape;
+      if (tape?.recordingId !== recordingId) return Promise.reject(rejection("No such recording"));
+      if (command === "Resume" && (tape.saving === true || mic.grant !== "granted")) return Promise.reject(rejection("The recording is unavailable"));
+      const running = tape.state === "recording";
+      if (command === "Pause" ? !running : command === "Resume" && running) return Promise.resolve(tapeOf(mic));
+      if (running) stopWriting(tape, true);
+      else tapeOf(mic);
+      if (command === "Resume") delete tape.stopReason;
+      Object.assign(tape, { since: Date.now(), state: command === "Pause" ? "paused" : command === "Resume" ? "recording" : "stopped" });
+      return Promise.resolve(published());
+    },
+    retain: ({ recordingId, noteId }: { recordingId: string; noteId: string }) => {
+      const tape = mic.tape;
+      if (tape?.recordingId !== recordingId || audio.get(recordingId)?.erased !== undefined) return Promise.reject(rejection("No such recording"));
+      const durationMs = durationOf(tape);
+      audio.set(recordingId, { noteId, durationMs });
+      return Promise.resolve({ audioId: recordingId, noteId, durationMs });
+    },
+    discard: ({ recordingId }: { recordingId: string }) => {
+      if (mic.tape?.recordingId !== recordingId) return Promise.reject(rejection("The recording changed"));
+      delete mic.tape;
+      publish();
+      return Promise.resolve();
+    },
+  };
+}
+
+/** The phone's old stores as Android reads them: the records under the version 1 envelope of version 2 records, the trash as version 1 entries. */
+function previousOf(scene: NotesScene) {
+  return {
+    previousExists: () => Promise.resolve({ present: scene.previous !== undefined }),
+    readPrevious: ({ area }: { area: "records" | "trash" | "folders" }) => {
+      const store = scene.previous;
+      if (store === undefined) return Promise.resolve({ text: null });
+      if (store.failing) return Promise.reject(rejection("The notes from before couldn't be read"));
+      const text = area === "records" && store.records !== null
+        ? JSON.stringify({ version: 1, currentRaw: JSON.stringify({ version: 2, records: store.records }) })
+        : area === "trash" && store.trash !== null ? JSON.stringify({ version: 1, entries: store.trash.map((one) => ({ note: one })) }) : null;
+      return Promise.resolve({ text });
+    },
+  };
+}
+
+/** Android's note documents picker (`AlphaNoteDocumentsPlugin.java`): as the scene's `documents` answer, or, without them, the owner picks a new file at once and `write` keeps the text in `saved` and answers exported. */
+export function alphaNoteDocuments(scene: NotesScene): Faked {
+  return () => ({
+    pick: ({ importing, title }: { importing: boolean; title: string }) => {
+      const documents = scene.documents;
+      if (documents === undefined) return Promise.resolve(importing ? { status: "cancelled" } : { status: "picked", handle: `content://documents/${encodeURIComponent(title)}.txt` });
+      documents.picks.push({ importing, title });
+      if (!documents.held) return Promise.resolve(documents.next);
+      return new Promise<PhoneDocuments["next"]>((resolve) => {
+        documents.answer = (result) => {
+          delete documents.answer;
+          resolve(result);
+        };
+      });
+    },
+    write: ({ handle, text }: { handle: string; text: string }) => {
+      (scene.documents?.written ?? scene.saved).push({ handle, text });
+      return Promise.resolve({ status: scene.documents?.wrote ?? "exported" });
+    },
+  });
+}
+
+/** What the phone's agent says of a recording's cleanup, as `ResidentDigestChannel.recordingCleanup` asks it. */
+async function cleaned(phase: "prepare" | "confirm", { operationId, noteId, audioId, deletedAt }: NotesTrashRecordingCleanup): Promise<unknown> {
+  const answer = await servedUnder("/agent")(new Request(`http://agent.phone${nativeCleanup}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phase, receipt: { operationId, noteId, audioId, deletedAt } }),
+  }));
+  return ((await answer.json()) as { status?: unknown }).status;
+}
+
+/** A deletion operation's identity, as `RecordingStore.operation` admits it. */
+const operation = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
  * The retained Notes recordings as the Android host reports them. As `AlphaNoteRecorder.java` does, it refuses a Start
  * while a recording is open, until that one is discarded (line 136), and reports each change it makes to the tape before
@@ -145,7 +361,8 @@ export function notesScene(now = Date.now()): NotesScene {
  * (`AlphaNoteRecorder.java` lines 221 and 229-231). The fake's phone is unlocked, has the microphone granted, holds the
  * notification for the recording it shows and has no save of it unconfirmed, so the service's other checks pass. A
  * rollover closes the segment being written only while recording and reports it (`AlphaNoteRecorder.java` lines 169-176),
- * and the recorder and its notification outlive Alpha, so what they do while Alpha is closed is reported to no one.
+ * and the recorder and its notification outlive Alpha, so what they do while Alpha is closed is reported to no one. Where
+ * the scene has a `microphone`, its prompt and recorder answer in place of `tape`.
  */
 export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
   return (emit, onUnplug) => {
@@ -153,7 +370,7 @@ export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
     let plugged = true;
     const reading = () => scene.tape.state === "idle" ? { state: "idle" } : structuredClone(scene.tape);
     const changed = () => {
-      if (plugged) emit("recordingChanged", reading());
+      if (plugged) emit("recordingChanged", scene.microphone === undefined ? reading() : tapeOf(scene.microphone));
     };
     const written = () => {
       const heard = scene.tape.durationMs - scene.tape.segments.reduce((sum, one) => sum + one.durationMs, 0);
@@ -182,15 +399,34 @@ export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
       written();
       changed();
     };
+    const ended = (ok: boolean) => {
+      delete scene.playing;
+      finish?.({ ok });
+      finish = undefined;
+    };
     scene.tapeChanged = changed;
+    scene.tellRecorder = changed;
     scene.notification = notified;
     scene.rollover = rolled;
+    scene.endPlaying = () => { ended(true); };
     onUnplug?.(() => {
       plugged = false;
     });
     return {
+      /** As `AlphaNotesPlugin.purge` does it: the agent must hold the receipt, the phone the note's own recording, not erased by another operation, and the agent take the phone's word that it is gone. */
+      purge: async (receipt: NotesTrashRecordingCleanup) => {
+        if (scene.purges !== true || (await cleaned("prepare", receipt)) !== "pending") throw rejection("The recording was not erased");
+        const { audioId, noteId, operationId } = receipt;
+        if (scene.playing?.audioId === audioId) ended(false);
+        const kept = scene.audio.get(audioId);
+        if (!operation.test(operationId) || kept?.noteId !== noteId || (kept.erased ?? operationId) !== operationId) throw rejection("The recording was not erased");
+        scene.audio.set(audioId, { ...kept, erased: operationId });
+        if ((await cleaned("confirm", receipt)) !== "confirmed") throw rejection("The recording was not erased");
+        return { status: "purged", audioId, noteId, operationId };
+      },
       permission: () => Promise.resolve({ grant: "granted" }),
       requestMicrophone: () => Promise.resolve({ grant: "granted" }),
+      settings: () => Promise.resolve(),
       status: () => scene.statusGate === undefined ? Promise.resolve(reading()) : scene.statusGate.then(reading),
       start: ({ ownerDigest, folderId }: { ownerDigest: string; folderId?: string }) => {
         if (scene.tape.state !== "idle") return Promise.reject(rejection("A recording is already open"));
@@ -216,21 +452,22 @@ export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
         return Promise.resolve();
       },
       consumeOpen: () => Promise.resolve({ open: false }),
-      previousExists: () => Promise.resolve({ present: false }),
+      ...previousOf(scene),
+      ...(scene.microphone === undefined ? {} : recorder(scene.microphone, scene.audio, changed)),
       describe: ({ audioId }: { audioId: string }) => {
         const recording = scene.audio.get(audioId);
         return recording === undefined ? Promise.reject(rejection("No such recording")) : Promise.resolve({ ...recording, audioId });
       },
       play: ({ audioId, noteId, offsetMs }: NonNullable<NotesScene["playing"]>) => {
-        if (scene.audio.get(audioId)?.noteId !== noteId) return Promise.resolve({ ok: false });
+        const kept = scene.audio.get(audioId);
+        if (kept?.noteId !== noteId || kept.erased !== undefined) return Promise.resolve({ ok: false });
         finish?.({ ok: false });
         scene.playing = { audioId, noteId, offsetMs };
         return new Promise<{ ok: boolean }>((resolve) => { finish = resolve; });
       },
       halt: () => {
-        delete scene.playing;
-        finish?.({ ok: true });
-        finish = undefined;
+        if (scene.haltRefused === true) return Promise.resolve({ ok: false });
+        ended(true);
         return Promise.resolve({ ok: true });
       },
     };
@@ -248,6 +485,10 @@ const Interact = Schema.Struct({
   }),
 });
 const decoded = Schema.decodeUnknownOption(Interact);
+/** A body eliza's schemas check names nothing they do not. They make it themselves: outside Vitest eliza has its own copy of Effect, and this file's decoders refuse its schemas. */
+const strict = { parseOptions: { onExcessProperty: "error" } } as const;
+type Erasing = Parameters<typeof TrashErase.makeOption>[0];
+type Receipt = Parameters<typeof CleanupReceipt.makeOption>[0];
 
 function snapshot(scene: NotesScene): NotesSnapshot {
   return { notes: scene.notes, revision: scene.revision, trash: scene.trash };
@@ -259,6 +500,69 @@ function result(scene: NotesScene, row: StickyNote) {
 
 function refused(status: number) {
   return Response.json({ error: "The Notes operation was refused" }, { status });
+}
+
+/** The recordings a note names, and the one it names for certain: null where it has a recording and none is certain, as eliza's `recordingReference` reads it. */
+function recordingOf({ id, format }: StickyNote): { readonly named: readonly unknown[]; readonly exact: string | null | undefined } {
+  if (format?.kind !== "voice") return { named: [], exact: undefined };
+  const { audio, audioId, recordingId } = format.data;
+  const nested = typeof audio === "object" && audio !== null && !Array.isArray(audio) ? audio.audioId : undefined;
+  const named = [audioId, nested, recordingId];
+  if (audio === undefined && audioId === undefined) return { named, exact: undefined };
+  const selected = audio === undefined ? audioId : nested;
+  const agreed = audio === undefined ? recordingId === undefined || recordingId === selected : recordingId === selected && (audioId === undefined || audioId === selected);
+  return { named, exact: agreed && typeof selected === "string" && recordingIdPattern.test(selected) && recordingIdPattern.test(id) ? selected : null };
+}
+
+const no = (status: number, code: string) => Response.json({ success: false, error: { code, message: "The Notes operation was refused" } }, { status });
+
+/** The store's erasure for good, as eliza's `eraseIn` does it: a voice note leaves a receipt for its phone to purge, and one whose recording is uncertain or shared is refused. */
+function erase(scene: NotesScene, body: Erasing): Response {
+  const asked = TrashErase.makeOption(body, strict);
+  if (asked._tag === "None") return no(400, "NOTES_VALIDATION_FAILED");
+  const review = asked.value;
+  if (scene.failing) return no(503, "NOTES_STORE_UNAVAILABLE");
+  if (review.expectedRevision !== scene.revision) return no(409, "NOTES_EDIT_CONFLICT");
+  const gone = scene.trash.filter((entry) => review.scope === "all" || (entry.note.id === review.id && entry.deletedAt === review.deletedAt));
+  if (review.scope === "entry" && gone.length === 0) return no(404, "NOTES_NOT_FOUND");
+  const pending = scene.recordingCleanup ?? [];
+  const uses = (audioId: string) => [...scene.notes, ...scene.trash.map((entry) => entry.note)].filter((one) => recordingOf(one).named.includes(audioId)).length;
+  const added: NotesTrashRecordingCleanup[] = [];
+  for (const { note: { id: noteId, ...rest }, deletedAt: at } of gone) {
+    const audioId = recordingOf({ id: noteId, ...rest }).exact;
+    if (audioId === null || pending.some((one) => one.noteId === noteId || one.audioId === audioId) || (audioId !== undefined && uses(audioId) !== 1)) return no(409, "NOTES_TRASH_RECORDING_UNAVAILABLE");
+    if (audioId !== undefined) added.push({ operationId: crypto.randomUUID(), noteId, audioId, deletedAt: at });
+  }
+  if (gone.length > 0) {
+    if (scene.refusing) return no(503, "NOTES_STORE_UNAVAILABLE");
+    scene.trash = scene.trash.filter((entry) => !gone.includes(entry));
+    scene.recordingCleanup = [...pending, ...added];
+    for (const [creation, made] of scene.creations) if (gone.some((entry) => entry.note.id === made)) scene.creations.delete(creation);
+    scene.revision += 1;
+  }
+  return Response.json({ success: true, data: { erased: gone.length, recordingCleanup: added, state: snapshot(scene) } });
+}
+
+const nativeCleanup = "/api/alpha-runtime/notes-recording-cleanup";
+
+/** Where the store stands on exactly this receipt, as eliza's `admittedCleanup` finds it: not held, still used by a note, or pending. */
+function cleanupOf(scene: NotesScene, receipt: NotesTrashRecordingCleanup): "absent" | "used" | "pending" {
+  const same = ({ operationId, noteId, audioId, deletedAt }: NotesTrashRecordingCleanup) =>
+    operationId === receipt.operationId && noteId === receipt.noteId && audioId === receipt.audioId && deletedAt === receipt.deletedAt;
+  if (!(scene.recordingCleanup ?? []).some(same)) return "absent";
+  const uses = (one: StickyNote) => one.id === receipt.noteId || recordingOf(one).named.includes(receipt.audioId);
+  return [...scene.notes, ...scene.trash.map((entry) => entry.note)].some(uses) ? "used" : "pending";
+}
+
+/** The agent's answer to its phone, as `notes-cleanup.vibe` gives it: the receipt is pending, or let go of once the phone confirms the erasure. */
+function nativeCleaned(scene: NotesScene, { phase, receipt: sent }: { phase: "prepare" | "confirm"; receipt: Receipt }): Response {
+  const asked = CleanupReceipt.makeOption(sent, strict);
+  if (asked._tag === "None") return Response.json({ status: "invalid" }, { status: 400 });
+  const receipt = asked.value;
+  if (scene.failing || cleanupOf(scene, receipt) !== "pending" || (phase === "confirm" && scene.refusing)) return Response.json({ status: "unavailable" }, { status: 409 });
+  if (phase === "prepare") return Response.json({ status: "pending" });
+  scene.recordingCleanup = scene.recordingCleanup?.filter((one) => one.operationId !== receipt.operationId);
+  return Response.json({ status: "confirmed" });
 }
 
 function contentOf(text: string): Pick<StickyNote, "title" | "body"> {
@@ -338,7 +642,17 @@ export function notesRoutes(scene: NotesScene, now: () => number): Route[] {
         };
         return scene.stateGate === undefined ? answer() : scene.stateGate.then(answer);
       }
-      if (request.method === "GET" && url.pathname === "/api/notes/trash/recordings") return Response.json({ success: true, data: [] });
+      if (request.method === "GET" && url.pathname === "/api/notes/trash/recordings") return scene.failing ? no(503, "NOTES_STORE_UNAVAILABLE") : Response.json({ success: true, data: scene.recordingCleanup ?? [] });
+      if (request.method === "POST" && url.pathname === "/api/notes/trash/recordings/complete") {
+        return request.json().then((body: Receipt) => {
+          const receipt = CleanupReceipt.makeOption(body, strict);
+          if (receipt._tag === "None") return no(400, "NOTES_VALIDATION_FAILED");
+          if (scene.failing) return no(503, "NOTES_STORE_UNAVAILABLE");
+          return cleanupOf(scene, receipt.value) === "absent" ? Response.json({ success: true, data: { acknowledged: false } }) : no(409, "NOTES_TRASH_RECORDING_UNAVAILABLE");
+        });
+      }
+      if (request.method === "POST" && url.pathname === nativeCleanup) return request.json().then((body: Parameters<typeof nativeCleaned>[1]) => nativeCleaned(scene, body));
+      if (request.method === "POST" && url.pathname === "/api/notes/trash/erase") return request.json().then((body: Erasing) => erase(scene, body));
       if (request.method === "POST" && url.pathname === "/api/notes/interact") {
         return request.json().then((body: unknown) => {
           const found = decoded(body);

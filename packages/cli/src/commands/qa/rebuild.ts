@@ -6,12 +6,19 @@ import { stripVTControlCharacters } from "node:util";
 import { stateOf } from "./services.ts";
 import { LockBusy, type Ran, inHeavySlot, locked, ran } from "./shell.ts";
 
+/**
+ * The Telegram application identity the local pack is built with, as a phone build carries one: no real app's, so the
+ * owner's Telegram is set up and signed out, and nothing reaches Telegram unless someone signs in, which the lever never does.
+ */
+const qaTelegramIdentity = { TELEGRAM_API_ID: "1", TELEGRAM_API_HASH: "0123456789abcdef0123456789abcdef" };
+
 /** One workspace package of the eliza tree the lever builds from. */
 interface ElizaPackage {
   readonly name: string;
   readonly dir: string;
   readonly builds: boolean;
   readonly needs: readonly string[];
+  readonly imports: readonly string[];
 }
 
 /** Why a package of the eliza tree is rebuilt, or is not. */
@@ -56,8 +63,9 @@ function workspace(eliza: string): Map<string, ElizaPackage> {
     if (!entry.isDirectory() || !fs.existsSync(path.join(dir, "package.json"))) continue;
     const manifest = readJson(path.join(dir, "package.json"));
     if (typeof manifest.name !== "string") continue;
-    const needs = Object.entries({ ...record(manifest.devDependencies), ...record(manifest.dependencies) }).flatMap(([name, range]) => typeof range === "string" && range.startsWith("workspace:") ? [name] : []);
-    found.set(manifest.name, { name: manifest.name, dir, builds: typeof record(manifest.scripts).build === "string", needs });
+    const inWorkspace = (named: unknown) => Object.entries(record(named)).flatMap(([name, range]) => typeof range === "string" && range.startsWith("workspace:") ? [name] : []);
+    const imports = inWorkspace(manifest.dependencies);
+    found.set(manifest.name, { name: manifest.name, dir, builds: typeof record(manifest.scripts).build === "string", needs: [...inWorkspace(manifest.devDependencies), ...imports], imports });
   }
   return found;
 }
@@ -83,6 +91,18 @@ function ordered(roots: readonly string[], names: ReadonlyMap<string, ElizaPacka
   };
   for (const root of roots) place(root);
   return [...placed.values()];
+}
+
+/** `roots` and every workspace package they import at run time, directly or through another. */
+function imported(roots: readonly string[], names: ReadonlyMap<string, ElizaPackage>): ReadonlySet<string> {
+  const reached = new Set<string>();
+  const reach = (name: string) => {
+    if (reached.has(name)) return;
+    reached.add(name);
+    for (const next of names.get(name)?.imports ?? []) reach(next);
+  };
+  for (const root of roots) reach(root);
+  return reached;
 }
 
 /** The newest file under `targets`, files or directories, with its time. */
@@ -112,7 +132,7 @@ const edited = (eliza: string, dir: string) => execFileSync("git", ["status", "-
 /**
  * Whether `found` must be built: it has no build, it was built from the pinned source by the pack's own clone and is
  * unedited here, so that build is taken, or a file a build reads is newer than its last build. A package that neither
- * tree has built, that is unedited and that nothing names by itself is read by no one, and is left alone.
+ * tree has built, that is unedited and that no root imports, directly or through another, is read by no one, and is left alone.
  */
 function staleness(eliza: string, clone: string, found: ElizaPackage, named: boolean): Staleness {
   const built = builtAt(found.dir);
@@ -167,16 +187,18 @@ async function keeping(dist: string, build: () => Promise<Ran>): Promise<Ran> {
 
 /**
  * The spec owners of `root` whose generated code is behind their spec: an owner is a directory of `spec/`, behind when a
- * file of it is newer than the mark `stamps` holds for it, or, with no mark yet, when Git shows it edited. `whole` says a
- * spec outside every owner's directory changed, which every owner may read.
+ * file of it is newer than the mark `stamps` holds for it. With no mark yet, `unmarked` says which: "edited" where only
+ * an edit Git shows can put it behind (the pinned eliza, generated whole by `pnpm eliza`), "stale" where a merge or pull
+ * can bring a spec its generated code predates (Alpha's tree). `whole` says a spec outside every owner's directory
+ * changed, which every owner may read.
  */
-function behind(root: string, stamps: string): { readonly owners: readonly string[]; readonly whole: boolean } {
+function behind(root: string, stamps: string, unmarked: "edited" | "stale"): { readonly owners: readonly string[]; readonly whole: boolean } {
   const editedFiles = execFileSync("git", ["status", "--porcelain", "--", "spec"], { cwd: root, encoding: "utf8" }).split("\n").flatMap((line) => line.length > 3 ? [line.slice(3).trim()] : []);
   const editedOwners = new Set(editedFiles.map((file) => file.split("/")[1] ?? ""));
   const marked = (name: string) => fs.statSync(path.join(stamps, `${name}.stamp`), { throwIfNoEntry: false })?.mtimeMs;
   const stale = (name: string, target: string) => {
     const mark = marked(name);
-    return mark === undefined ? editedOwners.has(name) : newestUnder([target]).at > mark;
+    return mark === undefined ? unmarked === "stale" || editedOwners.has(name) : newestUnder([target]).at > mark;
   };
   const entries = fs.readdirSync(path.join(root, "spec"), { withFileTypes: true }).filter((entry) => entry.name !== "lock.json");
   return {
@@ -238,8 +260,8 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
    * agents' gen lock, or all of it where a spec every owner may read changed or an owner cannot be generated alone. An
    * owner is marked as of when its generation began, so a spec edited meanwhile is behind again.
    */
-  const generated = async (label: string, tree: string, stamps: string): Promise<boolean> => {
-    const stale = behind(tree, stamps);
+  const generated = async (label: string, tree: string, stamps: string, unmarked: "edited" | "stale"): Promise<boolean> => {
+    const stale = behind(tree, stamps, unmarked);
     if (stale.owners.length === 0 && !stale.whole) return true;
     const gen = (heard: (line: string) => void, ...more: string[]) => ran(tree, "node", ["vibestack/spec.ts", "gen", ...more], heard);
     const all = async () => {
@@ -271,9 +293,10 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
   };
   const built = async () => {
     let failed = false;
+    const read = imported(roots, names);
     for (const found of ordered(roots, names)) {
       if (!found.builds) continue;
-      const state = staleness(eliza, clone, found, roots.includes(found.name));
+      const state = staleness(eliza, clone, found, read.has(found.name));
       if (state.kind === "fresh") continue;
       if (state.kind === "seeded") {
         if (!dry) {
@@ -301,13 +324,14 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
     const why = pinPack ? "asked for the pack of the pinned eliza, with none of this tree's eliza edits"
       : newer.length === 0 ? "the pack was last built from another eliza tree"
       : `${newer.slice(0, 4).join(", ")}${newer.length > 4 ? ` and ${newer.length - 4} more` : ""} changed since the pack was built`;
-    const ok = await done("build the agent pack", why, (heard) => keeping(path.join(root, "apps/agent/dist"), () => ran(path.join(root, "apps/agent"), "pnpm", ["run", "build"], heard, pinPack ? {} : { ALPHA_ELIZA_PACK_DIR: eliza })));
+    const ok = await done("build the agent pack", why, (heard) => keeping(path.join(root, "apps/agent/dist"), () => ran(path.join(root, "apps/agent"), "pnpm", ["run", "build"], heard, pinPack ? qaTelegramIdentity : { ...qaTelegramIdentity, ALPHA_ELIZA_PACK_DIR: eliza })));
     if (ok && !dry) fs.writeFileSync(path.join(root, "apps/agent/dist/qa-packed-from"), source);
     return ok && !failed;
   };
   const work = async () => {
-    const elizaGenerated = await generated("eliza", eliza, path.join(eliza, ".alpha/qa-gen"));
-    const alphaGenerated = await generated("alpha", root, path.join(root, ".cache/qa-gen"));
+    if (!dry) keptOutOfCommits(eliza);
+    const elizaGenerated = await generated("eliza", eliza, path.join(eliza, ".alpha/qa-gen"), "edited");
+    const alphaGenerated = await generated("alpha", root, path.join(root, ".cache/qa-gen"), "stale");
     const allBuilt = await (dry ? built() : inHeavySlot(said, built));
     return elizaGenerated && alphaGenerated && allBuilt;
   };
@@ -319,4 +343,10 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
 export function packedFrom(root: string): string | undefined {
   const file = path.join(root, "apps/agent/dist/qa-packed-from");
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
+}
+
+/** Alpha's own files in the eliza tree (`.alpha/`: the agent pack, its stamps and generated marks), ignored by that tree's git through an ignore file of their own, so a commit there carries only eliza's source. */
+function keptOutOfCommits(eliza: string): void {
+  fs.mkdirSync(path.join(eliza, ".alpha"), { recursive: true });
+  fs.writeFileSync(path.join(eliza, ".alpha/.gitignore"), "*\n");
 }

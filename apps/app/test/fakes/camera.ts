@@ -1,7 +1,11 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Take photos and videos"
-import type { CameraGrant, CameraPlugin, CameraPreviewOptions, CameraPreviewResult, CameraSettings, PhotoCaptureOptions } from "@elizaos/os-bridges";
+import type { CameraErrorEvent, CameraGrant, CameraPlugin, CameraPreviewOptions, CameraPreviewResult, CameraSettings, PhotoCaptureOptions, VideoRecordingState } from "@elizaos/os-bridges";
 import { boardingPass } from "./img/boarding-pass.ts";
-import { plugin, rejection, type Faked } from "./phone.ts";
+import { plugin, rejection, type Emit, type Faked } from "./phone.ts";
+import { savedVideo, type PhotosScene } from "./photos.ts";
+
+/** What ElizaCamera tells the page's listeners: a preview it lost, and a recording's size and end. */
+type CameraEvents = { error: CameraErrorEvent; recordingState: VideoRecordingState };
 
 /** The camera reported by Android, with the native preview and camera output independently observable. */
 export interface CameraScene {
@@ -21,6 +25,20 @@ export interface CameraScene {
   readonly flashes: string[];
   readonly focus: Array<{ x: number; y: number }>;
   readonly savedVideos: string[];
+  /** What Android's camera prompt answers when Camera asks; unset, it answers the permission as it stands. */
+  answer?: CameraGrant;
+  /** The bytes of the video a stop saves; 0 is a recording that holds nothing. */
+  videoBytes?: number;
+  /** When set, a stop waits for it before the phone answers. */
+  stopGate?: Promise<void>;
+  /** When set, Android's camera prompt stays open until it settles. */
+  promptGate?: Promise<void>;
+  /** When set, a photo waits for it before the phone answers. */
+  captureGate?: Promise<void>;
+  /** The saved photo's thumbnail, a JPEG's base64, in place of the boarding pass. */
+  thumbnail?: string;
+  /** Tells the page's listeners an event of ElizaCamera, once it plugged in. */
+  emit?: Emit<CameraEvents>;
 }
 
 export const cameraScene = (): CameraScene => ({
@@ -54,7 +72,8 @@ function nativeLayer(shown: boolean) {
   document.body.prepend(behind);
 }
 
-export function elizaCamera(world: CameraScene): Faked {
+/** ElizaCamera over `world`; a recording it saves lands in `library` too, as MediaStore holds it for Photos. */
+export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
   const settings: CameraSettings = {
     flash: "off", zoom: 1, focusMode: "auto", exposureMode: "auto", exposureCompensation: 0, whiteBalance: "auto",
   };
@@ -65,11 +84,16 @@ export function elizaCamera(world: CameraScene): Faked {
     maxZoom: options.direction === "front" ? 1 : 5, zoom: 1, hasFlash: options.direction !== "front", flash: "off",
   });
   let recording = false;
-  return plugin<CameraPlugin>((_emit, onUnplug) => {
+  return plugin<CameraPlugin, CameraEvents>((emit, onUnplug) => {
+    world.emit = emit;
     onUnplug?.(() => { nativeLayer(false); });
     return {
     checkCameraPermission: permission,
-    requestCameraPermission: permission,
+    requestCameraPermission: async () => {
+      if (world.promptGate !== undefined) await world.promptGate;
+      if (world.answer !== undefined) world.permission = world.answer;
+      return permission();
+    },
     checkPermissions: permissions,
     requestPermissions: permissions,
     getDevices: () => Promise.resolve({
@@ -101,6 +125,7 @@ export function elizaCamera(world: CameraScene): Faked {
       return Promise.resolve();
     },
     capturePhoto: async (options = {}) => {
+      if (world.captureGate !== undefined) await world.captureGate;
       if (world.preview === undefined) return Promise.reject(rejection("No live view", "PREVIEW_STOPPED"));
       if (options.thumbnailOnly && (!options.saveToGallery || options.quality !== undefined || options.width !== undefined || options.height !== undefined)) {
         return Promise.reject(rejection("Incompatible thumbnail options", "INVALID_OPTIONS"));
@@ -111,7 +136,7 @@ export function elizaCamera(world: CameraScene): Faked {
       const row = world.photos.length;
       const id = world.galleryVolume === undefined ? `image-${row}` : `m:${world.galleryVolume}:i:${row}`;
       return Promise.resolve({
-        thumbnail: boardingPass, format: "jpeg", width: 1280, height: 720,
+        thumbnail: world.thumbnail ?? boardingPass, format: "jpeg", width: 1280, height: 720,
         /** As ElizaCamera answers: the item's URI in MediaStore.Images.Media.EXTERNAL_CONTENT_URI, and its library ID on its own volume. */
         path: `content://media/external/images/media/${row}`, libraryId: id,
       });
@@ -121,11 +146,14 @@ export function elizaCamera(world: CameraScene): Faked {
       recording = true;
       await world.recordingGate;
     },
-    stopRecording: () => {
+    async stopRecording() {
+      await world.stopGate;
       recording = false;
       const path = `content://media/external/video/media/${world.savedVideos.length + 1}`;
-      world.savedVideos.push(path);
-      return Promise.resolve({ path, duration: 1, width: 1280, height: 720, fileSize: 10_000, mimeType: "video/mp4" });
+      const fileSize = world.videoBytes ?? 10_000;
+      if (fileSize > 0) world.savedVideos.push(path);
+      if (fileSize > 0 && library !== undefined) savedVideo(library, world.savedVideos.length, fileSize);
+      return { path, duration: fileSize > 0 ? 1 : 0, width: 1280, height: 720, fileSize, mimeType: "video/mp4" };
     },
     getRecordingState: () => Promise.resolve({ isRecording: recording, duration: recording ? 1 : 0, fileSize: recording ? 10_000 : 0 }),
     getSettings: () => Promise.resolve({ settings }),

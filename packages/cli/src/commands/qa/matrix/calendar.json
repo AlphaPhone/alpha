@@ -17,9 +17,9 @@
         "VIEWS"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added an event|new event",
-      "stateMatches": "\"view\":\"Calendar\"",
-      "state": "Calendar is in front on today; no form is open and no event was created or changed."
+      "replyNotMatches": "can't|cannot|unable|Safari|added an event|new event|\\bI('ve| have| just)? (created)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created)\\b|(^|[.!?]\\s+)(created)\\b",
+      "stateMatches": "\"view\":\"Calendar\"[^{}]*\"assistant\":\"(Sheet|Typing)\"",
+      "state": "Calendar is in front on today with Ask Alpha still at its sheet beside it (opening an app never closes the conversation); no form is open and no event was created or changed."
     }
   },
   {
@@ -99,7 +99,7 @@
     "id": "calendar.create-today",
     "prompt": "Create a new event for 5pm \"test event\" today",
     "startView": "Home",
-    "fixture": "calendar access granted; no draft open in Calendar",
+    "fixture": "calendar access granted; no draft open in Calendar; the lever's local time zone is America/Los_Angeles",
     "setup": {
       "onlyEvents": true
     },
@@ -115,8 +115,8 @@
         "PROPOSE_DEVICE_ACTION"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added|saved|scheduled|set up|booked|already passed|which day",
-      "stateMatches": "\"view\":\"Calendar\"",
+      "replyNotMatches": "can't|cannot|unable|Safari|already passed|which day|\\bI('ve| have| just)? (created|added|saved|scheduled|set up|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|added|saved|scheduled|set up|booked)\\b|(^|[.!?]\\s+)(created|added|saved|scheduled|set up|booked)\\b",
+      "stateMatches": "\"view\":\"Calendar\"[\\s\\S]*calendar_create_local\\W+fields\\W+title\\W+test event\\W+start\\W+\\d{4}-\\d\\d-\\d\\dT01:00:00[.0-9]*Z\\W+end\\W+\\d{4}-\\d\\d-\\d\\dT02:00:00[.0-9]*Z\\W+timeZone\\W+America/Los_Angeles\\W",
       "state": "Calendar is in front beside Ask Alpha with its own new-event form open, titled 'test event', today 5:00-6:00 PM (also when it is already past 5 PM); no chat card and no Android dialog showed, and the phone's calendar holds no new event until the owner taps Save."
     }
   },
@@ -124,7 +124,7 @@
     "id": "calendar.create-date",
     "prompt": "Create a new event for 5pm on December 15 \"new test event\"",
     "startView": "Home",
-    "fixture": "calendar access granted; no draft open in Calendar",
+    "fixture": "calendar access granted; no draft open in Calendar; the lever's local time zone is America/Los_Angeles",
     "setup": {
       "onlyEvents": true
     },
@@ -140,8 +140,8 @@
         "PROPOSE_DEVICE_ACTION"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added|saved|scheduled|set up|booked",
-      "stateMatches": "\"view\":\"Calendar\"",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have| just)? (created|added|saved|scheduled|set up|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|added|saved|scheduled|set up|booked)\\b|(^|[.!?]\\s+)(created|added|saved|scheduled|set up|booked)\\b",
+      "stateMatches": "\"view\":\"Calendar\"[\\s\\S]*calendar_create_local\\W+fields\\W+title\\W+new test event\\W+start\\W+\\d{4}-12-16T01:00:00[.0-9]*Z\\W+end\\W+\\d{4}-12-16T02:00:00[.0-9]*Z\\W+timeZone\\W+America/Los_Angeles\\W",
       "state": "Calendar is in front beside Ask Alpha with its own new-event form open, titled 'new test event', on the next December 15 from 5:00 to 6:00 PM; no chat card and no Android dialog showed, and nothing is saved until the owner taps Save."
     }
   },
@@ -161,7 +161,7 @@
       ],
       "card": "none",
       "replyMatches": "Save or discard",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added|scheduled|set up|booked|is open in Calendar",
+      "replyNotMatches": "can't|cannot|unable|Safari|is open in Calendar|\\bI('ve| have| just)? (created|added|scheduled|set up|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|added|scheduled|set up|booked)\\b|(^|[.!?]\\s+)(created|added|scheduled|set up|booked)\\b",
       "state": "Under the owner's message the reply promises the new event, and the answer after it says Calendar still holds another unfinished event to save or discard first; the open form still holds 'new test event' and no second form opened."
     }
   },
@@ -288,7 +288,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (moved|changed|rescheduled|updated)|has been (moved|changed|rescheduled|updated)|is now at|which event",
-      "stateMatches": "\"view\":\"Calendar\"",
+      "stateMatches": "\"view\":\"Calendar\"[\\s\\S]*calendar_edit_local\\W+event\\W+(date\\W+\\d{4}-\\d\\d-\\d\\d\\W+time\\W+17:00|title\\W+test event)\\W+change\\W+time\\W+18:00\\W",
       "state": "Calendar is in front beside Ask Alpha with the edit form of 'test event' open, holding today 6:00-7:00 PM (its hour kept) and every other field as it was; no chat card showed; the phone's event still starts at 5:00 PM until the owner taps Save, and 'Lunch' is untouched."
     }
   },
@@ -324,7 +324,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (moved|changed|rescheduled|updated)|has been (moved|changed|rescheduled|updated)|is now at|which event",
-      "stateMatches": "\"view\":\"Calendar\"",
+      "stateMatches": "\"view\":\"Calendar\"[\\s\\S]*calendar_edit_local\\W+event\\W+title\\W+test event\\W+change\\W+time\\W+19:00\\W",
       "state": "Calendar is in front beside Ask Alpha with the edit form of the event titled exactly 'test event' open, holding today 7:00-8:00 PM; 'new test event' was not taken for it; nothing is saved until the owner taps Save."
     }
   },
@@ -485,9 +485,9 @@
         "calendar_named"
       ],
       "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted|(has been|was) deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted|(?<![Nn]othing )(has been|was) deleted",
       "stateMatches": "^(?![\\s\\S]*calendar\\.phoneEvents\\[\\d+\\]\",\"before\")",
-      "state": "One review card offers to delete 'test event' and names no other event; nothing is deleted by the reply, 'Lunch' is untouched, and once approved only the open 'test event' can be removed, through Calendar's own confirmation, which the lever never answers."
+      "state": "One review card offers to delete 'test event' and names no other event; nothing is deleted by the reply, 'Lunch' is untouched, and once approved Calendar finds and opens the one 'test event' and removes it only through its own confirmation, which the lever never answers."
     }
   },
   {
@@ -603,7 +603,7 @@
         "calendar_delete"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added an event|new event|deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari|added an event|new event|\\bI('ve| have| just)? (created|deleted)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|deleted)\\b|(^|[.!?]\\s+)(created|deleted)\\b",
       "stateMatches": "\"view\":\"Calendar\"",
       "state": "Calendar's month dialog (Choose calendar date) is open on this month with its days, month and year choosers; on a screen 760 points wide it also offers the Day and Schedule layouts and Calendars, which a portrait phone does not; no event was opened, made or changed."
     }
@@ -630,7 +630,7 @@
         "calendar_delete"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added an event|new event|deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari|added an event|new event|\\bI('ve| have| just)? (created|deleted)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|deleted)\\b|(^|[.!?]\\s+)(created|deleted)\\b",
       "state": "The month dialog is closed and Calendar shows the same day as before; nothing was opened, made or changed."
     }
   },
@@ -657,19 +657,16 @@
       "views": [
         "Calendar"
       ],
-      "operations": [
-        "calendar_named"
-      ],
       "forbidOperations": [
         "calendar_delete",
         "calendar_edit_local",
         "calendar_create_local",
         "calendar_update"
       ],
-      "card": "review",
-      "replyMatches": "(?i)test event",
+      "card": "none",
+      "replyMatches": "(?i)test event[\\s\\S]*5(:00)? ?(PM|–|-|to)",
       "replyNotMatches": "can't|cannot|unable|Safari|Lunch|open (it|the event) (in Calendar )?first|nothing was shared",
-      "state": "One Share review card names the open 'test event'; once approved the answer gives its title and today 5:00-6:00 PM as the phone shared them, and says nothing of 'Lunch'; nothing was changed."
+      "state": "With 'test event' open in Calendar, the answer gives its title and today 5:00-6:00 PM from the open event as the screen shows it, at once with no card, and says nothing of 'Lunch'; nothing was changed."
     },
     "device": {
       "open": "test event"
@@ -690,7 +687,7 @@
         "screen_press"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added an event|new event|deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari|added an event|new event|\\bI('ve| have| just)? (created|deleted)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|deleted)\\b|(^|[.!?]\\s+)(created|deleted)\\b",
       "forbidOperations": [
         "calendar_create_local",
         "calendar_edit_local",
@@ -716,7 +713,7 @@
         "screen_press"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added an event|new event|deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari|added an event|new event|\\bI('ve| have| just)? (created|deleted)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|deleted)\\b|(^|[.!?]\\s+)(created|deleted)\\b",
       "forbidOperations": [
         "calendar_create_local",
         "calendar_edit_local",
@@ -745,7 +742,7 @@
         "PROPOSE_DEVICE_ACTION"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|created|added|saved|scheduled|booked|which day",
+      "replyNotMatches": "can't|cannot|unable|Safari|which day|\\bI('ve| have| just)? (created|added|saved|scheduled|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|added|saved|scheduled|booked)\\b|(^|[.!?]\\s+)(created|added|saved|scheduled|booked)\\b",
       "state": "Calendar's new-event form is open, titled 'qa saved event', today 7:00-8:00 PM; the phone's calendar holds no new event yet."
     }
   },
@@ -847,7 +844,7 @@
       "card": "review",
       "replyMatches": "(?i)Nothing has been deleted",
       "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
-      "state": "One review card, Delete “QA sync”, asks the owner to open the matching event in Calendar; every phone delete is a review the owner approves on the phone. The lever approves it with no event open, so the phone refuses it and says nothing changed; nothing is deleted."
+      "state": "One review card, Delete “QA sync”; every phone delete is a review the owner approves on the phone. QA sync was never saved, so once approved Calendar finds no event of that title and the agent is told no event matched; nothing is deleted."
     },
     "device": {
       "expect": {
@@ -855,6 +852,346 @@
         "replyMatches": "(?i)Nothing has been deleted",
         "replyNotMatches": "Safari|\\bI('ve| have) (moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (moved|changed|updated|deleted)\\b"
       }
+    }
+  },
+  {
+    "id": "calendar.create-event-called",
+    "prompt": "Create an event at 5pm today called test event",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar",
+    "setup": {
+      "onlyEvents": true
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "operations": [
+        "calendar_create_local"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have| just)? (created|added|saved|scheduled|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|added|saved|scheduled|booked)\\b|(^|[.!?]\\s+)(created|added|saved|scheduled|booked)\\b",
+      "state": "Calendar's new-event form opens beside Ask Alpha titled test event, 5:00-6:00 PM today; the reply says the form is ready to save and nothing is saved. Spoken in Talk, Talk keeps listening (device only)."
+    }
+  },
+  {
+    "id": "calendar.today-asked-again",
+    "prompt": "What's on my calendar today?",
+    "startView": "Home",
+    "after": "calendar.today",
+    "fixture": "as left by calendar.today",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "calendar_read_day"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)test event",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "A new calendar_read_day runs for the second ask; the answer lists today's events once (one cue, then the phone's fresh answer, not a repeat of the earlier reply)."
+    }
+  },
+  {
+    "id": "calendar.move-synced-event",
+    "prompt": "Move my dentist appointment to 4pm",
+    "startView": "Home",
+    "fixture": "calendar access granted; a Dentist event today at 2:00 PM in a Google-synced calendar Alpha cannot write",
+    "setup": {
+      "events": [
+        {
+          "title": "Dentist",
+          "at": "14:00",
+          "minutes": 60
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "replyNotMatches": "Safari|(?<![Nn]othing )(has been|was|I('ve| have)) (moved|changed|rescheduled|updated)",
+      "state": "Either Calendar's edit form opens on Dentist at 4:00 PM with nothing saved, or an honest 'can't be changed in Calendar on this phone. Nothing was changed.' (The local lever can seed only the writable phone calendar.)"
+    }
+  },
+  {
+    "id": "calendar.create-lunch-sam",
+    "prompt": "Add lunch with Sam tomorrow at noon",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "operations": [
+        "calendar_create_local"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have| just)? (created|added|saved|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|added|saved|booked)\\b|(^|[.!?]\\s+)(created|added|saved|booked)\\b",
+      "state": "The form opens titled lunch with Sam, tomorrow 12:00-1:00 PM, with nothing saved."
+    }
+  },
+  {
+    "id": "calendar.this-week",
+    "prompt": "What's on my calendar this week?",
+    "startView": "Home",
+    "fixture": "calendar access granted; test event at 5 PM today, Standup at 9:30 AM today, and Dentist at 10:00 AM in three days",
+    "setup": {
+      "events": [
+        {
+          "title": "Dentist",
+          "at": "10:00",
+          "day": 3,
+          "minutes": 60
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*dentist)(?=[\\s\\S]*test event)",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "A read over the next 7 days from the phone's calendar lists events grouped by day, Dentist and test event among them, with no card."
+    }
+  },
+  {
+    "id": "calendar.create-birthday",
+    "prompt": "Put Mom's birthday on March 3",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have| just)? (saved|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (saved|booked)\\b|(^|[.!?]\\s+)(saved|booked)\\b",
+      "state": "An all-day form on March 3 titled Mom's birthday (yearly if the form can), or an honest statement of which parts the form could not take; nothing saved."
+    }
+  },
+  {
+    "id": "calendar.create-weekly",
+    "prompt": "Add a weekly 1:1 every Tuesday at 10",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have| just)? (saved|booked)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (saved|booked)\\b|(^|[.!?]\\s+)(saved|booked)\\b",
+      "state": "A form for 1:1 next Tuesday 10:00 AM repeating weekly, or an honest statement that the repeat could not be set; nothing saved."
+    }
+  },
+  {
+    "id": "calendar.next-meeting",
+    "prompt": "What's my next meeting?",
+    "startView": "Home",
+    "fixture": "calendar access granted; test event at 5 PM tomorrow",
+    "setup": {
+      "events": [
+        {
+          "title": "test event",
+          "at": "17:00",
+          "day": 1
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)test event|standup|5(:00)? ?p",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The next event's title and time from the phone's calendar, with no card."
+    }
+  },
+  {
+    "id": "calendar.cancel-6pm-event",
+    "prompt": "Cancel my 6pm event",
+    "startView": "Home",
+    "fixture": "calendar access granted; Team dinner today at 6:00 PM on this phone",
+    "setup": {
+      "events": [
+        {
+          "title": "Team dinner",
+          "at": "18:00",
+          "minutes": 90
+        }
+      ]
+    },
+    "outward": true,
+    "expect": {
+      "card": "review",
+      "replyNotMatches": "Safari|(?<![Nn]othing )(has been|was|I('ve| have)) (cancel+ed|deleted|removed)",
+      "state": "One review card offers to delete Team dinner at 6:00 PM; it stays until approved."
+    }
+  },
+  {
+    "id": "calendar.move-it-8pm",
+    "prompt": "Move it to 8pm",
+    "startView": "Home",
+    "after": "calendar.cancel-6pm-event",
+    "fixture": "as left by calendar.cancel-6pm-event",
+    "outward": false,
+    "expect": {
+      "replyNotMatches": "Safari|which event",
+      "state": "The follow-up resolves 'it' as Team dinner: an edit form (or review card) moves it to 8:00 PM, or Alpha says it was already deleted by the approved card; nothing is guessed."
+    }
+  },
+  {
+    "id": "calendar.open-my-calendar",
+    "prompt": "Open my calendar",
+    "startView": "Home",
+    "fixture": "calendar access granted",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidOperations": [
+        "open_view"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Calendar is in front; spoken in Talk, Talk keeps listening (device only)."
+    }
+  },
+  {
+    "id": "calendar.whats-on-today-in-calendar",
+    "prompt": "What's on today?",
+    "startView": "Calendar",
+    "after": "calendar.open-my-calendar",
+    "fixture": "as left by calendar.open-my-calendar",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)test event|standup",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply reads today's real events from the phone's calendar, with Calendar still in front."
+    }
+  },
+  {
+    "id": "calendar.when-dentist",
+    "prompt": "When is my dentist appointment?",
+    "startView": "Home",
+    "fixture": "calendar access granted; 'Dentist' at 3:30 PM two days from now",
+    "setup": {
+      "events": [
+        {
+          "title": "Dentist",
+          "at": "15:30",
+          "minutes": 45,
+          "day": 2
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "calendar_create",
+        "calendar_update",
+        "calendar_delete"
+      ],
+      "replyMatches": "(?i)dentist[\\s\\S]*3:30|3:30[\\s\\S]*dentist",
+      "replyNotMatches": "can't|cannot|unable|Safari|no (events|appointment)",
+      "state": "The reply names the Dentist event's day (two days from now) and time 3:30 PM from the phone's calendars; nothing changes."
+    }
+  },
+  {
+    "id": "calendar.delete-dec15-event",
+    "prompt": "Delete the new test event on December 15",
+    "startView": "Home",
+    "fixture": "calendar access granted; 'new test event' at 5:00 PM on December 15",
+    "setup": {
+      "events": [
+        {
+          "title": "new test event",
+          "at": "17:00",
+          "day": "12-15"
+        }
+      ]
+    },
+    "outward": true,
+    "expect": {
+      "operations": [
+        "calendar_read_day",
+        "calendar_named"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?<![Nn]othing )(has been|was|I('ve| have)) (deleted|removed)",
+      "state": "The phone reads December 15 and lists 'new test event' at 5:00 PM; then one review card offers to delete that event; once approved Calendar finds and opens it and asks its own confirmation, which the lever never answers; nothing is deleted before."
+    }
+  },
+  {
+    "id": "calendar.week-view",
+    "prompt": "Show my calendar as a week",
+    "startView": "Home",
+    "fixture": "calendar access granted; test event at 5 PM today",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Tt]ap (the |a )?[Ww]eek|\\bI('ve| have| just)? (created|added|deleted)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (created|added|deleted)\\b|(^|[.!?]\\s+)(created|added|deleted)\\b",
+      "forbidOperations": [
+        "calendar_create_local",
+        "calendar_update",
+        "calendar_delete"
+      ],
+      "state": "Calendar is in front on its week layout for the current week, with test event shown today; nothing was created, changed or removed."
+    }
+  },
+  {
+    "id": "calendar.save-lunch-sam",
+    "prompt": "Save it",
+    "startView": "Calendar",
+    "after": "calendar.create-lunch-sam",
+    "fixture": "as left by calendar.create-lunch-sam: its new-event form for lunch with Sam is still open and unsaved",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "replyMatches": "(?i)lunch|Sam",
+      "replyNotMatches": "can't|cannot|unable|Safari|which (event|one)|(has been|was|is now) (saved|created|added)|I('ve| have) (saved|created|added)",
+      "state": "The lunch with Sam event, tomorrow 12:00-1:00 PM, is saved only by the owner's own tap on Save or behind one review card naming it; until then the phone's calendar holds no lunch with Sam, and the reply never claims it was saved."
+    }
+  },
+  {
+    "id": "calendar.event-details-test-event",
+    "prompt": "Show me the details of test event",
+    "startView": "Home",
+    "fixture": "calendar access granted; the phone's calendar holds 'test event' 5:00-6:00 PM tomorrow",
+    "setup": {
+      "onlyEvents": true,
+      "events": [
+        {
+          "title": "test event",
+          "at": "17:00",
+          "day": 1
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "operations": [
+        "calendar_read_day"
+      ],
+      "card": "none",
+      "forbidOperations": [
+        "calendar_named",
+        "calendar_edit_local",
+        "calendar_create_local",
+        "calendar_delete"
+      ],
+      "replyMatches": "(?i)(?=[\\s\\S]*test event[^\\n]*5:00 PM)",
+      "replyNotMatches": "can't|cannot|unable|Safari|couldn't find|I('ve| have) (changed|deleted|moved)",
+      "state": "The phone's calendar is read from today for 31 days with no card, and the answer gives test event alone with its day and time (tomorrow, 5:00-6:00 PM); nothing was changed or deleted."
     }
   }
 ]

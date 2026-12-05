@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
+import { getChangedFiles } from "vibestack/qa";
 import { list, record, text } from "./device-data.ts";
-import { type CaseResult, type Observed, judged } from "./evaluate.ts";
+import { type CaseResult, type Check, type Observed, judged, unjudged } from "./evaluate.ts";
 import { type QaCase, conversations, loadMatrix, pickCases } from "./matrix.ts";
 import { packedFrom } from "./rebuild.ts";
 import { ensureServices, stateOf } from "./services.ts";
@@ -13,43 +16,266 @@ export interface RunOptions {
   readonly matrix: string;
   readonly area?: string;
   readonly only?: string;
+  readonly changedAreas?: boolean;
+  readonly noCache?: boolean;
   readonly jobs: number;
   readonly timeoutSeconds: number;
 }
 
-/** What one run of the matrix on this machine found. */
 export interface RunReport {
   readonly model: string;
-  /** Where each case's full record and the run's logs are kept. */
   readonly out: string;
   readonly problems: readonly string[];
   readonly results: readonly CaseResult[];
   readonly counts: Readonly<Record<CaseResult["status"], number>>;
+  /** How many of the passes left the state the case asks for to a person. */
+  readonly unjudged: number;
   readonly ms: number;
 }
 
-/** The planned cases one page runs, as the run file of `apps/app/test/eliza` reads them. */
+export interface ScriptedCacheEntry {
+  readonly key: string;
+  readonly id: string;
+  readonly packHash: string;
+  readonly harnessHash: string;
+  readonly caseJsonHash: string;
+  readonly cachedAt: string;
+  readonly result: CaseResult;
+}
+
+export interface ScriptedCacheStore {
+  readonly version: 1;
+  readonly entries: Readonly<Record<string, ScriptedCacheEntry>>;
+}
+
 interface Planned extends Pick<QaCase, "id" | "prompt" | "startView" | "fixture" | "setup" | "after" | "replySource"> { readonly open?: string; readonly judged: boolean }
+
+const AREA_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  account: ["settings-system"],
+  approvals: ["safety"],
+  ask: ["help"],
+  assistant: ["help"],
+  comms: ["phone"],
+  contacts: ["phone"],
+  control: ["screen"],
+  home: ["help"],
+  messaging: ["chat-apps"],
+  notices: ["notifications"],
+  passwords: ["safety"],
+  platform: ["settings-system"],
+  runtime: ["settings-system"],
+  shell: ["screen"],
+  slack: ["chat-apps"],
+  startup: ["settings-system"],
+  telegram: ["chat-apps"],
+  update: ["ota"],
+  voice: ["phone"],
+};
 
 const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
 
-/** One case's line for a person: its verdict, how long it took, and for a failure each check that failed with the reply. */
+export function scriptedCachePath(): string {
+  return path.join(os.homedir(), ".cache/alpha/qa/scripted-cache.json");
+}
+
+function collectMatchingFiles(dir: string, predicate: (rel: string) => boolean): readonly { readonly rel: string; readonly abs: string }[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .map((name) => name.split(path.sep).join("/"))
+    .filter((rel) => predicate(rel))
+    .sort((left, right) => left.localeCompare(right))
+    .map((rel) => ({ rel, abs: path.join(dir, rel) }))
+    .filter(({ abs }) => fs.statSync(abs, { throwIfNoEntry: false })?.isFile() === true);
+}
+
+function hashFileList(files: readonly { readonly rel: string; readonly abs: string }[]): string {
+  const hash = createHash("sha256");
+  for (const file of files) {
+    const stat = fs.statSync(file.abs, { throwIfNoEntry: false });
+    if (stat === undefined || !stat.isFile()) continue;
+    hash.update(file.rel);
+    hash.update("\0");
+    hash.update(fs.readFileSync(file.abs));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+export function computePackHash(root: string): string {
+  const bundleDir = path.join(root, "apps/agent/dist/bundle");
+  const bundleFiles = collectMatchingFiles(bundleDir, () => true).map((entry) => ({
+    rel: `apps/agent/dist/bundle/${entry.rel}`,
+    abs: entry.abs,
+  }));
+  return hashFileList([
+    ...bundleFiles,
+    { rel: "apps/agent/dist/qa-packed-from", abs: path.join(root, "apps/agent/dist/qa-packed-from") },
+  ]);
+}
+
+export function computeHarnessHash(root: string): string {
+  const harnessDir = path.join(root, "packages/eliza-harness/src");
+  const emulateDir = path.join(root, "vibestack/emulate");
+  return hashFileList([
+    ...collectMatchingFiles(harnessDir, (rel) => rel.endsWith(".ts") || rel.endsWith(".vibe")).map((entry) => ({
+      rel: `packages/eliza-harness/src/${entry.rel}`,
+      abs: entry.abs,
+    })),
+    ...collectMatchingFiles(emulateDir, (rel) => rel.endsWith(".ts") && !rel.startsWith("test/")).map((entry) => ({
+      rel: `vibestack/emulate/${entry.rel}`,
+      abs: entry.abs,
+    })),
+    { rel: "vibestack/redact.ts", abs: path.join(root, "vibestack/redact.ts") },
+    { rel: "apps/app/test/eliza/qa.run.tsx", abs: path.join(root, "apps/app/test/eliza/qa.run.tsx") },
+    { rel: "apps/app/test/eliza/qa.config.ts", abs: path.join(root, "apps/app/test/eliza/qa.config.ts") },
+  ]);
+}
+
+export function computeCaseJsonHash(qaCase: QaCase, chain?: readonly QaCase[]): string {
+  return createHash("sha256").update(JSON.stringify(chain ?? [qaCase])).digest("hex");
+}
+
+export function scriptedCacheKey(packHash: string, harnessHash: string, caseJsonHash: string): string {
+  return `${packHash}:${harnessHash}:${caseJsonHash}`;
+}
+
+export function readScriptedCache(cacheFile = scriptedCachePath()): ScriptedCacheStore {
+  if (!fs.existsSync(cacheFile)) return { version: 1, entries: {} };
+  try {
+    const parsed = record(JSON.parse(fs.readFileSync(cacheFile, "utf8")) as unknown);
+    if (parsed.version !== 1) return { version: 1, entries: {} };
+    const rawEntries = record(parsed.entries);
+    const entries: Record<string, ScriptedCacheEntry> = {};
+    for (const [key, value] of Object.entries(rawEntries)) {
+      const entry = record(value);
+      const result = record(entry.result);
+      if (
+        typeof entry.key === "string"
+        && typeof entry.id === "string"
+        && typeof entry.packHash === "string"
+        && typeof entry.harnessHash === "string"
+        && typeof entry.caseJsonHash === "string"
+        && typeof entry.cachedAt === "string"
+        && typeof result.id === "string"
+        && typeof result.status === "string"
+      ) {
+        entries[key] = entry as unknown as ScriptedCacheEntry;
+      }
+    }
+    return { version: 1, entries };
+  } catch {
+    return { version: 1, entries: {} };
+  }
+}
+
+export function lookupScriptedPass(store: ScriptedCacheStore, key: string): CaseResult | undefined {
+  const entry = store.entries[key];
+  return entry?.result.status === "pass" ? entry.result : undefined;
+}
+
+export function recordScriptedPasses(
+  newEntries: readonly ScriptedCacheEntry[],
+  cacheFile = scriptedCachePath(),
+): ScriptedCacheStore {
+  const passing = newEntries.filter((entry) => entry.result.status === "pass");
+  const current = readScriptedCache(cacheFile);
+  if (passing.length === 0) return current;
+  const merged: Record<string, ScriptedCacheEntry> = { ...current.entries };
+  for (const entry of passing) {
+    merged[entry.key] = entry;
+  }
+  const next: ScriptedCacheStore = { version: 1, entries: merged };
+  fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+  const tempFile = `${cacheFile}.${String(process.pid)}.${String(Date.now())}.tmp`;
+  fs.writeFileSync(tempFile, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  fs.renameSync(tempFile, cacheFile);
+  return next;
+}
+
+export function mapChangedFilesToAreas(
+  changedFiles: readonly string[],
+  availableAreas: readonly string[],
+): string[] {
+  const available = new Set(availableAreas);
+  const matched = new Set<string>();
+  const addMatching = (segment: string) => {
+    if (available.has(segment)) matched.add(segment);
+    for (const area of availableAreas) {
+      if (area.split("-").includes(segment)) matched.add(area);
+    }
+    for (const alias of AREA_ALIASES[segment] ?? []) {
+      if (available.has(alias)) matched.add(alias);
+    }
+  };
+
+  for (const rawFile of changedFiles) {
+    const file = rawFile.split(path.sep).join("/");
+    const appOrSpec = /^(?:apps\/app\/src|spec\/app)\/([^/]+)\//u.exec(file);
+    if (appOrSpec?.[1]) {
+      addMatching(appOrSpec[1]);
+      continue;
+    }
+    const matrixFile = /^packages\/cli\/src\/commands\/qa\/matrix\/([^/]+)\.json$/u.exec(file);
+    if (matrixFile?.[1] && available.has(matrixFile[1])) {
+      matched.add(matrixFile[1]);
+    }
+  }
+  return [...matched].sort((left, right) => left.localeCompare(right));
+}
+
+function conversationChainFor(byId: ReadonlyMap<string, QaCase>, qaCase: QaCase): QaCase[] {
+  const trail: QaCase[] = [];
+  for (
+    let at: QaCase | undefined = qaCase;
+    at !== undefined && !trail.includes(at);
+    at = at.after === undefined ? undefined : byId.get(at.after)
+  ) {
+    trail.unshift(at);
+  }
+  return trail;
+}
+
 export function lineOf(result: CaseResult): string {
   const seen = result.observed;
-  const head = `${result.status === "pass" ? "✓" : result.status === "skipped" ? "—" : "✗"} ${result.id}`;
+  const open = unjudged(result.checks).length > 0;
+  const head = `${result.status === "pass" ? (open ? "~" : "✓") : result.status === "skipped" ? "—" : result.status === "needs-setup" ? "?" : "✗"} ${result.id}`;
   if (result.status === "skipped") return `${head}  skipped: ${result.skipped ?? ""}`;
   if (seen === undefined) return `${head}  ${result.checks.map((check) => check.reason).join("; ")}`;
   const facts = `views [${seen.views.slice(0, 4).join(", ")}] · actions [${seen.actions.join(", ")}] · operations [${seen.operations.join(", ")}] · card ${seen.card}`;
   if (result.status === "pass") {
     const left = result.checks.filter((check) => check.verdict === "unchecked").map((check) => check.name);
-    return `${head}  ${seconds(seen.ms)}  ${facts}${left.length === 0 ? "" : `  (unchecked: ${left.join(", ")})`}`;
+    return `${head}  ${seconds(seen.ms)}  ${facts}${left.length === 0 ? "" : `  (unchecked: ${left.join(", ")}${open ? "; the state is a person's to judge" : ""})`}`;
   }
-  const failed = result.checks.filter((check) => check.verdict === "fail").map((check) => `    ${check.name}: ${check.reason}`);
+  const failed = result.checks.filter((check) => check.verdict === "fail" || (result.status === "needs-setup" && check.name === "chain")).map((check) => `    ${check.name}: ${check.reason}`);
   const reply = seen.reply === "" ? "" : `\n    reply: "${seen.reply.length > 300 ? `${seen.reply.slice(0, 300)}…` : seen.reply}"`;
   return `${head}  ${seconds(seen.ms)}  ${facts}\n${failed.join("\n")}${reply}\n    record: ${result.detail ?? ""}`;
 }
 
-function resultOf(one: QaCase, out: string, logTail: () => string): CaseResult {
+/** The checks of a step's expectation that judge only its reply's wording, which a later step's screen does not rest on. */
+const wordingChecks: ReadonlySet<string> = new Set(["replyMatches", "replyNotMatches"]);
+
+/** The checks a step said again only to set a case up failed beyond its reply's wording, from the record it `follows` back, earliest first. */
+function missedSetup(byId: ReadonlyMap<string, QaCase>, out: string, follows: string): { id: string; checks: Check[] }[] {
+  const missed: { id: string; checks: Check[] }[] = [];
+  for (let step = follows; /\.again-\d+\.json$/u.test(step);) {
+    const file = path.join(out, step);
+    const read = record(JSON.parse(fs.readFileSync(file, "utf8")));
+    const one = byId.get(text(read.id));
+    const failed = one === undefined ? [] : judged(one, read.observed as Observed, file).checks
+      .filter((check) => check.verdict === "fail" && !wordingChecks.has(check.name));
+    if (one !== undefined && failed.length > 0) missed.unshift({ id: one.id, checks: failed });
+    step = text(read.follows);
+  }
+  return missed;
+}
+
+/**
+ * The result of `one` from its record in `out`: where a step said again before it did not reach its state, a failure naming that step ahead of `one`'s own checks,
+ * so a cascade is never taken for a pass. A case that follows another with no step said again before it and failed is `needs-setup` when the case it follows did not
+ * pass in the run: the state it starts from was never reached, so its failure says nothing of Alpha.
+ */
+export function resultOf(byId: ReadonlyMap<string, QaCase>, one: QaCase, out: string, logTail: () => string): CaseResult {
   const file = path.join(out, `${one.id}.json`);
   const base = { id: one.id, area: one.area, prompt: one.prompt };
   if (!fs.existsSync(file)) {
@@ -58,15 +284,25 @@ function resultOf(one: QaCase, out: string, logTail: () => string): CaseResult {
   const read = record(JSON.parse(fs.readFileSync(file, "utf8")));
   if (typeof read.skipped === "string") return { ...base, status: "skipped", checks: [], skipped: read.skipped };
   if (typeof read.error === "string") return { ...base, status: "error", checks: [{ name: "ran", verdict: "fail", reason: read.error }], detail: file };
-  return judged(one, read.observed as Observed, file);
+  const own = judged(one, read.observed as Observed, file);
+  const follows = text(read.follows);
+  const missed = missedSetup(byId, out, follows);
+  if (missed.length === 0) {
+    const followed = one.after === undefined ? undefined : byId.get(one.after);
+    if (own.status !== "fail" || follows !== "" || followed === undefined) return own;
+    const before = resultOf(byId, followed, out, logTail);
+    if (before.status === "pass") return own;
+    return { ...own, status: "needs-setup", checks: [...own.checks, { name: "chain", verdict: "unchecked", reason: `the state it starts from was not reached: ${followed.id}, which it follows, ended ${before.status}` }] };
+  }
+  return {
+    ...own, status: own.status === "error" ? "error" : "fail",
+    checks: [
+      ...missed.map((step): Check => ({ name: "setup", verdict: "fail", reason: `setup step ${step.id} did not reach its state: ${step.checks.map((check) => `${check.name}: ${check.reason}`).join("; ")}` })),
+      ...own.checks,
+    ],
+  };
 }
 
-/**
- * Add to each case's record the model calls made while it ran, from the services' log of them: what the model was asked
- * for and which tools it called. A failed case during which the model provider answered 429, its rate limit, has no
- * verdict and becomes an error to run again; with pages running at once a call is pinned to a case only when that
- * case's own turn ended on the limit or with no reply.
- */
 function withModelCalls(modelLog: string, results: readonly CaseResult[], exact: boolean): readonly CaseResult[] {
   if (!fs.existsSync(modelLog)) return results;
   const calls = fs.readFileSync(modelLog, "utf8").split("\n").flatMap((line) => {
@@ -80,7 +316,7 @@ function withModelCalls(modelLog: string, results: readonly CaseResult[], exact:
     if (result.detail === undefined || result.observed === undefined) return result;
     const { startedAt, ms, failureKind, reply } = result.observed;
     const during = calls.filter((call) => typeof call.startedAt === "number" && call.startedAt >= startedAt && call.startedAt <= startedAt + ms)
-      .map((call) => ({ ms: call.ms, status: call.status, messages: call.messages, tools: call.tools, called: call.called, args: call.args, said: text(call.said).slice(0, 300), answered: list(call.answered).map((one) => text(one).slice(0, 300)) }));
+      .map((call) => ({ ms: call.ms, status: call.status, complete: call.complete, messages: call.messages, tools: call.tools, called: call.called, args: call.args, said: text(call.said).slice(0, 300), answered: list(call.answered).map((one) => text(one).slice(0, 300)) }));
     const read = record(JSON.parse(fs.readFileSync(result.detail, "utf8")));
     fs.writeFileSync(result.detail, `${JSON.stringify({ ...read, model: { exact, calls: during } }, null, 1)}\n`);
     const limited = during.some((call) => Number(call.status) === 429) && (exact || failureKind === "limit_reached" || reply === "");
@@ -90,22 +326,11 @@ function withModelCalls(modelLog: string, results: readonly CaseResult[], exact:
   });
 }
 
-/**
- * Put the chosen cases of the matrix to the real agent and model over the fake phone: each conversation on a page of
- * its own with an agent of its own, `jobs` pages at a time, every case judged against what was seen. Nothing is left
- * out in silence: a case that could not run is an error with why, and one the clock rules out is skipped with why.
- */
-export async function run(options: RunOptions, said: (line: string) => void): Promise<RunReport | { readonly refused: string }> {
-  const started = Date.now();
-  const matrix = loadMatrix(options.matrix);
-  if (options.area !== undefined && !matrix.cases.some((one) => one.area === options.area)) return { refused: `no cases in ${path.join(options.matrix, `${options.area}.json`)}; the areas are ${[...new Set(matrix.cases.map((one) => one.area))].join(", ")}` };
-  const { picked, unknown } = pickCases(matrix.cases, options);
-  if (unknown.length > 0) return { refused: `no case ${unknown.join("; ")}` };
-  if (picked.length === 0) return { refused: "no case chosen; run without --only to list them" };
+function planConversations(cases: readonly QaCase[], picked: readonly QaCase[]): Planned[][] {
   const chosen = new Set(picked.map((one) => one.id));
-  const talks = conversations(matrix.cases, chosen);
+  const talks = conversations(cases, chosen);
   const judgedOnce = new Set<string>();
-  const planned: Planned[][] = talks.map((cases) => cases.map((one) => {
+  return talks.map((talk) => talk.map((one) => {
     const first = chosen.has(one.id) && !judgedOnce.has(one.id);
     if (first) judgedOnce.add(one.id);
     return {
@@ -114,20 +339,95 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
       ...(one.replySource === undefined ? {} : { replySource: one.replySource }), judged: first,
     };
   }));
+}
+
+function finishReport(
+  model: string,
+  out: string,
+  problems: readonly string[],
+  results: readonly CaseResult[],
+  started: number,
+): RunReport {
+  const counts = { pass: 0, fail: 0, error: 0, skipped: 0, "needs-setup": 0 };
+  for (const result of results) counts[result.status] += 1;
+  const open = results.filter((result) => result.status === "pass" && unjudged(result.checks).length > 0).length;
+  const report: RunReport = { model, out, problems, results, counts, unjudged: open, ms: Date.now() - started };
+  fs.writeFileSync(path.join(out, "report.json"), `${JSON.stringify(report, null, 1)}\n`);
+  return report;
+}
+
+export async function run(options: RunOptions, said: (line: string) => void): Promise<RunReport | { readonly refused: string }> {
+  const started = Date.now();
+  const matrix = loadMatrix(options.matrix);
+  const availableAreas = [...new Set(matrix.cases.map((one) => one.area))].sort((left, right) => left.localeCompare(right));
+  if (options.changedAreas && (options.area !== undefined || options.only !== undefined)) {
+    return { refused: "cannot combine --changed-areas with --area or --only" };
+  }
+  let selectedAreas: readonly string[] | undefined;
+  if (options.changedAreas) {
+    selectedAreas = mapChangedFilesToAreas(getChangedFiles(options.root), availableAreas);
+    if (selectedAreas.length === 0) {
+      const out = path.join(stateOf(options.root), "runs", new Date().toISOString().replace(/[:.]/gu, "-"));
+      fs.mkdirSync(out, { recursive: true });
+      said("[qa] --changed-areas matched 0 matrix areas; nothing to run");
+      return finishReport(process.env.ALPHA_DEV_MODEL ?? "scripted", out, matrix.problems, [], started);
+    }
+    said(`[qa] --changed-areas matched: ${selectedAreas.join(", ")}`);
+  }
+  if (options.area !== undefined && !matrix.cases.some((one) => one.area === options.area)) return { refused: `no cases in ${path.join(options.matrix, `${options.area}.json`)}; the areas are ${availableAreas.join(", ")}` };
+  const { picked, unknown } = pickCases(matrix.cases, {
+    ...(options.area === undefined ? {} : { area: options.area }),
+    ...(selectedAreas === undefined ? {} : { areas: selectedAreas }),
+    ...(options.only === undefined ? {} : { only: options.only }),
+  });
+  if (unknown.length > 0) return { refused: `no case ${unknown.join("; ")}` };
+  if (picked.length === 0) return { refused: "no case chosen; run without --only to list them" };
   for (const problem of matrix.problems) said(`[qa] matrix: ${problem}`);
   return locked("qa-trees.lock", true, async () => {
     const services = await ensureServices(options.root, said);
     const out = path.join(stateOf(options.root), "runs", new Date().toISOString().replace(/[:.]/gu, "-"));
     fs.mkdirSync(out, { recursive: true });
+    const pack = path.join(options.root, "apps/agent/dist/bundle/manifest.json");
+    if (!fs.existsSync(pack)) return { refused: "the agent pack is not built: run `pnpm cli qa rebuild`, or `pnpm cli qa rebuild --pin-pack` where this tree's eliza cannot be packed" };
+    const byId = new Map(matrix.cases.map((one) => [one.id, one]));
+    const isScripted = services.model === "scripted";
+    const packHash = isScripted ? computePackHash(options.root) : "";
+    const harnessHash = isScripted ? computeHarnessHash(options.root) : "";
+    const caseHashes = new Map<string, string>();
+    const cachedResults = new Map<string, CaseResult>();
+    if (isScripted) {
+      const store = options.noCache === true ? undefined : readScriptedCache();
+      for (const one of picked) {
+        const caseHash = computeCaseJsonHash(one, conversationChainFor(byId, one));
+        caseHashes.set(one.id, caseHash);
+        if (store !== undefined) {
+          const hit = lookupScriptedPass(store, scriptedCacheKey(packHash, harnessHash, caseHash));
+          if (hit !== undefined) cachedResults.set(one.id, hit);
+        }
+      }
+      if (cachedResults.size > 0) {
+        said(`[qa] scripted cache hit for ${String(cachedResults.size)}/${String(picked.length)} case${picked.length === 1 ? "" : "s"} (pass --no-cache to re-run)`);
+        for (const one of picked) {
+          const hit = cachedResults.get(one.id);
+          if (hit !== undefined) said(`${lineOf(hit)}  (cached)`);
+        }
+      }
+    }
+    const uncached = picked.filter((one) => !cachedResults.has(one.id));
+    if (uncached.length === 0) {
+      const results = picked.flatMap((one) => {
+        const hit = cachedResults.get(one.id);
+        return hit === undefined ? [] : [hit];
+      });
+      return finishReport(services.model, out, matrix.problems, results, started);
+    }
+    const planned = planConversations(matrix.cases, uncached);
     const jobs = Math.max(1, Math.min(options.jobs, planned.length));
     const shares: Planned[][][] = Array.from({ length: jobs }, () => []);
     for (const [at, talk] of planned.toSorted((left, right) => right.length - left.length).entries()) shares[at % jobs]?.push(talk);
-    const pack = path.join(options.root, "apps/agent/dist/bundle/manifest.json");
-    if (!fs.existsSync(pack)) return { refused: "the agent pack is not built: run `pnpm cli qa rebuild`, or `pnpm cli qa rebuild --pin-pack` where this tree's eliza cannot be packed" };
     const from = packedFrom(options.root);
     said(`[qa] agent pack built ${fs.statSync(pack).mtime.toTimeString().slice(0, 8)} from ${from === undefined ? "an unknown eliza tree" : from.includes(".cache/alpha/eliza-pack") ? "the PINNED eliza's clone: it has none of this tree's eliza edits" : from}`);
-    said(`[qa] ${picked.length} case${picked.length === 1 ? "" : "s"} in ${planned.length} conversation${planned.length === 1 ? "" : "s"} on ${jobs} page${jobs === 1 ? "" : "s"}; model ${services.model}; records in ${out}`);
-    const byId = new Map(matrix.cases.map((one) => [one.id, one]));
+    said(`[qa] ${uncached.length} case${uncached.length === 1 ? "" : "s"} in ${planned.length} conversation${planned.length === 1 ? "" : "s"} on ${jobs} page${jobs === 1 ? "" : "s"}; model ${services.model}; records in ${out}`);
     const logs = shares.map((_, at) => path.join(out, `vitest-${at}.log`));
     const logTail = () => logs.map((log) => {
       if (!fs.existsSync(log)) return "the page's Vitest wrote no log";
@@ -145,7 +445,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
         const one = byId.get(id);
         if (one === undefined || told.has(id)) continue;
         told.add(id);
-        said(lineOf(resultOf(one, out, logTail)));
+        said(lineOf(resultOf(byId, one, out, logTail)));
       }
     };
     let running = true;
@@ -165,12 +465,25 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
     running = false;
     await watching;
     tell();
-    const results = withModelCalls(services.modelLog, picked.map((one) => resultOf(one, out, logTail)), jobs === 1);
-    for (const result of results) if (!told.has(result.id) || result.status === "error") said(lineOf(result));
-    const counts = { pass: 0, fail: 0, error: 0, skipped: 0 };
-    for (const result of results) counts[result.status] += 1;
-    const report: RunReport = { model: services.model, out, problems: matrix.problems, results, counts, ms: Date.now() - started };
-    fs.writeFileSync(path.join(out, "report.json"), `${JSON.stringify(report, null, 1)}\n`);
-    return report;
+    const freshResults = withModelCalls(services.modelLog, uncached.map((one) => resultOf(byId, one, out, logTail)), jobs === 1);
+    for (const result of freshResults) if (!told.has(result.id) || result.status === "error") said(lineOf(result));
+    if (isScripted) {
+      const now = new Date().toISOString();
+      const entries: ScriptedCacheEntry[] = freshResults
+        .filter((result) => result.status === "pass")
+        .flatMap((result) => {
+          const caseJsonHash = caseHashes.get(result.id);
+          if (caseJsonHash === undefined) return [];
+          const key = scriptedCacheKey(packHash, harnessHash, caseJsonHash);
+          return [{ key, id: result.id, packHash, harnessHash, caseJsonHash, cachedAt: now, result }];
+        });
+      recordScriptedPasses(entries);
+    }
+    const freshById = new Map(freshResults.map((result) => [result.id, result]));
+    const results = picked.flatMap((one) => {
+      const result = cachedResults.get(one.id) ?? freshById.get(one.id);
+      return result === undefined ? [] : [result];
+    });
+    return finishReport(services.model, out, matrix.problems, results, started);
   });
 }

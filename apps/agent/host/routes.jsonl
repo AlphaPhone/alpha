@@ -146,6 +146,7 @@
 { "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/edit" }
 { "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/delete" }
 { "method": "POST", "path": "/api/slack/accounts/{accountId}/reactions" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/channels/{channelId}/files", "maxBodyBytes": 6291456 }
 { "method": "GET", "path": "/api/slack/accounts/{accountId}/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "page", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
 { "method": "GET", "path": "/api/slack/drafts" }
 { "method": "POST", "path": "/api/slack/drafts/{draftId}/revise" }

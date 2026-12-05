@@ -29,7 +29,7 @@ import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } 
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
-import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
+import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
@@ -118,14 +118,14 @@ async function bootAccount(overrides: Partial<AccountScene> = {}, options: { rea
     requiresSignIn: false,
     dispose: root.dispose,
   };
-  const OverlayScreen = accountPanelOverlay.open(alpha, "overlay");
+  const overlay = accountPanelOverlay.open(alpha, "overlay");
   const container = document.body.appendChild(document.createElement("div"));
   const reactRoot = createRoot(container);
   await drawn(async () => {
     reactRoot.render(
       <>
         <div data-testid="settings-status"><AccountStatus alpha={alpha} /></div>
-        <OverlayScreen />
+        {overlay}
       </>,
     );
     await root.runtime.runPromise(Effect.void);
@@ -681,9 +681,9 @@ describe("Account", () => {
 
     // spec/app/account/access.md, "Story: Decide what the agent may change in Google"
     scene.agentConsentCalls.length = 0;
-    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true, origin: "ByOwner" })));
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && !Access.shown(a).calendar && !a.saving);
-    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true, origin: "ByOwner" })));
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
     expect(scene.agentConsentCalls).toEqual([
       { gmailChanges: true, calendarEdits: false },
@@ -766,6 +766,17 @@ describe("Account", () => {
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
     expect(scene.openedExternalUrls).toEqual([]);
+
+    // spec/app/account/google.md, "A readback replaces the accounts, says when one allows less than before, and forgets the mail of every account no longer listed or no longer readable": an account the next readback lists clears the failure
+    scene.googleAccounts = [{
+      connected: true,
+      identity: { email: "owner@gmail.com" },
+      grantedCapabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.mailbox", "google.gmail.manage", "google.gmail.send"],
+      connectionId: "conn-new",
+      linkedAt: "2026-11-28T00:00:00Z",
+    }];
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "refresh", signIn })));
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1 && g.note === "Quiet");
   });
 
   it("reviews and archives kept records after an agent storage failure and renders Account sheet UI (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async () => {
@@ -2278,9 +2289,9 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded");
 
-    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true, origin: "ByOwner" })));
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && !a.saving);
-    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true, origin: "ByOwner" })));
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
 
     scene.agentConsentCalls.length = 0;
@@ -2311,5 +2322,22 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
     expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true });
+  });
+
+  it('does not fetch referrals on fresh boot while signed out or before opening Billing, and loads referrals on demand in Billing when signed in (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
+    const signedOut = await bootAccount({ signedIn: false });
+    await waitFor(signedOut.runtime, Session.Machine, (s) => s.known && s.account === 0);
+    const signedOutCodes = await signedOut.runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    expect(signedOutCodes.referral.status).toBe("Idle");
+    await closeAll();
+
+    const { alpha, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0);
+    const beforeBilling = await runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    expect(beforeBilling.referral.status).toBe("Idle");
+
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Codes.Machine, (state) => state.referral.status === "Loaded");
+    expect(runtime.runSync(AccountShelf).snapshot().referral).toMatchObject({ code: "ALPHA-REF" });
   });
 });

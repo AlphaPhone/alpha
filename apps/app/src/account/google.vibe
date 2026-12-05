@@ -6,7 +6,7 @@ import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
 import { Cloud, Device, Refused, ask, choicesDocument, googleConnectReturn, mailSignIn, native, parseGoogleAuthUrl, preferenceKeys } from "../platform/index.vibe"
-import { From, type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { From, type Job, type SentBy, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, type ConnectedGoogleAccount } from "./bridge.vibe"
 import { accountIdNumber } from "./clock.vibe"
 
@@ -241,11 +241,6 @@ export const googleMachine = together(
   watchGoogleTabClosed,
 )
 
-schema StoredAccessSchema {
-  readonly mail: boolean
-  readonly calendar: boolean
-}
-
 function accessStorageKey(account: number): string {
   return `alpha/account/google-access/${account}@1`
 }
@@ -256,7 +251,7 @@ effect function readStoredAccountAccess(account: number): ({ readonly mail: bool
   if (account <= 0) return undefined
   const raw = (try KeyValueStore.KeyValueStore).get(accessStorageKey(account)) catch () => undefined
   if (raw === undefined) return undefined
-  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredAccessSchema))(raw)
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Access.Schemas.Access))(raw)
   return Option.isSome(decoded) ? decoded.value : undefined
 }
 
@@ -348,10 +343,10 @@ effect function saveAgentAccess(ticket: number, mail: boolean, calendar: boolean
   return { type: "accessSaved", ticket, ok: true }
 }
 
-function carryAccess(fx: Access.Effect): Job<Access.Event, AccessPorts, []> {
+function carryAccess(fx: Access.Effect): Job<Access.Event, AccessPorts, SentBy<Access.Sender>> {
   return match (fx) {
-    when { tag: "ReadAccess", let check }: answer("read google access", readAgentAccess(check), { type: "accessRead", ticket: check, ok: false, mail: false, calendar: false });
-    when { tag: "SaveAccess", let ticket, let mail, let calendar }: answer("save google access", saveAgentAccess(ticket, mail, calendar), { type: "accessSaved", ticket, ok: false });
+    when { tag: "ReadAccess", let check }: answer("read google access", readAgentAccess(check), { type: "accessRead", ticket: check, ok: false, mail: false, calendar: false }, From.phone);
+    when { tag: "SaveAccess", let ticket, let mail, let calendar }: answer("save google access", saveAgentAccess(ticket, mail, calendar), { type: "accessSaved", ticket, ok: false }, From.phone);
   }
 }
 
@@ -382,16 +377,16 @@ const syncAccessFromPrefs = started(effect {
       try ignore(store.set(accessStorageKey(ses.account), JSON.stringify({ mail: snap.mail, calendar: snap.calendar })))
     }
     const current = try access.get()
-    if (current.saving || !Access.canReadAccess(current)) return
+    if (current.saving || !Access.canReadAccess(current, "Phone")) return
     const shown = Access.shown(current)
     if (current.read.status !== "Loaded" || shown.mail !== snap.mail || shown.calendar !== snap.calendar) {
-      try contained(access.send({ type: "readAccess" }), "refreshing Google access from privacy preferences")
+      try contained(access.send({ type: "readAccess" }, From.phone), "refreshing Google access from privacy preferences")
     }
   })
 }, "syncing Google access with privacy preferences")
 
 /** Per-sign-in agent Google write toggles (mail changes and calendar edits), unified with Settings Privacy and enforced via Device.agentConsent. */
 export const accessMachine = together(
-  reacting(Access, { keep: 1, open: [{ type: "restart" }], carry: carryAccess }),
+  reacting(Access, { keep: 1, open: [{ type: "restart" }, From.phone], carry: carryAccess }),
   syncAccessFromPrefs,
 )

@@ -481,6 +481,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/inbox/sending.md, "Archive and Trash are held for the undo window, and only the owner's Undo before it ends sends nothing"
     await choose("Standup notes");
     await menu("Archive", "Mail options");
+    // spec/app/inbox/index.md, "Refresh reads the first page again, one read at a time, and keeps the list on screen until it answers": the minute's read waits while the owner reviews what was chosen
+    const readsBefore = world.inbox.pageReads.length;
+    await later(alpha, 61_000);
+    expect([(await runtime.runPromise(Effect.flatMap(Changes, (changes) => changes.get()))).review.showing, (await alpha.runtime.runPromise(List.use((list) => list.get()))).chosen.length, world.inbox.pageReads.length]).toEqual([true, 1, readsBefore]);
     await confirm("Yes");
     await until(alpha, runtime, Changes, (s) => s.undo.holding === "Held");
     expect([rows().includes("Standup notes"), (await alpha.runtime.runPromise(List.use((list) => list.get()))).chosen]).toEqual([false, []]);
@@ -955,7 +959,8 @@ it.each([false, true])('Opens Inbox from its unread card on desktop or landscape
   expect(card?.textContent).not.toContain("A private message body");
   expect(card?.closest("[inert]")).toBeNull();
   await press(/^Inbox, 1\+ unread/);
-  await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Inbox" && state.assistant === "Bar");
+  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Inbox" && state.assistant === (phone ? "Sheet" : "Bar"));
   await afterDraw(() => {
     expect(detail()).toBeNull();
     expect(rows()).toContain("A private subject");
@@ -1354,7 +1359,7 @@ it(`Dispatches a held Archive after restart once accounts restore its grant (spe
   }, { timeout: 5_000 });
 });
 
-it(`Connect Gmail opens Google's consent at once under the phone's device key, with no code asked of the owner first (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
+it(`Connect Gmail opens Google's consent at once under the phone's mail lease, with no code asked of the owner first (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
   const world = { ...scene(), phone: true };
   const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-connect", requests: [] as string[][], returns: [] as Array<string | undefined>, opened: [] as string[] };
   world.inbox.consent = consent;
@@ -1498,7 +1503,7 @@ it(`Offers "Add another Google account" from Inbox (1 account menu, multi-accoun
   expect(Boolean(button("work@alpha.test"))).toBe(true);
   expect(Boolean(button("Add another Google account"))).toBe(true);
 
-  await press("work@alpha.test");
+  await press(/work@alpha\.test/);
   await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Work brief");
   const mailService = await runtime.runPromise(Mail);
   const selectedBefore = (await runtime.runPromise(List.use((m) => m.get()))).selected.account;
@@ -1524,4 +1529,35 @@ it(`Offers "Add another Google account" from Inbox (1 account menu, multi-accoun
   await until(alpha, runtime, List, (s) => s.accounts.ticket > checkBefore && s.accounts.status === "Loaded" && s.connected.length === 1);
   await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Personal hello");
   expect(mailService.email(selectedBefore)).toBe("");
+});
+
+it(`Renders the multi-account chooser inside Inbox main without duplicating top account chips and marks the active account chip pressed (spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers")`, async () => {
+  const world = { ...scene(), phone: true };
+  const fullCaps = ["google.basic_identity", "google.gmail.triage", "google.gmail.send", "google.gmail.drafts", "google.gmail.mailbox"] as const;
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps] },
+    { email: "work@alpha.test", connection: "grant-work", capabilities: [...fullCaps] },
+  ];
+  world.inbox.mailByGrant = new Map([
+    ["grant-personal", [letter(301, "Personal ping", ["INBOX", "UNREAD"], "Personal body", "Pat <pat@alpha.test>")]],
+    ["grant-work", [letter(402, "Work brief", ["INBOX", "UNREAD"], "Work body", "Boss <boss@work.test>")]],
+  ]);
+
+  const { alpha } = await open(world, inboxAccountMounts);
+  const runtime = inbox.runtime(alpha);
+  await openInboxFromHome(alpha);
+  await until(alpha, runtime, List, (s) => s.accounts.status === "Loaded" && s.connected.length === 2 && s.selected.account === 0);
+
+  expect(document.querySelector('[role="group"][aria-label="Mail actions"]')).toBeNull();
+  const listMain = document.querySelector('[data-alpha-subview="inbox-list"] main');
+  expect(listMain?.textContent).toContain("personal@alpha.test");
+  expect(listMain?.textContent).toContain("work@alpha.test");
+  expect(listMain?.textContent).toContain("Add another Google account");
+
+  await press(/work@alpha\.test/);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Work brief");
+  const chipGroup = document.querySelector('[role="group"][aria-label="Mail actions"]');
+  expect(chipGroup).not.toBeNull();
+  expect(chipGroup?.querySelector('button[aria-label="work@alpha.test"]')?.getAttribute("aria-pressed")).toBe("true");
+  expect(chipGroup?.querySelector('button[aria-label="personal@alpha.test"]')?.getAttribute("aria-pressed")).toBe("false");
 });

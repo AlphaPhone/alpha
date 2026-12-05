@@ -340,7 +340,7 @@ export effect function prepareInboxCardEntry() {
   return (route: number) => effect {
     const current = () => {
       const where = Effect.runSync(shell.get())
-      return where.route === route && showing(where, "Inbox") && where.assistant === "Bar" && where.textAsk.tag === "NoTextAsk"
+      return where.route === route && showing(where, "Inbox") && where.assistant !== "Full" && where.textAsk.tag === "NoTextAsk"
         && Effect.runSync(device.showing()) && !pageInert(Effect.runSync(layers.get()))
         && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(selected.account) === grant
     }

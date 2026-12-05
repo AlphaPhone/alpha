@@ -3,7 +3,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Driver, Options } from "../../gen/app__control.conformance.ts";
 import type {
-  ControlEffect, ControlOp, ControlState, ControlTier, ExecutionOutcome, ScreenProtection, TargetKind,
+  ControlEffect, ControlOp, ControlState, ControlTier, ExecutionMode, ExecutionOutcome,
+  LeaseStatus, ScreenProtection, TakeoverReason, TargetKind,
 } from "../../gen/app__control.ts";
 
 interface CoordinatorSnapshot {
@@ -20,7 +21,9 @@ interface CoordinatorSnapshot {
     readonly maxOps: number;
     readonly usedOps: number;
     readonly expiresAtMs: number;
-    readonly status: "LeaseInactive" | "LeaseActive" | "LeaseRevoked";
+    readonly status: LeaseStatus;
+    readonly mode: ExecutionMode;
+    readonly displayId: number;
   };
   readonly pending: {
     readonly opId: number;
@@ -30,13 +33,16 @@ interface CoordinatorSnapshot {
   } | null;
   readonly lastResult: "done" | "refused" | "preempted";
   readonly killed: boolean;
+  readonly needsReconcile: boolean;
+  readonly takeover: TakeoverReason;
+  readonly lastReadbackSnapId: number;
 }
 
 type CoordinatorPending = NonNullable<CoordinatorSnapshot["pending"]>;
 
 type CoordinatorEffect =
   | Exclude<ControlEffect, { readonly tag: "DispatchOp" }>
-  | { readonly tag: "DispatchOp"; readonly pending: CoordinatorPending };
+  | { readonly tag: "DispatchOp"; readonly pending: CoordinatorPending; readonly mode: ExecutionMode; readonly displayId: number };
 
 interface CoordinatorLike {
   readState(): CoordinatorSnapshot;
@@ -48,7 +54,14 @@ interface CoordinatorLike {
     nowMs: number,
   ): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
   grantLease(
-    input: { readonly leaseId?: number; readonly packageName: string; readonly maxOps: number; readonly durationMs: number },
+    input: {
+      readonly leaseId?: number;
+      readonly packageName: string;
+      readonly maxOps: number;
+      readonly durationMs: number;
+      readonly mode?: ExecutionMode;
+      readonly displayId?: number;
+    },
     nowMs: number,
   ): { readonly ok: true } | { readonly ok: false };
   dispatch(
@@ -60,6 +73,11 @@ interface CoordinatorLike {
     input: Record<string, unknown>,
     nowMs: number,
   ): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
+  pauseForTakeover(
+    reason: TakeoverReason,
+    nowMs: number,
+  ): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
+  resumeAfterTakeover(): { readonly ok: true } | { readonly ok: false };
   expireLease(nowMs: number): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
   stop(reason: string, nowMs: number): { readonly effects: readonly CoordinatorEffect[] };
 }
@@ -145,6 +163,9 @@ export interface ObservedControlView {
   readonly lastResult: ExecutionOutcome;
   readonly lastOpId: number;
   readonly killed: boolean;
+  readonly needsReconcile: boolean;
+  readonly takeover: TakeoverReason;
+  readonly lastReadbackSnapId: number;
 }
 
 function packageFor(appId: number, targetKind: TargetKind): string {
@@ -162,7 +183,7 @@ function appIdFor(packageName: string): number {
 
 function specEffectOf(effect: CoordinatorEffect): ControlEffect {
   if (effect.tag !== "DispatchOp") return effect;
-  const { pending } = effect;
+  const { pending, mode, displayId } = effect;
   const op = OP_TYPE_TO_SPEC[pending.op.type];
   if (op === undefined) throw new Error(`The coordinator dispatched an operation the spec does not name: ${pending.op.type}`);
   return {
@@ -171,6 +192,8 @@ function specEffectOf(effect: CoordinatorEffect): ControlEffect {
     op,
     snapId: pending.boundSnapId,
     appId: appIdFor(pending.expectedPackage),
+    mode,
+    displayId,
   };
 }
 
@@ -254,10 +277,13 @@ function projectState(state: ControlState): ObservedControlView {
     lastResult: state.lastResult,
     lastOpId: state.lastOpId,
     killed: state.killed,
+    needsReconcile: state.needsReconcile,
+    takeover: state.takeover,
+    lastReadbackSnapId: state.lastReadbackSnapId,
   };
 }
 
-/** Conformance driver exercising `AlphaControlCoordinator` against `spec/app/control/index.md`. */
+/** Conformance driver exercising `AlphaControlCoordinator` against `spec/app/control/index.md` v2. */
 export const driver: Driver<ObservedControlView> = {
   reset: () => {
     entries.clear();
@@ -298,6 +324,8 @@ export const driver: Driver<ObservedControlView> = {
           packageName: packageFor(event.appId, "AllowedApp"),
           maxOps: event.maxOps,
           durationMs,
+          mode: event.mode,
+          displayId: event.mode === "ModeVirtualDisplay" ? event.leaseId : 0,
         }, event.now * TIME_SCALE_MS);
         return moved.ok ? "accepted" : "refused";
       }
@@ -314,14 +342,27 @@ export const driver: Driver<ObservedControlView> = {
         return "accepted";
       }
       case "finish": {
-        if (by !== "Phone") return "refused";
+        if (by !== "Phone" || event.readbackSnapId < 0) return "refused";
         const moved = coordinator.recordReceipt({
           opId: event.opId,
           outcome: OUTCOME_TO_WIRE[event.verdict],
+          postSnapshotId: event.readbackSnapId,
         }, 0);
         if (!moved.ok) return "refused";
         entry.out = moved.effects.map(specEffectOf);
         return "accepted";
+      }
+      case "pauseForTakeover": {
+        if (by !== "Phone") return "refused";
+        const moved = coordinator.pauseForTakeover(event.reason, 0);
+        if (!moved.ok) return "refused";
+        entry.out = moved.effects.map(specEffectOf);
+        return "accepted";
+      }
+      case "resumeAfterTakeover": {
+        if (by !== "Owner") return "refused";
+        const moved = coordinator.resumeAfterTakeover();
+        return moved.ok ? "accepted" : "refused";
       }
       case "expireLease": {
         if (by !== "Phone") return "refused";
@@ -356,6 +397,8 @@ export const driver: Driver<ObservedControlView> = {
         usedOps: state.lease.usedOps,
         expiresAt: Math.trunc(state.lease.expiresAtMs / TIME_SCALE_MS),
         status: state.lease.status,
+        mode: state.lease.mode,
+        displayId: state.lease.displayId,
       },
       pending: state.pending !== null && pendingOp !== undefined
         ? {
@@ -369,6 +412,9 @@ export const driver: Driver<ObservedControlView> = {
       lastResult: OUTCOME_FROM_WIRE[state.lastResult],
       lastOpId: coordinator.currentLastOpId(),
       killed: state.killed,
+      needsReconcile: state.needsReconcile,
+      takeover: state.takeover,
+      lastReadbackSnapId: state.lastReadbackSnapId,
     };
   },
   observeOutput: (key) => entryFor(key).out,

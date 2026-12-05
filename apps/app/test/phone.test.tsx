@@ -593,11 +593,9 @@ describe("Phone on an Alpha image", () => {
     const review = textReview(world.notes.owner, "reviewed-voicemail", { type: "voicemail_read_selected" });
     const { alpha, runtime } = await openReviewedVoicemail(world, review);
     await until(alpha, alpha.runtime, Voicemail, (state) => state.list.status === "Loaded" && state.items === 1);
-    await pressVoicemailRow();
-    await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.carrierText && state.audio.status === "Loaded");
     await askOverPhone(alpha, runtime);
 
-    const ask = async (prompt: string) => {
+    const ask = async (prompt: string, offered = "Approve") => {
       const reads = review.pendingReads;
       world.ask.nextReplyChunks = ["Review the open voicemail on your phone."];
       world.ask.nextActions = () => {
@@ -611,8 +609,15 @@ describe("Phone on an Alpha image", () => {
       await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
       await press("Send");
       await until(alpha, runtime, Conversation, (state) => review.pendingReads > reads && state.turn.reply === "Complete");
-      await vi.waitFor(() => expect(button("Approve")).toBeDefined());
+      await vi.waitFor(() => expect(button(offered)).toBeDefined());
     };
+    await ask("What does this voicemail say?", "Decline");
+    expect([document.body.textContent?.includes("Open a voicemail in Phone to share it."), button("Approve")]).toEqual([true, undefined]);
+    await press("Decline");
+    await vi.waitFor(() => expect(review.rejections).toEqual([review.proposal.id]));
+    review.proposal = { ...review.proposal, id: "reviewed-open-voicemail", state: "pending" };
+    await pressVoicemailRow();
+    await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.carrierText && state.audio.status === "Loaded");
     await ask("Please read the voicemail I have open.");
     expect(review.receipts).toEqual([]);
     await pressVoicemailRow(true);
@@ -810,6 +815,27 @@ describe("The call strip on an Alpha image", () => {
     await drawn(() => undefined);
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
     expect([await issued() - before, document.body.textContent?.includes("Talk is unavailable"), world.voice.startLiveCaptureCalls]).toEqual([0, false, 0]);
+
+    // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": a failure asked from the bar during a call goes once a later ask from the bar is answered.
+    const chat = assistant.runtime(alpha);
+    const failureRow = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id='failure']");
+    const askFromBar = async (text: string, ticket: number) => {
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+      await fill("Call or ask", text);
+      await vi.waitFor(() => expect(button("Ask Alpha")).toBeDefined());
+      await press("Ask Alpha");
+      await until(alpha, chat, Conversation, (s) => s.turn.send.id === ticket && s.turn.reply === "Complete");
+    };
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    await askFromBar("Who is on this call?", 1);
+    await drawn(() => vi.waitFor(() => expect([failureRow() !== null, Boolean(button("Try again"))]).toEqual([true, true])));
+    world.ask.refusal = undefined;
+    await hardware("back");
+    await askFromBar("Remind me to call back later", 2);
+    await drawn(() => vi.waitFor(() => expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null])));
+    expect(world.ask.said).toEqual(["Who is on this call?", "Remind me to call back later"]);
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
 
     // spec/app/phone/call.md, "Return and End act only on the call the bar shows, and End is asked once"
     await drawn(() => {

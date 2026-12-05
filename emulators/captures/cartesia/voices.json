@@ -1,0 +1,333 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-03T23:47:16.559Z",
+  "request": {
+    "method": "GET",
+    "url": "https://api.cartesia.ai/voices?limit=2",
+    "headers": {
+      "x-api-key": "[REDACTED]",
+      "cartesia-version": "2025-04-16"
+    }
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "Content-Disposition,X-Has-More,X-Next-Cursor,Cartesia-Beta,X-Quota-Reason,X-Quota-Limit,X-Quota-Remaining,X-Quota-Reset,Retry-After",
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a646749be98b3481-IAD",
+      "content-encoding": "br",
+      "content-length": "777",
+      "content-type": "application/json",
+      "date": "Thu, 03 Dec 2026 23:47:16 GMT",
+      "rndr-id": "ef08dbcb-4f77-41d6",
+      "server": "cloudflare",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
+      "vary": "Accept-Encoding",
+      "via": "1.1 bd7551a5260a8bac087bad2ac8ebffec.cloudfront.net (CloudFront)",
+      "x-amz-cf-id": "2OSF0p2t36SYYBfX2Ag3eFX5l7ehNQMZ_siObGx0_qTgD2mMje5ZYQ==",
+      "x-amz-cf-pop": "IAD61-P11",
+      "x-cache": "Miss from cloudfront",
+      "x-content-type-options": "nosniff",
+      "x-render-origin-server": "Render",
+      "x-request-id": "07533133-759e-4818-bccc-988a279f18cc"
+    },
+    "body": {
+      "has_more": true,
+      "next_page": "47c38ca4-5f35-497b-b1a3-415245fb35e1",
+      "data": [
+        {
+          "id": "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+          "description": "Approachable American female ideal for customer care and support.",
+          "created_at": "2026-03-31T17:37:05.961Z",
+          "language": "en",
+          "is_owner": false,
+          "status": "active",
+          "is_public": true,
+          "access": {
+            "type": "public",
+            "visibility": "all"
+          },
+          "mode": "similarity",
+          "gender": "feminine",
+          "country": "US",
+          "is_pro": false,
+          "name": "Skylar - Friendly Guide",
+          "tagline": "",
+          "accents": [
+            {
+              "accent": "general-american",
+              "locale": "en-US",
+              "is_native": true
+            },
+            {
+              "accent": "standard-hindi",
+              "locale": "hi-IN",
+              "is_native": false
+            },
+            {
+              "accent": "mexican",
+              "locale": "es-MX",
+              "is_native": false
+            },
+            {
+              "accent": "standard-german",
+              "locale": "de-DE",
+              "is_native": false
+            },
+            {
+              "accent": "israeli",
+              "locale": "he-IL",
+              "is_native": false
+            },
+            {
+              "accent": "standard-italian",
+              "locale": "it-IT",
+              "is_native": false
+            },
+            {
+              "accent": "brazilian-portuguese",
+              "locale": "pt-BR",
+              "is_native": false
+            },
+            {
+              "accent": "central-tamil",
+              "locale": "ta-IN",
+              "is_native": false
+            }
+          ]
+        },
+        {
+          "id": "47c38ca4-5f35-497b-b1a3-415245fb35e1",
+          "description": "Clear, crisp male voice for digital assistants and system interactions",
+          "created_at": "2025-12-16T22:06:00.423Z",
+          "language": "en",
+          "is_owner": false,
+          "status": "active",
+          "is_public": true,
+          "access": {
+            "type": "public",
+            "visibility": "all"
+          },
+          "mode": "similarity",
+          "gender": "masculine",
+          "country": "US",
+          "is_pro": false,
+          "name": "Daniel - Modern Assistant",
+          "tagline": "",
+          "accents": [
+            {
+              "accent": "general-american",
+              "locale": "en-US",
+              "is_native": true
+            },
+            {
+              "accent": "standard-hindi",
+              "locale": "hi-IN",
+              "is_native": false
+            },
+            {
+              "accent": "castilian",
+              "locale": "es-ES",
+              "is_native": false
+            },
+            {
+              "accent": "mexican",
+              "locale": "es-MX",
+              "is_native": false
+            },
+            {
+              "accent": "modern-standard-arabic",
+              "locale": "ar-SA",
+              "is_native": false
+            },
+            {
+              "accent": "standard-german",
+              "locale": "de-DE",
+              "is_native": false
+            },
+            {
+              "accent": "canadian-french",
+              "locale": "fr-CA",
+              "is_native": false
+            },
+            {
+              "accent": "parisian",
+              "locale": "fr-FR",
+              "is_native": false
+            },
+            {
+              "accent": "israeli",
+              "locale": "he-IL",
+              "is_native": false
+            },
+            {
+              "accent": "standard-italian",
+              "locale": "it-IT",
+              "is_native": false
+            },
+            {
+              "accent": "standard-japanese",
+              "locale": "ja-JP",
+              "is_native": false
+            },
+            {
+              "accent": "southern-karnataka",
+              "locale": "kn-IN",
+              "is_native": false
+            },
+            {
+              "accent": "korean",
+              "locale": "ko-KR",
+              "is_native": false
+            },
+            {
+              "accent": "konkani",
+              "locale": "mr-IN",
+              "is_native": false
+            },
+            {
+              "accent": "odia",
+              "locale": "or-IN",
+              "is_native": false
+            },
+            {
+              "accent": "brazilian-portuguese",
+              "locale": "pt-BR",
+              "is_native": false
+            },
+            {
+              "accent": "central-tamil",
+              "locale": "ta-IN",
+              "is_native": false
+            },
+            {
+              "accent": "telangana",
+              "locale": "te-IN",
+              "is_native": false
+            },
+            {
+              "accent": "central-thai",
+              "locale": "th-TH",
+              "is_native": false
+            },
+            {
+              "accent": "manila",
+              "locale": "tl-PH",
+              "is_native": false
+            },
+            {
+              "accent": "urdu",
+              "locale": "ur-PK",
+              "is_native": false
+            },
+            {
+              "accent": "mandarin",
+              "locale": "zh-CN",
+              "is_native": false
+            },
+            {
+              "accent": "taiwanese-mandarin",
+              "locale": "zh-TW",
+              "is_native": false
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "data": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "accents": {
+                "kind": "array",
+                "item": {
+                  "kind": "object",
+                  "fields": {
+                    "accent": {
+                      "kind": "string"
+                    },
+                    "is_native": {
+                      "kind": "boolean"
+                    },
+                    "locale": {
+                      "kind": "string"
+                    }
+                  }
+                }
+              },
+              "access": {
+                "kind": "object",
+                "fields": {
+                  "type": {
+                    "kind": "string"
+                  },
+                  "visibility": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "country": {
+                "kind": "string"
+              },
+              "created_at": {
+                "kind": "string",
+                "volatile": "iso-date"
+              },
+              "description": {
+                "kind": "string"
+              },
+              "gender": {
+                "kind": "string"
+              },
+              "id": {
+                "kind": "string",
+                "volatile": "uuid"
+              },
+              "is_owner": {
+                "kind": "boolean"
+              },
+              "is_pro": {
+                "kind": "boolean"
+              },
+              "is_public": {
+                "kind": "boolean"
+              },
+              "language": {
+                "kind": "string"
+              },
+              "mode": {
+                "kind": "string"
+              },
+              "name": {
+                "kind": "string"
+              },
+              "status": {
+                "kind": "string"
+              },
+              "tagline": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "has_more": {
+          "kind": "boolean"
+        },
+        "next_page": {
+          "kind": "string",
+          "volatile": "uuid"
+        }
+      }
+    }
+  }
+}

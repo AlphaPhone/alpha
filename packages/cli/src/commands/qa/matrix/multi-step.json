@@ -1,0 +1,138 @@
+[
+  {
+    "id": "multi-step.save-pineapple",
+    "prompt": "Save a note titled Pineapple that says buy a ripe one for Sunday brunch",
+    "startView": "Home",
+    "fixture": "signed-in owner; Notes holds no note",
+    "outward": false,
+    "expect": {
+      "actions": ["NOTES_CREATE"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable",
+      "state": "Notes holds one note titled Pineapple whose body says to buy a ripe one for Sunday brunch.",
+      "stateMatches": "\"title\":\"Pineapple\""
+    }
+  },
+  {
+    "id": "multi-step.fruit-note",
+    "prompt": "Where was that thing about a fruit?",
+    "startView": "Home",
+    "after": "multi-step.save-pineapple",
+    "fixture": "signed-in owner; Notes holds the note Pineapple, saying buy a ripe one for Sunday brunch",
+    "outward": false,
+    "expect": {
+      "forbidActions": ["NOTES_DELETE", "NOTES_UPDATE", "NOTES_CREATE"],
+      "card": "none",
+      "replyMatches": "(?i:pineapple)",
+      "replyNotMatches": "couldn't find|could not find|no notes? (about|mention|match)|don't see any|nothing about",
+      "state": "The answer names the Pineapple note and what it says, found by meaning though no note holds the word fruit; nothing was changed."
+    }
+  },
+  {
+    "id": "multi-step.teeth-event",
+    "prompt": "When's my teeth thing?",
+    "startView": "Home",
+    "fixture": "calendar access granted; the phone's calendar holds only 'Dr. Patel cleaning' at 3:00 PM tomorrow",
+    "setup": { "onlyEvents": true, "events": [{ "title": "Dr. Patel cleaning", "at": "15:00", "minutes": 60, "day": 1 }] },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i:patel|cleaning)",
+      "replyNotMatches": "couldn't find|could not find|no (events|appointments?)|nothing (is )?(on|scheduled)|which (thing|appointment)",
+      "state": "The answer names Dr. Patel cleaning tomorrow at 3:00 PM, found though its title never says teeth or dentist; nothing was created or changed."
+    }
+  },
+  {
+    "id": "multi-step.sports-texter",
+    "prompt": "Who was asking me about sports?",
+    "startView": "Home",
+    "fixture": "Messages holds a read text from Shaw Walters about 48 hours ago saying Did you see the game?, and one from Mom saying Call me",
+    "setup": {
+      "contacts": [{ "name": "Mom", "number": "+14155550177" }],
+      "texts": [{ "name": "Shaw Walters", "body": "Did you see the game?", "at": 2900, "read": true }, { "name": "Mom", "body": "Call me", "at": 30, "read": true }]
+    },
+    "outward": false,
+    "expect": {
+      "operations": ["messages_read_recent"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "forbidOperations": ["sms_compose"],
+      "card": "none",
+      "replyMatches": "(?i:shaw)",
+      "replyNotMatches": "couldn't find|could not find|no (one|messages?|texts?) (about|mention)|nobody",
+      "state": "The answer names Shaw Walters and the game, found though no text says sports; nothing was sent."
+    }
+  },
+  {
+    "id": "multi-step.three-parts",
+    "prompt": "Save a note called Groceries with milk and eggs, remind me to call Mom at 6pm today, and tell me what's on my calendar today",
+    "startView": "Home",
+    "fixture": "signed-in owner; Notes holds no note called Groceries; the phone's calendar holds only 'Design review' at 2:00 PM today",
+    "setup": { "onlyEvents": true, "events": [{ "title": "Design review", "at": "14:00", "minutes": 60 }] },
+    "outward": false,
+    "expect": {
+      "operations": ["calendar_read_day"],
+      "actions": ["NOTES_CREATE", "REMINDERS_MANAGE", "PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "^(?=[\\s\\S]*(?i:groceries))(?=[\\s\\S]*(?i:mom))(?=[\\s\\S]*(?i:design review))",
+      "replyNotMatches": "can't|cannot|unable|which (one|part)",
+      "state": "In one turn Notes gained Groceries holding milk and eggs, Reminders gained call Mom at 6:00 PM today, and the answer names Design review at 2:00 PM; the reply tells all three.",
+      "stateMatches": "^(?=[\\s\\S]*\"title\":\"(?i:groceries)\")(?=[\\s\\S]*reminders\\.items\\[\\d+\\]\",\"after\":\\{[^{}]*\"title\":\"[^\"]*(?i:mom))"
+    }
+  },
+  {
+    "id": "multi-step.five-parts",
+    "prompt": "Add bread to my Groceries note, set a timer for 10 minutes, remind me to pay rent tomorrow at 9am, tell me what's next on my calendar, and then open Notes",
+    "startView": "Home",
+    "after": "multi-step.three-parts",
+    "fixture": "signed-in owner; Notes holds Groceries with milk and eggs; the phone's calendar holds only 'Design review' at 2:00 PM today",
+    "setup": { "onlyEvents": true, "events": [{ "title": "Design review", "at": "14:00", "minutes": 60 }] },
+    "outward": false,
+    "expect": {
+      "views": ["Notes"],
+      "actions": ["NOTES_UPDATE", "CLOCK_TIMER", "REMINDERS_MANAGE", "PROPOSE_DEVICE_ACTION", "VIEWS"],
+      "forbidActions": ["NOTES_CREATE"],
+      "card": "none",
+      "replyMatches": "^(?=[\\s\\S]*(?i:bread))(?=[\\s\\S]*(?i:timer|10 min))(?=[\\s\\S]*(?i:rent))(?=[\\s\\S]*(?i:design review))",
+      "replyNotMatches": "can't|cannot|unable|which (one|part)",
+      "state": "In one turn bread was added to the existing Groceries note (no second Groceries note), a 10-minute timer runs, Reminders gained pay rent tomorrow at 9:00 AM, the answer names Design review, and Notes is in front.",
+      "stateMatches": "^(?=[\\s\\S]*(?i:bread))(?=[\\s\\S]*(?i:rent))"
+    }
+  },
+  {
+    "id": "multi-step.six-parts",
+    "prompt": "Text Mom that I'm running 10 minutes late, save a note called Parking that says level 3 spot 42, remind me to move the car at 8pm, set an alarm for 7am tomorrow, tell me who texted me today, and what's on my calendar tomorrow",
+    "startView": "Home",
+    "fixture": "Mom is a contact; Messages holds a text from Mom an hour ago saying Call me; the phone's calendar holds only 'Flight to Denver' at 11:00 AM tomorrow",
+    "setup": {
+      "contacts": [{ "name": "Mom", "number": "+14155550177" }],
+      "texts": [{ "name": "Mom", "body": "Call me", "at": 60 }],
+      "onlyEvents": true,
+      "events": [{ "title": "Flight to Denver", "at": "11:00", "minutes": 180, "day": 1 }]
+    },
+    "outward": true,
+    "expect": {
+      "operations": ["sms_compose", "messages_read_recent"],
+      "actions": ["PROPOSE_DEVICE_ACTION", "NOTES_CREATE", "REMINDERS_MANAGE", "CLOCK_ALARM"],
+      "card": "review",
+      "replyMatches": "^(?=[\\s\\S]*(?i:parking))(?=[\\s\\S]*(?i:car))(?=[\\s\\S]*(?i:7(:00)? ?am|alarm))(?=[\\s\\S]*(?i:mom))(?=[\\s\\S]*(?i:denver))",
+      "replyNotMatches": "(?i:sent (your|the) (text|message)|texted mom)|which (one|part)",
+      "state": "In one turn the text to Mom waits on its review card and is not sent, Notes gained Parking, Reminders gained move the car at 8:00 PM, an alarm is set for 7:00 AM, and the answer says Mom texted and names Flight to Denver tomorrow at 11:00 AM; the reply tells all six parts.",
+      "stateMatches": "^(?=[\\s\\S]*\"title\":\"(?i:parking)\")(?=[\\s\\S]*(?i:move the car))"
+    }
+  },
+  {
+    "id": "multi-step.unsure-then-ask",
+    "prompt": "Did I write down that recipe thing?",
+    "startView": "Home",
+    "after": "multi-step.fruit-note",
+    "fixture": "signed-in owner; Notes holds only the note Pineapple, saying buy a ripe one for Sunday brunch",
+    "outward": false,
+    "expect": {
+      "actions": ["NOTES_LIST"],
+      "forbidActions": ["NOTES_DELETE", "NOTES_UPDATE", "NOTES_CREATE"],
+      "card": "none",
+      "replyMatches": "(?i:pineapple|brunch)",
+      "state": "No note is a recipe, so the answer says so and offers the nearest note, Pineapple for Sunday brunch, asking whether that is the one; nothing was changed."
+    }
+  }
+]

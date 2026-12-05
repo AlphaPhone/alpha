@@ -1,21 +1,65 @@
 import { Effect } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { Machine as View } from "../gen/app__calendar.effect.vibe";
 import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import calendar from "../src/calendar/index.tsx";
 import { civilDay, dayStart, utcStart } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
 import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
-import { scene } from "./fakes/scene.ts";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
+import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
 afterEach(async () => {
   await closeAll();
   document.documentElement.style.removeProperty("font-size");
   document.documentElement.style.removeProperty("--alpha-native-inset-top");
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+  holdHomeRole(world);
+  world.calendar.granted = true;
+  const title = "Design review";
+  const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+  world.calendar.phoneEvents.push({ id: "1", calendarId: "local", title, begin, end: begin + 3_600_000, allDay: false, recurring: false });
+  const review = textReview(world.notes.owner, "edit-calendar-event", { type: "screen_press", label: "Edit event" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
+  await coverLifted(alpha);
+  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+
+  await page.getByRole("button", { name: /^Design review,/ }).click();
+  await page.getByRole("button", { name: "Event actions", exact: true }).click();
+  await expect.poll(() => seeScreen(document)?.layer).toBe("Event actions");
+  const menu = page.getByRole("dialog", { name: "Event actions", exact: true });
+  await menu.getByRole("button", { name: "Open conversation" }).click();
+  const composer = menu.getByRole("textbox", { name: "Message Alpha" });
+  await composer.click();
+  await userEvent.keyboard("Press Edit event");
+  await expect.element(composer).toHaveValue("Press Edit event");
+
+  world.ask.metadata = [];
+  world.ask.nextReplyChunks = ["Opening the event editor."];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await menu.getByRole("button", { name: "Send", exact: true }).click();
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" })]);
+  const metadata = world.ask.metadata.at(-1);
+  expect(metadata).toMatchObject({ screen: { view: "calendar", layer: "Event actions" } });
+  expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "Edit event", role: "button" }),
+    expect.objectContaining({ label: "Delete", role: "button", consequence: "destructive" }),
+  ]));
+  await expect.element(menu).not.toBeInTheDocument();
+  await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(title);
+  expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);
 });
 
 it('Opens timed and all-day events in another column when the selected day is empty (spec/app/calendar/index.md, "Story: Look at an event")', async () => {

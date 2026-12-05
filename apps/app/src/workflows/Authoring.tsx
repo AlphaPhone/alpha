@@ -268,12 +268,12 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         </div>
       )}
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
-      <ConfirmDialog open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
+      <ConfirmDialog screen="withheld" open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
         confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell({ type: "cancelSave" })}>
         {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
       </ConfirmDialog>
       <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open && generate.can({ type: "cancelGeneration" })) void generate.send({ type: "cancelGeneration" }); }}>
-        <SheetContent title="Describe a workflow" actions={model?.drafted.length ? (
+        <SheetContent title="Describe a workflow" data-screen-withheld={model?.drafted.length ? "" : undefined} actions={model?.drafted.length ? (
           <>
             <Button variant="secondary" disabled={!generate.can({ type: "discardGenerated" })}
               onClick={() => { if (generate.can({ type: "discardGenerated" })) void generate.send({ type: "discardGenerated" }); }}>Discard</Button>

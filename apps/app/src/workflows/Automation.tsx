@@ -157,9 +157,10 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
               <Button variant="secondary" onClick={() => send(reopen)}>Reopen</Button>
             )}
             {(offered.length > 0 || canEdit) && <WorkflowActions label="More automation actions">
-              {canEdit && <WorkflowAction onClick={editor}>{editLabels[row.kind]}</WorkflowAction>}
+              {canEdit && <WorkflowAction onSelect={editor}>{editLabels[row.kind]}</WorkflowAction>}
               {offered.map(([wanted]) => <WorkflowAction key={wanted} aria-label={wanted === "Snooze" ? "Snooze 10 minutes" : undefined}
-                onClick={() => send(eventFor(wanted))}>{menuLabel(row, wanted)}</WorkflowAction>)}
+                data-consequence={wanted === "Remove" ? "destructive" : "outward"}
+                onSelect={() => send(eventFor(wanted))}>{menuLabel(row, wanted)}</WorkflowAction>)}
             </WorkflowActions>}
           </div>
         );
@@ -225,7 +226,7 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
           </div>
         </div>
       )}
-      <ConfirmDialog open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
+      <ConfirmDialog screen={state.proposed === "Remove" || state.proposed === "Disable" ? "asks" : "reviewed"} open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
         confirmLabel={reviewLabel(state.proposed)} destructive={state.proposed === "Remove"}
         onConfirm={() => send({ type: "confirmChange" })} onCancel={() => send({ type: "cancelReview" })}>
         {reviewEdit ? `${draft.text} · ${schedule}` : undefined}

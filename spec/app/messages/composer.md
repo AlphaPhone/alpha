@@ -350,8 +350,10 @@ wrote, or of the one number the contacts the owner named hold on the
 phone, or, when they hold several, of the one of them the phone already
 has a conversation with alone. Nothing is written into it. When no
 contact matches, or the matches hold several numbers and the phone has
-such a conversation with none or more than one of them, nothing opens
-and the agent is told which.
+such a conversation with none or more than one of them, no conversation
+opens: Messages opens New message with the name in To, listing the
+contacts it matches with each of their numbers for the owner to choose,
+or saying that no contact matches, and the agent is told which.
 
 ```quint
 pure def canAgentDrafted(c: Composer, thread: int): bool = c.thread > 0 and thread == c.thread

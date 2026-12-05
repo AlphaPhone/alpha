@@ -1,12 +1,13 @@
 // spec/app/wallet/index.md, "Story: Make my wallet"; spec/app/wallet/index.md, "Story: See what I hold"; spec/app/wallet/index.md, "Story: Receive"; spec/app/wallet/index.md, "Story: Decide what my agent asked"; spec/app/wallet/index.md, "Story: See what happened"; spec/app/wallet/index.md, "Story: Switch the wallet off and on"
 import * as Wallet from "../../gen/app__wallet.effect.vibe"
 import type { Account, Custody, Effect as Out, Event, Family, Fate } from "../../gen/app__wallet.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Agent, CLOUD_ENVIRONMENT, signInAccounts } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, following, reacting, started, together } from "../runtime/index.vibe"
+import { type Job, affirmed, answer, following, reacting, receipted, started, together } from "../runtime/index.vibe"
 import { type WalletFamilyName, WalletActivity, WalletHoldings, WalletRequests, WalletStatus, type WalletSwitch, walletPaths } from "@elizaos/plugin-wallet-client"
 
 const custodies = { none: "NoWallet", ready: "Ready", off: "Off", unavailable: "Unavailable" } as const satisfies Record<WalletStatus["custody"], Custody>
@@ -110,15 +111,16 @@ effect function copied(ticket: number, address: string): Event!!Device {
   return { type: "copied", ticket, ok: try (try Device).copyText(address) }
 }
 
-function carry(fx: Out): Job<Event, Agent | Device, []> {
+function carry(fx: Out, proof: Accepted<"app__wallet", Event>): Job<Event, Agent | Device, []> {
+  const filed = () => fileReceipt("app__wallet", fx.tag, proof)
   return match (fx) {
-    when { tag: "ReadWallet", let ticket }: answer("wallet", stood(ticket), { type: "stood", ticket, ok: false, ...nothing });
-    when { tag: "Make", let attempt }: answer("change", changed(attempt, posted(walletPaths.wallet, {})), { type: "changed", id: attempt, confirmed: false, known: false, ...nothing });
-    when { tag: "Switch", let attempt, let wanted }: answer("change", changed(attempt, posted(walletPaths.switch, { on: wanted } satisfies WalletSwitch)), { type: "changed", id: attempt, confirmed: false, known: false, ...nothing });
-    when { tag: "ReadHoldings", let ticket }: answer("holdings", holdingsRead(ticket), { type: "holdingsRead", ticket, ok: false, found: [], missed: [] });
-    when { tag: "ReadDesk", let ticket }: answer("desk", deskRead(ticket), { type: "deskRead", ticket, ok: false, asked: [] });
-    when { tag: "ReadActivity", let ticket }: answer("activity", activityRead(ticket), { type: "activityRead", ticket, ok: false, did: [] });
-    when { tag: "Copy", let ticket, let address }: answer("copy", copied(ticket, address), { type: "copied", ticket, ok: false });
+    when { tag: "ReadWallet", let ticket }: answer("wallet", receipted(stood(ticket), affirmed, filed), { type: "stood", ticket, ok: false, ...nothing });
+    when { tag: "Make", let attempt }: answer("change", receipted(changed(attempt, posted(walletPaths.wallet, {})), affirmed, filed), { type: "changed", id: attempt, confirmed: false, known: false, ...nothing });
+    when { tag: "Switch", let attempt, let wanted }: answer("change", receipted(changed(attempt, posted(walletPaths.switch, { on: wanted } satisfies WalletSwitch)), affirmed, filed), { type: "changed", id: attempt, confirmed: false, known: false, ...nothing });
+    when { tag: "ReadHoldings", let ticket }: answer("holdings", receipted(holdingsRead(ticket), affirmed, filed), { type: "holdingsRead", ticket, ok: false, found: [], missed: [] });
+    when { tag: "ReadDesk", let ticket }: answer("desk", receipted(deskRead(ticket), affirmed, filed), { type: "deskRead", ticket, ok: false, asked: [] });
+    when { tag: "ReadActivity", let ticket }: answer("activity", receipted(activityRead(ticket), affirmed, filed), { type: "activityRead", ticket, ok: false, did: [] });
+    when { tag: "Copy", let ticket, let address }: answer("copy", receipted(copied(ticket, address), affirmed, filed), { type: "copied", ticket, ok: false });
   }
 }
 

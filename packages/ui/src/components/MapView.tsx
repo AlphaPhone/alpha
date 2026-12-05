@@ -177,13 +177,17 @@ function nearestFirst(cells: Iterable<{ column: number; row: number }>, z: numbe
 
 /**
  * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, which `now`
- * does not already show: a drag or fling shifts it, a zoom out widens it. Nearest the view first.
+ * does not already show: a drag or fling shifts it, by at most its own width and height so it meets the view, and a zoom out widens it. Nearest the view first.
  */
 function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: RasterZooms): Tile[] {
   const from = centreOf(before.outline);
   const centre = centreOf(now.outline);
-  const dx = (centre.x - from.x) * frames;
-  const dy = (centre.y - from.y) * frames;
+  const xs = now.outline.map((point) => point.x);
+  const ys = now.outline.map((point) => point.y);
+  const travel = { x: (centre.x - from.x) * frames, y: (centre.y - from.y) * frames };
+  const reach = Math.min(1, (Math.max(...xs) - Math.min(...xs)) / Math.abs(travel.x || 1), (Math.max(...ys) - Math.min(...ys)) / Math.abs(travel.y || 1));
+  const dx = travel.x * reach;
+  const dy = travel.y * reach;
   const dz = Math.min(0, (now.zoom - before.zoom) * frames);
   if (dx === 0 && dy === 0 && dz === 0) return [];
   const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));
@@ -587,7 +591,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
   return (
     <div className={cn("relative h-72 w-full overflow-hidden rounded-lg bg-muted", className)}>
       <span ref={repaint} hidden />
-      <div key={styleKey} ref={mount} role="application" aria-label={label} data-alpha-own-gesture="" className="size-full" />
+      <div key={styleKey} ref={mount} role="application" aria-label={label} data-alpha-own-gesture="" data-screen-withheld="" className="size-full" />
       {map && zoomControls && (
         <div className="absolute top-2 right-2 z-10 flex flex-col gap-1">
           <Button size="icon" variant="outline" aria-label="Zoom in" onClick={() => map.zoomIn(reducedMotion() ? { duration: 0 } : undefined)}><Plus aria-hidden /></Button>

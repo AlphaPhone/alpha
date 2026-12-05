@@ -14,6 +14,7 @@ import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { button, closeAll, drawn, fill, only, open, press, shownText, underAct, until } from "./alpha.tsx";
 import { alphaImage } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import { reviewProposal } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
@@ -34,28 +35,16 @@ async function openAskAlpha(world: ReturnType<typeof alphaImage>) {
   return { alpha, runtime };
 }
 
-async function askNewContact(
+async function offerContactInReply(
   world: ReturnType<typeof alphaImage>,
   review: ReturnType<typeof textReview>,
   prompt: string,
-  direct: boolean,
 ) {
   world.telephony.textReview = review;
   const { alpha, runtime } = await openAskAlpha(world);
   const beforeReads = review.pendingReads;
-  world.ask.nextReplyChunks = ["Ready to save this contact."];
-  world.ask.nextActions = () => {
-    const chat = [...world.ask.kept].at(-1);
-    const owner = chat?.[1].messages.at(-1);
-    if (direct && owner?.id) review.proposal.payload.requestMessageId = owner.id;
-    else delete review.proposal.payload.requestMessageId;
-    return [{
-      action: "PROPOSE_DEVICE_ACTION",
-      data: direct
-        ? { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, directRequest: true, awaitingDeviceExecution: true }
-        : { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
-    }];
-  };
+  world.ask.nextReplyChunks = ["You can also save these details as a contact."];
+  world.ask.nextActions = () => [reviewProposal(review.proposal.id)];
   await fill("Message Alpha", prompt);
   await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
   await press("Send");
@@ -65,7 +54,7 @@ async function askNewContact(
 }
 
 describe("Inline chat approvals in Ask Alpha", () => {
-  it('renders inline New Contact card with 1-tap Save without leaving chat (spec/app/contacts/agent.md, "Story: Approve what the agent asked")', async () => {
+  it(`saves a contact Alpha suggested with one tap on its card in chat (spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it")`, async () => {
     const world = alphaImage();
     const review = textReview(world.notes.owner, "contact-create-1", {
       type: "contact_create",
@@ -75,7 +64,7 @@ describe("Inline chat approvals in Ask Alpha", () => {
         emailAddresses: ["maya@example.com"],
       },
     });
-    const { alpha } = await askNewContact(world, review, "Add Maya Lin 415-555-0177", true);
+    const { alpha } = await offerContactInReply(world, review, "Summarize these details for me: Maya Lin, 415-555-0177, maya@example.com.");
 
     const cardText = document.querySelector("[data-alpha-contact-create]")?.textContent ?? "";
     expect(cardText).toContain("New contact");
@@ -93,21 +82,22 @@ describe("Inline chat approvals in Ask Alpha", () => {
     expect(shellAfterSave.assistant).toBe("Sheet");
   });
 
-  it('opens Alpha\'s polished New contact sheet prefilled when tapping Edit on the inline card (spec/app/contacts/agent.md, "Story: Approve what the agent asked")', async () => {
+  it(`opens Alpha's polished New contact sheet prefilled when tapping Edit on the inline card (spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave")`, async () => {
     const world = alphaImage();
     const review = textReview(world.notes.owner, "contact-create-2", {
       type: "contact_create",
       contact: { displayName: "Owen Park", phoneNumbers: ["+14155550199"] },
     });
-    const { alpha } = await askNewContact(world, review, "Add Owen Park 415-555-0199", false);
+    const { alpha } = await offerContactInReply(world, review, "Owen Park gave me 415-555-0199. What number did he give me?");
 
     await press("Edit");
-    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Adding" && state.sheet.names === 1 && state.sheet.phones === 1);
+    // spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"
+    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Proposed" && state.sheet.names === 1 && state.sheet.phones === 1);
     expect(document.querySelector('form[aria-label="New contact"] h1')?.textContent).toBe("New contact");
     expect(document.querySelector("textarea[aria-label='Notes']")?.className).toContain("resize-none");
   });
 
-  it('renders Contact Update/Delete inline inside Ask Alpha when open and falls back to Sheet when closed (spec/app/contacts/agent.md, "Story: Approve what the agent asked")', async () => {
+  it('renders Contact Update/Delete inline inside Ask Alpha when open and falls back to Sheet when closed (spec/app/contacts/agent.md, "Story: Approve what the agent asked"; spec/app/contacts/agent.md, "A change is shown line by line, and a removed value never reads as kept")', async () => {
     const world = alphaImage();
     world.telephony.people = [
       {
@@ -149,7 +139,7 @@ describe("Inline chat approvals in Ask Alpha", () => {
     expect(document.querySelector("[role=region][data-alpha-review]")).toBeNull();
   });
 
-  it('renders Calendar Availability check and share inline inside Ask Alpha with zero floating dialog (spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared")', async () => {
+  it(`renders Calendar Availability check and share inline inside Ask Alpha with zero floating dialog (spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"; spec/app/calendar/sharing.md, "The sheet offers the phone's calendars with none ticked, reads only the ticked ones, and shares only a free or busy answer it showed")`, async () => {
     const world = alphaImage();
     const startMs = dayStart(civilDay(new Date(2026, 10, 24, 9).getTime())) + 13 * HOUR_MS;
     world.now = startMs - 4 * HOUR_MS;
@@ -203,7 +193,7 @@ describe("Inline chat approvals in Ask Alpha", () => {
     await vi.waitFor(() => expect(shownText()).toContain("Shared your availability."));
   });
 
-  it('renders inline Telegram and Slack Send draft cards in Ask Alpha with Edit, Send, and Decline (spec/app/approvals/proposal.md, "Story: Be asked before Alpha acts")', async () => {
+  it('renders inline Telegram and Slack Send draft cards in Ask Alpha with Edit, Send, and Decline (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone")', async () => {
     const world = alphaImage();
     Object.assign(world.telegram.status, {
       user: world.telegram.me,

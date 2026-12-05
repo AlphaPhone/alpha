@@ -187,14 +187,14 @@ lemma MessagingNotNativeA(i: int)
 }
 
 lemma MessagingNotNativeB(i: int)
-  requires 12 <= i < 23
+  requires 12 <= i < 24
   ensures pageRoutesMessaging[i] !in nativeSpeechRoutes
   ensures pageRoutesMessaging[i] !in nativeControlRoutes
   ensures pageRoutesMessaging[i] !in nativeMessagesReviewRoutes
 {
   if i == 12 { NotNativeSpeechOrControl(pageRoutesMessaging[12]); } else if i == 13 { NotNativeSpeechOrControl(pageRoutesMessaging[13]); } else if i == 14 { NotNativeSpeechOrControl(pageRoutesMessaging[14]); } else if i == 15 { NotNativeSpeechOrControl(pageRoutesMessaging[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesMessaging[16]); }
   else if i == 17 { NotNativeSpeechOrControl(pageRoutesMessaging[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesMessaging[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesMessaging[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesMessaging[20]); } else if i == 21 { NotNativeSpeechOrControl(pageRoutesMessaging[21]); }
-  else { NotNativeSpeechOrControl(pageRoutesMessaging[22]); }
+  else if i == 22 { NotNativeSpeechOrControl(pageRoutesMessaging[22]); } else { NotNativeSpeechOrControl(pageRoutesMessaging[23]); }
 }
 
 lemma MessagingNotNative(route: Route)
@@ -203,8 +203,8 @@ lemma MessagingNotNative(route: Route)
   ensures route !in nativeControlRoutes
   ensures route !in nativeMessagesReviewRoutes
 {
-  assert |pageRoutesMessaging| == 23;
-  var i :| 0 <= i < 23 && pageRoutesMessaging[i] == route;
+  assert |pageRoutesMessaging| == 24;
+  var i :| 0 <= i < 24 && pageRoutesMessaging[i] == route;
   if i < 12 { MessagingNotNativeA(i); } else { MessagingNotNativeB(i); }
 }
 

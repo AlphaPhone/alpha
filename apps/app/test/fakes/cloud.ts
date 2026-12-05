@@ -18,6 +18,8 @@ export interface CheckoutScene {
 export interface RedemptionScene {
   readonly calls: Array<{ readonly code: string; readonly key: string }>;
   grant?: RedeemAnswer["grant"];
+  /** The owner's referral as the cloud answers `GET /api/v1/referrals`; without it the route is not served. */
+  referral?: { readonly code: string; readonly total_referrals: number; readonly is_active: boolean };
 }
 
 export const checkoutSession = "cs_test_alphacheckout";
@@ -49,16 +51,36 @@ const plans: readonly PlanOffer[] = [
   { key: "plus_monthly", name: "Plus", amountCents: 1950, currency: "usd", interval: "month", allowance: { amountUsd: "16" } },
 ];
 
+/** The plans eliza's cloud sells, as its `plansAnswer` gives them (`.eliza/spec/cloud/billing/plans.md`): the dev server's cloud sells these. */
+export const soldPlans: readonly PlanOffer[] = [
+  { key: "plus_monthly", name: "Plus", amountCents: 3000, currency: "usd", interval: "month", allowance: { amountUsd: "25.000000" } },
+  { key: "pro_monthly", name: "Pro", amountCents: 10_000, currency: "usd", interval: "month", allowance: { amountUsd: "90.000000" } },
+];
+
+/** Who the fake cloud says is signed in: whether anyone is, how many times the page asked, and, when set, the answer it waits for. */
+export interface OwnerScene {
+  signedIn: boolean;
+  accountReads: number;
+  accountAnswer?: Promise<void>;
+}
+
 /** What the fake cloud answers for the platform itself; an area adds its own routes beside it in scene.ts. */
-export function cloudRoutes(signedIn: () => boolean, now: () => number, checkout?: CheckoutScene, redemption?: RedemptionScene): Route[] {
+export function cloudRoutes(owner: OwnerScene, now: () => number, checkout?: CheckoutScene, redemption?: RedemptionScene, sold = plans): Route[] {
+  const signedIn = () => owner.signedIn;
   return [
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/user") return undefined;
-      return signedIn() ? Response.json({ success: true, data: account }) : new Response(null, { status: 401 });
+      owner.accountReads += 1;
+      const answer = () => (signedIn() ? Response.json({ success: true, data: account }) : new Response(null, { status: 401 }));
+      return owner.accountAnswer?.then(answer) ?? answer();
     },
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/billing/limits") return undefined;
       return signedIn() ? Response.json({ success: true, data: limits(now(), checkout, redemption) }) : new Response(null, { status: 401 });
+    },
+    (request, url) => {
+      if (redemption?.referral === undefined || request.method !== "GET" || url.pathname !== "/api/v1/referrals") return undefined;
+      return signedIn() ? Response.json(redemption.referral) : new Response(null, { status: 401 });
     },
     (request, url) => {
       if (redemption === undefined || request.method !== "POST" || url.pathname !== "/api/v1/subscription/redeem") return undefined;
@@ -119,7 +141,7 @@ export function cloudRoutes(signedIn: () => boolean, now: () => number, checkout
       })();
       return undefined;
     },
-    (request, url) => (request.method === "GET" && url.pathname === "/api/v1/subscriptions/plans" ? Response.json({ plans }) : undefined),
+    (request, url) => (request.method === "GET" && url.pathname === "/api/v1/subscriptions/plans" ? Response.json({ plans: sold }) : undefined),
     (request, url) => (request.method === "GET" && url.pathname === "/api/v1/platform/busy" ? busy(Number(url.searchParams.get("status"))) : undefined),
     (request, url) => (request.method === "GET" && url.pathname === "/api/v1/platform/spent" ? spent(Number(url.searchParams.get("until"))) : undefined),
   ];

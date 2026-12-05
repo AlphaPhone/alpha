@@ -31,41 +31,54 @@ public final class AlphaMediaEnrollmentPlugin extends Plugin {
   return AlphaDevicePlugin.shareForeground(getActivity()) && !PasswordSurfaces.visible();
  }
 
+ public static boolean validSlot(String slot) {
+  return slot != null && SLOT.matcher(slot).matches();
+ }
+
+ public static final class EnrollmentLimit extends Exception {
+  private EnrollmentLimit() { super("Too many enrolled devices on this phone."); }
+ }
+
+ /** Reads or creates the installation key in the store shared by Alpha's admitted surfaces. */
+ public static String keyForSlot(Context context, String slot) throws Exception {
+  if (!validSlot(slot)) throw new IllegalArgumentException("Invalid device identity.");
+  synchronized (LOCK) {
+   AlphaSecureSlots slots = AlphaSecureSlots.of(context);
+   SharedPreferences prefs = context.getSharedPreferences(ENROLLED_PREFS, Context.MODE_PRIVATE);
+   Set<String> tracked = new HashSet<>(prefs.getStringSet(ENROLLED_SLOTS_KEY, Set.of()));
+   String kept = slots.read(slot);
+   String key;
+   if (kept == null) {
+    if (!tracked.contains(slot) && tracked.size() >= MAX_ENROLLED_SLOTS) throw new EnrollmentLimit();
+    byte[] bytes = new byte[32];
+    new SecureRandom().nextBytes(bytes);
+    StringBuilder hex = new StringBuilder(64);
+    for (byte value : bytes) hex.append(Character.forDigit((value & 0xff) >>> 4, 16)).append(Character.forDigit(value & 15, 16));
+    key = hex.toString();
+    String written = new JSObject().put("key", key).toString();
+    slots.write(slot, written);
+    if (!written.equals(slots.read(slot))) throw new IllegalStateException();
+   } else {
+    key = new JSObject(kept).getString("key");
+   }
+   if (tracked.add(slot)) prefs.edit().putStringSet(ENROLLED_SLOTS_KEY, tracked).apply();
+   if (key == null || !KEY.matcher(key).matches()) throw new IllegalStateException();
+   return key;
+  }
+ }
+
  @PluginMethod public void enrollmentKey(PluginCall call) {
   String slot = call.getString("slot", "");
-  if (!SLOT.matcher(slot).matches()) { call.reject("Invalid device identity."); return; }
+  if (!validSlot(slot)) { call.reject("Invalid device identity."); return; }
   if (!enrollmentAdmitted()) { call.reject("Open and unlock Alpha before accessing device enrollment."); return; }
   PluginWorkers.submit(worker, () -> {
    try {
     if (!enrollmentAdmitted()) { call.reject("Open and unlock Alpha before accessing device enrollment."); return; }
-    synchronized (LOCK) {
-     AlphaSecureSlots slots = AlphaSecureSlots.of(getContext());
-     SharedPreferences prefs = getContext().getSharedPreferences(ENROLLED_PREFS, Context.MODE_PRIVATE);
-     Set<String> tracked = new HashSet<>(prefs.getStringSet(ENROLLED_SLOTS_KEY, Set.of()));
-     String kept = slots.read(slot);
-     String key;
-     if (kept == null) {
-      if (!tracked.contains(slot) && tracked.size() >= MAX_ENROLLED_SLOTS) {
-       call.reject("Too many enrolled devices on this phone.");
-       return;
-      }
-      byte[] bytes = new byte[32];
-      new SecureRandom().nextBytes(bytes);
-      StringBuilder hex = new StringBuilder(64);
-      for (byte value : bytes) hex.append(Character.forDigit((value & 0xff) >>> 4, 16)).append(Character.forDigit(value & 15, 16));
-      key = hex.toString();
-      String written = new JSObject().put("key", key).toString();
-      slots.write(slot, written);
-      if (!written.equals(slots.read(slot))) throw new IllegalStateException();
-      if (tracked.add(slot)) prefs.edit().putStringSet(ENROLLED_SLOTS_KEY, tracked).apply();
-     } else {
-      if (tracked.add(slot)) prefs.edit().putStringSet(ENROLLED_SLOTS_KEY, tracked).apply();
-      key = new JSObject(kept).getString("key");
-     }
-     if (!enrollmentAdmitted()) { call.reject("Open and unlock Alpha before accessing device enrollment."); return; }
-     if (key == null || !KEY.matcher(key).matches()) throw new IllegalStateException();
-     call.resolve(new JSObject().put("key", key));
-    }
+    String key = keyForSlot(getContext(), slot);
+    if (!enrollmentAdmitted()) { call.reject("Open and unlock Alpha before accessing device enrollment."); return; }
+    call.resolve(new JSObject().put("key", key));
+   } catch (EnrollmentLimit limit) {
+    call.reject(limit.getMessage());
    } catch (Exception unavailable) {
     call.reject("The enrolled phone is unavailable.");
    }

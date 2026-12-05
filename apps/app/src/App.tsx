@@ -25,6 +25,7 @@ import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
 import { FilesPlaces, parseFilesPlace } from "./files/places.vibe";
 import { photosTabs } from "./photos/places.vibe";
+import { browserLibrary } from "./browser/places.vibe";
 import { addLayerAt } from "./home/addHome.vibe";
 import { MessagingBridge } from "./messaging/bridge.vibe";
 import { noteSubjects, notesSelection } from "./notes/selection.vibe";
@@ -47,7 +48,8 @@ import { versions } from "./settings/build.ts";
 import { AppBack } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
-import { ShellLayerHost } from "./shell/ShellLayerHost.tsx";
+import { exposeThinNotesScreen } from "./assistant/thin-notes-screen.ts";
+import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
@@ -432,6 +434,18 @@ async function handleAppViewIntent(
     }
     return { switched: false, errorCode: "IntentFailed" };
   }
+  if (view === "Browser" && Object.hasOwn(payload, "browserLibrary")) {
+    const section = typeof payload.browserLibrary === "string" ? browserLibrary.get(payload.browserLibrary) : undefined;
+    if (payload.view !== view || detail.claimId.length === 0 || section === undefined) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const [{ default: browser }, { showLibrary }] = await Promise.all([
+      import("./browser/index.tsx"),
+      import("./browser/library.vibe"),
+    ]);
+    const switched = await browser.runtime(alpha).runPromise(showLibrary(section, Effect.succeed(true)));
+    return { switched, result: { view, uri: detail.uri, ...(switched ? { browserLibrary: payload.browserLibrary } : {}) } };
+  }
   if (view === "Photos" && Object.hasOwn(payload, "photoTab")) {
     const photoTab = payload.photoTab;
     if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
@@ -461,10 +475,15 @@ async function handleAppViewIntent(
     const answer = await alpha.runtime.runPromise(Effect.flatMap(MapsContext, (maps) =>
       maps.navigate?.(directions, true) ?? Effect.succeed(undefined),
     ));
-    if (answer !== undefined && "status" in answer && (answer.status.state === "awaiting-confirmation" || answer.status.state === "awaiting-location")) {
+    if (answer !== undefined && "status" in answer && (answer.status.state === "awaiting-confirmation" || answer.status.state === "awaiting-location" || answer.status.state === "selected")) {
       return { switched: true, result: { mapsDirections: answer.status.state } };
     }
     return { switched: false, errorCode: "MapsDirectionsUnavailable" };
+  }
+  if (view === "Settings" && payload.chats === true) {
+    const [{ default: assistant }, { listedChats }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/views.vibe")]);
+    const listed = await assistant.runtime(alpha).runPromise(listedChats());
+    return { switched: listed, result: { view, uri: detail.uri, chats: listed } };
   }
   if (view === "Settings") {
     const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
@@ -495,6 +514,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const entered = send({ type: "openView", view });
+    const stopThinNotes = view === "Notes" ? exposeThinNotesScreen(node) : undefined;
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
       await entered;
@@ -553,6 +573,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
     return () => {
       win?.removeEventListener("alpha-back", onRootBack);
       appFiber.interruptUnsafe();
+      stopThinNotes?.();
       stopApp();
       stopChrome();
     };
@@ -710,11 +731,12 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   const voiceOverHome = phone && side && canvas?.voice === true;
   const strip = comms && fullScreen;
   const assistantHidden = signingIn || accessHolding || !askAlphaDrawn({ ...state, trail: showing === undefined ? [] : [showing] });
+  const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
     : canvas?.covered ? { height: canvas.visible } : undefined;
   return (
-    <ShellLayerHost alpha={alpha} portalContainer={portalNode}>
+    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersLayerAssistant={!assistantHidden && !assistantHeld}>
       <main
         data-alpha-native={phone ? "" : undefined}
         data-alpha-launcher={launcher ? "" : undefined}
@@ -740,6 +762,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           )}
           inert={signingIn ? updating : inert || fullScreen || voiceOverHome}
           data-screen-shown={!signingIn && !inert && (fullScreen || voiceOverHome) ? "" : undefined}
+          data-screen-lowers={!signingIn && !inert && fullScreen ? "" : undefined}
         >
           {signingIn && !updating ? <SignIn alpha={alpha} read={signedIn} state={signInFlow} /> : null}
           {!signingIn && !accessHolding && comms && alpha.slot("phone/stage")}
@@ -777,7 +800,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           {!phone && <BrowserFrames alpha={alpha} preview={preview} />}
         </div>
         {accessShowing ? <AccessWalkthrough runtime={alpha.runtime} /> : null}
-        <div
+        <AssistantHost
           data-alpha-assistant-host=""
           hidden={assistantHidden}
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
@@ -803,10 +826,10 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
               "[&>[data-alpha-detent]:not([data-alpha-detent=bar])]:h-full! [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:rounded-none [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:shadow-none",
             ],
           )}
-          inert={shellFailed || (layers !== undefined && layers.assistantInert)}
+          inert={assistantHeld}
         >
           {!signingIn && !accessHolding && alpha.slot("assistant")}
-        </div>
+        </AssistantHost>
         <div data-alpha-top-alerts="" className="pointer-events-none fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto flex max-w-103 flex-col gap-2 px-3 pt-2 *:pointer-events-auto">
           {alpha.slot("overlay")}
         </div>

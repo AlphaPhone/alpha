@@ -18,8 +18,12 @@ const bridges = () => import("@elizaos/os-bridges");
 export interface LoggedCall { id: number; number: string; name: string | null; date: number; type: "incoming" | "outgoing" | "missed"; seconds?: number }
 /** A voicemail the carrier delivered. */
 export interface HeldVoicemail { id: number; number: string; date: number; heard: boolean; deleted: boolean; seconds?: number; name?: string; transcript?: string; deletionWitness?: string }
-/** A text in the phone's SMS provider: received into the inbox, or sent from it; in a group, `members` are the conversation's people and `address` its sender. */
-export interface Text { id: number; thread: number; address: string; box: "inbox" | "sent"; date: number; body: string; read: boolean; pictures?: number; members?: string[] }
+/**
+ * A message in the phone's SMS and MMS providers, an MMS where it carries pictures or its conversation's `group`:
+ * received into the inbox, or sent from it. In a conversation of several people over SMS, `members` are its people
+ * and `address` its sender. A row Alpha stored for its own send names the `operation`, whose journal says how far it got.
+ */
+export interface Text { id: number; thread: number; address: string; box: "inbox" | "sent"; date: number; body: string; read: boolean; pictures?: number; members?: string[]; group?: readonly string[]; operation?: string }
 /** A contact in the address book. */
 export interface Person { id: string; displayName: string; givenName: string; familyName: string; phoneNumbers: { number: string; type: string }[]; emailAddresses: { address: string; type: string }[]; notes?: string; starred?: boolean; revision: number }
 /** A call Telecom holds. */
@@ -95,6 +99,8 @@ export interface TelephonyScene {
   changed: () => void;
   /** Every part of the send under `operationId` delivered, as the radio's delivery reports say, and the observer told. */
   deliver: (operationId: string) => void;
+  /** The carrier's answer to the send under `operationId`: its row leaves the outbox for sent or failed, and the observers are told. */
+  settle: (operationId: string, sent: boolean) => void;
   /** While set, the radio has not answered a send yet. */
   hold: Promise<void> | undefined;
   /** Android submitted this SMS and has not reported its carrier outcome. */
@@ -102,7 +108,7 @@ export interface TelephonyScene {
   /** Android saved the SMS receipt and the bridge lost its answer. */
   loseSmsReply: boolean;
   readonly smsQueries: string[];
-  /** Android accepted this MMS and has not reported its carrier outcome. */
+  /** Android accepted this MMS and has not reported its carrier outcome, until `settle` gives it. */
   holdMmsSubmission: boolean;
   readonly mmsAttempts: string[];
   readonly mmsQueries: string[];
@@ -172,6 +178,7 @@ export function telephonyScene(): TelephonyScene {
     report: () => {},
     changed: () => {},
     deliver: () => {},
+    settle: () => {},
     hold: undefined,
     holdSmsSubmission: false,
     loseSmsReply: false,
@@ -220,6 +227,14 @@ function telephony(world: TelephonyScene): Faked {
       world.journal.set(operationId, { ...record, status: "delivered", parts: (record.parts as Record<string, unknown>[]).map((part) => ({ ...part, delivery: "success" })) });
       emit("smsSendUpdated", { operationId });
     };
+    world.settle = (operationId, sent) => {
+      const record = world.journal.get(operationId);
+      if (record === undefined) return;
+      const parts = record.parts as Record<string, unknown>[] | undefined;
+      world.journal.set(operationId, { ...record, status: sent ? "sent" : "failed", ...(parts === undefined ? {} : { parts: parts.map((part) => ({ ...part, sent: sent ? "success" : "failed" })) }) });
+      world.changed();
+      emit(record.kind === "mms-send" ? "mmsSendUpdated" : "smsSendUpdated", { operationId });
+    };
     const status = () => ({
       version: 2, voiceCapable: true, smsCapable: true,
       permissions: { contacts: world.contacts ? "granted" : "prompt", phoneState: "granted", sms: world.sms, sendSms: "granted", callLog: world.callLog },
@@ -231,15 +246,33 @@ function telephony(world: TelephonyScene): Faked {
     const smsGranted = () => {
       if (world.sms !== "granted") throw rejection("SMS access is not granted", "permission-required");
     };
+    const members = (one: Text) => [...one.group ?? one.members ?? [one.address]];
     const thread = (number: number) => {
       const rows = world.texts.filter((one) => one.thread === number).sort((x, y) => y.date - x.date);
-      return { id: `thread:${number}`, date: rows[0].date, messageCount: rows.length, snippet: rows[0].body, unread: rows.some((one) => !one.read), addresses: rows.find((one) => one.members)?.members ?? [rows[0].address] };
+      return { id: `thread:${number}`, date: rows[0].date, messageCount: rows.length, snippet: rows[0].body, unread: rows.some((one) => !one.read), addresses: members(rows.find((one) => (one.group ?? one.members) !== undefined) ?? rows[0]) };
+    };
+    const kind = (one: Text) => (one.group !== undefined || (one.pictures ?? 0) > 0 ? "mms" : "sms");
+    const reference = (one: Text) => `${kind(one)}:${one.id}`;
+    const rowStatus = (one: Text) => {
+      if (one.box === "inbox") return one.read ? "read" : "received";
+      const sent = one.operation === undefined ? undefined : world.journal.get(one.operation)?.status;
+      return sent === "submitted" || sent === "unknown" ? "pending" : sent === "failed" ? "failed" : "sent";
     };
     const message = (one: Text) => ({
-      id: `sms:${one.id}`, kind: "sms", threadId: `thread:${one.thread}`, direction: one.box === "inbox" ? "incoming" : "outgoing",
-      status: one.box === "inbox" ? (one.read ? "read" : "received") : "sent", date: one.date, read: one.read, subscriptionId: 1,
-      addresses: [one.address], body: one.body, deliveryReport: one.box === "inbox" ? null : "pending", attachments: one.pictures ?? 0,
+      id: reference(one), kind: kind(one), threadId: `thread:${one.thread}`, direction: one.box === "inbox" ? "incoming" : "outgoing",
+      status: rowStatus(one), date: one.date, read: one.read, subscriptionId: 1,
+      addresses: one.box === "inbox" ? [one.address] : members(one), body: one.body, deliveryReport: one.box === "inbox" || kind(one) === "mms" ? null : one.operation === undefined ? "pending" : "none", attachments: one.pictures ?? 0,
     });
+    const keepOutgoing = (operation: string, to: readonly string[], body: string, conversation: Pick<Text, "pictures" | "members" | "group">) => {
+      const thread = world.texts.find((one) => members(one).length === to.length && members(one).every((number) => to.includes(number)))?.thread
+        ?? Math.max(0, ...world.texts.map((one) => one.thread)) + 1;
+      world.texts.push({
+        id: Math.max(0, ...world.texts.map((one) => one.id)) + 1, thread, address: to[0] ?? "", box: "sent",
+        date: Math.max(1_700_000_400_000 + world.sent.length, ...world.texts.map((one) => one.date + 1)), body, read: true, operation,
+        ...conversation,
+      });
+      world.changed();
+    };
     const voicemail = (id: string) => world.voicemails.find((one) => String(one.id) === id && !one.deleted);
     const dial = ({ number }: { number: string }) => {
       world.dialed.push(number);
@@ -327,7 +360,15 @@ function telephony(world: TelephonyScene): Faked {
         await world.holdSmsDraftAcknowledgment;
         if (world.smsDraft?.token === token) world.smsDraft = undefined;
       },
-      composeSms: () => Promise.reject(rejection("Send from Messages", "unavailable")),
+      composeSms: ({ recipients, body }) => {
+        if (recipients.length < 1 || recipients.length > 10 || body.trim() === "" || body.length > 5000) return Promise.reject(rejection("Invalid message", "invalid"));
+        if (!recipients.every((number) => /^\+?[0-9]{2,20}$/.test(number))) return Promise.reject(rejection("Invalid recipient", "invalid"));
+        if (recipients.length <= 5 && new Set(recipients).size === recipients.length && body.length <= 1600 && !body.includes("\0")) {
+          world.smsDraft = { token: crypto.randomUUID(), recipients: [...recipients], body };
+          world.wakeSmsDraft();
+        }
+        return Promise.resolve({ status: "handed-off", target: "sms", handler: "ai.alphacompute.alphaphone", message: "Text is ready in your messaging app. Nothing has been sent." });
+      },
       listThreads: ({ limit, cursor }) => {
         smsGranted();
         const [date, , number] = (cursor ?? "").split(":").map(Number);
@@ -350,7 +391,7 @@ function telephony(world: TelephonyScene): Faked {
       latestIncomingSender: (options?: { includeAddress: true }) => {
         world.textReview?.senderReads.push(options?.includeAddress === true);
         smsGranted();
-        const newest = world.texts.filter((one) => one.box === "inbox").sort((x, y) => y.date - x.date)[0];
+        const newest = world.texts.filter((one) => one.box === "inbox" && kind(one) === "sms").sort((x, y) => y.date - x.date)[0];
         if (newest === undefined) return Promise.resolve({ status: "empty" });
         return Promise.resolve(options?.includeAddress ? { status: "found", address: newest.address, threadId: `thread:${newest.thread}` } : { status: "found", numberEnding: newest.address.slice(-4) });
       },
@@ -359,15 +400,15 @@ function telephony(world: TelephonyScene): Faked {
         for (const one of unread) one.read = true;
         return Promise.resolve({ defaultSmsApp: true, updated: unread.length });
       },
-      deleteMessage: (reference) => {
-        world.deletionAttempts.push(reference.id);
+      deleteMessage: (asked) => {
+        world.deletionAttempts.push(asked.id);
         if (world.deletionReply === "refused") return Promise.reject(rejection("The default messaging app is required", "role-required"));
-        const found = world.texts.find((one) => `sms:${one.id}` === reference.id);
-        if (found === undefined) return Promise.resolve({ status: "not-found", message: { ...reference } });
+        const found = world.texts.find((one) => reference(one) === asked.id);
+        if (found === undefined) return Promise.resolve({ status: "not-found", message: { ...asked } });
         if (!world.holdMessageDeletion) world.texts = world.texts.filter((one) => one !== found);
-        const staged = { id: `staged-${world.staged.length + 1}`, kind: "message", target: { ...reference }, phase: world.holdMessageDeletion ? "queued" : "deleted", deadline: { expiresAt: 1_800_000_000_000 } };
+        const staged = { id: `staged-${world.staged.length + 1}`, kind: "message", target: { ...asked }, phase: world.holdMessageDeletion ? "queued" : "deleted", deadline: { expiresAt: 1_800_000_000_000 } };
         world.staged.push(staged);
-        return deletionResponse({ status: "queued", message: { ...reference }, deletion: staged });
+        return deletionResponse({ status: "queued", message: { ...asked }, deletion: staged });
       },
       deleteThread: (reference) => Promise.resolve({ status: "not-found", thread: { ...reference } }),
       observeMessages: () => Promise.resolve(undefined),
@@ -382,16 +423,11 @@ function telephony(world: TelephonyScene): Faked {
         const { smsBindingHash } = await bridges();
         const bindingHash = await smsBindingHash({ recipients: recipients as never, body, subscriptionId });
         world.sent.push({ operationId, recipients, body });
-        const group = recipients.length > 1 ? [...recipients] : undefined;
-        const sameMembers = (one: Text) => group === undefined ? one.members === undefined && one.address === recipients[0]
-          : one.members?.length === group.length && group.every((number) => one.members?.includes(number));
-        const thread = world.texts.find(sameMembers)?.thread ?? Math.max(0, ...world.texts.map((one) => one.thread)) + 1;
         const submitted = world.holdSmsSubmission;
-        if (!submitted) world.texts.push({ id: Math.max(0, ...world.texts.map((one) => one.id)) + 1, thread, address: recipients[0], box: "sent", date: Math.max(1_700_000_400_000 + world.sent.length, ...world.texts.map((one) => one.date + 1)), body, read: true, ...(group ? { members: group } : {}) });
         const parts = recipients.map((_number, recipientIndex) => ({ index: recipientIndex, recipientIndex, partIndex: 0, sent: submitted ? "unknown" : "success", delivery: "unknown" }));
         const record = { kind: "sms-send", operationId, subscriptionId, bindingHash, status: submitted ? "submitted" : "sent", parts, createdAt: 1_700_000_400_000 };
         world.journal.set(operationId, record);
-        world.changed();
+        keepOutgoing(operationId, recipients, body, recipients.length > 1 ? { members: [...recipients] } : {});
         if (world.loseSmsReply) throw rejection("Reply lost after dispatch", "reply-lost");
         return record;
       },
@@ -408,6 +444,7 @@ function telephony(world: TelephonyScene): Faked {
         world.sent.push({ operationId, recipients, body });
         const record = { kind: "mms-send", operationId, subscriptionId, bindingHash, status: world.holdMmsSubmission ? "submitted" : "sent", createdAt: 1_700_000_400_000 };
         world.journal.set(operationId, record);
+        keepOutgoing(operationId, recipients, body, { ...(attachments.length === 0 ? {} : { pictures: attachments.length }), ...(recipients.length > 1 ? { group: [...recipients] } : {}) });
         return record;
       },
       cancelSmsReview: () => Promise.resolve(undefined),
@@ -693,9 +730,9 @@ export function developTelephony(now: number): TelephonyScene {
       call(7, "Lena Ruiz", 4500, "incoming", 300),
     ],
     voicemails: [
-      { id: 11, number: number("Maya Chen"), date: ago(11), heard: false, deleted: false, seconds: 18, transcript: "Hey, it's Maya. Quick one: can we push the review to 3:30? I want to get the prototype on the device first. Call me back." },
-      { id: 12, number: number("Dad"), date: ago(1320), heard: true, deleted: false, seconds: 34, transcript: "Hi kiddo, just checking in. Mom wants to know if you're coming up for the weekend. No rush, call when you can." },
-      { id: 13, number: "+12125550100", name: "Dr. Patel's office", date: ago(2900), heard: true, deleted: false, seconds: 22, transcript: "This is Dr. Patel's office confirming your appointment Thursday at 10 AM. Please call back to confirm." },
+      { id: 11, number: number("Maya Chen"), date: ago(11), heard: false, deleted: false, deletionWitness: `v1:${"1".repeat(64)}`, seconds: 18, transcript: "Hey, it's Maya. Quick one: can we push the review to 3:30? I want to get the prototype on the device first. Call me back." },
+      { id: 12, number: number("Dad"), date: ago(1320), heard: true, deleted: false, deletionWitness: `v1:${"2".repeat(64)}`, seconds: 34, transcript: "Hi kiddo, just checking in. Mom wants to know if you're coming up for the weekend. No rush, call when you can." },
+      { id: 13, number: "+12125550100", name: "Dr. Patel's office", date: ago(2900), heard: true, deleted: false, deletionWitness: `v1:${"3".repeat(64)}`, seconds: 22, transcript: "This is Dr. Patel's office confirming your appointment Thursday at 10 AM. Please call back to confirm." },
     ],
     texts: [
       ...thread(1, "Maya Chen", 1, [[false, "Pushed the new flows to Figma", -330], [true, "Looks great. Review tomorrow?", -322], [false, "Yes! Put it on the calendar", -321], [true, "Design review is at 3", 750], [false, "Still on for 3? I can bring the prototype.", 844]]),

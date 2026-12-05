@@ -478,7 +478,7 @@ function inspectFonts(rootDir: string): readonly FontAssetStatus[] {
   return results;
 }
 
-function findWoff2Decompressor(): string | undefined {
+export function findWoff2Decompressor(): string | undefined {
   for (const candidate of WOFF2_DECOMPRESS_CANDIDATES) {
     if (candidate.startsWith("/")) {
       if (fs.existsSync(candidate)) return candidate;

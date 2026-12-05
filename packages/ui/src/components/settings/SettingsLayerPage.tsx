@@ -36,7 +36,7 @@ export function SettingsLayerPage({ open, title, onBack, backLabel = "Back to Se
             const row = document.querySelector<HTMLElement>(opener);
             if (row && document.activeElement === document.body && !row.closest("[inert], [hidden]")) row.focus({ preventScroll: true });
           }}
-          className="fixed inset-0 z-50 flex flex-col overflow-y-auto overscroll-contain bg-background text-foreground outline-none motion-safe:animate-rise"
+          className="fixed inset-0 z-50 flex flex-col overflow-hidden overscroll-contain bg-background text-foreground outline-none motion-safe:animate-rise"
           {...surface.contentProps}
         >
           <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>

@@ -1,11 +1,11 @@
 import { alphaAssistantDraft } from "./ask.ts";
 import { elizaCalendar } from "./calendar.ts";
 import { cameraKeys, elizaCamera } from "./camera.ts";
-import { elizaFiles, selectedDocuments } from "./files.ts";
+import { alphaScan, elizaFiles, selectedDocuments } from "./files.ts";
 import { alphaInboxAttachments, alphaInboxNotices } from "./inbox.ts";
 import { agentNotices, slackConsent } from "./messaging.ts";
 import { alphaMapsTransport, elizaLocation } from "./maps.ts";
-import { alphaNotes } from "./notes.ts";
+import { alphaNoteDocuments, alphaNotes } from "./notes.ts";
 import { type Faked, elizaAgent, elizaCloud, elizaSecureStore } from "./phone.ts";
 import { alphaPhotoLibrary, alphaPhotos, elizaPhotosPermissions } from "./photos.ts";
 import { alphaConnection, alphaNetworkLocation } from "./platform.ts";
@@ -36,18 +36,19 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
       || /^sms-draft:v2:(?:new|thread:[1-9][0-9]{0,18}|recipients:[0-9a-f]{64})$/.test(key) || /^messaging-sessions:(slack|telegram):v2$/.test(key) || key === "sms-outgoing:v2:device"),
     ElizaCalendar: elizaCalendar(world.calendar),
     ElizaReminders: elizaReminders(world.reminders, () => world.now),
-    ElizaCamera: elizaCamera(world.camera),
+    ElizaCamera: elizaCamera(world.camera, world.photos),
     ElizaFiles: elizaFiles(world.files),
     AlphaPhotos: alphaPhotos(world.photos),
     AlphaPhotoLibrary: alphaPhotoLibrary(world.photos),
     ElizaPhotos: elizaPhotosPermissions(world.photos),
     SelectedDocuments: selectedDocuments(world.files),
+    ...(world.files.scanSaves === undefined ? {} : { AlphaScan: alphaScan(world.files) }),
     ElizaLocation: elizaLocation(world.maps, () => world.now),
     ElizaSystem: elizaSystem(world.launcher, world.settings),
     ElizaReset: elizaReset(world.settings),
     ...(world.image && world.settings.listener ? { ElizaSense: elizaSense(world.settings, world.settings.listener) } : {}),
     ElizaWiFi: elizaWiFi(world.settings),
-    AlphaCarrierSetup: alphaCarrierSetup(world.settings),
+    AlphaCarrierSetup: alphaCarrierSetup(world.settings, world.image, () => ({ sms: world.image, dialer: world.image && world.telephony.dialer })),
     AlphaMapsTransport: alphaMapsTransport(world.maps),
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
     AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
@@ -79,6 +80,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
       consumeTap: () => {},
     }) } : {}),
     AlphaNotes: alphaNotes(world.notes, () => world.telephony.live.length > 0),
+    AlphaNoteDocuments: alphaNoteDocuments(world.notes),
     ...(world.workflows.nativeDigests === undefined ? {} : { AlphaHostedDigestDelivery: alphaHostedDigests(world.workflows.nativeDigests) }),
   };
 }

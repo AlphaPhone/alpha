@@ -1,4 +1,5 @@
 name: Retire closed PR verification
+run-name: Retire PR ${{ github.event.pull_request.number }} closed ${{ github.event.pull_request.closed_at }}
 
 on:
   pull_request:
@@ -8,13 +9,11 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event.pull_request.number > 0 && github.run_attempt == '1' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-close-{0}-{1}', github.run_id, github.run_attempt) }}
-  cancel-in-progress: ${{ github.event.pull_request.number > 0 && github.run_attempt == '1' }}
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
-  merged-pr-retired:
-    name: Retire old PR verification
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
+  closed-pr-retired:
+    runs-on: ubuntu-24.04
     steps:
-      - run: exit 1
+      - run: echo "Closed PR verification retired"

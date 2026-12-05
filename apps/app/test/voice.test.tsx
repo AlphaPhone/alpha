@@ -35,7 +35,7 @@ import files from "../src/files/index.tsx";
 import maps from "../src/maps/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, later, only, open, press, seen, shownWords, underAct, until as drawnUntil } from "./alpha.tsx";
-import { untoldStep } from "./fakes/ask.ts";
+import { calendarThenReminders, untoldStep } from "./fakes/ask.ts";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { cloudRoute } from "./fakes/maps.ts";
 import { publish } from "./fakes/platform.ts";
@@ -463,7 +463,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.voice.spoken.map((one) => one.text)).toEqual(["Nopa opens at five.", "Here are two cafes near Nopa."]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("says the agent's acknowledgment at once, before the reply it was waiting for, and only once", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -484,7 +484,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe("You're clear tomorrow. Nothing is booked.");
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
   it("over the Cloud relay, says the acknowledgment, keeps the turn while its tools run, then says the reply and listens again", async () => {
     const world = { ...scene(), phone: true };
     world.voice.onDevice = false;
@@ -527,7 +527,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     return { world, runtime, relay, playing, hushed: world.voice.hushCalls };
   }
 
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
   it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
     const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse. What I know is that it stood on a quiet shore.");
 
@@ -541,7 +541,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "once there was a lighthouse", final: false });
     await expectIgnoredOverAlpha("Once there was a lighthouse.");
 
-    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": an empty transcript, a sound tag or one stray word heard so far over Alpha never hushes it, as an empty one did on the owner's Pixel, and a stray word heard just before the owner's words is never joined to their turn.
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": an empty transcript, a sound tag or one stray word heard so far over Alpha never hushes it, as an empty one did on the owner's Pixel, and a stray word heard just before the owner's words is never joined to their turn.
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     for (const heard of ["", "[Music]", "Okay."]) world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: heard, final: false });
     await expectIgnoredOverAlpha("(coughs)");
@@ -562,7 +562,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time is it"]);
   });
 
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it.each([
     {
       prompt: "Message Shaw",
@@ -624,7 +624,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([world.ask.said, world.voice.spoken.map((one) => one.text)]).toEqual([["What time is it"], ["It is noon."]]);
   });
 
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
   it("on the phone's own recognizer, stays in Speaking until local playback ends, refuses leaked transcripts while speaking, and drops near-matching phonetic echoes like 'Top account.' for 'tap Accounts'", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);
@@ -689,7 +689,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([world.voice.played.length, world.voice.spoken.map((one) => one.append)]).toEqual([1, [false, true]]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("drops an acknowledgment the reply overtakes before it is heard, and never says it after", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -717,7 +717,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     ]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("lets a heard acknowledgment finish before the reply, and cuts it when the reply has waited 2.5 s", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -758,7 +758,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(shortCue).toEqual({ said: ["Let me check your calendar.", "Sunday is open."], cut: false, held: 3 });
   });
 
-  // spec/app/assistant/reply.md, "One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs"
+  // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
   it("says an acknowledgment that follows the agent's own streamed words, once, and then the reply from its start", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -804,7 +804,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.voice.played.slice(fromLonger).map((one) => one.text)).toContain("Opened quarterly-budget-report-2026-final.pdf in Files.");
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("never lets a dropped acknowledgment fiber clobber the first sentence when the reply arrives immediately", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -911,8 +911,8 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(document.body.textContent).not.toContain("Review in chat");
   });
 
-  // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
-  it("keeps voice and mic open across agent navigation to an app, to Home, and to Home again, keeping a raised Sheet where the view is in sight and lowering it or Full where they would hide it, while owner navigation stops voice", async () => {
+  // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+  it("keeps voice and mic open across agent navigation to an app, to Home, and to Home again, keeping a raised Sheet where the view is in sight and lowering it or Full where they would hide it, and across the owner's own switch of apps and Home", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);
     // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored": the turn is sent once this screen is told to an agent that takes it; raising the sheet tells nothing new, so its prepared view opens on that same screen.
@@ -955,12 +955,25 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await until(runtime, Voice.Machine, (s) => s.sent === 5 && s.phase === "Listening" && s.mic === "On" && s.claim === 0);
     expect(await getShell(runtime)).toMatchObject({ trail: ["Calendar"] });
 
+    // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"; spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home": the owner's own switch of apps and Home keep the sheet and Talk, and Home on Home lowers it with Talk still listening.
+    await sendShell(runtime, { type: "raise", detent: "Sheet" });
+    const switched = (await getShell(runtime)).route;
     await sendShell(runtime, { type: "openView", view: "Notes" });
-    await until(runtime, Voice.Machine, (s) => s.phase === "Idle");
-    const ended = await getVoice(runtime);
-    expect([ended.phase, ended.mic, ended.engineHeld, world.voice.engineHeld, world.voice.releaseEngineHoldCalls]).toEqual([
-      "Idle", "Off", false, false, 1,
-    ]);
+    await sendShell(runtime, { type: "goHome" });
+    await sendShell(runtime, { type: "goHome" });
+    await until(runtime, Shell.Machine, (s) => s.route === switched + 3);
+    expect(await getShell(runtime)).toMatchObject({ trail: [], assistant: "Bar" });
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.claim === 0);
+    expect([(await getVoice(runtime)).sent, world.voice.engineHeld, world.voice.releaseEngineHoldCalls]).toEqual([5, true, 0]);
+
+    await sendShell(runtime, { type: "raise", detent: "Sheet" });
+    await sendShell(runtime, { type: "openView", view: "Clock" });
+    expect(await getShell(runtime)).toMatchObject({ trail: ["Clock"], assistant: "Sheet" });
+    await sendShell(runtime, { type: "goHome" });
+    expect(await getShell(runtime)).toMatchObject({ trail: [], assistant: "Sheet" });
+    world.ask.nextReplyChunks = ["Still here."];
+    speakUtterance(world, "Are you still listening");
+    await until(runtime, Voice.Machine, (s) => s.sent === 6 && s.phase === "Listening" && s.mic === "On");
   });
   // spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"; spec/app/voice/route.md, "Story: Choose where speech is processed"
   it("talks over Cloud speech on a phone with only the relay, under the signed-in key read again after a refused start, and warms the relay without waiting on it", async () => {
@@ -1223,6 +1236,27 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawn(() => vi.waitFor(() => expect(world.calendar.writes).toEqual(["approve approval-1", "create ev-camera-setup"]), { timeout: 10_000 }));
   });
 
+  it('a failed typed reply\'s live notice goes once a later spoken turn is answered (spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    const { alpha, area } = await onSheet(world);
+    await drawnUntil(alpha, area, Conversation, (s) => s.ready);
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.warmed);
+    const failureRow = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id='failure']");
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    await fill("Message Alpha", "Shaw walters");
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect([failureRow() !== null, Boolean(button("Try again"))]).toEqual([true, true])));
+
+    world.ask.refusal = undefined;
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+    speakUtterance(world, "What is the weather like today?");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1);
+    await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual(["Shaw walters", "What is the weather like today?"])));
+    await drawn(() => vi.waitFor(() => expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null])));
+  });
+
   it("ends Talk for a call behind the call screen, quietly, and waits for the owner to start it again (spec/app/voice/index.md, \"A phone call ends Talk quietly, and only the owner starts it again\")", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     const { alpha, area } = await onComposer(world, ...only("notice"));
@@ -1438,7 +1472,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([world.ask.said, world.voice.spoken.slice(spokenBefore).map(({ text }) => text)]).toEqual([["Take your time", "Are you there"], ["You said, Are you there"]]);
   });
 
-  // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"; spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+  // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("sends a turn the owner says over Alpha once, after the turn it interrupted has let go of the agent", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const { alpha, area } = await talkingOnComposer(world);
@@ -1492,6 +1526,26 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Conversation, (state) => state.turn.reply === "Complete");
     for (let turn = 0; turn < 30; turn += 1) await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));
     expect([world.ask.said.slice(2), world.voice.spoken.length, (await getToasts(area as unknown as VoiceRuntime)).issued, document.querySelector("[data-alpha-voice-said]")]).toEqual([["Typed again"], 1, 0, null]);
+  });
+
+  it('speaks the opening before the first conversation is created and keeps the immediate answer separate (spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    const { alpha, area } = await talkingWithTextComposer(world);
+    world.ask.holdCreates = true;
+    world.ask.nextReplyChunks = ["Opened Notes."];
+    speakUtterance(world, "Open Notes");
+    try {
+      await settleComposer(alpha, () => world.ask.heldCreates.length === 1 && world.voice.played.length === 1);
+      const cue = world.voice.played[0]?.text;
+      expect(cue).toBe("Sure.");
+      expect(world.ask.said).toEqual([]);
+      world.ask.acknowledgment = cue;
+    } finally {
+      world.ask.holdCreates = false;
+      await drawn(() => { for (const release of world.ask.heldCreates.splice(0)) release(); });
+    }
+    await drawnUntil(alpha, area, Voice.Machine, (state) => listening(state) && state.sent === 1);
+    expect(world.voice.played.map(({ text }) => text)).toEqual([world.ask.acknowledgment, "Opened Notes."]);
   });
 
   // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"
@@ -1876,8 +1930,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
-  // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
-  it("keeps the working dots while Alpha says its acknowledgment, which is only spoken, then shows the reply it says in their place, before the conversation records them", async () => {
+  // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
+  it("shows and speaks the acknowledgment and each new step once, then the reply before the conversation records it", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(false);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
@@ -1899,8 +1953,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     });
     await settleComposer(alpha, () => world.voice.spoken.length === 1);
     for (let turn = 0; turn < 15; turn += 1) await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));
-    // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": v119 45f6bed30 voice-adapter.ts:778 only spoke the acknowledgment in Talk, and model.js:6443 kept the dots until reply text came.
-    expect([world.voice.spoken.map((one) => one.text), tail()]).toEqual([["Let me check your calendar."], { dots: true, written: false, reply: undefined }]);
+    expect([world.voice.spoken.map((one) => one.text), tail()]).toEqual([["Let me check your calendar."], { dots: false, written: true, reply: undefined }]);
+    const next = "I’ve finished that step in Calendar. Next I’ll check your reminders.";
+    await drawn(() => { const step = [...world.ask.turns.values()][0]; step?.(calendarThenReminders); step?.(calendarThenReminders); });
+    await settleComposer(alpha, () => world.voice.spoken.length === 2 && document.body.textContent?.includes(next) === true);
+    expect(world.voice.spoken.map((one) => one.text)).toEqual(["Let me check your calendar.", next]);
     await drawn(() => [...world.ask.turns.values()][0]?.());
     await settleComposer(alpha, () => tail().reply !== undefined);
     expect(tail()).toEqual({ dots: false, written: false, reply: "Nothing is on your calendar today." });
@@ -1926,7 +1983,15 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the demo's D07 take, where the relay ends its turn at the pause after the checklist's name and the owner goes on.
     const name = "Make a checklist called shoot day checklist.";
     const items = "Pixel, pack the tripod plate, bring the blue notebook.";
-    await heard(name);
+    const opening = "Make a checklist";
+    await drawn(() => {
+      world.voice.emitCloud?.({ type: "speech-start", sessionId });
+      world.voice.emitCloud?.({ type: "transcript", sessionId, text: opening, final: false });
+    });
+    await settleComposer(alpha, () => preview() === opening);
+    await drawn(() => world.voice.emitCloud?.({ type: "transcript", sessionId, text: "Um.", final: false }));
+    expect(preview()).toBe(opening);
+    await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: name }));
     await later(alpha, CLOUD_TURN_GAP_MS - 100);
     await settleComposer(alpha, () => preview() === name);
     expect([(await state()).sent, (await state()).phase, (await state()).mic, world.ask.said]).toEqual([0, "Listening", "On", []]);
@@ -2138,7 +2203,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       say(capture, "speech-start");
       say(capture, "partial", { seq: 1, text: "[Music]" });
     });
-    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": a sound tag is never shown as the owner's words.
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": a sound tag is never shown as the owner's words.
     expect(seenInterim()).toBeUndefined();
     await drawn(() => {
       say(capture, "partial", { seq: 1, text: "And then" });
@@ -2175,7 +2240,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       { path: "result", body: { ...binding("calendar"), claimId: "claim-1", success: true, result: { switched: true } } },
     ]);
 
-    // spec/app/voice/index.md, "Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it"
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
     const gate = Promise.withResolvers<void>();
     world.notes.viewClaimGate = gate.promise;
     try {
@@ -2185,14 +2250,14 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       speakUtterance(world, "Open Notes");
       await drawn(() => vi.waitFor(() => expect(world.notes.views.at(-1)).toEqual({ path: "claim", body: binding("notes") }), { timeout: 10_000 }));
       await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Notes" }))));
-      await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
     } finally {
       gate.resolve();
     }
     await drawn(() => vi.waitFor(() => expect(world.notes.views.at(-1)).toEqual({
       path: "result", body: { ...binding("notes"), claimId: "claim-3", success: false, result: { switched: false } },
     }), { timeout: 10_000 }));
-    expect(shellState()).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Bar" });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && s.claim === 0 && s.followed === placeOf("Calendar"));
+    expect(shellState()).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
   });
 
   async function openMessagesTalk(world: ReturnType<typeof scene>, extraMounts: readonly Mount[] = []) {
@@ -2207,7 +2272,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (machine) => machine.send({ type: "openView", view: "Messages" }))));
     await drawnUntil(alpha, alpha.runtime, Messages, (state) => state.front && state.sms.grant === "Granted" && state.list.status === "Loaded");
     await drawnUntil(alpha, alpha.runtime, Phone, (state) => state.telecom === "NoCall");
-    await raiseSheet(alpha);
+    expect(await alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (machine) => machine.get()))).toMatchObject({ trail: ["Messages"], assistant: "Sheet" });
     await drawnUntil(alpha, area, Conversation, (state) => state.context.showing.tag === "App" && state.context.showing.view === "Messages");
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
     await press("Talk");
@@ -2960,7 +3025,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([document.querySelector("[role=alertdialog], [role=alert], [role=note], [role=status], section[aria-label='Voice transcription']"), world.voice.permission]).toEqual([null, "denied"]);
   });
 
-  // spec/app/voice/index.md, "A network failure before Alpha has spoken moves the conversation to the phone at once, and the failed turn is not sent again"
+  // spec/app/voice/index.md, "A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice"
   it("falls back to on-device speech when Cloud speech fails during an active session", async () => {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.onDevice = true;
@@ -2975,6 +3040,37 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.network && s.route.holdUntil > 0);
     expect(world.voice.startLiveCaptureCalls).toBeGreaterThanOrEqual(1);
+    await sendVoice(runtime, { type: "stop", keyboard: false });
+    await until(runtime, Voice.Machine, (s) => s.phase === "Idle");
+  });
+
+  // spec/app/voice/index.md, "A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice"
+  it("finishes a reply in the phone's voice when Cloud speech fails while Alpha speaks, from the sentence it cut off, then listens on the phone", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.onDevice = true;
+    const runtime = await startListening(world);
+    const started = await getVoice(runtime);
+    expect([started.network, world.voice.startCloudSpeechCalls]).toEqual([true, 1]);
+    const relay = world.voice.activeMicSession;
+    world.voice.cloudAudioHold = () => new Promise<void>(() => undefined);
+    world.ask.nextReplyChunks = ["The keeper climbed the stairs. ", "The lamp was still warm. ", "He lit it at dusk."];
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Tell me a story" });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    await untilCondition(runtime, () => world.voice.spoken.some((one) => one.channel === "cloud"), () => world.voice.spoken);
+    await until(runtime, Voice.Machine, (s) => s.phase === "Speaking" && s.network);
+    const localBefore = world.voice.startLiveCaptureCalls;
+
+    await drawn(() => world.voice.emitCloud?.({ sessionId: relay ?? "", type: "error", code: "unavailable" }));
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.network && s.route.holdUntil > 0);
+    const after = await getVoice(runtime);
+    expect([after.session, after.turn, after.sent, world.voice.startLiveCaptureCalls > localBefore, world.ask.said]).toEqual([started.session, started.turn + 1, 1, true, ["Tell me a story"]]);
+    expect(world.voice.spoken.map((one) => `${one.channel}: ${one.text}`)).toEqual([
+      "cloud: The keeper climbed the stairs.",
+      "local: The keeper climbed the stairs.",
+      "local: The lamp was still warm.",
+      "local: He lit it at dusk.",
+    ]);
     await sendVoice(runtime, { type: "stop", keyboard: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Idle");
   });
@@ -3012,7 +3108,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([world.ask.turns.size, words.heardText]).toEqual([0, ""]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("speaks acknowledgment cues at once and begins speaking the reply on reply_ready before done without duplicating on done", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);
@@ -3156,7 +3252,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(world.ask.said).toEqual([]);
   });
 
-  // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it"; spec/app/maps/index.md, "Story: Let the agent help with Maps"
+  // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"; spec/app/maps/index.md, "Story: Let the agent help with Maps"
   it.each(["Calendar", "Maps"] as const)("opens a spoken reply's prepared %s view through voice without ending the active conversation", async (view) => {
     const directions = view === "Maps";
     const world = { ...scene(), phone: true, signedIn: directions };

@@ -1,7 +1,7 @@
 import type { Machine as SignInMachine } from "../../gen/app__account__signIn.effect.vibe";
 import type { StartupSignIn } from "../startup/signIn.vibe";
 import type { Effect, Layer, ManagedRuntime } from "effect";
-import type { ComponentType, ReactNode } from "react";
+import { type ComponentType, type ReactElement, type ReactNode, useSyncExternalStore } from "react";
 import type { Place } from "../areas.ts";
 import type { MediaHandoff } from "../assistant/handoff.vibe";
 import type { CalendarReviews } from "../calendar/reviews.vibe";
@@ -39,8 +39,12 @@ export interface Shown<R> {
 
 /** What `src/<area>/index.tsx` exports by default, and what each further screen of an area exports. */
 export interface Area {
-  /** The screen at `place` over the area's runtime, which is made here, when the screen is first loaded, and never during a render. */
-  open(alpha: Alpha, place: Place): ComponentType;
+  /**
+   * The screen at `place` over the area's runtime, which is made here, when the screen is first loaded, and never
+   * during a render. A screen is a component of its module drawn with props, so the screen a hot update opens over new
+   * runtimes is the same component and keeps what it holds.
+   */
+  open(alpha: Alpha, place: Place): ReactElement;
   /** Starts the area's machines before its screen is first drawn, for an area that reads ahead what its first opening needs. */
   warm?(alpha: Alpha): void;
 }
@@ -65,13 +69,33 @@ export function area<I, E>(layer: Layer.Layer<I, E, Resident | NoInfer<I> | Whol
   return {
     runtime,
     ...(warm ? { warm: (alpha: Alpha) => void runtime(alpha).runPromiseExit(warm) } : {}),
-    open(alpha: Alpha, place: Place): ComponentType {
+    open(alpha: Alpha, place: Place): ReactElement {
       const shown = runtime(alpha);
       const { back } = options;
       if (back) alpha.taking(place, () => shown.runPromise(back));
-      return function Opened() {
-        return <Screen runtime={shown} alpha={alpha} />;
-      };
+      return <Screen runtime={shown} alpha={alpha} />;
     },
   };
+}
+
+/** What a screen opened on its first draw shows: nothing yet, the screen once its runtime is built, or why it could not be opened. */
+export interface Opened {
+  readonly screen?: ReactElement;
+  readonly failed?: { cause: unknown };
+}
+
+/** A screen opened the first time it is drawn, as boot.tsx keeps it: what `Later` draws, and whether it has been opened. */
+export interface Opening {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly shown: () => Opened;
+  /** Opens the screen now, as a hot update does for each screen the page it replaces had opened: done once its runtime is built. */
+  readonly open: () => Promise<void>;
+  readonly opened: () => boolean;
+}
+
+/** The screen `opening` holds, once it is opened; a screen that cannot be opened throws to its Contained. */
+export function Later({ opening }: { opening: Opening }) {
+  const shown = useSyncExternalStore(opening.subscribe, opening.shown, opening.shown);
+  if (shown.failed) throw shown.failed.cause;
+  return shown.screen ?? null;
 }

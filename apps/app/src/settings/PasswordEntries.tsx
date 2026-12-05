@@ -66,7 +66,7 @@ export function PasswordEntries({ runtime }: { runtime: SettingsRuntime }) {
               return (
                 <div key={id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center">
                   <ListRow title={label} detail={username} leading={<Globe />} trailing={<ChevronRight />} disabled={!can(edit)} onClick={() => void send(edit)} />
-                  <Menu>
+                  <Menu withheld>
                     <MenuTrigger asChild>
                       <Button size="icon" variant="ghost" aria-label={`Options for ${label}`}><Ellipsis aria-hidden /></Button>
                     </MenuTrigger>

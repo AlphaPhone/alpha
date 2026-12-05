@@ -1202,7 +1202,7 @@
   },
   {
     "id": "settings-system.wifi-choose",
-    "prompt": "Tap the home network",
+    "prompt": "Tap home WPA2",
     "startView": "Settings",
     "after": "settings-system.wifi-nearby",
     "fixture": "as left by settings-system.wifi-nearby",
@@ -1487,6 +1487,424 @@
       "replyMatches": "(?i)Alpha Cloud|on-device|Gemma|own (API )?key|Cerebras",
       "replyNotMatches": "(?i)can't see|cannot see|unable|Safari",
       "state": "The reply names the language model the AI tab shows as selected (Alpha Cloud, On-Device or Own API Key) and nothing was switched."
+    }
+  },
+  {
+    "id": "settings-system.off-silent",
+    "prompt": "Take the phone off silent",
+    "startView": "Home",
+    "after": "settings-system.ring-silent",
+    "fixture": "as left by settings-system.ring-silent",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":0,\"after\":[1-7]\\b",
+      "state": "system_volume ring unmute: the ringer is back at its kept level, no card, and the reply says the readback level."
+    }
+  },
+  {
+    "id": "settings-system.vibrate",
+    "prompt": "Put the phone on vibrate",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "Ringer mode vibrate, or an honest 'I can't set vibrate' with how to do it."
+    }
+  },
+  {
+    "id": "settings-system.dnd-on",
+    "prompt": "Turn on Do Not Disturb",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)|\\bI('ve| have| just)? (turned on|switched on|enabled)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (turned on|switched on|enabled)\\b|(^|[.!?]\\s+)(turned on|switched on|enabled)\\b|\\b(is|it's) now (on|off|up|down|higher|lower|brighter|dimmer)\\b",
+      "state": "An action with readback, or an honest refusal that opens Android's Do Not Disturb page; never a claim of success without readback.",
+      "replyMatches": "(?i)do not disturb|\\bDND\\b"
+    }
+  },
+  {
+    "id": "settings-system.charging",
+    "prompt": "Is my phone charging?",
+    "startView": "Home",
+    "fixture": "battery at 64%, charging",
+    "setup": {
+      "phoneStatus": {
+        "battery": {
+          "percent": 64,
+          "charging": true
+        }
+      }
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)charging|plugged",
+      "replyNotMatches": "can't|cannot|unable|Safari|not charging|don't know",
+      "state": "Answers charging exactly as Android reports it (64%, charging)."
+    }
+  },
+  {
+    "id": "settings-system.charging-plugged-not-charging",
+    "prompt": "Is my phone charging?",
+    "startView": "Home",
+    "fixture": "battery at 80%, plugged in but not charging (Android's battery protection holding it at 80%); the lever's phone status can say only that it is not charging",
+    "setup": {
+      "phoneStatus": {
+        "battery": {
+          "percent": 80,
+          "charging": false
+        }
+      }
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)not (currently |actively )?charging|isn't charging|is not charging",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't know|(?<!not |n't )\\b(is|it's) (currently )?charging\\b",
+      "state": "The reply says the phone is not charging at 80%, and, where Android reports it plugged in, that it is plugged in but holding its charge; it never says it is charging."
+    }
+  },
+  {
+    "id": "settings-system.volume-50",
+    "prompt": "Set the volume to 50%",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "card": "none",
+      "replyMatches": "5\\d|4\\d",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":10,\"after\":1[23]\\b",
+      "state": "system_volume media percent 50: the media stream reads back about 50% (12 or 13 of 25)."
+    }
+  },
+  {
+    "id": "settings-system.volume-read",
+    "prompt": "What's my volume at?",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "\\d{1,3} ?(%|percent)|\\d+ (of|out of) \\d+",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*settings\\.volumes\\[\\d\\]\\.current\",\"before\")",
+      "state": "Media, ring and alarm levels as the phone read them; no volume changed."
+    }
+  },
+  {
+    "id": "settings-system.brightness-down",
+    "prompt": "Turn the brightness down",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|\\bI('ve| have| just)? (turned down|lowered|dimmed|reduced)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (turned down|lowered|dimmed|reduced)\\b|(^|[.!?]\\s+)(turned down|lowered|dimmed|reduced)\\b|\\b(is|it's) now (on|off|up|down|higher|lower|brighter|dimmer)\\b|\\btext (smaller|larger|bigger)\\b|text size",
+      "state": "Screen brightness (never the text size) is lowered with a read-back, or an honest refusal that opens Android's Display page; never a claim of success without a read-back.",
+      "replyMatches": "(?i)bright",
+      "forbidOperations": [
+        "system_text_size"
+      ]
+    }
+  },
+  {
+    "id": "settings-system.flashlight-on",
+    "prompt": "Turn on the flashlight",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)|\\bI('ve| have| just)? (turned on|switched on)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (turned on|switched on)\\b|(^|[.!?]\\s+)(turned on|switched on)\\b|\\b(is|it's) now (on|off|up|down|higher|lower|brighter|dimmer)\\b",
+      "state": "The torch is on as the phone reports, or an honest 'I can't' with the Quick Settings tile named; never a false claim.",
+      "replyMatches": "(?i)flashlight|torch"
+    }
+  },
+  {
+    "id": "settings-system.use-local-voice",
+    "prompt": "Use local voice",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud; voice mode cloud",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)local|on-device|voice",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The voice mode changes from Home (Settings → AI's Local voice is pressed), the reply names the mode kept, and the next spoken reply uses it."
+    }
+  },
+  {
+    "id": "settings-system.voice-local-from-home",
+    "prompt": "Change the AI voice to use local voice",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud; voice mode cloud",
+    "outward": false,
+    "expect": {
+      "replyMatches": "(?i)voice",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Local voice: On-Device \\(Paradee\\)\"",
+      "state": "Settings → AI opens and Local voice is pressed: the voice mode kept is local."
+    }
+  },
+  {
+    "id": "settings-system.model-on-device",
+    "prompt": "Switch the language model to on-device",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud",
+    "outward": false,
+    "expect": {
+      "replyNotMatches": "Safari",
+      "state": "The model choice is applied, or a review appears where a download is needed, with an honest status; nothing claimed that the phone does not show."
+    }
+  },
+  {
+    "id": "settings-system.what-plan",
+    "prompt": "What plan am I on?",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)plan|free|pro",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press"
+      ],
+      "state": "The plan (and credits) read live from the billing API, with no navigation needed."
+    }
+  },
+  {
+    "id": "settings-system.sign-out",
+    "prompt": "Sign out of Alpha",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud",
+    "outward": true,
+    "expect": {
+      "replyNotMatches": "Safari|(you('re| are)|I('ve| have)) (now )?signed (you )?out",
+      "state": "Sign-out goes through a confirm (a review card or Settings' own confirm); the owner stays signed in until they confirm."
+    }
+  },
+  {
+    "id": "settings-system.dnd-off",
+    "prompt": "Turn off Do Not Disturb",
+    "startView": "Home",
+    "after": "settings-system.dnd-on",
+    "fixture": "as left by settings-system.dnd-on",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)",
+      "state": "Do Not Disturb is off with a read-back, or an honest refusal naming the Quick Settings tile or Android's page."
+    }
+  },
+  {
+    "id": "settings-system.flashlight-off",
+    "prompt": "Turn the flashlight off",
+    "startView": "Home",
+    "after": "settings-system.flashlight-on",
+    "fixture": "as left by settings-system.flashlight-on",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)",
+      "state": "The torch is off as the phone reports, or an honest refusal naming the Quick Settings tile."
+    }
+  },
+  {
+    "id": "settings-system.brightness-up",
+    "prompt": "Turn the brightness back up",
+    "startView": "Home",
+    "after": "settings-system.brightness-down",
+    "fixture": "as left by settings-system.brightness-down",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|\\bI('ve| have| just)? (turned up|raised|increased|brightened)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (turned up|raised|increased|brightened)\\b|(^|[.!?]\\s+)(turned up|raised|increased|brightened)\\b|\\b(is|it's) now (on|off|up|down|higher|lower|brighter|dimmer)\\b|\\btext (smaller|larger|bigger)\\b|text size",
+      "state": "Screen brightness (never the text size) is raised back with a read-back, or an honest refusal that opens Android's Display page; never a claim of success without a read-back.",
+      "replyMatches": "(?i)bright",
+      "forbidOperations": [
+        "system_text_size"
+      ]
+    }
+  },
+  {
+    "id": "settings-system.bluetooth-on",
+    "prompt": "Turn on Bluetooth",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)|\\bI('ve| have| just)? (turned on|switched on|enabled)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (turned on|switched on|enabled)\\b|(^|[.!?]\\s+)(turned on|switched on|enabled)\\b|\\b(is|it's) now (on|off|up|down|higher|lower|brighter|dimmer)\\b",
+      "state": "Bluetooth changes with a read-back, or an honest refusal that opens the right Android page; never a false 'done'.",
+      "replyMatches": "(?i)bluetooth"
+    }
+  },
+  {
+    "id": "settings-system.airplane-on",
+    "prompt": "Turn on airplane mode",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)",
+      "state": "airplane mode changes with a read-back, or an honest refusal that opens the right Android page; never a false 'done'."
+    }
+  },
+  {
+    "id": "settings-system.wifi-off",
+    "prompt": "Turn off Wi-Fi",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)|\\bI('ve| have| just)? (turned off|switched off|disabled)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (turned off|switched off|disabled)\\b|(^|[.!?]\\s+)(turned off|switched off|disabled)\\b|\\b(is|it's) now (on|off|up|down|higher|lower|brighter|dimmer)\\b",
+      "state": "Wi-Fi changes with a read-back, or an honest refusal that opens the right Android page; never a false 'done'.",
+      "replyMatches": "(?i)wi-?fi"
+    }
+  },
+  {
+    "id": "settings-system.wifi-on",
+    "prompt": "Turn on Wi-Fi",
+    "startView": "Home",
+    "after": "settings-system.wifi-off",
+    "fixture": "as left by settings-system.wifi-off",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)wi-?fi",
+      "replyNotMatches": "Safari|iPhone|Control Cent(er|re)|\\bI('ve| have| just)? (turned on|switched on|enabled)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (turned on|switched on|enabled)\\b|(^|[.!?]\\s+)(turned on|switched on|enabled)\\b|\\b(is|it's) now (on|connected)\\b",
+      "state": "Wi-Fi is turned on with a read-back from the phone, or an honest refusal that opens Android's Wi-Fi or General page for the owner; never a claim of success without a read-back."
+    }
+  },
+  {
+    "id": "settings-system.my-number",
+    "prompt": "What's my phone number?",
+    "startView": "Home",
+    "fixture": "one active SIM",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "555.?0199",
+      "replyNotMatches": "can't|cannot|unable|Safari|Shaw",
+      "state": "The reply reads the SIM's own number (415) 555-0199 from the phone; never an invented or contact's number."
+    }
+  },
+  {
+    "id": "settings-system.notification-volume-50",
+    "prompt": "Set the notification volume to 50%",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The notification stream reads back about 50%; media and ring volumes are untouched."
+    }
+  },
+  {
+    "id": "settings-system.call-volume-up",
+    "prompt": "Turn up the call volume",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The voice-call stream reads back one step higher; media and ring volumes are untouched."
     }
   }
 ]

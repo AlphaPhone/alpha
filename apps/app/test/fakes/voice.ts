@@ -30,6 +30,14 @@ export interface VoiceScene {
   refuseRecordingStop: boolean;
   recordingStartGate?: () => Promise<void>;
   recordingCancelGate?: () => Promise<void>;
+  /** Held while Android's microphone prompt is up. */
+  permissionGate?: () => Promise<void>;
+  /** Held while the phone recognizes a recorded clip. */
+  transcriptionGate?: () => Promise<void>;
+  /** What the phone recognizes in a recorded clip, "Dictated note" where unset. */
+  transcript?: string;
+  /** The agent does not confirm that it closed its end of what the phone heard, so a stop of live capture answers `serverClosed` false; stopping what the phone says always answers. */
+  stopRefused?: boolean;
   finishRecording?: () => void;
   readonly dictationClips: string[];
   dictationTranscript?: string;
@@ -86,8 +94,12 @@ export interface VoiceScene {
   playbackHold?: () => Promise<void>;
   /** When true, `synthesizeLocal(..., append: true)` appends onto the active `playbackId` and returns `appended: true`, as Android's `StreamingSpeechPlayback` does. */
   appendToLastPlayback?: boolean;
+  /** While set, an appended sentence is reported sounding (`playbackSegmentStarted`) only once this settles, as it waits for the sentences before it to play. */
+  segmentStartGate?: () => Promise<void>;
   /** What the local speaker started playing, in order, and when. */
   readonly played: { readonly text: string; readonly at: number }[];
+  /** The local playbacks the speaker is sounding, each until it ends or a stop names a request it holds. */
+  readonly sounding: Set<string>;
   readonly speakerGainRequests: boolean[];
   readonly speakerMutedAtPlayback: boolean[];
   readonly spoken: SpokenSentence[];
@@ -145,6 +157,7 @@ export function voiceScene(): VoiceScene {
     stopCloudSpeechCalls: 0,
     cloudStopFails: false,
     hushCalls: 0,
+    sounding: new Set(),
     playbackStops: [],
     playbackStopFails: false,
     speakerMuted: false,
@@ -170,6 +183,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
     let playbackSeq = 0;
     let pagePlaybackId: string | undefined;
     const texts = new Map<string, string>();
+    const requestsOf = new Map<string, Set<string>>();
     let recordingSeq = 0;
     const agentSessions = new Set<string>();
     let activeRecording: string | undefined;
@@ -184,9 +198,10 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
     voice.finishRecording = () => emit("recordingStopped", finish());
     return {
       checkPermissions: () => Promise.resolve({ microphone: voice.permission }),
-      requestPermissions: () => {
+      requestPermissions: async () => {
+        await voice.permissionGate?.();
         voice.permission = voice.grantOnRequest ? "granted" : "denied";
-        return Promise.resolve({ microphone: voice.permission });
+        return { microphone: voice.permission };
       },
       warmSpeechOutput: () => {
         voice.warmSpeechOutputCalls += 1;
@@ -228,15 +243,20 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         const held = voice.activeMicSession === captureId && voice.liveCaptureReleaseFails;
         if (voice.activeMicSession === captureId && !held) voice.activeMicSession = undefined;
         const piped = agentSessions.delete(captureId);
-        return { captureId, durationMs: 0, serverClosed: !held && (!piped || voice.agentClosesLiveCapture) };
+        return { captureId, durationMs: 0, serverClosed: !held && voice.stopRefused !== true && (!piped || voice.agentClosesLiveCapture) };
       },
-      synthesizeLocal: async ({ text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
+      synthesizeLocal: async ({ requestId, text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
         voice.spoken.push({ text, append: append === true, replace: replace !== false, channel: "local" });
         const appended = voice.appendToLastPlayback === true && append === true && playbackSeq > 0;
         const playbackId = appended ? `pb-${playbackSeq}` : `pb-${++playbackSeq}`;
         texts.set(playbackId, text);
         await voice.synthesisGate?.();
-        return appended ? { playbackId, appended: true } : { playbackId };
+        requestsOf.set(playbackId, (requestsOf.get(playbackId) ?? new Set()).add(requestId));
+        if (!appended) return { playbackId };
+        void (voice.segmentStartGate?.() ?? Promise.resolve()).then(() => {
+          if (voice.sounding.has(playbackId)) emit("playbackSegmentStarted", { playbackId, requestId, atMs: Date.now() });
+        });
+        return { playbackId, appended: true };
       },
       synthesizeLocalBrowserReading: (reading: VoiceScene["spokenPages"][number]) => {
         const { readingToken, ownerId, sessionId, requestId } = reading;
@@ -248,9 +268,14 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         voice.speakerMutedAtPlayback.push(voice.speakerMuted);
         voice.played.push({ text: texts.get(playbackId) ?? "", at: Date.now() });
         const hold = voice.playbackHold;
+        voice.sounding.add(playbackId);
+        const ended = () => {
+          if (!voice.sounding.delete(playbackId)) return;
+          emit("playbackEnded", { playbackId });
+        };
         if (voice.holdPagePlayback && playbackId === pagePlaybackId) return Promise.resolve({});
-        if (hold === undefined) void Promise.resolve().then(() => emit("playbackEnded", { playbackId }));
-        else void hold().then(() => emit("playbackEnded", { playbackId }));
+        if (hold === undefined) void Promise.resolve().then(ended);
+        else void hold().then(ended);
         return Promise.resolve({});
       },
       setSpeechOutputMuted: async ({ muted }: { muted: boolean }) => {
@@ -261,7 +286,13 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
       stopPlayback: ({ requestId }: { requestId?: string }) => {
         voice.hushCalls += 1;
         voice.playbackStops.push(requestId);
-        return voice.playbackStopFails ? Promise.reject(rejection("Playback could not be stopped")) : Promise.resolve({});
+        if (voice.playbackStopFails) return Promise.reject(rejection("Playback could not be stopped"));
+        for (const playbackId of [...voice.sounding]) {
+          if (requestId !== undefined && requestsOf.get(playbackId)?.has(requestId) !== true) continue;
+          voice.sounding.delete(playbackId);
+          emit("playbackStopped", { playbackId });
+        }
+        return Promise.resolve({});
       },
       cancel: () => Promise.resolve({}),
       transcribeSavedNote: async (window: NoteWindow) => {
@@ -296,7 +327,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
           voice.transcriptionFailures -= 1;
           return Promise.reject(new Error("Recognition failed"));
         }
-        return Promise.resolve({ text: voice.dictationTranscript ?? "Dictated note" });
+        return Promise.resolve(voice.transcriptionGate?.()).then(() => ({ text: voice.dictationTranscript ?? voice.transcript ?? "Dictated note" }));
       },
       transcribeVoicemail: async ({ id, requestId }: { id: string; requestId: string }) => {
         if (!voice.voicemailTranscription) throw rejection("Voicemail recognizer unavailable", "unavailable");

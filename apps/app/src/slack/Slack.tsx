@@ -2,6 +2,7 @@
 import {
   AppHeader,
   AssistantMessageDraftCard,
+  AttachMediaSheet,
   AuthStepFrame,
   Avatar,
   Banner,
@@ -14,6 +15,7 @@ import {
   ConfirmDialog,
   type ConversationKind,
   EmptyState,
+  Input,
   ListGroup,
   ListRow,
   Menu,
@@ -42,14 +44,14 @@ import {
   type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEvent, type SlackSection, type SlackUserView,
 } from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
-import { Bell, BellOff, ChevronDown, Copy, Ellipsis, Hash, Info, Lock, LogOut, MessageSquare, Plus, SquarePen, Users } from "lucide-react";
-import { memo, useCallback, useMemo, useState } from "react";
+import { Bell, BellOff, ChevronDown, Copy, Ellipsis, FileText, Hash, Image, Info, Lock, LogOut, MessageSquare, Plus, SquarePen, Users } from "lucide-react";
+import { type ChangeEvent, memo, useCallback, useMemo, useRef, useState } from "react";
 import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
 import { CopyToast, backButton, messagingClockNow, openMessagingAlpha, useCopyToast } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
-import { SlackDesk, type SlackPerson, type SlackShown, sectionCounts } from "./desk.vibe";
+import { SlackDesk, type SlackPerson, type SlackShown, type SlackUploadOutcome, sectionCounts } from "./desk.vibe";
 import {
   formatSlackSearchChannel,
   formatSlackText,
@@ -61,6 +63,12 @@ import {
   slackReactionLabel,
   slackTextParts,
 } from "./format.ts";
+import {
+  type PreparedSlackUpload,
+  type SlackAttachKind,
+  formatSlackAttachmentSize,
+  prepareSlackMediaFile,
+} from "./mediaUpload.ts";
 
 /** The runtime the Slack screen reads: the Slack desk Alpha keeps from launch. */
 export type SlackRuntime = ManagedRuntime.ManagedRuntime<SlackDesk, unknown>;
@@ -630,9 +638,9 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
   onDismiss: (id: string) => void;
 }) {
   const [draft, setDraft] = useState("");
-  const [broadcast, setBroadcast] = useState(false);
   const [editing, setEditing] = useState<Editing | undefined>(undefined);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
   const { toast, copy } = useCopyToast(runtime);
   const { screen, open } = shown;
   const account = desk.accountShown();
@@ -778,19 +786,31 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
         onClose={() => setInfoOpen(false)}
       />
       <Profile runtime={runtime} desk={desk} shown={shown} person={profile} onCopyHandle={copyHandle} onClose={() => setProfile(undefined)} />
+      <SlackAttachSheet
+        open={attachOpen}
+        title={title}
+        isThread={isThread}
+        threadExcerpt={isThread && messages[0] !== undefined ? formatSlackText(messages[0].text, mentionText(directory)) : undefined}
+        onUpload={(upload, caption) => runtime.runPromise(desk.uploadFile({
+          base64: upload.base64,
+          fileName: upload.fileName,
+          mimeType: upload.mimeType,
+          ...(caption === "" ? {} : { comment: caption }),
+        }))}
+        onClose={() => setAttachOpen(false)}
+      />
       <CopyToast message={toast} />
       <ChatComposer
         unified
         onSwapTarget={openAlpha}
         targetAvatar={{ name: title }}
+        onAttach={!editing && desk.can({ type: "send" }) ? () => setAttachOpen(true) : undefined}
+        attachLabel="Attach media"
         value={draft}
         placeholder={isThread ? "Reply..." : "Message"}
         label={isThread ? "Reply…" : `Message ${title}`}
         context={editing ? { kind: "edit", excerpt: editing.original } : undefined}
         onCancelContext={editing ? () => { setEditing(undefined); setDraft(""); } : undefined}
-        broadcast={isThread ? broadcast : undefined}
-        onBroadcastChange={isThread ? setBroadcast : undefined}
-        broadcastLabel={isThread ? `Also send to ${title}` : undefined}
         sending={screen.sending > 0}
         sendLabel={editing ? "Save edit" : "Send"}
         onValueChange={setDraft}
@@ -804,10 +824,124 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
             run(runtime, (d) => d.edit(ts, edited));
             return;
           }
-          run(runtime, (d) => d.write(text, isThread && broadcast));
+          run(runtime, (d) => d.write(text, false));
         } : undefined}
       />
     </div>
+  );
+}
+
+function SlackAttachSheet({
+  open,
+  title,
+  isThread,
+  threadExcerpt,
+  onUpload,
+  onClose,
+}: {
+  open: boolean;
+  title: string;
+  isThread: boolean;
+  threadExcerpt?: string | undefined;
+  onUpload: (upload: PreparedSlackUpload, caption: string) => Promise<SlackUploadOutcome>;
+  onClose: () => void;
+}) {
+  const [staged, setStaged] = useState<PreparedSlackUpload | undefined>(undefined);
+  const [caption, setCaption] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const reset = () => {
+    setStaged(undefined);
+    setCaption("");
+    setSending(false);
+    setError(undefined);
+  };
+
+  const pickFile = async (event: ChangeEvent<HTMLInputElement>, kind: SlackAttachKind) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setError(undefined);
+    const prepared = await prepareSlackMediaFile(file, kind);
+    if (!prepared.ok) {
+      setError(prepared.error);
+      return;
+    }
+    setStaged(prepared.value);
+  };
+
+  const submit = async () => {
+    if (staged === undefined || sending) return;
+    setSending(true);
+    setError(undefined);
+    const result = await onUpload(staged, caption.trim());
+    if (result.outcome === "uploaded") {
+      reset();
+      onClose();
+      return;
+    }
+    setSending(false);
+    setError(result.outcome === "unconfirmed"
+      ? "Slack did not confirm uploading this attachment. Check the conversation before trying again."
+      : result.reason);
+  };
+
+  return (
+    <AttachMediaSheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          reset();
+          onClose();
+        }
+      }}
+      title={isThread ? `Send in thread · ${title}` : `Send to ${title}`}
+      closeLabel="Close attachments"
+      sheetDataAttr="slack"
+      context={isThread ? { label: `Replying in ${title} thread`, excerpt: threadExcerpt } : undefined}
+      error={error}
+      tiles={[
+        { id: "photo", label: "Photo", icon: <Image aria-hidden className="size-5 text-primary" />, onSelect: () => photoInputRef.current?.click() },
+        { id: "file", label: "File", icon: <FileText aria-hidden className="size-5 text-primary" />, onSelect: () => fileInputRef.current?.click() },
+      ]}
+      footerHint={<span>Max 4 MB per attachment</span>}
+      staged={staged === undefined ? undefined : {
+        fileName: staged.fileName,
+        detail: `${formatSlackAttachmentSize(staged.size)} · ${staged.mimeType}`,
+        previewSrc: staged.previewSrc,
+        icon: <FileText aria-hidden className="size-5 text-primary" />,
+        caption,
+        onCaptionChange: setCaption,
+        onClear: () => {
+          setStaged(undefined);
+          setError(undefined);
+        },
+        sending,
+        submitLabel: staged.kind === "photo" ? "Send photo" : "Send file",
+        onSubmit: () => void submit(),
+      }}
+    >
+      <Input
+        ref={photoInputRef}
+        type="file"
+        hidden
+        aria-label="Choose photo"
+        accept="image/jpeg,image/png,image/webp,image/gif"
+        className="hidden"
+        onChange={(event) => void pickFile(event, "photo")}
+      />
+      <Input
+        ref={fileInputRef}
+        type="file"
+        hidden
+        aria-label="Choose file"
+        className="hidden"
+        onChange={(event) => void pickFile(event, "file")}
+      />
+    </AttachMediaSheet>
   );
 }
 

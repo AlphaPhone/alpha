@@ -8,7 +8,7 @@ import * as Pages from "../../gen/app__settings.effect.vibe"
 import * as Activity from "../../gen/app__settings__activity.effect.vibe"
 import { activityInFront, needsRecords } from "./recovery.vibe"
 import { Agent, Device, native } from "../platform/index.vibe"
-import { type Job, answer, contained, due, hearing, reacting, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, type SentBy, From, answer, contained, due, hearing, reacting, started, together, untimed } from "../runtime/index.vibe"
 
 function connection(status: AgentStatus | undefined): Activity.Connection {
   if (status === undefined) return "Offline"
@@ -21,7 +21,7 @@ function connection(status: AgentStatus | undefined): Activity.Connection {
 
 const observed = (seen: Activity.Connection): Activity.Event => ({ type: "connectionReported", connection: seen })
 
-function recover(how: Activity.Recovery): Job<Activity.Event, Agent | Activity.Machine | Device | Shell.Machine | Layers | Pages.Machine | Records.Machine, []> {
+function recover(how: Activity.Recovery): Job<Activity.Event, Agent | Activity.Machine | Device | Shell.Machine | Layers | Pages.Machine | Records.Machine, SentBy<Activity.Sender>> {
   const failed: Activity.Event = { type: "recoveryReported", connection: "Offline" }
   return answer("recover", effect {
     const host = (try Agent).life
@@ -34,11 +34,11 @@ function recover(how: Activity.Recovery): Job<Activity.Event, Agent | Activity.M
     }
     const recorded = try records.get()
     if (seen !== "NeedsRetry" || recorded.attempt.outcome === "Sent" || Records.phoneMustRestart(recorded)) return { type: "recoveryReported", connection: seen } as const
-    const starting = (try Activity.Machine).send(observed("Starting")) catch () => undefined
+    const starting = (try Activity.Machine).send(observed("Starting"), From.phone) catch () => undefined
     if (starting === undefined) return { type: "recoveryReported", connection: "Starting" } as const
     const answered = host.start() catch () => undefined
     return { type: "recoveryReported", connection: connection(answered) } as const
-  }, failed)
+  }, failed, From.phone)
 }
 
 const unconfirmed: Activity.Event = { type: "giveUpOnActions", now: untimed }
@@ -50,12 +50,12 @@ effect function readActions(reading: number, word: { proposal: string; value: "d
   return { type: "actionsRead", reading, ok: rows !== undefined, rows: rows === undefined ? [] : [...rows], result }
 }
 
-function carry(fx: Activity.Effect): Job<Activity.Event, Agent | Activity.Machine | Device | Shell.Machine | Layers | Pages.Machine | Records.Machine | MediaReview, []> {
+function carry(fx: Activity.Effect): Job<Activity.Event, Agent | Activity.Machine | Device | Shell.Machine | Layers | Pages.Machine | Records.Machine | MediaReview, SentBy<Activity.Sender>> {
   return match (fx) {
     when { tag: "Recover", let how }: recover(how);
-    when { tag: "ReadJournal", let reading }: answer("actions", readActions(reading, undefined), { type: "actionsRead", reading, ok: false, rows: [], result: "NoWord" });
-    when { tag: "Reject", let proposal, let reading }: answer("actions", readActions(reading, { proposal, value: "decline" }), { type: "actionsRead", reading, ok: false, rows: [], result: "WordUnconfirmed" });
-    when { tag: "Reconcile", let proposal, let happened, let reading }: answer("actions", readActions(reading, { proposal, value: happened ? "happened" : "did-not-happen" }), { type: "actionsRead", reading, ok: false, rows: [], result: "WordUnconfirmed" });
+    when { tag: "ReadJournal", let reading }: answer("actions", readActions(reading, undefined), { type: "actionsRead", reading, ok: false, rows: [], result: "NoWord" }, From.phone);
+    when { tag: "Reject", let proposal, let reading }: answer("actions", readActions(reading, { proposal, value: "decline" }), { type: "actionsRead", reading, ok: false, rows: [], result: "WordUnconfirmed" }, From.phone);
+    when { tag: "Reconcile", let proposal, let happened, let reading }: answer("actions", readActions(reading, { proposal, value: happened ? "happened" : "did-not-happen" }), { type: "actionsRead", reading, ok: false, rows: [], result: "WordUnconfirmed" }, From.phone);
   }
 }
 
@@ -68,6 +68,7 @@ const hearingHost = hearing(
   }),
   Activity.Machine,
   (status) => observed(connection(status)),
+  From.phone,
 )
 
 const activityFront = Stream.unwrap(effect {
@@ -81,6 +82,7 @@ const leavingJournal = hearing(
   Stream.filter(activityFront, (front) => !front),
   Activity.Machine,
   (): Activity.Event => ({ type: "leaveHistory" }),
+  From.phone,
 )
 
 const readingJournal = started(effect {
@@ -90,8 +92,8 @@ const readingJournal = started(effect {
   const refresh = (periodic: boolean) => effect {
     const state = try machine.get()
     if ((try pages.get()).page !== "Activity" || !(try device.showing()) || state.connection !== "Ready") return
-    if (periodic ? Activity.canRefreshActions(state, untimed, "Ready") : state.journal.read.status === "Idle") {
-      try contained(machine.send({ type: "refreshActions", connection: "Ready", at: untimed }), "read the activity journal")
+    if (periodic ? Activity.canRefreshActions(state, untimed, "Ready", "Phone") : state.journal.read.status === "Idle") {
+      try contained(machine.send({ type: "refreshActions", connection: "Ready", at: untimed }, From.phone), "read the activity journal")
     }
   }
   const enters = Stream.as(Stream.filter(activityFront, (front) => front), false)
@@ -103,5 +105,5 @@ const readingJournal = started(effect {
 /** Real resident status and the owner-fenced phone-action history in Settings. */
 export const activity = together(reacting(Activity, {
   carry,
-  timers: (state) => state.journal.read.status === "Loading" ? [due<Activity.Event, []>("actions", state.journal.due, unconfirmed)] : [],
+  timers: (state) => state.journal.read.status === "Loading" ? [due<Activity.Event, SentBy<Activity.Sender>>("actions", state.journal.due, unconfirmed, From.phone)] : [],
 }), hearingHost, leavingJournal, readingJournal)

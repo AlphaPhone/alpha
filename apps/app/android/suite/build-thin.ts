@@ -5,7 +5,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deployDisabled } from "../../scripts/apk-tools.ts";
+import { deployDisabled, keepGzipAssets } from "../../scripts/apk-tools.ts";
 import { buildSuiteOutputs, loadSuiteRegistry, type SuiteAppEntry } from "./generate-suite.ts";
 
 const SUITE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -59,7 +59,11 @@ function resolveJavaHome(base: NodeJS.ProcessEnv): string {
 }
 
 function resolveAndroidHome(base: NodeJS.ProcessEnv): string {
-  return base.ANDROID_HOME ?? base.ANDROID_SDK_ROOT ?? join(homedir(), "Android/Sdk");
+  if (base.ANDROID_HOME) return base.ANDROID_HOME;
+  if (base.ANDROID_SDK_ROOT) return base.ANDROID_SDK_ROOT;
+  const macSdk = join(homedir(), "Library/Android/sdk");
+  if (process.platform === "darwin" && existsSync(macSdk)) return macSdk;
+  return join(homedir(), "Android/Sdk");
 }
 
 function resolveDebugKeystore(base: NodeJS.ProcessEnv): string {
@@ -169,6 +173,7 @@ function stageFlavorAssets(app: SuiteAppEntry, distDir: string): void {
   rmSync(publicDir, { recursive: true, force: true });
   mkdirSync(publicDir, { recursive: true });
   cpSync(distDir, publicDir, { recursive: true });
+  keepGzipAssets(publicDir);
   const capacitorConfig = {
     appId: app.applicationId,
     appName: app.label,
@@ -198,7 +203,7 @@ function parseCliArgs(argv: readonly string[]): BuildThinOptions {
   let dryRun = false;
   let json = false;
   let maxWorkers = 4;
-  let webConcurrency = 4;
+  let webConcurrency = 2;
   let versionCode: number | null = null;
   let appIds: string[] = [...DEFAULT_APP_IDS];
 

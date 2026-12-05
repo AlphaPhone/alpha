@@ -163,7 +163,7 @@ const selectedRow = (place: Listing.Place): number => place.tag === "ListingDeta
 
 const HeldAutomationChange = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int,
-  wanted: Schema.Literals(["Create", "Edit", "Enable", "Disable", "Remove", "Fire", "Snooze", "Complete", "Dismiss", "Skip", "Reopen"]),
+  wanted: Model.Schemas.Change,
   targetKind: Schema.Literals(["Prompt", "Task"]),
   targetId: Schema.String,
   expectedRevision: Schema.optionalKey(Schema.Int),

@@ -43,6 +43,7 @@ jobs:
         with:
           job: android-emulator
           verification: "false"
+          eliza: "true"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -50,33 +51,86 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: true
+          cache-cleanup: on-success
+          gradle-home-cache-excludes: |
+            caches/transforms-3
+            caches/transforms-4
+            caches/*/transforms
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: Install pinned Android native toolchain
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          missing=()
+          [[ -r "$ANDROID_HOME/platforms/android-36/android.jar" ]] || missing+=('platforms;android-36')
+          [[ -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]] || missing+=('build-tools;36.0.0')
+          [[ -d "$ANDROID_HOME/ndk/28.2.13676358" ]] || missing+=('ndk;28.2.13676358')
+          [[ -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]] || missing+=('cmake;3.22.1')
+          if (( ${#missing[@]} )); then
+            sdkmanager "${missing[@]}"
+          fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
-      - name: Install speech model converter dependencies
-        run: |
-          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
-          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
+          printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
       - name: Prepare pinned Eliza checkout and verify Android inputs
         run: |
           pnpm eliza
           pnpm --filter @repo/app android inputs
+      - name: Compute pinned native voice cache key
+        id: voice-key
+        run: |
+          eliza_pin=$(node -p 'require("./eliza.lock.json").commit')
+          engine_pin=$(node -p 'require("./.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
+          script_hash=$(sha256sum apps/app/scripts/android.ts .eliza/packages/os/android/local-inference/engine.lock.json .eliza/packages/os/android/local-inference/scripts/build-native.ts 2>/dev/null | sha256sum | cut -d' ' -f1)
+          echo "key=android-voice-v1-${RUNNER_OS}-${RUNNER_ARCH}-${eliza_pin:0:12}-${engine_pin:0:12}-${script_hash:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Restore cached native voice libraries and models
+        id: restore-voice
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            apps/app/android/.cache/voice
+            apps/app/android/.cache/voice-engine
+            apps/app/android/.cache/voice-models
+          key: ${{ steps.voice-key.outputs.key }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Restore speech model converter Python wheels
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pip
+          key: android-pip-torch-v1-${{ runner.os }}-${{ runner.arch }}-py312-torch280
+      - name: Install speech model converter dependencies
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
+          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
       - name: Build the launcher APKs with their instrumentation APK
         id: build
         timeout-minutes: 150
         env:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           ELIZA_DEV_ALLOW_TEST_MOCKS: ""
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
-        run: pnpm --filter @repo/app android build --release
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
+        run: pnpm --filter @repo/app android build --release --without-telegram
+      - name: Save cached native voice libraries and models
+        if: >-
+          steps.restore-voice.outputs.cache-hit != 'true' &&
+          steps.voice-key.outputs.key != '' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            apps/app/android/.cache/voice
+            apps/app/android/.cache/voice-engine
+            apps/app/android/.cache/voice-models
+          key: ${{ steps.voice-key.outputs.key }}
       - name: Anchor the exact build manifest
         id: freeze
         run: echo "manifest=$(sha256sum apps/app/artifacts/apk-manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

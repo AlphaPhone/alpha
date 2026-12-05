@@ -57,7 +57,10 @@ lemma formChanged_ensures(s: Calendar, form: FormShown)
 {
   if inv(s) && canFormChanged(s, form) {
     var mid := s.(form := form, overlay := (if (!form.NoFormShown?) then Overlay.NoOverlay else s.overlay));
+    assert alwaysAReadableSourceWasAskedForTheAnchoredDay(mid);
+    assert alwaysCountsAreNotNegative(mid);
     var res := formChanged(s, form);
+    assert res == inspectFor(shownInspection(mid), mid);
     InspectPreserves(mid, shownInspection(mid), res);
   }
 }
@@ -91,5 +94,42 @@ lemma eventFound_ensures(s: Calendar, ticket: int, exact: bool)
     var mid := s.(detail := Detail.Showing, event := kit__read_answer(s.event, true));
     var res := eventFound(s, ticket, exact);
     InspectPreserves(mid, shownInspection(mid), res);
+  }
+}
+
+lemma sourceUnavailable_ensures(s: Calendar, source: Source, ticket: int)
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysOnlyRowsShownAreLimited(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysRowsAreForTheAnchoredDay(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysAReadableSourceWasAskedForTheAnchoredDay(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysCountsAreNotNegative(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysTheAgendaStartsToday(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysColumnsOnlyOnAWideScreen(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysNoOverlayOverAnOpenEvent(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysNoOverlayUnderAFormOrAReview(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysRemindersAreForTheAnchoredDay(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysAnOpenReminderShowsAlone(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysAnInspectionAwaitedIsForWhatShows(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysBackClosesWhatIsOnTop(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysAnOpenEventHasOneSource(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysAnEventAwayIsOpen(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysGoogleIsTheOwners(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysAnOverlayIsInFront(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysAWaitingReadWaitsOnAWrite(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> alwaysTheSelectionIsWhatShows(sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> stepReadsOnlyWhatItMay(s, sourceUnavailable(s, source, ticket).state, sourceUnavailable(s, source, ticket).out))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> stepTodayMovesOnlyWhenTheDateChanges(s, "sourceUnavailable", sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> stepAColumnPickKeepsTheSelectedDay(s, "sourceUnavailable", sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> stepAnEventComesBackOnlyWhenFound(s, "sourceUnavailable", sourceUnavailable(s, source, ticket).state))
+  ensures (inv(s) ==> canSourceUnavailable(s, source, ticket) ==> stepARereadWaitsForTheWrite(s, "sourceUnavailable", sourceUnavailable(s, source, ticket).state, sourceUnavailable(s, source, ticket).out))
+{
+  if inv(s) && canSourceUnavailable(s, source, ticket) {
+    if source == Source.Phone {
+      assert sourceUnavailable(s, source, ticket) == accessAnswered(s, kit__permission_Grant.Denied);
+      accessAnswered_ensures(s, kit__permission_Grant.Denied);
+    } else {
+      assert canGoogleChanged(s, false);
+      assert sourceUnavailable(s, source, ticket) == googleChanged(s, false);
+      googleChanged_ensures(s, false);
+    }
   }
 }

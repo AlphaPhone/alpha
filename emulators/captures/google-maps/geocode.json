@@ -1,0 +1,1163 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-03T23:47:17.524Z",
+  "request": {
+    "method": "GET",
+    "url": "https://maps.googleapis.com/maps/api/geocode/json?latlng=38.9072%2C-77.0369&key=%5BREDACTED%5D",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json; charset=UTF-8",
+    "headers": {
+      "access-control-allow-origin": "*",
+      "alt-svc": "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000",
+      "cache-control": "no-cache, must-revalidate",
+      "content-length": "30434",
+      "content-security-policy-report-only": "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/scaffolding/msaifdggmnwc:258:0",
+      "content-type": "application/json; charset=UTF-8",
+      "cross-origin-opener-policy-report-only": "same-origin; report-to=msaifdggmnwc:258:0",
+      "date": "Thu, 03 Dec 2026 23:47:17 GMT",
+      "expires": "Fri, 01 Jan 1990 00:00:00 GMT",
+      "pragma": "no-cache",
+      "report-to": "{\"group\":\"msaifdggmnwc:258:0\",\"max_age\":2592000,\"endpoints\":[{\"url\":\"https://csp.withgoogle.com/csp/report-to/scaffolding/msaifdggmnwc:258:0\"}],}",
+      "server": "mafe",
+      "server-timing": "gfet4t7; dur=135",
+      "vary": "Accept-Language",
+      "x-frame-options": "SAMEORIGIN",
+      "x-goog-maps-metro-area": "Washington, DC",
+      "x-xss-protection": "0"
+    },
+    "body": {
+      "plus_code": {
+        "compound_code": "WX47+V6 Washington, DC, USA",
+        "global_code": "87C4WX47+V6"
+      },
+      "results": [
+        {
+          "address_components": [
+            {
+              "long_name": "Georgia Ave Petworth Station",
+              "short_name": "Georgia Ave Petworth Station",
+              "types": [
+                "establishment",
+                "point_of_interest",
+                "transit_station"
+              ]
+            },
+            {
+              "long_name": "District of Freedom#8573311~!#",
+              "short_name": "District of Freedom#8573311~!#",
+              "types": [
+                "establishment",
+                "point_of_interest"
+              ]
+            },
+            {
+              "long_name": "Northwest Washington",
+              "short_name": "Northwest Washington",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            },
+            {
+              "long_name": "20036",
+              "short_name": "20036",
+              "types": [
+                "postal_code"
+              ]
+            }
+          ],
+          "formatted_address": "Georgia Ave Petworth Station, District of Freedom#8573311~!#, Washington, DC 20036, USA",
+          "geometry": {
+            "location": {
+              "lat": 38.9071923,
+              "lng": -77.0368707
+            },
+            "location_type": "GEOMETRIC_CENTER",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9085445802915,
+                "lng": -77.0355155197085
+              },
+              "southwest": {
+                "lat": 38.9058466197085,
+                "lng": -77.0382134802915
+              }
+            }
+          },
+          "place_id": "ChIJcWC8ZxDIt4kRFpBzH2VLOEE",
+          "plus_code": {
+            "compound_code": "WX47+V7 Washington, DC, USA",
+            "global_code": "87C4WX47+V7"
+          },
+          "types": [
+            "establishment",
+            "point_of_interest",
+            "transit_station"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "1301",
+              "short_name": "1301",
+              "types": [
+                "street_number"
+              ]
+            },
+            {
+              "long_name": "Bataan Street Northwest",
+              "short_name": "Bataan St NW",
+              "types": [
+                "route"
+              ]
+            },
+            {
+              "long_name": "Northwest Washington",
+              "short_name": "Northwest Washington",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            },
+            {
+              "long_name": "20036",
+              "short_name": "20036",
+              "types": [
+                "postal_code"
+              ]
+            }
+          ],
+          "formatted_address": "1301 Bataan St NW, Washington, DC 20036, USA",
+          "geometry": {
+            "location": {
+              "lat": 38.907254,
+              "lng": -77.0372975
+            },
+            "location_type": "ROOFTOP",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9086186802915,
+                "lng": -77.03613486970849
+              },
+              "southwest": {
+                "lat": 38.9059207197085,
+                "lng": -77.0388328302915
+              }
+            }
+          },
+          "place_id": "ChIJ_30jkcC3t4kRqjzrNYN7puE",
+          "types": [
+            "premise",
+            "street_address"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "1608",
+              "short_name": "1608",
+              "types": [
+                "street_number"
+              ]
+            },
+            {
+              "long_name": "Bataan Street Northwest",
+              "short_name": "Bataan St NW",
+              "types": [
+                "route"
+              ]
+            },
+            {
+              "long_name": "Northwest Washington",
+              "short_name": "Northwest Washington",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            },
+            {
+              "long_name": "20036",
+              "short_name": "20036",
+              "types": [
+                "postal_code"
+              ]
+            }
+          ],
+          "formatted_address": "1608 Bataan St NW, Washington, DC 20036, USA",
+          "geometry": {
+            "location": {
+              "lat": 38.9071518,
+              "lng": -77.0378161
+            },
+            "location_type": "ROOFTOP",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9085022802915,
+                "lng": -77.03639266970849
+              },
+              "southwest": {
+                "lat": 38.9058043197085,
+                "lng": -77.03909063029151
+              }
+            }
+          },
+          "place_id": "ChIJhRBPvcC3t4kRqSs1Bl_y-nM",
+          "types": [
+            "street_address",
+            "subpremise"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "1607",
+              "short_name": "1607",
+              "types": [
+                "street_number"
+              ]
+            },
+            {
+              "long_name": "Rhode Island Avenue Northwest",
+              "short_name": "Rhode Island Ave NW",
+              "types": [
+                "route"
+              ]
+            },
+            {
+              "long_name": "Northwest Washington",
+              "short_name": "Northwest Washington",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            },
+            {
+              "long_name": "20036",
+              "short_name": "20036",
+              "types": [
+                "postal_code"
+              ]
+            }
+          ],
+          "formatted_address": "1607 Rhode Island Ave NW, Washington, DC 20036, USA",
+          "geometry": {
+            "location": {
+              "lat": 38.9068658,
+              "lng": -77.0378978
+            },
+            "location_type": "ROOFTOP",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9081768802915,
+                "lng": -77.03652601970849
+              },
+              "southwest": {
+                "lat": 38.9054789197085,
+                "lng": -77.03922398029151
+              }
+            }
+          },
+          "place_id": "ChIJLaGJocC3t4kRN3r9W5kPGas",
+          "plus_code": {
+            "compound_code": "WX46+PR Washington, DC, USA",
+            "global_code": "87C4WX46+PR"
+          },
+          "types": [
+            "street_address"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "99",
+              "short_name": "99",
+              "types": [
+                "street_number"
+              ]
+            },
+            {
+              "long_name": "Rhode Island Avenue Northwest",
+              "short_name": "Rhode Island Ave NW",
+              "types": [
+                "route"
+              ]
+            },
+            {
+              "long_name": "Northwest Washington",
+              "short_name": "Northwest Washington",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            },
+            {
+              "long_name": "20036",
+              "short_name": "20036",
+              "types": [
+                "postal_code"
+              ]
+            }
+          ],
+          "formatted_address": "99 Rhode Island Ave NW, Washington, DC 20036, USA",
+          "geometry": {
+            "location": {
+              "lat": 38.9072484,
+              "lng": -77.03693059999999
+            },
+            "location_type": "RANGE_INTERPOLATED",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9085973802915,
+                "lng": -77.03558161970848
+              },
+              "southwest": {
+                "lat": 38.9058994197085,
+                "lng": -77.0382795802915
+              }
+            }
+          },
+          "place_id": "EjE5OSBSaG9kZSBJc2xhbmQgQXZlIE5XLCBXYXNoaW5ndG9uLCBEQyAyMDAzNiwgVVNBIhoSGAoUChIJZfGHkMC3t4kRZIbbyDzdEW0QYw",
+          "types": [
+            "street_address"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "Scott Circle Northwest",
+              "short_name": "Scott Cir NW",
+              "types": [
+                "route"
+              ]
+            },
+            {
+              "long_name": "Northwest Washington",
+              "short_name": "Northwest Washington",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            },
+            {
+              "long_name": "20036",
+              "short_name": "20036",
+              "types": [
+                "postal_code"
+              ]
+            }
+          ],
+          "formatted_address": "Scott Cir NW, Washington, DC 20036, USA",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 38.9072485,
+                "lng": -77.03679079999999
+              },
+              "southwest": {
+                "lat": 38.9070849,
+                "lng": -77.0369307
+              }
+            },
+            "location": {
+              "lat": 38.90715792566612,
+              "lng": -77.03687958008764
+            },
+            "location_type": "GEOMETRIC_CENTER",
+            "viewport": {
+              "northeast": {
+                "lat": 38.90851568029149,
+                "lng": -77.03551176970849
+              },
+              "southwest": {
+                "lat": 38.9058177197085,
+                "lng": -77.03820973029151
+              }
+            }
+          },
+          "place_id": "ChIJL-26j8C3t4kRneuzQcTkLQA",
+          "types": [
+            "route"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "WX47+V6",
+              "short_name": "WX47+V6",
+              "types": [
+                "plus_code"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "District of Columbia",
+              "types": [
+                "administrative_area_level_2",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            }
+          ],
+          "formatted_address": "WX47+V6 Washington, DC, USA",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 38.90725,
+                "lng": -77.036875
+              },
+              "southwest": {
+                "lat": 38.907125,
+                "lng": -77.037
+              }
+            },
+            "location": {
+              "lat": 38.9072,
+              "lng": -77.0369
+            },
+            "location_type": "GEOMETRIC_CENTER",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9085364802915,
+                "lng": -77.0355885197085
+              },
+              "southwest": {
+                "lat": 38.9058385197085,
+                "lng": -77.03828648029152
+              }
+            }
+          },
+          "place_id": "Egs4N0M0V1g0NytWNiImOiQKCg2AxDAXFRgaFdIQChoUChIJW-T2Wt7Gt4kRKl2I1CJFUsI",
+          "plus_code": {
+            "compound_code": "WX47+V6 Washington, DC, USA",
+            "global_code": "87C4WX47+V6"
+          },
+          "types": [
+            "plus_code"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "Embassy Row",
+              "short_name": "Embassy Row",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            }
+          ],
+          "formatted_address": "Embassy Row, Washington, DC, USA",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 38.9244288,
+                "lng": -77.03610239999999
+              },
+              "southwest": {
+                "lat": 38.9070146,
+                "lng": -77.0706628
+              }
+            },
+            "location": {
+              "lat": 38.9218223,
+              "lng": -77.0658004
+            },
+            "location_type": "APPROXIMATE",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9244288,
+                "lng": -77.03610239999999
+              },
+              "southwest": {
+                "lat": 38.9070146,
+                "lng": -77.0706628
+              }
+            }
+          },
+          "place_id": "ChIJE9f5Yym2t4kRWKLKsFXcBZI",
+          "types": [
+            "neighborhood",
+            "political"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "20036",
+              "short_name": "20036",
+              "types": [
+                "postal_code"
+              ]
+            },
+            {
+              "long_name": "Northwest Washington",
+              "short_name": "Northwest Washington",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            }
+          ],
+          "formatted_address": "Washington, DC 20036, USA",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 38.9111389,
+                "lng": -77.03541870000001
+              },
+              "southwest": {
+                "lat": 38.9025266,
+                "lng": -77.0478274
+              }
+            },
+            "location": {
+              "lat": 38.9080786,
+              "lng": -77.04061469999999
+            },
+            "location_type": "APPROXIMATE",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9111389,
+                "lng": -77.03541870000001
+              },
+              "southwest": {
+                "lat": 38.9025266,
+                "lng": -77.0478274
+              }
+            }
+          },
+          "place_id": "ChIJGe25HLm3t4kRZpevXub2xj8",
+          "types": [
+            "postal_code"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "Dupont Circle",
+              "short_name": "Dupont Circle",
+              "types": [
+                "neighborhood",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            }
+          ],
+          "formatted_address": "Dupont Circle, Washington, DC, USA",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 38.9170489,
+                "lng": -77.0345021
+              },
+              "southwest": {
+                "lat": 38.9051608,
+                "lng": -77.050724
+              }
+            },
+            "location": {
+              "lat": 38.9096936,
+              "lng": -77.043339
+            },
+            "location_type": "APPROXIMATE",
+            "viewport": {
+              "northeast": {
+                "lat": 38.9170489,
+                "lng": -77.0345021
+              },
+              "southwest": {
+                "lat": 38.9051608,
+                "lng": -77.050724
+              }
+            }
+          },
+          "place_id": "ChIJr7hB18W3t4kRspFfAnk-vS4",
+          "types": [
+            "neighborhood",
+            "political"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            }
+          ],
+          "formatted_address": "Washington, DC, USA",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 38.995845,
+                "lng": -76.909393
+              },
+              "southwest": {
+                "lat": 38.791645,
+                "lng": -77.119759
+              }
+            },
+            "location": {
+              "lat": 38.9059849,
+              "lng": -77.03341790000002
+            },
+            "location_type": "APPROXIMATE",
+            "viewport": {
+              "northeast": {
+                "lat": 38.995845,
+                "lng": -76.909393
+              },
+              "southwest": {
+                "lat": 38.791645,
+                "lng": -77.119759
+              }
+            }
+          },
+          "place_id": "ChIJW-T2Wt7Gt4kRmKFUAsCO4tY",
+          "types": [
+            "administrative_area_level_1",
+            "political"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "Washington",
+              "short_name": "Washington",
+              "types": [
+                "locality",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "District of Columbia",
+              "types": [
+                "administrative_area_level_2",
+                "political"
+              ]
+            },
+            {
+              "long_name": "District of Columbia",
+              "short_name": "DC",
+              "types": [
+                "administrative_area_level_1",
+                "political"
+              ]
+            },
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            }
+          ],
+          "formatted_address": "Washington, DC, USA",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 38.995968,
+                "lng": -76.9091499
+              },
+              "southwest": {
+                "lat": 38.7916444,
+                "lng": -77.1197952
+              }
+            },
+            "location": {
+              "lat": 38.9072873,
+              "lng": -77.0369274
+            },
+            "location_type": "APPROXIMATE",
+            "viewport": {
+              "northeast": {
+                "lat": 38.995968,
+                "lng": -76.9091499
+              },
+              "southwest": {
+                "lat": 38.7916444,
+                "lng": -77.1197952
+              }
+            }
+          },
+          "place_id": "ChIJW-T2Wt7Gt4kRKl2I1CJFUsI",
+          "types": [
+            "locality",
+            "political"
+          ]
+        },
+        {
+          "address_components": [
+            {
+              "long_name": "United States",
+              "short_name": "US",
+              "types": [
+                "country",
+                "political"
+              ]
+            }
+          ],
+          "formatted_address": "United States",
+          "geometry": {
+            "bounds": {
+              "northeast": {
+                "lat": 74.071038,
+                "lng": -66.885417
+              },
+              "southwest": {
+                "lat": 18.7763,
+                "lng": 166.9999999
+              }
+            },
+            "location": {
+              "lat": 38.7945952,
+              "lng": -106.5348379
+            },
+            "location_type": "APPROXIMATE",
+            "viewport": {
+              "northeast": {
+                "lat": 72.7087158,
+                "lng": -66.3193754
+              },
+              "southwest": {
+                "lat": 15.7760139,
+                "lng": -173.2992296
+              }
+            }
+          },
+          "place_id": "ChIJCzYy5IS16lQRQrfeQ5K5Oxw",
+          "types": [
+            "country",
+            "political"
+          ]
+        }
+      ],
+      "status": "OK"
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "plus_code": {
+          "kind": "object",
+          "fields": {
+            "compound_code": {
+              "kind": "string"
+            },
+            "global_code": {
+              "kind": "string"
+            }
+          }
+        },
+        "results": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "address_components": {
+                "kind": "array",
+                "item": {
+                  "kind": "object",
+                  "fields": {
+                    "long_name": {
+                      "kind": "string"
+                    },
+                    "short_name": {
+                      "kind": "string"
+                    },
+                    "types": {
+                      "kind": "array",
+                      "item": {
+                        "kind": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "formatted_address": {
+                "kind": "string"
+              },
+              "geometry": {
+                "kind": "object",
+                "fields": {
+                  "bounds": {
+                    "kind": "union",
+                    "variants": [
+                      {
+                        "kind": "null"
+                      },
+                      {
+                        "kind": "object",
+                        "fields": {
+                          "northeast": {
+                            "kind": "object",
+                            "fields": {
+                              "lat": {
+                                "kind": "number"
+                              },
+                              "lng": {
+                                "kind": "number"
+                              }
+                            }
+                          },
+                          "southwest": {
+                            "kind": "object",
+                            "fields": {
+                              "lat": {
+                                "kind": "number"
+                              },
+                              "lng": {
+                                "kind": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "location": {
+                    "kind": "object",
+                    "fields": {
+                      "lat": {
+                        "kind": "number"
+                      },
+                      "lng": {
+                        "kind": "number"
+                      }
+                    }
+                  },
+                  "location_type": {
+                    "kind": "string"
+                  },
+                  "viewport": {
+                    "kind": "object",
+                    "fields": {
+                      "northeast": {
+                        "kind": "object",
+                        "fields": {
+                          "lat": {
+                            "kind": "number"
+                          },
+                          "lng": {
+                            "kind": "number"
+                          }
+                        }
+                      },
+                      "southwest": {
+                        "kind": "object",
+                        "fields": {
+                          "lat": {
+                            "kind": "number"
+                          },
+                          "lng": {
+                            "kind": "number"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "place_id": {
+                "kind": "string"
+              },
+              "plus_code": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "object",
+                    "fields": {
+                      "compound_code": {
+                        "kind": "string"
+                      },
+                      "global_code": {
+                        "kind": "string"
+                      }
+                    }
+                  },
+                  {
+                    "kind": "null"
+                  }
+                ]
+              },
+              "types": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              }
+            }
+          }
+        },
+        "status": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

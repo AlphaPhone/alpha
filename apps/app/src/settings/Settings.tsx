@@ -276,7 +276,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
     onShareChange: (share: SettingsShare, on: boolean) => offer((value) => ({ type: "setShare", share: sharesNamed[share], on: value, at: untimed }))(on),
     onRecover: can(recover, "Owner") ? openDialog : undefined,
     recovery: (
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={asking && can(recover, "Owner")}
         title="Recover device settings?"
         confirmLabel="Recover"
@@ -297,9 +297,10 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
 function Top({ runtime, alpha, common }: PageProps) {
   const phone = usePagesValue(runtime, phoneOf) ?? false;
   const development = usePagesValue(runtime, developmentOf);
+  const current = usePagesValue(runtime, pageOf);
   const listener = useListener(runtime).state;
   return (
-    <SettingsTopPage {...common} leading={<AppBack alpha={alpha} firstPage />} onPhone={phone}
+    <SettingsTopPage {...common} leading={current === "Top" ? <AppBack alpha={alpha} firstPage /> : undefined} onPhone={phone}
       developer={development} accountDetail={<AccountStatus alpha={alpha} />} micMayBeOn={listener?.mayBeOn}
       onHandOver={(neighbour) => neighbour === "listener" ? common.onAndroid({ target: "android-home" }) : common.onHandOver(neighbour)} />
   );
@@ -354,7 +355,7 @@ function General({ runtime, alpha, common }: PageProps) {
       onPhone={onPhone}
       showCarrier={!isIOS()}
       reviewing={reset.state !== undefined && loading(reset.state.review)}
-      onErase={reset.can(erase) ? () => void reset.send(erase) : undefined}
+      onErase={reset.can(erase, "Owner") ? () => void reset.send(erase, From.owner) : undefined}
       said={reset.state && saidNames[reset.state.said]}
       home={facts && roleWords[FactsGen.roleWord(facts, facts.home)]}
       assistant={facts && roleWords[FactsGen.roleWord(facts, facts.assistant)]}
@@ -538,7 +539,7 @@ function Developer({ runtime, common }: PageProps) {
       {...common}
       version={reading(facts, "Versions")}
       exporting={state !== undefined && loading(state.exporting)}
-      onExport={can(startExport) ? () => void send(startExport) : undefined}
+      onExport={can(startExport, "Owner") ? () => void send(startExport, From.owner) : undefined}
     />
   );
 }
@@ -549,7 +550,9 @@ const connections: Record<ActivityGen.Connection, SettingsActivityPageProps["con
 
 /** Agent activity as reported by the resident host, with the conversation controls owned by Ask Alpha. */
 function Activity({ runtime, alpha, common }: PageProps) {
-  const { state, can, send } = useTimed(runtime, useActivity);
+  const { state, can: allows, send: sends } = useTimed(runtime, useActivity);
+  const can = (event: ActivityGen.Event) => allows(event, "Owner");
+  const send = (event: ActivityGen.Event) => sends(event, From.owner);
   const records = useRecords(runtime);
   const held = useLayersValue(runtime, heldUnder);
   if (!state || !records.state || held === undefined) return null;
@@ -586,7 +589,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
           <Button variant="ghost" size="sm" onClick={dismiss}>Close review</Button>
         </Banner>
       ) : null}
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={review.showing && (canConfirm || archiving)}
         title="Restart Alpha?"
         confirmLabel="Archive and restart"
@@ -734,14 +737,27 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const layer = (shown: Page) => {
     const Shown = further[shown] ?? drawn[shown];
     if (!Shown) return null;
-    const drawnPage = <Shown runtime={runtime} alpha={alpha} common={shown === page ? common : { ...common, told: undefined, place: placeOn(state, shown) }} />;
+    const active = shown === page;
+    const drawnPage = <Shown runtime={runtime} alpha={alpha} common={active ? common : { ...common, onBack: undefined, told: undefined, place: placeOn(state, shown) }} />;
     const { mount, rises } = entered.layers[shown] ?? { mount: 0, rises: true };
     const key = `${shown}:${mount}`;
-    return shown === "Top" ? <Under key={key} covered={page !== "Top"}>{drawnPage}</Under>
-      : <Over key={key} inert={shown !== page} aria-hidden={shown !== page || undefined} className={rises ? undefined : "motion-safe:animate-none"}>{drawnPage}</Over>;
+    return shown === "Top" ? <Under key={key} covered={!active} className={active ? undefined : "invisible"}>{drawnPage}</Under>
+      : <Over key={key} inert={!active} aria-hidden={!active || undefined} className={[rises ? "" : "motion-safe:animate-none", active ? "" : "invisible"].filter(Boolean).join(" ") || undefined}>{drawnPage}</Over>;
+  };
+  const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
+  const watchEscape = (element: HTMLElement | null) => {
+    if (!element || !escapeBack) return;
+    const handle = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest("[role=dialog],[role=alertdialog],[role=menu]")) return;
+      event.preventDefault();
+      escapeBack();
+    };
+    element.ownerDocument.addEventListener("keydown", handle);
+    return () => element.ownerDocument.removeEventListener("keydown", handle);
   };
   return (
-    <section aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
+    <section ref={watchEscape} aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
       {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />

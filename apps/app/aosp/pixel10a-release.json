@@ -36,6 +36,8 @@
     "algorithm": "SHA256_RSA4096",
     "vbmetaKey": "avb.pem",
     "chainedPartitions": [
+      "boot",
+      "init_boot",
       "vbmeta_system",
       "vbmeta_vendor"
     ],

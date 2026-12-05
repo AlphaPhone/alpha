@@ -10,26 +10,41 @@ import { runQaTasks } from "./tasks.ts";
 import { run } from "./run.ts";
 import { runningServices, stopServices } from "./services.ts";
 import { insideHeavy } from "./shell.ts";
+import { hasStoryRunFlags, isStoryQaSubcommand, runStoryQa, storyQaFlags } from "./stories.ts";
 import { qaSurface } from "./surface.ts";
 import { runQaVoice, voiceFlags } from "./voice.ts";
 
-/**
- * The QA lever: `run` puts the owner's QA matrix to the real agent and model over a fake phone on this machine,
- * `rebuild` brings what a run reads back in step with the source trees, `services` shows or stops the cloud and
- * agents runs share, `device` puts the matrix to the real phone, `tasks` walks the launcher that opens each app in its
- * own task on the real phone, `voice` plays spoken and non-word clips from this machine's speakers into the real
- * phone's microphone while Talk runs and grades when Alpha stops speaking, `lint` checks the matrix against the names
- * and keys a run can see, `coverage` maps each line of the owner's QA list to its cases and their latest local and
- * device results, and `surface` holds the matrix against the accounting of every button, flow, state and CRUD
- * operation a walk of the phone must show working.
- */
+function conflictingMatrixDeviceFlags(flags: {
+  readonly area: string | undefined;
+  readonly only: string | undefined;
+  readonly jobs: string | undefined;
+  readonly serial: string | undefined;
+  readonly timeout: string | undefined;
+  readonly matrix: string | undefined;
+  readonly out: string | undefined;
+  readonly "changed-areas": boolean;
+}): string[] {
+  const found: string[] = [];
+  if (flags.area !== undefined) found.push("--area");
+  if (flags.only !== undefined) found.push("--only");
+  if (flags.jobs !== undefined) found.push("--jobs");
+  if (flags.serial !== undefined) found.push("--serial");
+  if (flags.timeout !== undefined) found.push("--timeout");
+  if (flags.matrix !== undefined) found.push("--matrix");
+  if (flags.out !== undefined) found.push("--out");
+  if (flags["changed-areas"]) found.push("--changed-areas");
+  return found;
+}
+
 export const qaCommand = defineCommand({
   name: "qa",
-  summary: "Run the QA matrix over the real agent with a fake phone, and rebuild what a run reads",
-  usage: "pnpm cli qa <run|rebuild|services|device|tasks|voice|lint|coverage|surface> [options] [--json]",
+  summary: "Run story-driven cached QA from specs, or run the agent QA matrix over a fake or real phone",
+  usage: "pnpm cli qa <plan|stories|status|record|clean|run|rebuild|services|device|tasks|voice|lint|coverage|surface> [options] [--json]",
   flags: {
+    ...storyQaFlags,
     ...deviceFlags,
     ...voiceFlags,
+    "changed-areas": { kind: "boolean", description: "run: scope agent-matrix cases to matrix areas matching git-changed files" },
     jobs: { kind: "string", description: "run: how many pages run cases at once, 1 to 4 (default 1)" },
     dry: { kind: "boolean", description: "rebuild: say what would be rebuilt, and build nothing" },
     "pin-pack": { kind: "boolean", description: "rebuild: build the agent pack from the pinned eliza's own clone, with none of this tree's eliza edits, for when this tree cannot be packed" },
@@ -40,6 +55,17 @@ export const qaCommand = defineCommand({
   },
   run: async ({ flags, positionals }, ctx) => {
     const [sub] = positionals;
+    if (isStoryQaSubcommand(sub)) {
+      const conflicts = conflictingMatrixDeviceFlags(flags);
+      if (conflicts.length > 0) {
+        return {
+          ok: false,
+          exitCode: 2,
+          message: `Cannot use matrix/device flag(s) (${conflicts.join(", ")}) with "qa ${sub}".`,
+        };
+      }
+      return runStoryQa(sub, flags, ctx);
+    }
     if (sub === "device") return runQaDevice(flags, ctx);
     if (sub === "tasks") return runQaTasks(flags, ctx);
     if (sub === "voice") return runQaVoice(flags, ctx);
@@ -57,9 +83,21 @@ export const qaCommand = defineCommand({
         flags.matrix === undefined ? path.join(qa, "matrix") : path.resolve(ctx.cwd, flags.matrix),
         localReports(),
         deviceReports((flags.reports ?? os.tmpdir()).split(",").filter((one) => one !== "").map((one) => path.resolve(ctx.cwd, one))),
+        ctx.rootDir,
       );
       const lines = coverageLines(found);
       return found.uncovered.length === 0 ? { ok: true, data: found, lines } : { ok: false, message: lines.join("\n"), data: found };
+    }
+    if (sub === "run" && hasStoryRunFlags(flags)) {
+      const conflicts = conflictingMatrixDeviceFlags(flags);
+      if (conflicts.length > 0) {
+        return {
+          ok: false,
+          exitCode: 2,
+          message: `Cannot combine story QA flags with matrix/device flag(s) (${conflicts.join(", ")}).`,
+        };
+      }
+      return runStoryQa("run", flags, ctx);
     }
     if ((sub === "rebuild" || sub === "run") && insideHeavy()) {
       return { ok: false, exitCode: 2, message: `Run "pnpm cli qa ${sub}" without "heavy": it takes a heavy slot for each of its own steps, after the locks they need.` };
@@ -86,13 +124,17 @@ export const qaCommand = defineCommand({
       if (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 10) return { ok: false, exitCode: 2, message: "--timeout is seconds, at least 10" };
       const report = await run({
         root: ctx.rootDir, matrix: matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix),
-        ...(flags.area === undefined ? {} : { area: flags.area }), ...(flags.only === undefined ? {} : { only: flags.only }), jobs, timeoutSeconds,
+        ...(flags.area === undefined ? {} : { area: flags.area }),
+        ...(flags.only === undefined ? {} : { only: flags.only }),
+        ...(flags["changed-areas"] ? { changedAreas: true } : {}),
+        ...(flags["no-cache"] ? { noCache: true } : {}),
+        jobs, timeoutSeconds,
       }, (line) => ctx.io.writeErr(`${line}\n`));
       if ("refused" in report) return { ok: false, exitCode: 2, message: report.refused };
-      const { pass, fail, error, skipped } = report.counts;
-      const summary = `${pass} passed, ${fail} failed, ${error} could not run, ${skipped} skipped of ${report.results.length} on model ${report.model} in ${Math.round(report.ms / 1000)} s; report ${path.join(report.out, "report.json")}`;
-      return fail + error === 0 ? { ok: true, data: report.results, lines: [summary] } : { ok: false, message: summary, data: report.results };
+      const { pass, fail, error, skipped, "needs-setup": unset } = report.counts;
+      const summary = `${pass} passed (${report.unjudged} of them with the state left to a person), ${fail} failed, ${unset} need setup, ${error} could not run, ${skipped} skipped of ${report.results.length} on model ${report.model} in ${Math.round(report.ms / 1000)} s; report ${path.join(report.out, "report.json")}`;
+      return fail + error + unset === 0 ? { ok: true, data: report.results, lines: [summary] } : { ok: false, message: summary, data: report.results };
     }
-    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": run, rebuild, services, device, tasks, voice, lint, coverage or surface`, exitCode: 2 };
+    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": plan, stories, status, record, clean, run, rebuild, services, device, tasks, voice, lint, coverage or surface`, exitCode: 2 };
   },
 });
