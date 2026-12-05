@@ -335,6 +335,7 @@
     {"id":"clock.world-remove","area":"clock","kind":"crud-delete","resource":"world clock city","what":"Remove a city from the world clock","cases":["clock-reminders.world-remove"],"journeys":["clock.test.tsx"]},
     {"id":"clock.press-add-city","area":"clock","kind":"button","what":"Press Add city","cases":["screen.press-add-city"],"journeys":["clock.test.tsx"]},
     {"id":"clock.city-search","area":"clock","kind":"field","what":"Fill Search cities through Ask Alpha inside the Add city sheet","cases":["screen.fill-city-search"],"journeys":["clock.test.tsx","hit-test.browser.test.tsx"]},
+    {"id":"clock.clear-city-search","area":"clock","kind":"button","what":"Clear the city search and restore the full list in the same Clock sheet","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"clock.help","area":"clock","kind":"help","what":"Explain alarms, timers and the world clock, and whether Alpha sets alarms","cases":["help.set-alarm","help.set-timer","help.world-clock","help.can-you-set-alarms","help.snooze-dismiss-alarm"],"journeys":[]},
     {"id":"reminders.open","area":"reminders","kind":"open","what":"Open Reminders","cases":["clock-reminders.open-reminders","screen.open-reminders"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.see","area":"reminders","kind":"see","what":"What is on Reminders, as the agent reads it","cases":["screen.see-reminders"],"journeys":[]},

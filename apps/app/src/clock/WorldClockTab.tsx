@@ -2,10 +2,11 @@
 import { Button, Card, EmptyState, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, Ellipsis, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
-import { useDeferredValue, useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useRef, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { type CityClockReading, type HostClockReference, WORLD_CITIES, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
 import type { ClockResident } from "./sync.vibe";
 import { formatLocalHero } from "./time.ts";
@@ -59,17 +60,31 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onA
   const world = useWorld(runtime);
   const [query, setQuery] = useState("");
   const asked = useDeferredValue(query);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const matches = useMemo(() => searchCities(asked), [asked]);
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
+  const bindClear = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    return thinScreenDestination(button, () => {
+      const sheet = sheetRef.current;
+      const search = searchRef.current;
+      if (!sheet || !search || search.value !== query) return undefined;
+      return (anchor) => anchor === sheet && searchRef.current === search && search.value === ""
+        && sheet.querySelector("[data-alpha-clock-city-catalog]") !== null;
+    }, query);
+  };
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-      <SheetContent title="Add city" data-alpha-thin-layer="clock-add-city" withAskAlpha>
+      <SheetContent ref={sheetRef} title="Add city" data-alpha-thin-layer="clock-add-city" withAskAlpha>
         <div className="flex flex-col gap-3 py-1">
-          <SearchField aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query} onValueChange={setQuery} />
+          <SearchField ref={searchRef} aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query} onValueChange={setQuery}
+            clearButtonProps={query !== "" && query === asked
+              ? { ref: bindClear, "data-alpha-thin-control": "clock-add-city", "data-consequence": "none" } : undefined} />
           {matches.length === 0 ? (
             <p role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">No matching cities</p>
           ) : (
-            <ListGroup>
+            <ListGroup data-alpha-clock-city-catalog={asked === "" ? "" : undefined}>
               {matches.map((entry) => {
                 const pinned = cities.includes(entry.id);
                 const reading = readings.get(entry.timeZone);

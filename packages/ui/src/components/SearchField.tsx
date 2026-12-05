@@ -1,4 +1,5 @@
 import { Search, X } from "lucide-react";
+import type { ComponentProps } from "react";
 import { cn } from "../lib/cn.ts";
 import { Button } from "./Button.tsx";
 import { Input, type InputProps } from "./Input.tsx";
@@ -10,12 +11,14 @@ export type SearchFieldProps = Omit<InputProps, "type" | "value" | "defaultValue
   onValueChange: (value: string) => void;
   /** The accessible name of the clear button. */
   clearLabel?: string;
+  /** Attaches a reference or a screen-action marker to the clear button. */
+  clearButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & { "data-alpha-thin-control"?: string; "data-consequence"?: "none" };
   /** Keeps the clear button while the field is empty, as a list's own search in the header does. */
   keepClear?: boolean;
 };
 
 /** A field that finds or filters, on a filled 48px bar: the text between a search icon and a button that clears it. Name it with `aria-label`; `ref` reaches the field, to focus it. */
-export function SearchField({ value, onValueChange, clearLabel = "Clear", keepClear = false, disabled, className, ...props }: SearchFieldProps) {
+export function SearchField({ value, onValueChange, clearLabel = "Clear", clearButtonProps, keepClear = false, disabled, className, ...props }: SearchFieldProps) {
   return (
     <div className={cn("relative flex items-center", className)}>
       <Search aria-hidden className="pointer-events-none absolute left-4 size-4.5 text-muted-foreground" />
@@ -35,6 +38,7 @@ export function SearchField({ value, onValueChange, clearLabel = "Clear", keepCl
           aria-label={clearLabel}
           disabled={disabled}
           className="absolute right-0.5 size-11 min-w-11 [&_svg:not([class*='size-'])]:size-4.5"
+          {...clearButtonProps}
           onClick={(event) => {
             onValueChange("");
             event.currentTarget.parentElement?.querySelector("input")?.focus();

@@ -339,7 +339,7 @@ describe("Browser hit-test", () => {
     await expect.element(sheet).not.toBeInTheDocument();
   });
 
-  it('Opens and fills the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+  it('Opens, fills, and clears the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
@@ -350,7 +350,9 @@ describe("Browser hit-test", () => {
 
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
+    const london = sheet.getByRole("button", { name: /^London\b/ });
     await expect.element(search).toBeVisible();
+    await expect.element(london).toBeVisible();
     const picker = thinOffer();
     expect(picker).toMatchObject({ view: "clock", layer: "clock-add-city", controls: [
       { id: expect.any(String), role: "field", label: "Search cities" },
@@ -360,6 +362,20 @@ describe("Browser hit-test", () => {
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain("Tokyo");
     expect(thinBridge()?.perform(field, "London")).toBe("refused");
+    await expect.element(sheet.getByRole("button", { name: "Clear", exact: true })).toBeEnabled();
+    await expect.element(london).not.toBeInTheDocument();
+    const retainedSheet = sheet.element();
+    const retainedSearch = search.element();
+    const staleClear = thinOffer()?.controls.find(({ label }) => label === "Clear")?.id;
+    expect(staleClear).toBeDefined();
+    await search.fill("New York");
+    await expect.element(sheet.getByRole("button", { name: /^New York\b/ })).toBeVisible();
+    expect(thinBridge()?.perform(staleClear ?? "")).toBe("refused");
+    await expect.element(search).toHaveValue("New York");
+    await actThin("Clear");
+    await expect.element(search).toHaveValue("");
+    await expect.element(london).toBeVisible();
+    expect([sheet.element() === retainedSheet, search.element() === retainedSearch, world.clock.world]).toEqual([true, true, []]);
 
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
