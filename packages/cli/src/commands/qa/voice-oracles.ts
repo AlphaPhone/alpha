@@ -289,6 +289,7 @@ export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | 
   const sentAfterCancel = sentAll.find((one) => one.at > cancelAt)?.at ?? window.untilMs;
   const finals = of("final", from, window.untilMs);
   const firstError = of("ended", from, cutoff)[0];
+  const silencedAt = hush === undefined ? undefined : of("audioEnd", hush.at - CONFIRM_MS, cutoff)[0]?.at;
   return {
     route: routeAt(signals, window.onsetMs),
     phaseAtOnset: phaseAt(signals, window.onsetMs),
@@ -298,7 +299,7 @@ export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | 
     hushPath: hush === undefined ? undefined : interimsBefore.length > 0 ? "soFar" : finalsBefore.length > 0 ? "final" : "sound",
     wordsAfterMs: window.wordsAtMs === undefined ? undefined : window.wordsAtMs - window.onsetMs,
     osPaused: os === undefined || hush === undefined ? undefined : os.some((one) => one.event !== "started" && Math.abs(one.phoneMs - hush.at) <= OS_SLACK_MS),
-    silencedMs: hush === undefined ? undefined : (() => { const end = of("audioEnd", hush.at - CONFIRM_MS, cutoff)[0]; return end === undefined ? undefined : Math.max(0, end.at - hush.at); })(),
+    silencedMs: hush === undefined || silencedAt === undefined ? undefined : Math.max(0, silencedAt - hush.at),
     hushedSpeaking: hush !== undefined && phaseMs(signals, "Speaking", hush.at - SPEAKING_BEFORE_HUSH_MS, hush.at) > 0,
     alphaStops: stops.filter((one) => !ENDING.has(one.phase) && !isHush(signals, one)).length,
     talkEnded: of("phase", window.onsetMs, soundEnd).some((one) => ENDING.has(one.phase)) || of("stop", window.onsetMs, soundEnd).some((one) => ENDING.has(one.phase)),
