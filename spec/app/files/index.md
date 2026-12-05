@@ -610,7 +610,9 @@ pure def sometimesInsideAFolder(s: Files): bool = browse(s) == Showing and s.tra
 
 In a standalone folder showing files without a filter, Ask Alpha can press
 Grid view or List view. It confirms the new display in the same folder with
-the same rows in order and keeps file names out of that offer.
+the same rows in order. Ask Alpha can also press a different sort shown in
+Files options and confirms its chosen direction and the reordered rows of
+that same listing. File names stay out of these offers.
 
 ```quint
 pure def canShowAs(s: Files, layout: Layout, by: Actor): bool = by == Owner and layout != s.layout
