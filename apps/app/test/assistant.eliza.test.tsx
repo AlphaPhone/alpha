@@ -12,7 +12,7 @@ import type { View } from "../gen/app__shell.ts";
 import { type Mount, allMounts } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { SURFACE_VIEWS } from "../src/surface.ts";
-import { button, closeAll, drawn, fill, goHome, layOutNativePage, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, goHome, heard, layOutNativePage, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
 import { finishTurn, onScreen, turnId } from "./eliza/conversation.ts";
 import { type Exchange, forward } from "./eliza/forward.ts";
 import { seededWorld } from "./eliza/qa/fixture.ts";
@@ -107,7 +107,14 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     if (view !== "Home") {
       await goHome(alpha);
       await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view }))));
-      await onScreen(() => expect(document.querySelector(`[data-alpha-view="${view}"]`), view).not.toBeNull());
+      await onScreen(() => {
+        const page = document.querySelector(`[data-alpha-view="${view}"]`);
+        expect(page, view).not.toBeNull();
+        if (typeof expected === "object") {
+          const controls = [...page?.querySelectorAll("button,input,[role=tab]") ?? []];
+          expect(controls.some((control) => heard(control) === expected.label), view).toBe(true);
+        }
+      });
     }
     await onScreen(async () => {
       const { ready, observing, context } = await chat.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
@@ -136,9 +143,14 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     });
     const posted = () => exchanges.slice(since).find(({ method, path }) => method === "POST" && path.endsWith("/messages/stream"));
     const privateScreen = expected === "sensitive";
-    await onScreen(() => expect(button("Send")?.disabled, view).toBe(privateScreen));
+    const send = () => document.querySelector<HTMLButtonElement>("[data-alpha-assistant-host] button[aria-label='Send']");
+    await onScreen(() => expect(send()?.disabled, view).toBe(privateScreen));
     if (!privateScreen) await mine.script({ kind: "text", parts: ["[answer] Ready."] }, prompt);
-    await press("Send");
+    await drawn(() => {
+      const submitted = send();
+      if (submitted === null) throw new Error(`Ask Alpha closed before sending in ${view}`);
+      submitted.click();
+    });
     if (privateScreen) {
       expect([await turnId(chat), posted()], view).toEqual([before, undefined]);
       await drawn(() => {
