@@ -207,15 +207,28 @@ class AlphaOsClientEnginesTest {
     @Test
     fun ramGuardrailCalculationAndInstalledAppsPrivacyShieldClassification() {
         assertEquals(3.0, NotificationPolicyEngine.bytesToRamGb(3L * 1024L * 1024L * 1024L), 0.01)
+        assertEquals(7.2, NotificationPolicyEngine.bytesToRamGb(7_682_899_968L), 0.01)
         assertEquals(8.0, NotificationPolicyEngine.bytesToRamGb(8L * 1024L * 1024L * 1024L), 0.01)
         assertEquals(12.0, NotificationPolicyEngine.bytesToRamGb(12L * 1024L * 1024L * 1024L), 0.01)
         assertFalse(NotificationPolicyEngine.meetsLocalModelRamGuardrail(3.0))
+        assertFalse(NotificationPolicyEngine.meetsLocalModelRamGuardrail(6.0))
+        assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(7.0))
+        assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(7.2))
         assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(8.0))
         assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(12.0))
+
+        val ram6Gb = NotificationPolicyEngine(deviceRamGb = 6.0, prefs = InMemorySettingsPreferenceStore())
+        assertFalse(ram6Gb.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.CLOUD_ONLY, ram6Gb.currentState().mode)
+
+        val ram72Gb = NotificationPolicyEngine(deviceRamGb = 7.2, prefs = InMemorySettingsPreferenceStore())
+        assertTrue(ram72Gb.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.HYBRID, ram72Gb.currentState().mode)
 
         val prefs = InMemorySettingsPreferenceStore()
         val engine = NotificationPolicyEngine(deviceRamGb = 3.0, prefs = prefs)
         assertFalse(engine.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.CLOUD_ONLY, engine.currentState().mode)
         assertEquals(3.0, engine.currentState().deviceRamGb, 0.01)
 
         // Discover real installed packages from PackageManager including a banking app and normal apps.
