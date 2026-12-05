@@ -126,20 +126,21 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
     const objects = new Map<string, string>();
     const seen = new Set<string>();
     let unavailable = false;
-    const storage = vi.spyOn(globalThis, "fetch").mockImplementation(async (resource, options) => {
-      const url = new URL(String(resource));
+    const storage = vi.spyOn(globalThis, "fetch").mockImplementation((resource, options) => {
+      const rawUrl = typeof resource === "string" ? resource : resource instanceof URL ? resource.href : resource.url;
+      const url = new URL(rawUrl);
       expect(new Headers(options?.headers).get("authorization")).toBe("Bearer test-publisher");
-      if (unavailable) return new Response("", { status: 403 });
+      if (unavailable) return Promise.resolve(new Response("", { status: 403 }));
       if (options?.method === "POST") {
         expect(url.searchParams.get("ifGenerationMatch")).toBe("0");
         const name = url.searchParams.get("name");
-        if (!name || typeof options.body !== "string") return new Response("", { status: 400 });
-        if (objects.has(name)) return new Response("", { status: 403 });
+        if (!name || typeof options.body !== "string") return Promise.resolve(new Response("", { status: 400 }));
+        if (objects.has(name)) return Promise.resolve(new Response("", { status: 403 }));
         objects.set(name, options.body);
-        return new Response("{}");
+        return Promise.resolve(new Response("{}"));
       }
       const value = objects.get(decodeURIComponent(url.pathname.split("/o/")[1]));
-      return value === undefined ? new Response("", { status: 404 }) : new Response(value);
+      return Promise.resolve(value === undefined ? new Response("", { status: 404 }) : new Response(value));
     });
     const candidate = (build: number): PixelPublication => ({
       manifest: { sha256: shaOf("signed-" + build), buildTimestamp: build }, pins: {}, delivery: {}, build: {}, sign: {},
@@ -155,11 +156,13 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
     const published: number[] = [];
     const port = {
       receipts: stablePublicationReceipts(() => "test-publisher"),
-      channel: async () => live && { ota: String(live.manifest.sha256), manifest: live.manifest },
-      open: async () => { bootstraps++; },
-      readback: async (current: PixelPublication) => {
+      channel: () => Promise.resolve(live && { ota: String(live.manifest.sha256), manifest: live.manifest }),
+      open: () => { bootstraps++; return Promise.resolve(); },
+      readback: (current: PixelPublication) => {
         readbacks++;
-        if (!seen.has(String(current.manifest.sha256))) throw new Error("The published download is missing");
+        return seen.has(String(current.manifest.sha256))
+          ? Promise.resolve()
+          : Promise.reject(new Error("The published download is missing"));
       },
       admit: async (next: PixelPublication, prior?: PixelPublication) => {
         if (raceBarrier && prior === undefined) throw new Error("Concurrent bootstrap was not expected");
@@ -170,12 +173,13 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
         }
         if (prior && Number(next.manifest.buildTimestamp) <= Number(prior.manifest.buildTimestamp)) throw new Error("SDK refused stale release");
       },
-      publish: async (next: PixelPublication) => {
-        if (fail === "delete pointer") { live = undefined; throw new Error(fail); }
+      publish: (next: PixelPublication) => {
+        if (fail === "delete pointer") { live = undefined; return Promise.reject(new Error(fail)); }
         live = next;
-        if (fail === "interrupted bundle") throw new Error(fail);
+        if (fail === "interrupted bundle") return Promise.reject(new Error(fail));
         if (!seen.has(String(next.manifest.sha256))) published.push(Number(next.manifest.buildTimestamp));
         seen.add(String(next.manifest.sha256));
+        return Promise.resolve();
       },
     };
     try {
