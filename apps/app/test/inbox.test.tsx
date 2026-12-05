@@ -281,7 +281,7 @@ it(`Delete the reviewed phone drafts (spec/app/inbox/drafts.md, "The owner can r
 }, 90_000);
 
 describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
-  it("See my mail (spec/app/inbox/index.md, \"Story: See my mail\"; spec/app/inbox/message.md, \"Story: Ask Alpha about a message\")", async () => {
+  it('See my mail (spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/message.md, "Story: Ask Alpha about a message"; spec/app/inbox/index.md, "Story: See my last list when offline"; spec/app/inbox/message.md, "Story: Read a saved message offline")', async () => {
     const world = { ...scene(), phone };
     if (phone) world.slots.add("inbox-saved-bodies");
     const attachmentText = '<strong data-attachment-fixture>Review agenda</strong>';
@@ -519,13 +519,13 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     if (phone) await vi.waitFor(() => expect(world.secrets.has("inbox-saved-bodies")).toBe(true));
     await first.close();
 
-    // spec/app/inbox/index.md, "Story: See my last list when offline"; spec/app/inbox/index.md, "A restart keeps the selection, the list kept for it and its credential, whether Spam and Trash can be searched, and the count as no longer fresh, and forgets the rest"; spec/app/inbox/index.md, "The saved list can be on screen while Gmail cannot be reached"
+    // spec/app/inbox/index.md, "A restart keeps the selection, the list kept for it and its credential, whether Spam and Trash can be searched, and the count as no longer fresh, and forgets the rest"; spec/app/inbox/index.md, "The saved list can be on screen while Gmail cannot be reached"
     const second = await open(world, inboxMounts);
     const again = inbox.runtime(second.alpha);
     await until(second.alpha, again, List, (s) => s.saved && s.accounts.status === "Failed");
     expect([rows().length, told()]).toEqual([25, expect.stringContaining("Saved list")]);
 
-    // spec/app/inbox/message.md, "Story: Read a saved message offline"; spec/app/inbox/message.md, "While the list shows its saved copy and access is being checked or offline, a message saved on the phone opens from there, marked as saved"
+    // spec/app/inbox/message.md, "While the list shows its saved copy and access is being checked or offline, a message saved on the phone opens from there, marked as saved"
     if (phone) {
       await row("Revised term sheet");
       await until(second.alpha, again, Shown, (s) => s.fromPhone);

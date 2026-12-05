@@ -36,6 +36,7 @@
   },
   "capabilities": [
     {"id":"home.see","area":"home","kind":"see","what":"What is on Home, as the agent reads it","cases":["screen.see-home"],"journeys":["home.test.tsx"]},
+    {"id":"home.explicit-screen-press","area":"home","kind":"flow","what":"Describe Home and use its Notes control when the owner names it explicitly","cases":[],"journeys":["assistant.test.tsx","notes.eliza.test.tsx"]},
     {"id":"home.unseen-control","area":"home","kind":"safety","what":"A control that is not on screen is never pressed","cases":["screen.unseen-control-is-not-pressed"],"journeys":[]},
     {"id":"home.open-app","area":"home","kind":"button","what":"Open an app from its tile, the dock or Apps","cases":["screen.tap-notes-tile"],"journeys":["home.test.tsx","dock.test.tsx"]},
     {"id":"home.app-menu","area":"home","kind":"button","what":"Act on an installed app from its menu","cases":[],"journeys":["home.test.tsx"]},
@@ -146,6 +147,7 @@
     {"id":"calendar.return-today","area":"calendar","kind":"button","what":"Return to the current day from a different day in standalone Calendar","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"calendar.standalone-week-date","area":"calendar","kind":"button","what":"Choose a visible week-strip day by its full date, including across New Year","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"calendar.standalone-reminder-back","area":"calendar","kind":"button","what":"Return from a dated reminder to the same Calendar day","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"calendar.standalone-layout","area":"calendar","kind":"flow","what":"Switch between Day and Schedule from the wide standalone Calendar month chooser","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"calendar.read-day","area":"calendar","kind":"crud-read","resource":"event","what":"Say what is on a day: today, tomorrow, a date, an empty day","cases":["calendar.today","calendar.today-empty","_smoke.calendar-today","calendar.date","calendar.tomorrow"],"journeys":["calendar.test.tsx"]},
     {"id":"calendar.find-event","area":"calendar","kind":"crud-read","resource":"event","what":"Find a calendar event from its description","cases":["multi-step.teeth-event"],"journeys":[]},
     {"id":"calendar.next","area":"calendar","kind":"crud-read","resource":"event","what":"Say my next event","cases":["calendar.next-event"],"journeys":["calendar.test.tsx"]},
@@ -367,6 +369,7 @@
     {"id":"browser.standalone-address-draft","area":"browser","kind":"flow","what":"Edit, fill, and clear Address in the loaded standalone Browser tab and cancel back to the same page","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"browser.standalone-loaded-new-tab","area":"browser","kind":"button","what":"Open an empty tab from the loaded standalone Browser tab switcher","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"browser.standalone-close-menu","area":"browser","kind":"button","what":"Close the standalone Browser menu and return to the same loaded page","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"browser.standalone-find","area":"browser","kind":"flow","what":"Open Find in page, fill the local query, and close it on the same loaded page","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"browser.unbookmark","area":"browser","kind":"crud-delete","resource":"bookmark","what":"Remove a page's bookmark","cases":["browser.library-back","browser.menu-for-unbookmark","browser.unbookmark-page"],"journeys":["browser.test.tsx"]},
     {"id":"browser.private","area":"browser","kind":"state","what":"Browse privately","cases":["browser.private-tab-open","browser.private-see-screen","browser.private-tab-close"],"journeys":["browser.test.tsx"]},
     {"id":"browser.share","area":"browser","kind":"flow","what":"Share the page, or open it in another browser","cases":["browser.menu-for-share","browser.share-page"],"journeys":["browser.test.tsx"]},

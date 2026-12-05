@@ -365,7 +365,7 @@ it("Hear a brief acknowledgment and still get the whole answer: the replying dot
   await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
 });
 
-it('Let my agent see the screen in front and work its controls: a press my message asked for reaches Home\'s own control at once, with no card, and one it did not name runs only after its card (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Describe Home, then press the Notes control explicitly named by the owner (spec/app/home/index.md, "Story: What Alpha\'s agent may do on Home"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const world = { ...scene(), phone: true, image: true };
   const review = textReview(world.notes.owner, "press-notes", { type: "screen_press", label: "Notes" });
   world.telephony.textReview = review;

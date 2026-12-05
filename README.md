@@ -121,6 +121,11 @@ that require review present the exact proposed action before it can run.
 The activity returns the outcome after checking its own visible result.
 [Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
 
+Browser Find offers its search field and Close. The pinned Android bridge
+reports match positions against the search ticket. Giving Ask Alpha the
+Previous and Next buttons requires a result tied to the individual press.
+[Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
+
 The launcher and its optional per-view Android tasks share the React
 renderer. The 18 companion APKs package views from that renderer in
 separate activities, where the current view opts in its supported controls.
