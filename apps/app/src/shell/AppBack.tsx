@@ -30,9 +30,11 @@ export function useFirstPageBack(alpha: Alpha): boolean {
 /**
  * The shell's Back control placed inside an area's own header; `className` sizes it to that header. Marked as an app's
  * `firstPage`, it is not drawn while Alpha is the launcher; Android's Back still leaves. `label` names it, "Back" unless the
- * app's own header names it otherwise.
+ * app's own header names it otherwise. `thinDestination` names the next screen of an in-app Back.
  */
-export function AppBack({ alpha, className, firstPage = false, label = "Back" }: { alpha: Alpha; className?: string; firstPage?: boolean; label?: string }) {
+export function AppBack({ alpha, className, firstPage = false, label = "Back", thinDestination }: {
+  alpha: Alpha; className?: string; firstPage?: boolean; label?: string; thinDestination?: string;
+}) {
   if (!useBack(alpha, firstPage ? "FirstPage" : "InnerPage")) return null;
-  return <Button variant="ghost" size="icon" aria-label={label} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
+  return <Button variant="ghost" size="icon" aria-label={label} data-alpha-thin-control={thinDestination} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
 }
