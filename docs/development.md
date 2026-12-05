@@ -573,9 +573,12 @@ Android's OS updater fetches the same whole archive from its reviewed pilot mani
 
 A Pixel build for an existing launcher publication can be dispatched with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
-With the enrolled signer at `27238fff`, dispatch a fresh `release-pixel.yml` run
-to recover a failed build or signing job. Repeat the original publication, purpose
-and any explicit `delivery_run`, `os_ci_run` and `os_ci_attempt` inputs. For a
+A job retry uses the failed run's controller and signer revision. After a signer
+change, first check for a Pixel run already queued by the current controller for
+the public launcher. Follow that run if present. Otherwise dispatch a fresh
+`release-pixel.yml` run from `main` for the launcher the stable channel currently
+serves. To rebuild the same publication, repeat its purpose and any explicit
+`delivery_run`, `os_ci_run` and `os_ci_attempt` inputs. For a
 versioned release whose OS source was selected automatically, pass the successful
 main-push CI run and attempt for that recorded source to rebuild the same commit.
 The new run ID gives it a fresh create-only storage prefix and works with earlier admitted

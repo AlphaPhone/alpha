@@ -208,8 +208,8 @@ gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=reco
   -f publish-run="$FAILED_PUBLISH_RUN" -f attempt="$FAILED_PUBLISH_ATTEMPT"
 ```
 
-The [Pixel production image and OS OTA handoff](docs/development.md#pixel-10a-production-build-and-ota)
-covers the separate operating-system release.
+For a stock or test-key Pixel, follow the [OS updater enrollment](docs/development.md#os-updater-enrollment-on-gcp)
+to provision the first release-key image and verify the next unattended OS update.
 
 ## Architecture
 
