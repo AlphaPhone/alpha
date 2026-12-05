@@ -213,6 +213,27 @@ jobs:
             pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG" --enrollment aosp/pilot-system-update-enrollment.json --execute
           fi
           pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG"
+      - name: Preserve the authenticated inputs for independent download verification
+        if: inputs.pixel_run != ''
+        run: |
+          set -euo pipefail
+          receipts="$RUNNER_TEMP/pixel-bundle-receipts"
+          install -m 600 "$OS_PUBLISH_WORK/alpha-os-update.json" "$receipts/alpha-os-update.json"
+          for name in alpha-os-update.json pins.json private-storage-receipt.json build-receipt.json sign-receipt.json; do
+            test -s "$receipts/$name"
+          done
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: inputs.pixel_run != ''
+        with:
+          name: pixel-publication-inputs-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pixel-bundle-receipts/alpha-os-update.json
+            ${{ runner.temp }}/pixel-bundle-receipts/pins.json
+            ${{ runner.temp }}/pixel-bundle-receipts/private-storage-receipt.json
+            ${{ runner.temp }}/pixel-bundle-receipts/build-receipt.json
+            ${{ runner.temp }}/pixel-bundle-receipts/sign-receipt.json
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@v5
         if: always()
         with:
