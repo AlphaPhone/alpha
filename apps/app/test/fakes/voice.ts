@@ -96,6 +96,8 @@ export interface VoiceScene {
   appendToLastPlayback?: boolean;
   /** What the local speaker started playing, in order, and when. */
   readonly played: { readonly text: string; readonly at: number }[];
+  /** The local playbacks the speaker is sounding, each until it ends or a stop names a request it holds. */
+  readonly sounding: Set<string>;
   readonly speakerGainRequests: boolean[];
   readonly speakerMutedAtPlayback: boolean[];
   readonly spoken: SpokenSentence[];
@@ -153,6 +155,7 @@ export function voiceScene(): VoiceScene {
     stopCloudSpeechCalls: 0,
     cloudStopFails: false,
     hushCalls: 0,
+    sounding: new Set(),
     playbackStops: [],
     playbackStopFails: false,
     speakerMuted: false,
@@ -178,6 +181,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
     let playbackSeq = 0;
     let pagePlaybackId: string | undefined;
     const texts = new Map<string, string>();
+    const requestsOf = new Map<string, Set<string>>();
     let recordingSeq = 0;
     const agentSessions = new Set<string>();
     let activeRecording: string | undefined;
@@ -239,12 +243,13 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         const piped = agentSessions.delete(captureId);
         return { captureId, durationMs: 0, serverClosed: !held && voice.stopRefused !== true && (!piped || voice.agentClosesLiveCapture) };
       },
-      synthesizeLocal: async ({ text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
+      synthesizeLocal: async ({ requestId, text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
         voice.spoken.push({ text, append: append === true, replace: replace !== false, channel: "local" });
         const appended = voice.appendToLastPlayback === true && append === true && playbackSeq > 0;
         const playbackId = appended ? `pb-${playbackSeq}` : `pb-${++playbackSeq}`;
         texts.set(playbackId, text);
         await voice.synthesisGate?.();
+        requestsOf.set(playbackId, (requestsOf.get(playbackId) ?? new Set()).add(requestId));
         return appended ? { playbackId, appended: true } : { playbackId };
       },
       synthesizeLocalBrowserReading: (reading: VoiceScene["spokenPages"][number]) => {
@@ -257,9 +262,14 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         voice.speakerMutedAtPlayback.push(voice.speakerMuted);
         voice.played.push({ text: texts.get(playbackId) ?? "", at: Date.now() });
         const hold = voice.playbackHold;
+        voice.sounding.add(playbackId);
+        const ended = () => {
+          if (!voice.sounding.delete(playbackId)) return;
+          emit("playbackEnded", { playbackId });
+        };
         if (voice.holdPagePlayback && playbackId === pagePlaybackId) return Promise.resolve({});
-        if (hold === undefined) void Promise.resolve().then(() => emit("playbackEnded", { playbackId }));
-        else void hold().then(() => emit("playbackEnded", { playbackId }));
+        if (hold === undefined) void Promise.resolve().then(ended);
+        else void hold().then(ended);
         return Promise.resolve({});
       },
       setSpeechOutputMuted: async ({ muted }: { muted: boolean }) => {
@@ -270,7 +280,13 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
       stopPlayback: ({ requestId }: { requestId?: string }) => {
         voice.hushCalls += 1;
         voice.playbackStops.push(requestId);
-        return voice.playbackStopFails ? Promise.reject(rejection("Playback could not be stopped")) : Promise.resolve({});
+        if (voice.playbackStopFails) return Promise.reject(rejection("Playback could not be stopped"));
+        for (const playbackId of [...voice.sounding]) {
+          if (requestId !== undefined && requestsOf.get(playbackId)?.has(requestId) !== true) continue;
+          voice.sounding.delete(playbackId);
+          emit("playbackStopped", { playbackId });
+        }
+        return Promise.resolve({});
       },
       cancel: () => Promise.resolve({}),
       transcribeSavedNote: async (window: NoteWindow) => {
