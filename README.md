@@ -132,15 +132,21 @@ they replace the prior view.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
 
-On the offline Android 35 lab, signed builds have exercised the launcher's
-timer draft and Core's named controls in standalone apps. The owner-visible
-checks include edits to an existing Calendar event draft, reviewed Notes
-fills, Camera mode changes after an Android permission grant, and opening
-a Files menu and asking Core which menu is open. Linked Inbox, Slack and
-Telegram composers have mounted integration journeys. Their installed
-signed-in journeys require linked test accounts. Each newly supported
-nested view needs an installed foreground journey that checks the rendered
-result and the behavior after leaving the view.
+All 18 companion APKs built from `906c4b085a` passed signature and manifest
+checks. Copies signed for the isolated Android 35 lab each installed and
+brought their activity to the foreground. The Android IPC unit tests also
+passed at that revision.
+
+Installed journeys exercised the launcher timer draft and Core's named
+controls in standalone apps. Ask Alpha filled the timer Minutes field and
+returned without starting it, edited an existing Calendar draft, and
+filled the Notes field on a synthetic existing contact before Cancel
+restored the original contact. Other journeys exercised the Workflows
+description draft, reviewed Notes fields, Camera modes after an Android
+permission grant, Files menus and details, and Photos preview filters.
+These journeys check the rendered control or view after each action.
+Linked Inbox, Slack and Telegram composers have mounted integration
+journeys. Their installed signed-in journeys require linked test accounts.
 
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
