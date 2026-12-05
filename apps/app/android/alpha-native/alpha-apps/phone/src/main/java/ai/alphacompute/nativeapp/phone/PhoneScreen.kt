@@ -110,7 +110,7 @@ fun PhoneScreen(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            if (uiState.selectedTab != PhoneTab.KEYPAD) {
+            if (uiState.showsPhoneSearch) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -120,7 +120,7 @@ fun PhoneScreen(
                     MaterialPillSearchBar(
                         query = uiState.searchQuery,
                         onQueryChange = onSearchChange,
-                        placeholder = "Search contacts & places",
+                        placeholder = PHONE_SEARCH_LABEL,
                     )
                 }
             }

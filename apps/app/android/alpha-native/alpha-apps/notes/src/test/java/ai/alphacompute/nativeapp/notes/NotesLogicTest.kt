@@ -5,6 +5,8 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,44 +123,48 @@ class NotesLogicTest {
     fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() {
         val store = createStore()
         val assistant = Any()
-        val actions = NotesScreenActions<Any>(store)
-        val list = requireNotNull(actions.offer(assistant))
-        assertEquals(list, actions.offer(assistant))
+        val actions = ScreenActions<Any, NotesUiState>(store::notesScreenSurface)
+        fun offer() = actions.offer(assistant, store.uiState.value)
+        fun perform(caller: Any, id: String, input: ScreenInput) =
+            actions.perform(caller, store.uiState.value, id, input)
+        fun ScreenActions.Offer.target(role: String) = targets.single { it.role == role }
+        val list = requireNotNull(offer())
+        assertEquals(list, offer())
 
-        assertFalse(actions.perform(Any(), list.searchId, NotesScreenInput.Fill("sourdough")))
-        assertFalse(actions.perform(assistant, list.layoutId, NotesScreenInput.Fill("sourdough")))
-        assertFalse(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("sourdough\nextra")))
-        assertFalse(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("x".repeat(4001))))
+        assertFalse(perform(Any(), list.target("field").id, ScreenInput.Fill("sourdough")))
+        assertFalse(perform(assistant, list.target("button").id, ScreenInput.Fill("sourdough")))
+        assertFalse(perform(assistant, list.target("field").id, ScreenInput.Fill("sourdough\nextra")))
+        assertFalse(perform(assistant, list.target("field").id, ScreenInput.Fill("x".repeat(4001))))
         assertEquals("", store.uiState.value.searchQuery)
-        assertTrue(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("sourdough")))
+        assertTrue(perform(assistant, list.target("field").id, ScreenInput.Fill("sourdough")))
         val filtered = NotesOrganizer.filterAndPartition(store.uiState.value.notes, store.uiState.value.searchQuery)
         assertEquals(listOf("note-groceries"), (filtered.pinned + filtered.others).map { it.id })
-        assertFalse(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("replay")))
+        assertFalse(perform(assistant, list.target("field").id, ScreenInput.Fill("replay")))
 
-        val filteredList = requireNotNull(actions.offer(assistant))
+        val filteredList = requireNotNull(offer())
         store.openNote("note-groceries")
-        assertFalse(actions.perform(assistant, filteredList.layoutId, NotesScreenInput.Press))
+        assertFalse(perform(assistant, filteredList.target("button").id, ScreenInput.Press))
         store.closeEditor()
-        assertFalse(actions.perform(assistant, filteredList.layoutId, NotesScreenInput.Press))
+        assertFalse(perform(assistant, filteredList.target("button").id, ScreenInput.Press))
         assertTrue(store.uiState.value.isGridMode)
 
         store.openNote("note-groceries")
-        assertNull(actions.offer(assistant))
+        assertNull(offer())
         store.closeEditor()
-        val reopened = requireNotNull(actions.offer(assistant))
-        assertTrue(actions.perform(assistant, reopened.layoutId, NotesScreenInput.Press))
+        val reopened = requireNotNull(offer())
+        assertTrue(perform(assistant, reopened.target("button").id, ScreenInput.Press))
         assertFalse(store.uiState.value.isGridMode)
-        val singleColumn = requireNotNull(actions.offer(assistant))
-        assertEquals("Grid view", singleColumn.layoutLabel)
-        assertFalse(actions.perform(assistant, reopened.layoutId, NotesScreenInput.Press))
-        assertTrue(actions.perform(assistant, singleColumn.layoutId, NotesScreenInput.Press))
+        val singleColumn = requireNotNull(offer())
+        assertEquals("Grid view", singleColumn.target("button").label)
+        assertFalse(perform(assistant, reopened.target("button").id, ScreenInput.Press))
+        assertTrue(perform(assistant, singleColumn.target("button").id, ScreenInput.Press))
         assertTrue(store.uiState.value.isGridMode)
 
-        val beforePause = requireNotNull(actions.offer(assistant))
+        val beforePause = requireNotNull(offer())
         actions.invalidate()
-        assertFalse(actions.perform(assistant, beforePause.searchId, NotesScreenInput.Fill("")))
-        val visible = requireNotNull(actions.offer(assistant))
-        assertTrue(actions.perform(assistant, visible.searchId, NotesScreenInput.Fill("")))
+        assertFalse(perform(assistant, beforePause.target("field").id, ScreenInput.Fill("")))
+        val visible = requireNotNull(offer())
+        assertTrue(perform(assistant, visible.target("field").id, ScreenInput.Fill("")))
         assertEquals("", store.uiState.value.searchQuery)
     }
 

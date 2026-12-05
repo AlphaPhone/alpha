@@ -1,0 +1,101 @@
+package ai.alphacompute.nativeapp.common.screen
+
+import android.app.DirectAction
+import android.app.KeyguardManager
+import android.app.VoiceInteractor
+import android.content.LocusId
+import android.content.pm.PackageManager
+import android.os.BadParcelableException
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import java.util.function.Consumer
+
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
+    private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
+    private var topResumed = false
+    private var rendered: State? = null
+
+    protected abstract fun currentScreen(): State?
+    protected abstract fun describeScreen(state: State): ScreenSurface?
+
+    protected fun screenRendered(state: State?) {
+        if (rendered !== state) screenActions.invalidate()
+        rendered = state
+    }
+
+    final override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        topResumed = isTopResumedActivity
+        if (!isTopResumedActivity) screenActions.invalidate()
+    }
+
+    override fun onStop() {
+        topResumed = false
+        screenActions.invalidate()
+        super.onStop()
+    }
+
+    final override fun onGetDirectActions(cancellationSignal: CancellationSignal, callback: Consumer<List<DirectAction>>) {
+        val caller = screenActionCaller(cancellationSignal)
+        val state = rendered?.takeIf { caller != null && it === currentScreen() }
+        val offer = if (caller == null || cancellationSignal.isCanceled) null else screenActions.offer(caller, state)
+        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target) }.orEmpty())
+    }
+
+    final override fun onPerformDirectAction(
+        actionId: String,
+        arguments: Bundle,
+        cancellationSignal: CancellationSignal,
+        resultListener: Consumer<Bundle>,
+    ) {
+        val caller = screenActionCaller(cancellationSignal)
+        val state = rendered?.takeIf { caller != null && it === currentScreen() }
+        val input = if (state == null) null else readScreenInput(arguments)
+        val applied = caller != null && state != null && input != null && !cancellationSignal.isCanceled &&
+            screenActions.perform(caller, state, actionId, input)
+        resultListener.accept(Bundle().apply { putString("status", if (applied) "applied" else "refused") })
+    }
+
+    private fun screenActionCaller(cancellationSignal: CancellationSignal): VoiceInteractor? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !topResumed ||
+            isFinishing || isDestroyed || cancellationSignal.isCanceled ||
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        ) return null
+        val keyguard = getSystemService(KeyguardManager::class.java) ?: return null
+        if (keyguard.isKeyguardLocked || keyguard.isDeviceLocked) return null
+        val caller = voiceInteractor ?: return null
+        val callerPackage = if (caller.isDestroyed) null else runCatching { caller.packageName }.getOrNull()
+        if (callerPackage != ALPHA_ASSISTANT_PACKAGE ||
+            packageManager.checkSignatures(packageName, ALPHA_ASSISTANT_PACKAGE) != PackageManager.SIGNATURE_MATCH
+        ) return null
+        return caller
+    }
+
+    private fun screenDirectAction(offer: ScreenActions.Offer, target: ScreenActions.Target): DirectAction =
+        DirectAction.Builder(target.id).setLocusId(LocusId(offer.layer)).setExtras(Bundle().apply {
+            putString("protocol", "ai.alphacompute.screen.v1")
+            putString("view", offer.view)
+            putString("layer", offer.layer)
+            putLong("revision", offer.revision)
+            putString("role", target.role)
+            putString("label", target.label)
+        }).build()
+
+    private fun readScreenInput(arguments: Bundle): ScreenInput? = try {
+        when {
+            arguments.isEmpty -> ScreenInput.Press
+            arguments.size() == 1 -> arguments.getString("value")?.let { ScreenInput.Fill(it) }
+            else -> null
+        }
+    } catch (_: BadParcelableException) {
+        null
+    }
+
+    private companion object {
+        const val ALPHA_ASSISTANT_PACKAGE = "ai.alphacompute.alphaphone"
+    }
+}
