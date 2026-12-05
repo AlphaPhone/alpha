@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Bind Alpha's zero-GMS NotificationAssistantService as the Android 16/17 default
+         (frameworks/base exposes default NAS binding via config_defaultAssistantAccessComponent
+         and the SYSTEM_NOTIFICATION_INTELLIGENCE role holder via config_systemNotificationIntelligence). -->
+    <string name="config_defaultAssistantAccessComponent" translatable="false">ai.alphacompute.notificationassistant/ai.alphacompute.notifications.aosp.AlphaNotificationAssistantService</string>
+    <string name="config_systemNotificationIntelligence" translatable="false">ai.alphacompute.notificationassistant</string>
+</resources>

@@ -1,2 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="ai.alphacompute.notificationassistant" />
+    </queries>
+
+    <application>
+        <service
+            android:name="ai.alphacompute.notifications.AlphaNotificationSummaryBridgeService"
+            android:directBootAware="false"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR_SERVICE">
+            <intent-filter>
+                <action android:name="ai.alphacompute.notifications.ACTION_NOTIFICATION_SUMMARY_BRIDGE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

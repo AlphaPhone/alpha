@@ -1,0 +1,36 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "AlphaNotificationAssistant",
+    manifest: "AndroidManifest.xml",
+    srcs: [
+        "src/**/*.java",
+    ],
+    privileged: true,
+    system_ext_specific: true,
+    certificate: "platform",
+    platform_apis: true,
+    required: [
+        "AlphaNotificationAssistantPrivappPermissions",
+        "AlphaNotificationAssistantOverlay",
+    ],
+}
+
+prebuilt_etc {
+    name: "AlphaNotificationAssistantPrivappPermissions",
+    src: "privapp-permissions-alpha-notification-assistant.xml",
+    sub_dir: "permissions",
+    filename_from_src: true,
+    system_ext_specific: true,
+}
+
+runtime_resource_overlay {
+    name: "AlphaNotificationAssistantOverlay",
+    manifest: "overlay/AndroidManifest.xml",
+    resource_dirs: ["overlay/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}

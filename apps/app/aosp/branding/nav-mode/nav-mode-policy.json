@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "category": "ai.alphacompute.alpha.navmode",
+  "targetPackage": "com.android.launcher3",
+  "resourceKey": "config_alpha_home_back_only",
+  "priority": 1020,
+  "defaultMode": "stock-recents",
+  "modes": [
+    {
+      "id": "stock-recents",
+      "moduleName": "AlphaNavModeStockRecentsOverlay",
+      "overlayPackage": "ai.alphacompute.alpha.navmode.stockrecents",
+      "homeBackOnly": false,
+      "manifest": "manifests/AlphaNavModeStockRecentsOverlay.xml",
+      "resource": "stock-recents/res/values/alpha-nav-mode.xml"
+    },
+    {
+      "id": "focused-home-back",
+      "moduleName": "AlphaNavModeFocusedHomeBackOverlay",
+      "overlayPackage": "ai.alphacompute.alpha.navmode.focusedhomeback",
+      "homeBackOnly": true,
+      "manifest": "manifests/AlphaNavModeFocusedHomeBackOverlay.xml",
+      "resource": "focused-home-back/res/values/alpha-nav-mode.xml"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+runtime_resource_overlay {
+    name: "AlphaNavModeStockRecentsOverlay",
+    manifest: "manifests/AlphaNavModeStockRecentsOverlay.xml",
+    resource_dirs: ["stock-recents/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaNavModeFocusedHomeBackOverlay",
+    manifest: "manifests/AlphaNavModeFocusedHomeBackOverlay.xml",
+    resource_dirs: ["focused-home-back/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
