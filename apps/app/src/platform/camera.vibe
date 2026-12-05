@@ -1,6 +1,6 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos"
 import type { Grant } from "../../gen/kit__permission.ts"
-import type { Lens, Mode } from "../../gen/app__camera.ts"
+import { oneTime, type Lens, type Mode } from "../../gen/app__camera.ts"
 import type { CameraDevice, CameraPreviewResult } from "@elizaos/os-bridges"
 import { fresh } from "../runtime/index.vibe"
 import { registered } from "./device.vibe"
@@ -200,12 +200,12 @@ export service CameraPort {
   bind(element: HTMLVideoElement | null): void!!
   access(): { readonly camera: Grant; readonly microphone: Grant }!!
   ask(kind: "camera" | "microphone"): Grant!!
-  start(ticket: number, lens: Lens, aspect: Aspect): (LensFacts | undefined)!!
-  stop(ticket: number): void!!
+  start(ticket: number, lens: Lens, aspect: Aspect, zoom: number): (LensFacts | undefined)!!
+  stop(ticket: number, nextLens?: Lens): void!!
   mode(ticket: number, mode: Mode): boolean!!
   light(change: CameraLight): boolean!!
   volume(enabled: boolean): void!!
-  zoom(level: number): boolean!!
+  zoom(ticket: number, level: number): boolean!!
   focus(point: Point): boolean!!
   capture(save: boolean): (CameraMedia | undefined)!!
   record(sound: boolean): (Stream.Stream<"failed"> | undefined)!!
@@ -259,10 +259,20 @@ effect function tried(task: () => Promise<unknown>): boolean!! {
 export const phoneCamera = Layer.effect(CameraPort, effect {
   const turn = try Semaphore.make(1)
   let owner = 0
+  let ownerLens: Lens | undefined
+  let appliedZoom: number = oneTime
   let latest = 0
   let recordingTicket = 0
   let lenses: ReadonlyArray<CameraDevice> = []
   let captureSize: CameraPreviewResult["captureSize"]
+  effect function writeZoom(level: number): boolean!! {
+    const applied = try tried(() => camera().setZoom({ zoom: level / 10 }))
+    if (applied) appliedZoom = level
+    return applied
+  }
+  effect function resetFor(lens: Lens): void!! {
+    if (owner !== 0 && lens !== ownerLens && appliedZoom !== oneTime) try writeZoom(oneTime)
+  }
   return {
     nativePreview: true,
     present: registered("ElizaCamera"),
@@ -301,9 +311,10 @@ export const phoneCamera = Layer.effect(CameraPort, effect {
       const checked = tryPromise(() => camera().checkPermissions()) catch () => reply
       return grantOf(checked?.microphone ?? "")
     },
-    start: (ticket: number, lens: Lens, aspect: Aspect) => Semaphore.withPermit(turn, effect {
+    start: (ticket: number, lens: Lens, aspect: Aspect, zoom: number) => Semaphore.withPermit(turn, effect {
       if (latest >= ticket) return undefined
       latest = ticket
+      try resetFor(lens)
       if (lenses.length === 0) {
         const listed = tryPromise(() => camera().getDevices()) catch () => undefined
         lenses = listed?.devices ?? []
@@ -315,14 +326,21 @@ export const phoneCamera = Layer.effect(CameraPort, effect {
         captureAspectRatio: device?.supportedCaptureAspectRatios?.includes(aspect) ? aspect : undefined,
       })) catch () => undefined
       owner = bound === undefined ? 0 : ticket
+      ownerLens = bound === undefined ? undefined : lens
       recordingTicket = 0
       captureSize = bound?.captureSize
-      return bound === undefined ? undefined : lensFacts(bound, lenses)
+      if (bound === undefined) return undefined
+      const facts = lensFacts(bound, lenses)
+      appliedZoom = Math.round(bound.zoom * 10)
+      if (zoom !== appliedZoom && zoom >= facts.minimum && zoom <= facts.maximum) try writeZoom(zoom)
+      return facts
     }),
-    stop: (ticket: number) => Semaphore.withPermit(turn, effect {
+    stop: (ticket: number, nextLens?: Lens) => Semaphore.withPermit(turn, effect {
       latest = Math.max(latest, ticket)
       if (owner !== ticket) return
+      if (nextLens !== undefined) try resetFor(nextLens)
       owner = 0
+      ownerLens = undefined
       recordingTicket = 0
       captureSize = undefined
       try ignore(tryPromise(() => camera().stopPreview()))
@@ -334,7 +352,9 @@ export const phoneCamera = Layer.effect(CameraPort, effect {
       return change.kind === "flash" && change.ticket === owner && (try tried(() => camera().setSettings({ settings: { flash: change.mode } })))
     }),
     volume: (enabled: boolean) => registered("AlphaDevice") ? ignore(tryPromise(() => volume(enabled))) : Effect.void,
-    zoom: (level: number) => tried(() => camera().setZoom({ zoom: level / 10 })),
+    zoom: (ticket: number, level: number) => Semaphore.withPermit(turn, effect {
+      return ticket === owner && (try writeZoom(level))
+    }),
     focus: ({ x, y, viewportX, viewportY }: Point) => tried(() => camera().setFocusPoint({ x: viewportX ?? x, y: viewportY ?? y })),
     effect capture(save: boolean): (CameraMedia | undefined)!! {
       const reply = tryPromise(() => camera().capturePhoto(save
@@ -433,7 +453,7 @@ export const browserCamera = Layer.effect(CameraPort, effect {
         return "Granted" as Grant
       } catch (cause) => permissionFailure(cause.cause) ? "Denied" as Grant : "Unasked" as Grant
     },
-    start: (ticket: number, lens: Lens, aspect: Aspect) => Semaphore.withPermit(turn, effect {
+    start: (ticket: number, lens: Lens, aspect: Aspect, zoom: number) => Semaphore.withPermit(turn, effect {
       if (latest >= ticket) return undefined
       latest = ticket
       owner = 0
@@ -447,7 +467,8 @@ export const browserCamera = Layer.effect(CameraPort, effect {
       if (stream === undefined || track === undefined || view === null) { release(stream); owner = 0; bound(); return undefined }
       opened = { stream, track }
       const mirror = lens === "Front"
-      if (framing.mirror !== mirror) framing = { zoom: 1, mirror }
+      const level = mirror || zoom < browserZoom.minimum || zoom > browserZoom.maximum ? oneTime : zoom
+      framing = { zoom: level / 10, mirror }
       owner = ticket
       bound()
       const played = try tried(() => view?.play() ?? Promise.reject(new Error("Camera view is closed")))
@@ -472,8 +493,8 @@ export const browserCamera = Layer.effect(CameraPort, effect {
       return confirmed && opened === preview && preview.track.readyState === "live"
     },
     volume: () => Effect.void,
-    zoom: (level: number) => sync(() => {
-      if (opened === undefined || framing.mirror || level < browserZoom.minimum || level > browserZoom.maximum) return false
+    zoom: (ticket: number, level: number) => sync(() => {
+      if (ticket !== owner || opened === undefined || framing.mirror || level < browserZoom.minimum || level > browserZoom.maximum) return false
       framing = { ...framing, zoom: level / 10 }
       return true
     }),

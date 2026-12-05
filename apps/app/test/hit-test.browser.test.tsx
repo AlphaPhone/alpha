@@ -2153,19 +2153,38 @@ describe("Browser hit-test", () => {
     await expect.element(video).toBeEnabled();
     await expect.element(flashOn).toBeEnabled();
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Video mode", "Photo mode"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode"]);
     expect(id("Flash off")).toBeUndefined();
+    const zoomTwo = page.getByRole("radio", { name: "Zoom 2x", exact: true });
+    await expect.element(zoomTwo).toBeEnabled();
+    const zoom = Promise.withResolvers<void>();
+    world.camera.zoomGate = zoom.promise;
+    const zoomOffer = thinOffer()?.controls;
+    const two = zoomOffer?.find(({ label }) => label === "Zoom 2x")?.id ?? "";
+    const oldFive = zoomOffer?.find(({ label }) => label === "Zoom 5x")?.id ?? "";
+    try {
+      expect(bridge?.perform(two)).toBe("pending");
+      await expect.element(zoomTwo).toHaveAttribute("aria-checked", "true");
+      await expect.poll(() => world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }]);
+      expect(bridge?.status(two)).toBe("pending");
+    } finally {
+      zoom.resolve();
+      delete world.camera.zoomGate;
+    }
+    await expect.poll(() => bridge?.status(two)).toBe("applied");
+    expect(bridge?.perform(oldFive)).toBe("refused");
+    expect(id("Zoom 2x")).toBeUndefined();
     await actThin("Video mode");
     await expect.element(video).toHaveAttribute("aria-checked", "true");
     expect(world.camera.modes.at(-1)).toBe("video");
     await expect.element(page.getByRole("radio", { name: "Light on", exact: true })).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Video mode", "Photo mode"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode"]);
     await actThin("Photo mode");
     await expect.element(photo).toHaveAttribute("aria-checked", "true");
     expect(world.camera.modes.at(-1)).toBe("photo");
 
     const write = Promise.withResolvers<void>();
-    world.camera.flashGate = write.promise;
+    world.camera.flashGate = () => write.promise;
     const flash = id("Flash on") ?? "";
     const previous = [...world.camera.flashes];
     try {
@@ -2183,11 +2202,16 @@ describe("Browser hit-test", () => {
     expect(world.camera.flashes).toEqual([...previous, "on", "auto", "off"]);
 
     const refused = Promise.withResolvers<void>();
-    world.camera.flashGate = refused.promise;
+    const requested = Promise.withResolvers<void>();
+    world.camera.flashGate = () => {
+      requested.resolve();
+      return refused.promise;
+    };
     const rejected = id("Flash on") ?? "";
     try {
       expect(bridge?.perform(rejected)).toBe("pending");
       await expect.element(flashOn).toHaveAttribute("aria-checked", "true");
+      await requested.promise;
       refused.reject(new Error("Camera refused to set the flash"));
       await expect.poll(() => bridge?.status(rejected)).toBe("uncertain");
     } finally {
@@ -2204,6 +2228,49 @@ describe("Browser hit-test", () => {
     const after = await runtime.runPromise(Camera.use((machine) => machine.get()));
     expect(world.camera.modes.at(-1)).toBe("photo");
     expect([after.visit, after.preview, after.permission, after.mic, after.film]).toEqual([before.visit, before.preview, before.permission, before.mic, before.film]);
+    delete world.camera.refuseMode;
+
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    world.camera.emit?.("error", { code: "PREVIEW_STOPPED", message: "Camera preview stopped" });
+    await retry.click();
+    await expect.element(zoomTwo).toHaveAttribute("aria-checked", "true");
+    expect(world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }]);
+
+    world.camera.emit?.("error", { code: "PREVIEW_STOPPED", message: "Camera preview stopped" });
+    const restore = Promise.withResolvers<void>();
+    world.camera.startZoom = 1;
+    world.camera.zoomGate = restore.promise;
+    try {
+      await retry.click();
+      await expect.poll(() => world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }, { direction: "back", zoom: 2 }]);
+      await expect.element(zoomTwo).not.toBeInTheDocument();
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      delete world.camera.startZoom;
+      delete world.camera.zoomGate;
+      restore.resolve();
+    }
+    await expect.element(zoomTwo).toHaveAttribute("aria-checked", "true");
+
+    const flip = page.getByRole("button", { name: "Switch to front camera", exact: true });
+    const front = page.getByRole("button", { name: "Switch to back camera", exact: true });
+    const delayed = Promise.withResolvers<void>();
+    world.camera.zoomGate = delayed.promise;
+    const five = id("Zoom 5x") ?? "";
+    try {
+      expect(bridge?.perform(five)).toBe("pending");
+      await expect.poll(() => world.camera.zooms.at(-1)).toEqual({ direction: "back", zoom: 5 });
+      await flip.click();
+      await expect.element(front).toBeDisabled();
+    } finally {
+      delete world.camera.zoomGate;
+      delayed.resolve();
+    }
+    await expect.poll(() => bridge?.status(five)).toBe("uncertain");
+    await expect.element(front).toBeEnabled();
+    expect(world.camera.preview?.direction).toBe("front");
+    expect(world.camera.zooms).toEqual([2, 2, 5, 1].map((zoom) => ({ direction: "back", zoom })));
+    await expect.element(zoomTwo).not.toBeInTheDocument();
     expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 
@@ -2219,11 +2286,11 @@ describe("Browser hit-test", () => {
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
     const on = page.getByRole("radio", { name: "Flash on", exact: true });
     await expect.element(on).toBeEnabled();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x"]);
     const bridge = thinBridge();
     const flash = thinOffer()?.controls.find(({ label }) => label === "Flash on")?.id ?? "";
     const write = Promise.withResolvers<void>();
-    world.camera.flashGate = write.promise;
+    world.camera.flashGate = () => write.promise;
     try {
       expect(bridge?.perform(flash)).toBe("pending");
       await expect.element(on).toHaveAttribute("aria-checked", "true");

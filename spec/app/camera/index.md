@@ -550,8 +550,8 @@ pure val eval_witness_sometimesTorchIsLit = (
 
 ### Alpha confirms a Camera setting on the viewfinder that accepted its press
 
-Alpha presses the same light, lens or mode control the owner presses.
-A lens switch is confirmed by its new preview, and a native light or mode
+Alpha presses the same light, lens, zoom or mode control the owner presses.
+A lens switch is confirmed by its new preview, and a native light, zoom or mode
 change by the phone's answer to its write. On the web, light is confirmed by
 its own torch answer; either answer reaches the rule as whether the press
 was applied. A press is reported as applied only when Camera is still ready
@@ -566,6 +566,12 @@ write. An idle standalone viewfinder also offers its visible switch to the
 other lens with or without microphone access. Alpha confirms that switch
 only when the requested lens's next native preview is ready on the same
 visit.
+
+An idle native back viewfinder offers its available fixed zoom choices.
+Alpha confirms the requested zoom from the current preview's native write.
+A replacement preview requests its retained zoom before becoming ready when
+its native start did not already restore it. A lens change returns the old
+preview to one time before release so its zoom cannot follow to the new lens.
 
 ```quint
 pure def confirmsControl(s: Camera, visit: int, ticket: int, applied: bool): bool =

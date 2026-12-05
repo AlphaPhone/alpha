@@ -135,7 +135,7 @@ describe("Camera on a phone", () => {
     };
 
     const flash = Promise.withResolvers<void>();
-    world.camera.flashGate = flash.promise;
+    world.camera.flashGate = () => flash.promise;
     try {
       const waiting = await begin("Turn on the flash", "Flash on");
       await until(alpha, runtime, Machine, (s) => s.flash);
@@ -149,8 +149,11 @@ describe("Camera on a phone", () => {
     }
     await outcome(await begin("Turn off the flash", "Flash off"));
     expect(world.camera.flashes.at(-1)).toBe("off");
+    await outcome(await begin("Press Zoom 2x", "Zoom 2x"));
+    expect(world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }]);
     await outcome(await begin("Swap the camera to front view", "Switch to front camera"));
     expect(world.camera.preview?.direction).toBe("front");
+    expect(world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }, { direction: "back", zoom: 1 }]);
     await outcome(await begin("Swap the camera to back view", "Switch to back camera"));
     expect(world.camera.preview?.direction).toBe("back");
     await outcome(await begin("Switch to video mode", "Video mode"));

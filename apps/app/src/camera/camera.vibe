@@ -2,7 +2,7 @@
 // spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"
 import { MediaId, type PhotosClient } from "@elizaos/os-bridges"
 import * as Camera from "../../gen/app__camera.effect.vibe"
-import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
+import { type Proven, fileReceipt } from "../../gen/_machine.ts"
 import * as Film from "../../gen/app__camera__recording.effect.vibe"
 import { offeringPhoto, waitMs } from "../../gen/app__camera__agent.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
@@ -20,6 +20,9 @@ import { From } from "../runtime/index.vibe"
 type Phone = SentBy<"Phone">
 type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | SystemSettings | PhotosPort, Phone>
 type Outcome = Camera.Camera["agent"]["result"]
+
+export const zoomStops = [[5, ".5", "Zoom 0.5x"], [10, "1×", "Zoom 1x"], [20, "2", "Zoom 2x"], [50, "5", "Zoom 5x"]] as const
+export type ZoomSetting = typeof zoomStops[number][2]
 
 interface ControlReceipt<T> {
   readonly ticket: number
@@ -56,6 +59,7 @@ export service CameraAssets {
   lens(ticket: number): (LensFacts | undefined)!!
   readonly modeWrites: SubscriptionRef.SubscriptionRef<ControlReceipt<Camera.Mode> | undefined>
   readonly flashWrites: SubscriptionRef.SubscriptionRef<ControlReceipt<Flash> | undefined>
+  readonly zoomWrites: SubscriptionRef.SubscriptionRef<ControlReceipt<number> | undefined>
   setPoint(tap: number, point: Point): void!!
   point(tap: number): Point!!
 }
@@ -64,6 +68,7 @@ const assets = Layer.effect(CameraAssets, effect {
   const mounted = try SubscriptionRef.make(false)
   const modeWrites = try SubscriptionRef.make<ControlReceipt<Camera.Mode> | undefined>(undefined)
   const flashWrites = try SubscriptionRef.make<ControlReceipt<Flash> | undefined>(undefined)
+  const zoomWrites = try SubscriptionRef.make<ControlReceipt<number> | undefined>(undefined)
   const port = try CameraPort
   const shutter = try Semaphore.make(1)
   const captures = new Map<number, CameraMedia>()
@@ -83,6 +88,7 @@ const assets = Layer.effect(CameraAssets, effect {
     mounted: SubscriptionRef.changes(mounted),
     modeWrites,
     flashWrites,
+    zoomWrites,
     shutter,
     newest: () => sync(() => newest),
     clearNewest: (previous: number) => sync(() => { if (newest === previous) newest = 0 }),
@@ -147,11 +153,12 @@ effect function startPreview(ticket: number, lens: Camera.Lens): void!!(CameraPo
   const port = try CameraPort
   const held = try CameraAssets
   const state = (try Camera.Machine)
-  if (!Camera.canPreviewStarted(try state.get(), ticket, "Phone")) {
+  const opening = try state.get()
+  if (!Camera.canPreviewStarted(opening, ticket, "Phone")) {
     try tell({ type: "staleFailed", ticket })
     return
   }
-  const facts = try port.start(ticket, lens, "4:3")
+  const facts = try port.start(ticket, lens, "4:3", opening.zoom)
   const ok = facts !== undefined
   if (facts !== undefined) {
     try held.setLens(ticket, facts)
@@ -241,7 +248,7 @@ effect function writeFlash(ticket: number, setting: Flash): void!!(CameraPort | 
 /** Whether Android answered an ask for access: a grant it gave or refused, never the one a failed ask leaves. */
 const answeredAsk = (said: Camera.Event): boolean => (said.type === "accessIs" || said.type === "microphoneIs") && said.grant !== "Unasked"
 
-function carry(fx: Camera.Effect, proof: Accepted<"app__camera", Camera.Event>): CameraJob {
+function carry(fx: Camera.Effect, proof: Proven<Camera.Done, "app__camera", Camera.Event>): CameraJob {
   const filed = () => fileReceipt("app__camera", fx.tag, proof)
   const filedIf = (happened: boolean) => happened ? filed() : undefined
   switch (fx.tag) {
@@ -253,7 +260,7 @@ function carry(fx: Camera.Effect, proof: Accepted<"app__camera", Camera.Event>):
     }, From.phone)
     case "StartPreview": return run(`bind preview ${fx.ticket}`, startPreview(fx.ticket, fx.lens), From.phone)
     case "StopPreview": return run(`release preview ${fx.ticket}`, effect {
-      try (try CameraPort).stop(fx.ticket)
+      try (try CameraPort).stop(fx.ticket, proof.state.phase === "Starting" ? proof.state.lens : undefined)
       filed()
     }, From.phone)
     case "SetFlash": return run("flash", writeFlash(fx.ticket, fx.auto ? "auto" : fx.on ? (fx.video ? "torch" : "on") : "off"), From.phone)
@@ -262,7 +269,12 @@ function carry(fx: Camera.Effect, proof: Accepted<"app__camera", Camera.Event>):
       filedIf(applied)
       return { type: "torchWritten", ticket: fx.ticket, write: fx.write, applied } as const
     }, { type: "torchWritten", ticket: fx.ticket, write: fx.write, applied: false }, From.phone)
-    case "SetZoom": return run("zoom", effect { filedIf(try (try CameraPort).zoom(fx.level)) }, From.phone)
+    case "SetZoom": return run("zoom", effect {
+      const ticket = proof.state.preview
+      const applied = try (try CameraPort).zoom(ticket, fx.level)
+      try SubscriptionRef.set((try CameraAssets).zoomWrites, { ticket, setting: fx.level, applied })
+      filedIf(applied)
+    }, From.phone)
     case "FocusAt": return answer(`focus ${fx.tap}`, effect {
       const point = try (try CameraAssets).point(fx.tap)
       const applied = try (try CameraPort).focus(point)
@@ -365,10 +377,6 @@ const mode = applying(Camera.Machine, (state) => ({ ticket: state.phase === "Rea
     try writeFlash(ticket, flash)
   }
   try SubscriptionRef.set(assets.modeWrites, { ticket, setting, applied })
-})
-
-const reapplyZoom = applying(Camera.Machine, (state) => ({ ticket: state.phase === "Ready" ? state.preview : 0, zoom: state.zoom }), effect ({ ticket, zoom }: { ticket: number; zoom: number }) => {
-  if (ticket > 0 && zoom !== Camera.oneTime) try (try CameraPort).zoom(zoom)
 })
 
 const approval = started(effect {
@@ -496,7 +504,7 @@ const previousCopy = started(effect {
   try ignore(tryPromise(() => checkPreviousPendingCopy(phone.value)))
 }, "checking the earlier Alpha's saved copy")
 
-export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, reapplyZoom, approval, latest, videoThumbnail, previousCopy)
+export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, approval, latest, videoThumbnail, previousCopy)
 
 effect function confirmedSetting<T>(
   writes: SubscriptionRef.SubscriptionRef<ControlReceipt<T> | undefined>, ticket: number, setting: T, previous?: ControlReceipt<T>,
@@ -521,6 +529,17 @@ export effect function cameraScreenPress(setting: string, press: () => boolean, 
   const { preview, visit } = before
   const assets = try CameraAssets
   const port = try CameraPort
+  const zoom = zoomStops.find(([, , label]) => label === setting)?.[0]
+  if (zoom !== undefined) {
+    const lens = try assets.lens(preview)
+    if (!port.nativePreview || before.lens !== "Back" || !Camera.free(before) || before.agent.stage === "Asked" ||
+      lens === undefined || zoom < lens.minimum || zoom > lens.maximum || !Camera.canZoomTo(before, zoom, "Owner")) return false
+    const previous = try SubscriptionRef.get(assets.zoomWrites)
+    const applied = (try sync(press)) && (try confirmedSetting(assets.zoomWrites, preview, zoom, previous))
+    const after = try machine.get()
+    return Camera.confirmsControl(after, visit, preview, applied) && after.mode === before.mode && after.zoom === zoom &&
+      Camera.free(after) && after.agent.stage !== "Asked" && (try cameraInFront())
+  }
   if (setting === "Front" || setting === "Back") {
     if (!(try sync(press))) return false
     const settled = timeout(Stream.runHead(Stream.filter(machine.changes, (state) =>
