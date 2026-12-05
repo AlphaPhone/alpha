@@ -154,7 +154,8 @@ export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visi
 
 /** Where the control `operation` names stands on the screen now, as its card shows it and its approval is bound to, or nothing while no one control has that exact label. */
 export function screenSpotNow(operation: ScreenOperation, visit: ScreenVisit | undefined): string | undefined {
-  if (visit?.place.kind === "native") return nativeNamed(operation, visit.place) === undefined ? undefined : "Notes"
+  if (visit?.place.kind === "native") return nativeNamed(operation, visit.place) === undefined ? undefined
+    : visit.place.offer.view === "phone" ? "Phone" : "Notes"
   const found = named(operation, visit)
   return found === undefined ? undefined : screenSpot(found.seen, found.target)
 }

@@ -516,14 +516,19 @@ Notes list, the elected Alpha assistant and Notes verify each other's app
 identity and signer. Notes offers the search and layout controls by their
 visible names, without any search value, note content or editor controls. The
 offering is bound to the current activity and displayed list. Leaving the
-screen, changing the displayed list or acting once retires it. The packaged
+screen, changing the displayed list or acting once retires it. The native
+Phone app uses the same signed foreground offer for its Recents, Contacts,
+and Keypad navigation buttons, and its labeled search field where drawn.
+Contact records, call and keypad contents, search values, and the app's
+call and owner-review surfaces stay on the phone. The packaged
 WebView Notes app can report the visible list heading and its public header
 buttons through the same elected Assistant gesture. It sends those labels
 as text and offers no device actions. Its note titles, contents, editor,
 and privately entered values stay on the phone.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
-screen is on and the sheet and foreground activity stay current. Core
+screen is on and the sheet and foreground activity stay current. The same
+rule applies to the ordinary navigation and search controls of native Phone. Core
 reads the offer when the owner sends and gives the resident the same
 view and revision in both the observation and the description. Closing
 the sheet or turning See screen off ends that permission. The launcher

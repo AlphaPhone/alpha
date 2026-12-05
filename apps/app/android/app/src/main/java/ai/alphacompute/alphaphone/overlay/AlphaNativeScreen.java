@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
 import android.app.KeyguardManager;
@@ -22,6 +23,7 @@ import android.service.voice.VoiceInteractionSession.ActivityId;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -31,54 +33,88 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** One-use DirectAction offers from the live, single foreground Notes list. */
+/** One-use DirectAction offers from the live, single foreground Alpha activity. */
 final class AlphaNativeScreen {
-    private static final ComponentName NOTES = new ComponentName(
-        "ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
-    private static final String VIEW = "notes";
-    private static final String LAYER = "notes-list";
     private static final long CALL_TIMEOUT_MS = 5_000;
     private static final long LEASE_DURATION_MS = 120_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
-    private static final int MAX_SEARCH_LENGTH = 4_000;
+    private static final int MAX_FIELD_LENGTH = 4_000;
+
+    private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
+        String view() { return name.toLowerCase(Locale.ROOT); }
+    }
+
+    private static final Set<Control> PHONE_TABS = Set.of(
+        new Control("button", "Recents"), new Control("button", "Contacts"), new Control("button", "Keypad"));
+    private static final Set<Control> PHONE_SEARCH = Set.of(
+        new Control("button", "Recents"), new Control("button", "Contacts"), new Control("button", "Keypad"),
+        new Control("field", "Search contacts & places"));
+    private static final App THIN_NOTES = new App(ThinNotesObservation.COMPONENT, "Notes", Map.of());
+    private static final List<App> APPS = List.of(
+        new App(new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity"),
+            "Notes", Map.of("notes-list", Set.of(new Control("field", "Search your notes"),
+                new Control("button", "Single column view"), new Control("button", "Grid view")))),
+        new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
+            "Phone", Map.of("phone-recents", PHONE_SEARCH, "phone-contacts", PHONE_SEARCH, "phone-keypad", PHONE_TABS)),
+        THIN_NOTES);
+
+    private record Target(ActivityId activity, App app) {}
 
     private record Control(String role, String label) {
         static Control parse(Object role, Object label) {
             if (!(role instanceof String kind) || !(label instanceof String name)) return null;
-            if (("field".equals(kind) && "Search your notes".equals(name))
-                || ("button".equals(kind) && Set.of("Single column view", "Grid view").contains(name))) {
-                return new Control(kind, name);
-            }
-            return null;
+            return ("field".equals(kind) || "button".equals(kind)) && !name.isBlank() && name.length() <= 120
+                ? new Control(kind, name) : null;
         }
     }
 
-    private record Offer(long revision, Map<Control, DirectAction> actions) {
+    private record Offer(String view, String layer, long revision, Map<Control, DirectAction> actions, String text) {
         @SuppressWarnings("deprecation")
-        static Offer parse(List<DirectAction> actions) {
-            if (actions == null || actions.isEmpty() || actions.size() > 2) return null;
+        static Offer parse(Target target, List<DirectAction> actions, long generation) {
+            if (actions == null || actions.isEmpty() || actions.size() > 16) return null;
+            App app = target.app();
+            if (app == THIN_NOTES) return thinNotes(actions, generation);
             Map<Control, DirectAction> byControl = new LinkedHashMap<>();
-            Set<String> roles = new HashSet<>();
             Set<String> ids = new HashSet<>();
             long revision = -1;
+            String layer = null;
             for (DirectAction action : actions) {
-                if (action == null || action.getId() == null || action.getId().isBlank() || !ids.add(action.getId())) return null;
+                if (action == null || !usableId(action.getId()) || !ids.add(action.getId())) return null;
                 Bundle extras = action.getExtras();
                 if (extras == null || !PROTOCOL.equals(extras.get("protocol"))
-                    || !VIEW.equals(extras.get("view")) || !LAYER.equals(extras.get("layer"))
+                    || !app.view().equals(extras.get("view")) || !(extras.get("layer") instanceof String place)
+                    || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
-                if (control == null || !roles.add(control.role())) return null;
+                if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
                 byControl.put(control, action);
                 revision = version;
+                layer = place;
             }
-            return new Offer(revision, byControl);
+            return new Offer(app.view(), layer, revision, byControl, "");
+        }
+
+        private static Offer thinNotes(List<DirectAction> actions, long generation) {
+            DirectAction action = actions.get(0);
+            if (actions.size() != 1 || action == null || !ThinNotesObservation.ACTION.equals(action.getId())) return null;
+            Bundle extras = action.getExtras();
+            if (extras == null) return null;
+            List<String> labels = ThinNotesObservation.labels(extras.getString(ThinNotesObservation.LABELS));
+            return labels == null ? null : new Offer("notes", "notes-list", generation, Map.of(), String.join("\n", labels));
+        }
+
+        private static boolean admitted(App app, String layer, Control control) {
+            return control != null && app.layers().getOrDefault(layer, Set.of()).contains(control);
+        }
+
+        private static boolean usableId(String id) {
+            return id != null && !id.isBlank() && id.length() <= 128;
         }
     }
 
-    private record Lease(ActivityId activity, String id, long expires, Offer offer) {
+    private record Lease(Target target, String id, long expires, Offer offer) {
         JSONObject reply() {
             try {
                 return new JSONObject().put("screen", described(offer).put("lease", id));
@@ -96,14 +132,14 @@ final class AlphaNativeScreen {
         for (Control control : offer.actions().keySet()) {
             controls.put(new JSONObject().put("role", control.role()).put("label", control.label()));
         }
-        return new JSONObject().put("view", VIEW).put("layer", LAYER)
+        return new JSONObject().put("view", offer.view()).put("layer", offer.layer())
             .put("revision", offer.revision()).put("controls", controls);
     }
 
     private static JSONObject metadata(Offer offer) throws JSONException {
-        JSONObject observation = new JSONObject().put("view", VIEW).put("revision", offer.revision()).put("sensitive", false);
+        JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
         return new JSONObject().put("observation", observation)
-            .put("screen", described(offer).put("text", "").put("truncated", false));
+            .put("screen", described(offer).put("text", offer.text()).put("truncated", offer.actions().isEmpty()));
     }
 
     private record Operation(String lease, Control control, String value) {
@@ -113,7 +149,7 @@ final class AlphaNativeScreen {
             if ("button".equals(control.role())) {
                 return input.has("value") ? null : new Operation(id, control, null);
             }
-            if (!(input.opt("value") instanceof String value) || value.length() > MAX_SEARCH_LENGTH
+            if (!(input.opt("value") instanceof String value) || value.length() > MAX_FIELD_LENGTH
                 || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)) return null;
             return new Operation(id, control, value);
         }
@@ -130,7 +166,7 @@ final class AlphaNativeScreen {
     };
 
     private Visibility visibility;
-    private ActivityId foregroundNotes;
+    private Target foreground;
     private volatile long foregroundGeneration;
     private Lease lease;
     private Runnable cancelRead;
@@ -142,23 +178,23 @@ final class AlphaNativeScreen {
         this.handler = handler;
     }
 
-    static boolean isNotesPackage(ComponentName component) {
-        return component != null && isNotesPackage(component.getPackageName());
-    }
-
-    static boolean isNotesPackage(String packageName) {
-        return NOTES.getPackageName().equals(packageName);
+    static boolean isOwnedScreenPackage(String packageName) {
+        return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName));
     }
 
     void show(int showFlags) {
         close();
         if (Build.VERSION.SDK_INT < 33 || (showFlags & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0) return;
-        context.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
-        visibility = new Visibility();
+        Visibility active = new Visibility();
+        boolean watchingPower = false;
         try {
-            session.registerVisibleActivityCallback(context.getMainExecutor(), visibility);
+            context.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
+            watchingPower = true;
+            visibility = active;
+            session.registerVisibleActivityCallback(context.getMainExecutor(), active);
         } catch (RuntimeException unavailable) {
-            close();
+            visibility = null;
+            if (watchingPower) context.unregisterReceiver(screenOff);
         }
     }
 
@@ -173,34 +209,36 @@ final class AlphaNativeScreen {
         forgetForeground();
     }
 
-    boolean seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
-        if (activity == null || visibleCount != 1 || !NOTES.equals(component) || !allowed()
+    String seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
+        App app = APPS.stream().filter(candidate -> candidate.activity().equals(component)).findFirst().orElse(null);
+        if (activity == null || visibleCount != 1 || app == null || !allowed(app)
             || visibleActivities.stream().anyMatch(visible -> !visible.equals(activity))) {
             forgetForeground();
-            return false;
+            return null;
         }
-        if (!activity.equals(foregroundNotes)) forgetForeground();
-        foregroundNotes = activity;
-        return true;
+        Target target = new Target(activity, app);
+        if (!target.equals(foreground)) forgetForeground();
+        foreground = target;
+        return app.name();
     }
 
     void forgetForeground() {
-        foregroundNotes = null;
+        foreground = null;
         invalidateOffer();
         if (cancelAction != null) runNow(cancelAction);
     }
 
     void invalidate(ActivityId activity) {
-        if (foregroundNotes != null && foregroundNotes.equals(activity)) invalidateOffer();
+        if (foreground != null && foreground.activity().equals(activity)) invalidateOffer();
     }
 
     boolean foregroundAvailable() {
-        return current(foregroundNotes);
+        return current(foreground);
     }
 
     void read(Consumer<JSONObject> reply) {
-        ActivityId activity = foregroundNotes;
-        if (!current(activity) || cancelRead != null || cancelAction != null) {
+        Target target = foreground;
+        if (!current(target) || cancelRead != null || cancelAction != null) {
             reply.accept(new JSONObject());
             return;
         }
@@ -209,37 +247,39 @@ final class AlphaNativeScreen {
             return;
         }
         lease = null;
-        requestOffer(activity, offer -> {
-            if (offer != null) {
-                lease = new Lease(activity, UUID.randomUUID().toString(), SystemClock.elapsedRealtime() + LEASE_DURATION_MS, offer);
+        requestOffer(target, offer -> {
+            if (offer != null && !offer.actions().isEmpty()) {
+                lease = new Lease(target, UUID.randomUUID().toString(), SystemClock.elapsedRealtime() + LEASE_DURATION_MS, offer);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
     }
 
-    /** Captures the current Notes list fresh for one typed or dictated turn. */
+    /** Captures the current app-owned screen fresh for one typed or dictated turn. */
     void describe(Consumer<Description> reply) {
-        ActivityId activity = foregroundNotes;
+        Target target = foreground;
         long generation = foregroundGeneration;
-        if (!current(activity) || PasswordSurfaces.visible() || cancelRead != null || cancelAction != null) {
+        if (!current(target) || cancelRead != null || cancelAction != null) {
             reply.accept(null);
             return;
         }
-        requestOffer(activity, offer -> {
+        requestOffer(target, offer -> {
             if (offer == null || generation != foregroundGeneration) {
                 reply.accept(null);
                 return;
             }
             try {
+                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : LEASE_DURATION_MS);
                 reply.accept(new Description(metadata(offer), () -> generation == foregroundGeneration
-                    && unlockedOwner() && !PasswordSurfaces.visible()));
+                    && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
+                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
         });
     }
 
-    private void requestOffer(ActivityId activity, Consumer<Offer> reply) {
+    private void requestOffer(Target target, Consumer<Offer> reply) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelRead = null;
@@ -249,14 +289,14 @@ final class AlphaNativeScreen {
         cancelRead = timeout;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
         try {
-            session.requestDirectActions(activity, signal, context.getMainExecutor(), actions -> {
+            session.requestDirectActions(target.activity(), signal, context.getMainExecutor(), actions -> {
                 if (cancelRead != timeout) return;
                 handler.removeCallbacks(timeout);
                 cancelRead = null;
                 Offer offer = null;
-                if (current(activity)) {
+                if (current(target)) {
                     try {
-                        offer = Offer.parse(actions);
+                        offer = Offer.parse(target, actions, foregroundGeneration);
                     } catch (RuntimeException malformed) {
                         reply.accept(null);
                         return;
@@ -273,7 +313,7 @@ final class AlphaNativeScreen {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
         if (offered == null || operation == null || !offered.id().equals(operation.lease())
-            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.activity())) {
+            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.target())) {
             reply.accept(false);
             return;
         }
@@ -314,9 +354,10 @@ final class AlphaNativeScreen {
         }
     }
 
-    private boolean allowed() {
+    private boolean allowed(App app) {
         if (visibility == null || (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) return false;
-        return unlockedOwner() && AlphaIpcContract.hasCoreSignature(context, NOTES.getPackageName());
+        return unlockedOwner() && !PasswordSurfaces.visible()
+            && AlphaIpcContract.hasCoreSignature(context, app.activity().getPackageName());
     }
 
     private boolean unlockedOwner() {
@@ -327,9 +368,9 @@ final class AlphaNativeScreen {
             && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked();
     }
 
-    private boolean current(ActivityId activity) {
-        return activity != null && activity.equals(foregroundNotes)
-            && visibleActivities.size() == 1 && visibleActivities.contains(activity) && allowed();
+    private boolean current(Target target) {
+        return target != null && target.equals(foreground)
+            && visibleActivities.size() == 1 && visibleActivities.contains(target.activity()) && allowed(target.app());
     }
 
     private void invalidateOffer() {
@@ -348,13 +389,13 @@ final class AlphaNativeScreen {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
             visibleActivities.add(visible);
-            if (foregroundNotes != null && !foregroundNotes.equals(visible)) forgetForeground();
+            if (foreground != null && !foreground.activity().equals(visible)) forgetForeground();
         }
 
         @Override public void onInvisible(ActivityId invisible) {
             if (visibility != this) return;
             visibleActivities.remove(invisible);
-            if (invisible.equals(foregroundNotes)) forgetForeground();
+            if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
         }
     }
 }

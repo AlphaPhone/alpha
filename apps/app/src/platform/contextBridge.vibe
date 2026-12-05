@@ -444,13 +444,13 @@ const overlayName = "AlphaOverlayHost"
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 const NativeScreen = Schema.Struct({
-  view: Schema.Literal("notes"),
-  layer: Schema.Literal("notes-list"),
+  view: Schema.Literals(["notes", "phone"]),
+  layer: Schema.Literals(["notes-list", "phone-recents", "phone-contacts", "phone-keypad"]),
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
   controls: Schema.Array(Schema.Struct({
     role: Schema.Literals(["field", "button"]),
-    label: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} ]{0,119}$/u)),
+    label: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} &]{0,119}$/u)),
   })),
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
@@ -465,7 +465,8 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
-  return screen.revision > 0 && screen.controls.length > 0 && screen.controls.length <= 16 ? screen : undefined
+  return screen.revision > 0 && screen.layer.startsWith(`${screen.view}-`) && screen.controls.length > 0
+    && screen.controls.length <= 16 ? screen : undefined
 }
 
 /** Asks the Android Assistant to run one control, leaving an unconfirmed result unknown. */
