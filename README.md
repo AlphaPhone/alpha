@@ -143,6 +143,13 @@ restricts autonomous use of the Accessibility Service API. Third-party APKs
 need their own supported integration for dependable named control.
 [Google Play Accessibility Service policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en)
 
+The existing Phone Use flow can complement these controls with separately
+approved actions. Android AppFunctions runs functions that apps explicitly
+publish. Cross-app execution needs Android 16 and an eligible permission
+grant. The app still needs to describe the labels on its current screen.
+[Phone Use rules](spec/app/control/index.md) ·
+[Android AppFunctions](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager)
+
 ### The public site
 
 `pnpm all @repo/site#build` generates the site's spec and the design system's
