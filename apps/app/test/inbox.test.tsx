@@ -1340,7 +1340,7 @@ it(`Dispatches a held Archive after restart once accounts restore its grant (spe
   }, { timeout: 5_000 });
 });
 
-it(`Connect Gmail opens Google's consent at once under the phone's device key, with no code asked of the owner first (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
+it(`Connect Gmail opens Google's consent at once under the phone's mail lease, with no code asked of the owner first (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
   const world = { ...scene(), phone: true };
   const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-connect", requests: [] as string[][], returns: [] as Array<string | undefined>, opened: [] as string[] };
   world.inbox.consent = consent;
