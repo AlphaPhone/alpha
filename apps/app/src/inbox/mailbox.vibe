@@ -8,6 +8,7 @@ import * as Sending from "../../gen/app__inbox__sending.effect.vibe"
 import type { Effect as Out, Event, Folder } from "../../gen/app__inbox.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers, listed } from "../../gen/app__shell__layers.effect.vibe"
+import { accountShelfSnapshot, accountShelfUpdates, type AccountDetailsSnapshot } from "../account/bridge.vibe"
 import { accountLayer } from "../account/profile.vibe"
 import { Time } from "../runtime/index.vibe"
 import { waiting } from "../home/waiting.vibe"
@@ -39,6 +40,7 @@ type Owner = { readonly stamp: string; readonly saved: string | undefined }
 type MailSession = Cloud | Mail | Inbox.Machine | KeyValueStore.KeyValueStore
 type MailConsent = Cloud | Mail | Inbox.Machine | Drafts | Sending.Machine | Shell | Toasts | Said
 type ConsentIntent = { readonly kind: "Connect"; readonly route: number }
+  | { readonly kind: "AddAccount"; readonly route: number }
   | { readonly kind: "Send"; readonly route: number; readonly account: number; readonly draft: number; readonly session: number }
 
 /** Each new owner session, including a different owner who is already signed in. */
@@ -201,6 +203,7 @@ effect function consentActive(intent: ConsentIntent, account: number, generation
   if (view.route !== intent.route || !showing(view, "Inbox") || !list.signedIn || list.failure === "LeaseNeeded" ||
     !ledger.ownerConfirmed() || ledger.generation() !== generation) return false
   if (intent.kind === "Connect") return list.selected.account === account && !Inbox.readable(list)
+  if (intent.kind === "AddAccount") return true
   const draft = try (try Drafts).get()
   return draft.open && draft.letter.id === intent.draft && draft.letter.account === account && draft.session === intent.session &&
     Sending.canTurnOnSending(try (try Sending.Machine).get(), Inbox.accessOf(list, account), account)
@@ -257,7 +260,7 @@ const signIns = Layer.effect(MailSignIn, effect {
       const owner = try currentOwner()
       if (owner?.saved === undefined || !(try active)) return false
       const client = provider(try Cloud)
-      const connection = ledger.connection(account)
+      const connection = intent.kind === "AddAccount" ? undefined : ledger.connection(account)
       const held = connection === undefined ? [] : (try client.gmailAccounts()).find((item) => item.connectionId === connection)?.grantedCapabilities ?? []
       if (!(try active)) return false
       const capabilities = [
@@ -382,5 +385,36 @@ const home = started(effect {
   })
 }, "telling Home")
 
+// spec/app/inbox/index.md, "Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out"
+const accountShelfSync = started(effect {
+  const list = try Inbox.Machine
+  const ledger = try Mail
+  const remembered = new Map<number, { readonly grantId: string; readonly email: string }>()
+  const remember = (accounts: AccountDetailsSnapshot["googleAccounts"]) => {
+    for (const item of accounts) remembered.set(item.id, { grantId: item.grantId, email: item.email })
+  }
+  const initial = accountShelfSnapshot()
+  remember(initial.googleAccounts)
+  let seenForgotten = new Set(initial.forgottenMailAccounts)
+  try Stream.runForEach(accountShelfUpdates, effect (snap) => {
+    remember(snap.googleAccounts)
+    const nextForgotten = new Set(snap.forgottenMailAccounts)
+    const newlyForgotten = snap.forgottenMailAccounts.filter((id) => !seenForgotten.has(id))
+    seenForgotten = nextForgotten
+    if (newlyForgotten.length === 0) return
+    let forgotAny = false
+    for (const id of newlyForgotten) {
+      const info = remembered.get(id)
+      if (info !== undefined && (try ledger.forgetAccount(info.grantId, info.email))) forgotAny = true
+    }
+    const state = try list.get()
+    if (state.signedIn && Inbox.canCheckAccess(state)) {
+      try contained(list.send({ type: "checkAccess" }), "rechecking Gmail access after account disconnect")
+    } else if (forgotAny && state.signedIn) {
+      try recheck()
+    }
+  })
+}, "forgetting disconnected Gmail accounts from AccountShelf")
+
 /** Gmail's list, from launch: kept across restarts, read through the owner's cloud, and checked again each time Inbox opens. */
-export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, backFromAccount, liveRefresh, leaving, home, signIns, prefetch)
+export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, backFromAccount, accountShelfSync, liveRefresh, leaving, home, signIns, prefetch)

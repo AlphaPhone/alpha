@@ -8,11 +8,11 @@ import { verifyDeviceSource } from "@elizaos/os";
 import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
+import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
-import { pixelSourceRequest } from "../scripts/pixel-source.ts";
+import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
@@ -93,8 +93,19 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const manifestFile = write(directory, "alarm.json", { schema: 1, project: module, revision,
       baselineLockSha256: inventorySha256, patch: "alarm.patch", patchSha256: digestOf(patch),
       files: [{ path: audioPath, beforeSha256: stockAudio.sha256, afterSha256: patchedAudio.sha256 }] });
+    const policyPath = "services/core/java/com/android/server/pm/permission/AlphaSharedStoragePolicy.java";
+    const addedPolicy = put(sourceRoot, `${module}/${policyPath}`, "final class AlphaSharedStoragePolicy {}\n");
+    const policyPatch = Buffer.from(`--- /dev/null\n+++ b/${policyPath}\n@@ -0,0 +1 @@\n+final class AlphaSharedStoragePolicy {}\n`, "utf8");
+    const policyPatchFile = join(directory, "shared-storage.patch");
+    writeFileSync(policyPatchFile, policyPatch);
+    const policyManifestFile = write(directory, "shared-storage.json", { schema: 1, project: module, revision,
+      baselineLockSha256: inventorySha256, patch: "shared-storage.patch", patchSha256: digestOf(policyPatch),
+      files: [{ path: policyPath, beforeSha256: null, afterSha256: addedPolicy.sha256 }] });
     const inputs = { sourceRoot, factory: join(directory, factory.path),
-      patches: [{ name: "alarm", manifestFile, manifestSha256: digestOf(readFileSync(manifestFile)), patchFile }] };
+      patches: [
+        { name: "alarm", manifestFile, manifestSha256: digestOf(readFileSync(manifestFile)), patchFile },
+        { name: "shared-storage", manifestFile: policyManifestFile, manifestSha256: digestOf(readFileSync(policyManifestFile)), patchFile: policyPatchFile },
+      ] };
     const request = pixelSourceRequest(inputs, review);
     const checked = await Effect.runPromise(verifyDeviceSource(request));
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
@@ -102,11 +113,15 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const admittedCamera = await camera();
     expect(admittedCamera.source.tag).toBe("CameraSourceVerified");
     expect(admittedCamera.reviewedOverrides).toContainEqual(patchedAudio);
+    expect(admittedCamera.reviewedOverrides).toContainEqual(addedPolicy);
     const protectedContract = write(directory, "camera-with-pinned-audio.json", { schemaVersion: 1, modules: [
       { path: module, commit: revision, files: { "core/Camera.java": cameraFile.sha256, [audioPath]: stockAudio.sha256 } },
     ] });
     await expect(Effect.runPromise(stageCameraSource(request, { inventory, contract: protectedContract }).pipe(Effect.provide(NodeServices.layer))))
       .rejects.toThrow(/source bytes .* differ/);
+    put(sourceRoot, addedPolicy.path, "tampered policy\n");
+    await expect(camera()).rejects.toThrow(/image source differs/);
+    put(sourceRoot, addedPolicy.path, "final class AlphaSharedStoragePolicy {}\n");
     put(sourceRoot, stockAudio.path, "unreviewed alarm volume\n");
     await expect(camera()).rejects.toThrow(/image source differs/);
     put(sourceRoot, stockAudio.path, "reviewed alarm volume\n");
@@ -124,14 +139,63 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
-      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }] } });
+      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" }] } });
+  });
+
+  it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
+    const patches = pixelImagePatches();
+    const shared = patches.find((entry) => entry.name === "alpha-shared-storage");
+    expect(shared).toBeDefined();
+    if (shared === undefined) return;
+    const releasePin = JSON.parse(readFileSync(place("aosp/pixel10a-release.json"), "utf8")) as { sourceLock: { sha256: string } };
+    const cameraContract = JSON.parse(readFileSync(place("@elizaos/os/aosp/sources/secure-camera.json"), "utf8")) as {
+      modules: { path: string; files: Record<string, string> }[];
+    };
+    const protectedCameraFiles = new Set(cameraContract.modules.flatMap((entry) => Object.keys(entry.files).map((file) => `${entry.path}/${file}`)));
+    const seenPaths = new Set<string>();
+    for (const entry of patches) {
+      const manifestBytes = readFileSync(entry.manifestFile);
+      expect(digestOf(manifestBytes)).toBe(entry.manifestSha256);
+      const manifest = JSON.parse(manifestBytes.toString("utf8")) as {
+        project: string; baselineLockSha256: string; patch: string; patchSha256: string;
+        files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+      };
+      expect(basename(entry.patchFile)).toBe(manifest.patch);
+      expect(digestOf(readFileSync(entry.patchFile))).toBe(manifest.patchSha256);
+      for (const file of manifest.files) {
+        const scoped = `${manifest.project}/${file.path}`;
+        expect(seenPaths.has(scoped)).toBe(false);
+        expect(protectedCameraFiles.has(scoped)).toBe(false);
+        seenPaths.add(scoped);
+      }
+    }
+    const manifest = JSON.parse(readFileSync(shared.manifestFile, "utf8")) as {
+      project: string; revision: string; baselineLockSha256: string;
+      files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+    };
+    expect(manifest.project).toBe("frameworks/base");
+    expect(manifest.baselineLockSha256).toBe(releasePin.sourceLock.sha256);
+    expect(manifest.files.map((row) => ({ path: row.path, isNew: row.beforeSha256 === null }))).toEqual([
+      { path: "services/core/java/com/android/server/pm/permission/AlphaSharedStoragePolicy.java", isNew: true },
+      { path: "services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java", isNew: false },
+    ]);
+    const patchText = readFileSync(shared.patchFile, "utf8");
+    expect(patchText).toContain('static final String PACKAGE = "ai.alphacompute.alphaphone";');
+    expect(patchText).toContain('static final String GRANTED_SETTING = "alpha_shared_storage_default_granted";');
+    expect(patchText).toContain("AppOpsManager.OPSTR_MANAGE_EXTERNAL_STORAGE");
+    expect(patchText).toContain("AppOpsManager.MODE_ALLOWED");
+    expect(patchText).toContain("mode != android.app.AppOpsManager.MODE_DEFAULT");
+    expect(patchText).toContain("policy.getDeviceOwnerComponentOnAnyUser() != null");
+    expect(patchText).toContain("policy.isOrganizationOwnedDeviceWithManagedProfile()");
+    expect(patchText).toContain("Intent.ACTION_BOOT_COMPLETED");
+    expect(patchText).not.toContain("MANAGE_APP_OPS_MODES");
+    const provisionScript = readFileSync(resolve(place("."), "../../infra/pixel-release/image/provision.sh"), "utf8");
+    expect(provisionScript).toContain("row[key] === null ? !existsSync(file)");
   });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {
     // spec/app/image/index.md, "A production stage, and every listener image, needs a reviewed launcher descriptor and a product with no field unset": the Cuttlefish product's host packages are still UNSET.
     expect(await stage("--target", "cuttlefish")).toMatchObject({ ok: false, tag: "StageRefused", problems: ["NoReviewedDescriptor", "ProductIncomplete"] });
-    // spec/app/image/index.md, "Owner telephony is for a development stage of either target, and never for a listener image"
-    expect(await stage("--target", "cuttlefish", "--owner-telephony", "--descriptor", "reviewed.json")).toMatchObject({ ok: false, problems: ["ProductIncomplete", "OwnerTelephonyOutsideDevelopment"] });
     // spec/app/image/index.md, "A listener image is a Pixel 10a stage with the listener, its qualification record and the chip, ops, protected power and Sense policy patches"
     expect(await stage("--target", "pixel10a", "--factory-image", "factory.zip", "--development", "--listener-apk", "sense.apk", "--listener-qualification", "q.json", "--patch", "chip"))
       .toMatchObject({ ok: false, problems: ["NoReviewedDescriptor", "ListenerImageIncomplete"] });
@@ -141,23 +205,26 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(await stage("--target", "pixel10a", "--development")).toMatchObject({ ok: false, tag: "UsageError", said: "--target pixel10a needs --factory-image" });
   });
 
-  it("stages Alpha's launcher only with Alpha's first-boot grants and its two privileged permissions, or none", async () => {
+  it("stages Alpha's launcher only with Alpha's first-boot grants and its three privileged permissions, never none", async () => {
     const directory = scratch();
     const grants = firstBootGrants;
     const stageWith = (overrides: Record<string, unknown>) => run("stage", "--target", "cuttlefish", "--development", "--apk", "launcher.apk", "--aosp-source", "aosp", "--output", "staged",
       "--descriptor", write(directory, `${Object.keys(overrides).join("-")}.json`, descriptor(overrides)));
-    // spec/app/image/index.md, "The first-boot grants are exactly the startup walkthrough's, Contacts and phone state, each revocable, and never messages, calls or call history"
-    expect(await stageWith({ defaultPermissions: [...grants, "android.permission.READ_SMS"] }))
+    // spec/app/image/index.md, "The launcher holds at first boot every runtime permission it asks for, each revocable": messages, calls and call history are granted too, and nothing beyond what the launcher asks for
+    expect(grants).toEqual(expect.arrayContaining(["android.permission.READ_SMS", "android.permission.SEND_SMS", "android.permission.CALL_PHONE", "android.permission.READ_CALL_LOG"]));
+    expect(await stageWith({ defaultPermissions: [...grants, "android.permission.BODY_SENSORS"], privilegedPermissions: alphaPrivileged }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("first-boot grants")] });
-    // spec/app/image/index.md, "On an image the launcher holds exactly two privileged permissions, its phone's own identifiers and the install of its own updates, or none": the identifiers alone are not Alpha's set, while the full pair including INSTALL_SELF_UPDATES passes upstream validateDescriptor and Alpha's own admission.
-    expect(alphaPrivileged).toContain("android.permission.INSTALL_SELF_UPDATES");
-    expect(await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged.slice(0, 1) }))
+    // spec/app/image/index.md, "On an image the launcher holds exactly three privileged permissions: its phone's own identifiers, the install of its own updates and the secure settings it switches on for itself": fewer, or none, leaves the launcher outside priv-app or asking
+    expect(alphaPrivileged).toEqual(["android.permission.READ_PRIVILEGED_PHONE_STATE", "android.permission.INSTALL_SELF_UPDATES", "android.permission.WRITE_SECURE_SETTINGS"]);
+    expect(await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged.slice(0, 2) }))
+      .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("privileged permissions")] });
+    expect(await stageWith({ defaultPermissions: grants }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("privileged permissions")] });
     const admittedDescriptor = await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged });
     expect(admittedDescriptor.tag).not.toBe("StageRefused");
     expect(admittedDescriptor.tag).not.toBe("InvalidDescriptor");
     expect(admittedDescriptor.said).not.toContain("INSTALL_SELF_UPDATES");
-    expect(await stageWith({ packageName: "com.example.launcher", defaultPermissions: grants }))
+    expect(await stageWith({ packageName: "com.example.launcher", defaultPermissions: grants, privilegedPermissions: alphaPrivileged }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("not Alpha's launcher")] });
     const production = join(directory, "production.json");
     expect(await run("descriptor", "--apk-sha256", digest("launcher"), "--certificate-sha256", digest("signer"), "--output", production)).toMatchObject({ ok: true });
@@ -166,7 +233,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
 });
 
 describe("Keep the phone and messages on Alpha's phone (spec/app/image/index.md, \"Story: Keep the phone and messages on Alpha's phone\")", () => {
-  it('names Alpha the default dialer and SMS app of an image with telephony (spec/app/image/index.md, "Image telephony is staged for a production stage, a listener image and an owner telephony stage, and for no other")', () => {
+  it('names Alpha the default dialer and SMS app of every image (spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', () => {
     const output = scratch();
     writeFileSync(join(output, "product.mk"), "PRODUCT_PACKAGES += AlphaPhone\n");
     const config = writeTelephonyDefaults(output, "ai.alphacompute.alphaphone");
@@ -175,6 +242,118 @@ describe("Keep the phone and messages on Alpha's phone (spec/app/image/index.md,
     expect(config).toBe("telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
     expect(readFileSync(join(output, "product.mk"), "utf8")).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
     expect(() => writeTelephonyDefaults(output, "ai.alphacompute.alphaphone")).toThrow("EEXIST");
+  });
+});
+
+const ALPHA = "ai.alphacompute.alphaphone";
+const sdkTools = (() => {
+  const sdk = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, join(process.env.HOME ?? "", "Android", "Sdk")].find((candidate) => candidate !== undefined && candidate !== "" && existsSync(candidate));
+  const tools = sdk === undefined ? undefined : {
+    aapt: join(sdk, "build-tools/36.0.0/aapt"), aapt2: join(sdk, "build-tools/36.0.0/aapt2"), apksigner: join(sdk, "build-tools/36.0.0/apksigner"),
+    zipalign: join(sdk, "build-tools/36.0.0/zipalign"), androidJar: join(sdk, "platforms/android-36/android.jar"),
+    keytool: process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin/keytool") : "keytool",
+  };
+  return tools !== undefined && [tools.aapt, tools.aapt2, tools.apksigner, tools.zipalign, tools.androidJar].every((file) => existsSync(file)) ? tools : undefined;
+})();
+const levels: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(firstBootGrants.map((name) => [name, "dangerous"])),
+  "android.permission.READ_PRIVILEGED_PHONE_STATE": "signature|privileged|role", "android.permission.INSTALL_SELF_UPDATES": "signature|privileged",
+  "android.permission.WRITE_SECURE_SETTINGS": "signature|privileged|development", "android.permission.MANAGE_EXTERNAL_STORAGE": "signature|appop|preinstalled",
+  "android.permission.SYSTEM_ALERT_WINDOW": "signature|setup|appop|installer|pre23|development", "android.permission.SCHEDULE_EXACT_ALARM": "signature|privileged|appop",
+  "android.permission.USE_EXACT_ALARM": "normal", "android.permission.INTERNET": "normal|instant", "android.permission.ACCESS_NOTIFICATION_POLICY": "normal",
+  "android.permission.BODY_SENSORS": "dangerous", "android.permission.MANAGE_MEDIA": "signature|appop|preinstalled", "android.permission.REQUEST_INSTALL_PACKAGES": "signature|appop",
+};
+/** An AOSP source holding only the frameworks manifest, which classes each permission the launcher asks for. */
+const frameworksSource = (directory: string) => {
+  const source = join(directory, "aosp");
+  mkdirSync(join(source, "frameworks/base/core/res"), { recursive: true });
+  writeFileSync(join(source, "frameworks/base/core/res/AndroidManifest.xml"), `<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n<!-- <permission android:name="android.permission.INTERNET" android:protectionLevel="dangerous" /> -->\n${
+    Object.entries(levels).map(([name, level]) => `    <permission android:name="${name}"\n        android:label="@string/x" android:protectionLevel="${level}" />`).join("\n")}\n</manifest>\n`);
+  return source;
+};
+const launcherRequests = [...firstBootGrants, ...alphaPrivileged, "android.permission.MANAGE_EXTERNAL_STORAGE", "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.ACCESS_NOTIFICATION_POLICY", "android.permission.USE_EXACT_ALARM", "android.permission.INTERNET"];
+
+describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"Story: Start a fresh phone with nothing to allow\")", () => {
+  /** A staged launcher as both staging commands leave it, with an `aapt` that reads its requests from beside the APK. */
+  const staged = (directory: string, change: { readonly requests?: readonly string[]; readonly privileged?: boolean; readonly allowList?: readonly string[]; readonly listener?: boolean } = {}) => {
+    const root = join(directory, "staged");
+    const apk = join(root, "Launcher.apk");
+    const aapt = join(directory, "aapt");
+    writeFileSync(aapt, `#!${process.execPath}\nprocess.stdout.write(require("node:fs").readFileSync(process.argv.at(-1) + ".badging", "utf8"))\n`, { mode: 0o755 });
+    const file = (name: string, text: string) => { mkdirSync(dirname(join(root, name)), { recursive: true }); writeFileSync(join(root, name), text); };
+    const strings = (entries: Readonly<Record<string, string>>) => `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(entries).map(([key, value]) => `    <string name="${key}" translatable="false">${value}</string>\n`).join("")}</resources>\n`;
+    file("Launcher.apk", "launcher");
+    file("Launcher.apk.badging", [`package: name='${ALPHA}' versionCode='1'`, ...(change.requests ?? launcherRequests).map((name) => `uses-permission: name='${name}'`),
+      "uses-permission: name='android.permission.SCHEDULE_EXACT_ALARM' maxSdkVersion='32'"].join("\n"));
+    file("Android.bp", `android_app_import {\n    name: "AlphaPhone",\n    apk: "Launcher.apk",\n    presigned: true,\n    preprocessed: true,\n${change.privileged === false ? "" : "    privileged: true,\n"}    product_specific: true,\n    dex_preopt: { enabled: false },\n}\n`);
+    file("privapp-permissions.xml", `<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <privapp-permissions package="${ALPHA}">\n${(change.allowList ?? alphaPrivileged).map((name) => `        <permission name="${name}"/>\n`).join("")}    </privapp-permissions>\n</permissions>\n`);
+    file("default-permissions.xml", `<?xml version="1.0" encoding="utf-8"?>\n<exceptions>\n    <exception package="${ALPHA}">\n${firstBootGrants.map((name) => `        <permission name="${name}" fixed="false"/>\n`).join("")}    </exception>\n</exceptions>\n`);
+    file("provisioning/preferred-apps/launcher-home.xml", `<?xml version="1.0" encoding="utf-8"?>\n<preferred-activities>\n    <item name="${ALPHA}/${ALPHA}.MainActivity" match="100000" set="1">\n        <set name="${ALPHA}/${ALPHA}.MainActivity" />\n        <filter>\n            <action name="android.intent.action.MAIN" />\n            <cat name="android.intent.category.HOME" />\n            <cat name="android.intent.category.DEFAULT" />\n        </filter>\n    </item>\n</preferred-activities>\n`);
+    file("provisioning/overlay/frameworks/base/core/res/res/values/config.xml", strings({ config_defaultAssistant: ALPHA, config_defaultAutofillService: `${ALPHA}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService` }));
+    file("features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml", strings({ config_defaultDialer: ALPHA, config_defaultSms: ALPHA }));
+    file("features/launcher-access/overlay/frameworks/base/core/res/res/values/config.xml", strings({ ...(change.listener === false ? {} : { config_defaultListenerAccessPackages: ALPHA }), config_defaultDndAccessPackages: `com.android.camera2:${ALPHA}` }));
+    file(`features/launcher-access/sysconfig/launcher-access-${ALPHA}.xml`, `<?xml version="1.0" encoding="utf-8"?>\n<config>\n    <allow-in-power-save package="${ALPHA}" />\n</config>\n`);
+    file(`features/image-capability/${ALPHA}.aosp_image.xml`, `<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <feature name="${ALPHA}.aosp_image" version="1" />\n</permissions>\n`);
+    return { root, apk, aapt, source: frameworksSource(directory) };
+  };
+  const check = (tree: ReturnType<typeof staged>, ...more: string[]) => run("launcher-check", "--staged", tree.root, "--apk", tree.apk, "--aosp-source", tree.source, "--aapt", tree.aapt, ...more);
+
+  it('admits a staged launcher only when it is a product priv-app holding every permission and access it asks for (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant")', async () => {
+    const held = staged(scratch());
+    const admitted = await check(held);
+    expect(admitted).toMatchObject({ ok: true, value: { productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, access: launcherAccess, problems: [] } });
+    const mechanisms = Object.fromEntries((admitted.ok ? admitted.value.requested as { name: string; way: string }[] : []).map(({ name, way }) => [name, way]));
+    // spec/app/image/index.md, "Every access the startup walkthrough offers is one the image grants": all-files access is the preinstalled grant, drawing over apps comes with the assistant role, and messages and calls are first-boot grants
+    expect(mechanisms).toMatchObject({
+      "android.permission.MANAGE_EXTERNAL_STORAGE": "ByPreinstall", "android.permission.SYSTEM_ALERT_WINDOW": "ByAssistantRole", "android.permission.READ_SMS": "FirstBootGrant",
+      "android.permission.WRITE_SECURE_SETTINGS": "PrivappAllowList", "android.permission.USE_EXACT_ALARM": "InstallTime",
+    });
+    expect(mechanisms).not.toHaveProperty("android.permission.SCHEDULE_EXACT_ALARM");
+
+    const refused = async (change: Parameters<typeof staged>[1]) => {
+      const answer = await check(staged(scratch(), change));
+      return answer.ok ? [] : answer.problems;
+    };
+    expect(await refused({ privileged: false })).toEqual(["NotAProductPrivApp"]);
+    expect(await refused({ allowList: [] })).toEqual(["PrivilegeUnlisted", "AllowListNotAlphas"]);
+    expect(await refused({ requests: [...launcherRequests, "android.permission.SCHEDULE_EXACT_ALARM"] })).toEqual(["PrivilegeUnlisted"]);
+    expect(await refused({ requests: [...launcherRequests, "android.permission.BODY_SENSORS"] })).toEqual(["DangerousNotGranted"]);
+    expect(await refused({ requests: launcherRequests.filter((name) => name !== "android.permission.CALL_PHONE") })).toEqual(["GrantNotRequested"]);
+    expect(await refused({ requests: [...launcherRequests, "android.permission.MANAGE_MEDIA"] })).toEqual(["AppOpWithoutAWay"]);
+    expect(await refused({ listener: false })).toEqual(["AccessMissing"]);
+
+    // spec/app/image/index.md, "On an image the launcher holds exactly three privileged permissions: its phone's own identifiers, the install of its own updates and the secure settings it switches on for itself": a built product without the staged launcher in /product/priv-app, as the Nov 14 Pixel image was, is refused
+    const built = await check(held, "--out", join(scratch(), "out"));
+    expect(built.ok ? [] : built.problems).toContain("the built product has not the staged launcher at /product/priv-app/AlphaPhone");
+  });
+
+  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
+    const tools = sdkTools;
+    if (tools === undefined) return;
+    const directory = scratch();
+    const held = staged(directory);
+    const out = join(directory, "out");
+    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>) => {
+      const work = mkdtempSync(join(directory, "resources-"));
+      mkdirSync(join(work, "res/values"), { recursive: true });
+      writeFileSync(join(work, "AndroidManifest.xml"), manifest);
+      writeFileSync(join(work, "res/values/values.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(values).map(([key, value]) => key.startsWith("integer/") ? `    <integer name="${key.slice(8)}">${value}</integer>\n` : `    <string name="${key}">${value}</string>\n`).join("")}</resources>\n`);
+      execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
+      mkdirSync(dirname(join(out, to)), { recursive: true });
+      execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
+    };
+    const overlay = (name: string, target: string, priority: number) => `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.${name}">\n    <overlay android:targetPackage="${target}" android:isStatic="true" android:priority="${priority}" />\n</manifest>\n`;
+    const alpha = { config_defaultAssistant: ALPHA, config_defaultDialer: ALPHA, config_defaultSms: ALPHA, config_defaultAutofillService: `${ALPHA}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`, config_defaultListenerAccessPackages: ALPHA, config_defaultDndAccessPackages: `com.android.camera2:${ALPHA}` };
+    resourceApk("system/framework/framework-res.apk", `<manifest package="example.framework" />\n`, { config_defaultAssistant: "", config_defaultDialer: "com.android.dialer", config_defaultSms: "com.android.messaging", config_defaultAutofillService: "", config_defaultListenerAccessPackages: "", config_defaultDndAccessPackages: "com.android.camera2" });
+    resourceApk("system/priv-app/SettingsProvider/SettingsProvider.apk", `<manifest package="example.settings" />\n`, { "integer/def_location_mode": "0" });
+    resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
+    resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
+    mkdirSync(join(out, "product/priv-app/AlphaPhone"), { recursive: true });
+    copyFileSync(held.apk, join(out, "product/priv-app/AlphaPhone/AlphaPhone.apk"));
+    const built = () => check(held, "--out", out, "--aapt2", tools.aapt2);
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
+    expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
 });
 
@@ -457,28 +636,28 @@ logs = {prefix + "6/logs": downloaded, prefix + "11/logs": ledger}
 def github(args, **options):
     return subprocess.CompletedProcess(args, 0, stdout=logs[args[-1]].encode("utf-8-sig"))
 with patch("subprocess.run", side_effect=github):
-    assert producer.published_artifact_record(job, "download") == ("42", "2", "70", digest)
-    assert producer.published_artifact_record(job, "upload") == ("71",)
+    assert producer.published_artifact_record(job, "download", producer.RELEASE_DELIVERY_ARTIFACT) == ("42", "2", "70", digest)
+    assert producer.published_artifact_record(job, "upload", producer.RELEASE_LEDGER_ARTIFACT) == ("71",)
     for bad_upload in (delivery, ledger + "\r\n" + ledger):
         logs[prefix + "11/logs"] = bad_upload
-        try: producer.published_artifact_record(job, "upload")
+        try: producer.published_artifact_record(job, "upload", producer.RELEASE_LEDGER_ARTIFACT)
         except ValueError: pass
         else: raise AssertionError("Invalid original publication ledger admitted")
     for bad_download in (delivery, downloaded[:-1] + "b", downloaded + "\r\n" + measured):
         logs[prefix + "6/logs"] = bad_download
-        try: producer.published_artifact_record(job, "download")
+        try: producer.published_artifact_record(job, "download", producer.RELEASE_DELIVERY_ARTIFACT)
         except ValueError: pass
         else: raise AssertionError("Unverified original publication delivery admitted")
     siblings = {**job, "steps": [*job["steps"], step(15, "download", "success")]}
     for first, second in ((delivery, measured), (delivery, downloaded), (downloaded, downloaded)):
         logs[prefix + "6/logs"] = first
         logs[prefix + "15/logs"] = second
-        try: producer.published_artifact_record(siblings, "download")
+        try: producer.published_artifact_record(siblings, "download", producer.RELEASE_DELIVERY_ARTIFACT)
         except ValueError: pass
         else: raise AssertionError("Split or competing download evidence admitted")
     logs[prefix + "6/logs"] = downloaded
     logs[prefix + "15/logs"] = stamp + "- unrelated (ID: 72, Size: 1)" + "\r\n" + measured[:-1] + "b"
-    assert producer.published_artifact_record(siblings, "download") == ("42", "2", "70", digest)
+    assert producer.published_artifact_record(siblings, "download", producer.RELEASE_DELIVERY_ARTIFACT) == ("42", "2", "70", digest)
 `], { cwd: place("../..") });
     const delayed = delivered(141);
     const previous = channel.assets["alpha-update-stable.json"];
@@ -669,8 +848,8 @@ describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a
     }), [row]));
     const read = () => stateOf(JSON.parse(readFileSync(path, "utf8")));
     const save = (state: Record<string, unknown>) => write(directory, "github.json", state);
-    writeFileSync(join(directory, "gh"), `#!/usr/bin/env python3
-import hashlib,json,os,sys
+    writeFileSync(join(directory, "gh"), `#!/usr/bin/env -S python3 -S
+import json,os,sys
 from pathlib import Path
 from urllib.parse import urlsplit
 file=Path(os.environ["GH_FIXTURE"])
@@ -690,15 +869,21 @@ if a[:2]==["api","graphql"]:
         totalCount=state.get("releaseIndexTotal",len(rows)),nodes=page,pageInfo=dict(hasNextPage=i+1<len(pages))))))
         for i,page in enumerate(pages)])
 elif a[:4]==["api","--method","POST","https://uploads.github.com/repos/AlphaPhone/alpha/releases/77/assets?name=alpha-release-source.json"]:
+    import hashlib
     data=sys.stdin.buffer.read()
     assert a[4:]==["-H","Content-Type: application/json","-H",f"Content-Length: {len(data)}","--input","-","--silent"]
     assert any(r["id"]==77 and r["draft"] for r in state["releases"])
     state["marker"]=data.decode()
     state["assets"].append(dict(id=99,name="alpha-release-source.json",state="uploaded",size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest()))
 elif a[:3]==["api","--method","POST"]:
-    endpoint=a[3].split("AlphaPhone/alpha/")[1]
+    endpoint=next(arg.split("AlphaPhone/alpha/")[1] for arg in a[3:] if "AlphaPhone/alpha/" in arg)
     body=json.load(sys.stdin)
-    if endpoint=="releases":
+    if endpoint=="actions/workflows/release-pixel.yml/dispatches":
+        assert body["ref"]=="main" and "X-GitHub-Api-Version: 2026-03-10" in a
+        state["dispatched"].append(body["inputs"])
+        state["pixelRuns"].append(state["pixel"])
+        emit(dict(workflow_run_id=state["pixel"]["id"]))
+    elif endpoint=="releases":
         assert body["draft"] and body["target_commitish"]==state["reservation"]["head_sha"]
         item=dict(id=77,**body);state["releases"].append(item);emit(item)
     else:
@@ -730,6 +915,11 @@ else:
     elif endpoint=="releases": emit([r for r in state["releases"] if not r["draft"] or state.get("canReadDrafts",True)])
     elif endpoint=="releases/77": emit(next(r for r in state["releases"] if r["id"]==77))
     elif endpoint=="releases/77/assets": emit(state["assets"])
+    elif endpoint=="actions/runs/40": emit(state["publication"])
+    elif endpoint=="actions/runs/40/jobs": emit(dict(total_count=len(state["publicationJobs"]), jobs=state["publicationJobs"]))
+    elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
+    elif endpoint=="actions/runs/60": emit(state["pixel"])
+    elif endpoint=="actions/runs/60/jobs": emit(dict(total_count=1, jobs=[state["admission"]]))
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
     elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
@@ -859,6 +1049,17 @@ file.write_text(json.dumps(state))
     expect(register("20", "2")).toBe(registered);
     resume();
     expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
+    const pixel = { ...run(60, "release-pixel", "workflow_dispatch"), display_title: "Pixel 10a release for launcher publication 40.1", status: "in_progress", conclusion: null };
+    const queue = () => invoke("launcher-queue-pixel");
+    save({ ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
+      publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixel,
+      admission: { name: "admit", conclusion: "success" } });
+    queue();
+    queue();
+    expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
+    save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
+    expect(queue).toThrow(/ended before admitting/);
+    expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
     save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
     expect(register).toThrow(/another commit/);
     save({ ...signed, tags: [], ci: { ...signed.ci, conclusion: "failure" } });
@@ -1674,17 +1875,59 @@ describe("Stage Alpha NEXT Cuttlefish suite", () => {
     return output;
   };
 
-  it("emits Cuttlefish product makefiles, privapp/default permissions, preferred home, roles overlay, sepolicy, and extracted x86_64 JNI", async () => {
+  /** A signed debug launcher declaring what Alpha's provisioning, telephony handlers and launcher access need, with the Node runtime for x86_64. */
+  const fixtureLauncher = (directory: string, tools: NonNullable<typeof sdkTools>) => {
+    const work = join(directory, "fixture");
+    mkdirSync(join(work, "lib/x86_64"), { recursive: true });
+    const elf = Buffer.alloc(64);
+    elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0);
+    elf.writeUInt16LE(3, 16);
+    elf.writeUInt16LE(0x3e, 18);
+    elf.writeUInt32LE(1, 20);
+    elf.writeUInt16LE(64, 52);
+    writeFileSync(join(work, "lib/x86_64/libeliza_node.so"), elf);
+    const component = (kind: string, name: string, attributes: string, body = "") => `    <${kind} android:name="${name}" ${attributes}>${body}</${kind}>\n`;
+    const filter = (action: string, extra = "") => `<intent-filter><action android:name="${action}" />${extra}</intent-filter>`;
+    const DEFAULT = '<category android:name="android.intent.category.DEFAULT" />';
+    writeFileSync(join(work, "AndroidManifest.xml"), `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${ALPHA}" android:versionCode="1" android:versionName="1.0">
+${launcherRequests.map((name) => `  <uses-permission android:name="${name}" />\n`).join("")}  <application android:label="Alpha" android:debuggable="true">
+${component("activity", ".MainActivity", 'android:exported="true"', filter("android.intent.action.MAIN", `<category android:name="android.intent.category.HOME" />${DEFAULT}`))}${
+  component("activity", ".AlphaAssistActivity", 'android:enabled="false" android:exported="true"', filter("android.intent.action.ASSIST", DEFAULT))}${
+  component("service", "ai.eliza.plugins.passwords.ElizaPasswordAutofillService", 'android:exported="true" android:permission="android.permission.BIND_AUTOFILL_SERVICE"', filter("android.service.autofill.AutofillService"))}${
+  component("service", ".AlphaNotificationListener", 'android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"', filter("android.service.notification.NotificationListenerService"))}${
+  component("service", ".AlphaInCallService", 'android:enabled="false" android:exported="true" android:permission="android.permission.BIND_INCALL_SERVICE"', `<meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />${filter("android.telecom.InCallService")}`)}${
+  component("receiver", ".AlphaSmsDeliverReceiver", 'android:enabled="false" android:exported="true" android:permission="android.permission.BROADCAST_SMS"', filter("android.provider.Telephony.SMS_DELIVER"))}${
+  component("receiver", ".AlphaMmsWapPushReceiver", 'android:enabled="false" android:exported="true" android:permission="android.permission.BROADCAST_WAP_PUSH"', filter("android.provider.Telephony.WAP_PUSH_DELIVER", '<data android:mimeType="application/vnd.wap.mms-message" />'))}${
+  component("service", ".AlphaRespondViaMessageService", 'android:enabled="false" android:exported="true" android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE"', filter("android.intent.action.RESPOND_VIA_MESSAGE", `${DEFAULT}<data android:scheme="sms" /><data android:scheme="smsto" />`))}${
+  component("activity", ".AlphaSmsComposeActivity", 'android:enabled="false" android:exported="true"', filter("android.intent.action.SENDTO", `${DEFAULT}<data android:scheme="sms" /><data android:scheme="smsto" />`))}${
+  component("provider", "ai.eliza.plugins.messages.MmsFileProvider", `android:authorities="${ALPHA}.mms" android:enabled="false" android:exported="false" android:grantUriPermissions="true"`)}${
+  component("activity", ".AlphaDialPadActivity", 'android:enabled="false" android:exported="true"', `${filter("android.intent.action.DIAL", DEFAULT)}${filter("android.intent.action.DIAL", `${DEFAULT}<data android:scheme="tel" />`)}`)}  </application>
+</manifest>
+`);
+    const linked = join(work, "linked.apk");
+    execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "--min-sdk-version", "31", "--target-sdk-version", "36", "-o", linked], { stdio: "pipe" });
+    execFileSync(tools.aapt, ["add", "-0", "", linked, "lib/x86_64/libeliza_node.so"], { cwd: work, stdio: "pipe" });
+    const aligned = join(work, "aligned.apk");
+    execFileSync(tools.zipalign, ["-f", "-P", "16", "4", linked, aligned], { stdio: "pipe" });
+    const keystore = join(work, "fixture.p12");
+    execFileSync(tools.keytool, ["-genkeypair", "-keystore", keystore, "-storetype", "PKCS12", "-storepass", "fixture-only", "-keypass", "fixture-only", "-alias", "fixture", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=fixture"], { stdio: "ignore" });
+    const apk = join(directory, "launcher-debug.apk");
+    execFileSync(tools.apksigner, ["sign", "--ks", keystore, "--ks-type", "PKCS12", "--ks-pass", "pass:fixture-only", "--ks-key-alias", "fixture", "--out", apk, aligned], { stdio: "pipe" });
+    rmSync(`${apk}.idsig`, { force: true });
+    return apk;
+  };
+
+  it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
+    const tools = sdkTools;
+    if (tools === undefined) return;
     const directory = scratch();
     const apksDir = join(directory, "apks");
     mkdirSync(apksDir, { recursive: true });
     const registry = JSON.parse(readFileSync(place("android/suite/apps.json"), "utf8")) as { apps: { id: string }[] };
     for (const entry of registry.apps) {
       if (entry.id === "core") {
-        storedApk(apksDir, "core-debug.apk", {
-          "lib/x86_64/libeliza_node.so": elf64(0x3e),
-          "lib/x86_64/libelizainference.so": elf64(0x3e),
-        });
+        fixtureLauncher(apksDir, tools);
       } else if (entry.id === "camera") {
         storedApk(apksDir, "camera-debug.apk", {
           "lib/x86_64/libimage_processing_util_jni.so": elf64(0x3e),
@@ -1695,17 +1938,25 @@ describe("Stage Alpha NEXT Cuttlefish suite", () => {
         });
       }
     }
+    const source = frameworksSource(directory);
     const output = join(directory, "staged-cf");
-    const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play");
-    expect(result.ok).toBe(true);
+    const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
+      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play");
+    expect(result).toMatchObject({ ok: true, value: { launcher: { productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, problems: [] } } });
+    // spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant": the check `pnpm cli pixel-release build` runs reads the suite's launcher as the suite stage did
+    const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "launcher-debug.apk"), "--aosp-source", source, "--aapt", tools.aapt);
+    expect(checked).toMatchObject({ ok: true, value: { problems: [] } });
+    expect(checked.ok && result.ok ? checked.value.access : []).toEqual((result.value as { launcher?: { access?: unknown } } | undefined)?.launcher?.access);
+    const stagedRoles = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; defaultRoles: string[] }[] }).apps.filter(({ defaultRoles }) => defaultRoles.length > 0);
+    expect(Object.fromEntries(stagedRoles.map(({ id, defaultRoles }) => [id, defaultRoles]))).toEqual({
+      core: ["ROLE_HOME", "ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"], browser: ["ROLE_BROWSER"], notes: ["ROLE_NOTES"],
+    });
     const androidProducts = readFileSync(join(output, "AndroidProducts.mk"), "utf8");
     const productMk = readFileSync(join(output, "alpha_cf_x86_64_phone.mk"), "utf8");
     const suiteMk = readFileSync(join(output, "alpha-suite.mk"), "utf8");
     const bp = readFileSync(join(output, "Android.bp"), "utf8");
     const configFs = readFileSync(join(output, "config.fs"), "utf8");
     const privapp = readFileSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"), "utf8");
-    const defaultPerms = readFileSync(join(output, "default-permissions/default-permissions-alpha-suite.xml"), "utf8");
-    const preferredHome = readFileSync(join(output, "preferred-apps/alpha-home.xml"), "utf8");
     const rolesBp = readFileSync(join(output, "roles/Android.bp"), "utf8");
     const rolesManifest = readFileSync(join(output, "roles/AndroidManifest.xml"), "utf8");
     const rolesConfig = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
@@ -1725,36 +1976,46 @@ describe("Stage Alpha NEXT Cuttlefish suite", () => {
     expect(suiteMk).toContain("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_suite_dir)/branding/launcher-policy");
     expect(suiteMk).toContain("$(alpha_suite_dir)/overlay-config/config.xml:$(TARGET_COPY_OUT_PRODUCT)/overlay/config/config.xml");
     expect(suiteMk).toContain("AlphaSuitePrivappPermissions");
-    expect(suiteMk).toContain("AlphaSuiteDefaultPermissions");
-    expect(suiteMk).toContain("AlphaHomePreferredApp");
-    expect(bp).toContain("prebuilt_priv_app_native {");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher/product.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher-features/product.mk)");
+    expect(existsSync(join(output, "preferred-apps/alpha-home.xml"))).toBe(false);
+    expect(existsSync(join(output, "default-permissions"))).toBe(false);
+    expect(bp).not.toContain("prebuilt_priv_app_native {");
     expect(bp).toContain("prebuilt_app_native {");
-    expect((bp.match(/android_app_import \{/g) ?? []).length).toBe(19);
-    expect((bp.match(/preprocessed: true,/g) ?? []).length).toBe(19);
-    for (const stockModule of ["Dialer", "messaging", "Contacts", "Calendar", "DeskClock", "Camera2", "Gallery2", "Browser2", "QuickSearchBox"]) {
+    expect(readFileSync(join(output, "launcher/Android.bp"), "utf8")).toMatch(/android_app_import \{\n {4}name: "AlphaPhone",[\s\S]*privileged: true,\n {4}product_specific: true,/);
+    expect((bp.match(/android_app_import \{/g) ?? []).length).toBe(18);
+    expect((bp.match(/preprocessed: true,/g) ?? []).length).toBe(18);
+    for (const stockModule of ["Dialer", "messaging", "Contacts", "Calendar", "DeskClock", "Camera2", "Gallery2", "Browser2"]) {
       expect(bp).toContain(`"${stockModule}",`);
     }
     expect(bp).not.toContain('"ThreadNetworkDemoApp"');
-    expect(bp).toContain('relative_install_path: "AlphaPhone/lib/x86_64"');
     expect(bp).toContain('relative_install_path: "AlphaCameraApp/lib/x86_64"');
-    expect(configFs).toContain("[product/priv-app/AlphaPhone/lib/x86_64/libeliza_node.so]\nmode: 0755");
-    expect(configFs).toContain("[product/priv-app/AlphaPhone/lib/x86_64/libelizainference.so]\nmode: 0644");
     expect(configFs).toContain("[product/app/AlphaCameraApp/lib/x86_64/libimage_processing_util_jni.so]\nmode: 0644");
-    expect(privapp).toContain('package="ai.alphacompute.alphaphone"');
-    expect(privapp).toContain("android.permission.READ_PRIVILEGED_PHONE_STATE");
-    expect(privapp).toContain("android.permission.INSTALL_SELF_UPDATES");
-    expect(privapp).toContain("android.permission.WRITE_SECURE_SETTINGS");
-    expect(privapp).toContain("android.permission.SCHEDULE_EXACT_ALARM");
+    expect(privapp).not.toContain(`package="${ALPHA}"`);
+    expect(privapp).not.toContain("android.permission.SCHEDULE_EXACT_ALARM");
     expect(privapp).toContain('package="ai.alphacompute.phone"');
-    expect(defaultPerms).toContain('package="ai.alphacompute.alphaphone"');
-    expect(defaultPerms).toContain('fixed="false"');
-    expect(preferredHome).toContain("com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher");
+    const launcherDir = join(output, "launcher");
+    expect(readFileSync(join(launcherDir, "privapp-permissions.xml"), "utf8").match(/<permission name="[^"]+"/g)).toEqual(alphaPrivileged.map((name) => `<permission name="${name}"`));
+    expect(readFileSync(join(launcherDir, "default-permissions.xml"), "utf8").match(/<permission name="[^"]+"/g)).toEqual(firstBootGrants.map((name) => `<permission name="${name}"`));
+    expect(readFileSync(join(launcherDir, "Launcher.apk"))).toEqual(readFileSync(join(apksDir, "launcher-debug.apk")));
+    expect(readdir(join(output, "launcher-features"), { recursive: true }).map(String).filter((name) => name.endsWith(".xml")).sort()).toEqual([
+      `image-capability/${ALPHA}.aosp_image.xml`,
+      "launcher-access/overlay/frameworks/base/core/res/res/values/config.xml",
+      `launcher-access/sysconfig/launcher-access-${ALPHA}.xml`,
+      "telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml",
+    ]);
+    const policyXml = ["launcher", "launcher-features"].flatMap((dir) => readdir(join(output, dir), { recursive: true }).map(String).filter((name) => name.endsWith(".xml") && !name.endsWith("AndroidManifest.xml")).map((name) => join(output, dir, name)));
+    const rootOf = (file: string) => /^(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<([\w-]+)/.exec(readFileSync(file, "utf8"))?.[1];
+    const expectedRoot = (file: string) => file.includes("/default-permissions") ? "exceptions" : file.includes("/preferred-apps/") ? "preferred-activities"
+      : file.includes("/sysconfig/") ? "config" : file.includes("/values/") ? "resources" : "permissions";
+    expect(policyXml.map((file) => [file.slice(output.length + 1), rootOf(file)])).toEqual(policyXml.map((file) => [file.slice(output.length + 1), expectedRoot(file)]));
+    if (existsSync("/usr/bin/xmllint")) execFileSync("/usr/bin/xmllint", ["--noout", ...policyXml]);
     expect(rolesBp).toContain('certificate: "platform"');
     expect(rolesBp).toContain('sdk_version: "current"');
     expect(rolesManifest).toContain('android:hasCode="false"');
     expect(rolesManifest).toContain('android:priority="1000"');
     expect(rolesConfig).not.toContain("config_defaultHomePackage");
-    expect(rolesConfig).toContain('<string name="config_defaultAssistant" translatable="false">ai.alphacompute.alphaphone</string>');
+    for (const role of ["config_defaultAssistant", "config_defaultDialer", "config_defaultSms"]) expect(rolesConfig).not.toContain(role);
     for (const rroPkg of [
       "ai.alphacompute.alpha.overlay.framework",
       "ai.alphacompute.alpha.overlay.roles",

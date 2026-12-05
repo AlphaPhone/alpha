@@ -385,7 +385,7 @@ describe("Updates", () => {
     // spec/app/update/index.md, "A page lets a hands-off update go ahead while the owner is idle with no call and normal audio, on screen or asleep": asleep on Home, the page lets Android's background update go ahead.
     await seen(false);
     world.update.state = { pending: true, phase: "preparing", activationId: "a9", bridgeId: "b9", automatic: true };
-    tell(world.update, "alphaUpdateReady");
+    window.dispatchEvent(new Event("alpha-launcher-update-changed"));
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.reply === "Readied");
     expect(world.update.answers).toEqual([{ activationId: "a9", ready: true }]);
     await seen(true);

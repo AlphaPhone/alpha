@@ -158,6 +158,9 @@ describe("startup", () => {
     const world = { ...scene(), phone: true };
     world.settings.permissionStates.notifications = "prompt";
     world.settings.permissionReplies.notifications = "granted";
+    // spec/app/startup/access.md, "An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting": Android has yet to ask for the microphone, so the walkthrough stops there
+    world.voice.permission = "prompt";
+    world.calendar.granted = true;
     const first = await openOver(fakeWorld(world), startupMounts(), { world, requireNativeSignIn: true });
     const walking = (s: AccessGen.Access) => AccessGen.panel(s) === "Walkthrough";
     // spec/app/startup/access.md, "The walkthrough shows only for an owner who is set up, with nothing over it, until its last step"
@@ -190,7 +193,7 @@ describe("startup", () => {
     await until(first.alpha, first.alpha.runtime, Access, (s) => walking(s) && AccessGen.nextKey(s) === "Camera");
     // spec/app/startup/steps.md, "Each row says Allowed, or how far, or Off, Ask, Checking or Couldn't check": native rows show their Android access level.
     expect([
-      document.body.textContent?.includes("Only while using"),
+      document.body.textContent?.includes("Read & write"),
       document.body.textContent?.includes("Precise · while using"),
       document.body.textContent?.includes("All files"),
     ]).toEqual([true, true, true]);
@@ -211,6 +214,33 @@ describe("startup", () => {
     }
     await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "AllSet" && s.finish.trouble === "ConnectionFailed");
     expect(document.body.textContent).toContain("Connection failed");
+  });
+
+  it("Asks nothing on a phone where Android already allows every access, and stops only at one it does not (spec/app/startup/access.md, \"An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting\"; spec/app/image/index.md, \"Story: Start a fresh phone with nothing to allow\")", async () => {
+    underAct();
+    const allowing = () => {
+      const world = { ...scene(), phone: true };
+      world.settings.permissionStates.notifications = "granted";
+      world.settings.permissionStates.camera = "granted";
+      world.calendar.granted = true;
+      world.photos.access = { scope: "full", images: "full", videos: "full" };
+      return world;
+    };
+    const held = allowing();
+    const fresh = await openOver(fakeWorld(held), startupMounts(), { world: held, requireNativeSignIn: true });
+    // spec/app/startup/access.md, "The walkthrough shows only for an owner who is set up, with nothing over it, until its last step": our own image grants every access at first boot, so no step shows
+    await until(fresh.alpha, fresh.alpha.runtime, Access, (s) => AccessGen.completed(s) && s.ahead === 7);
+    expect([document.body.textContent?.includes("Step 1 of"), held.settings.permissionRequests, held.settings.opened]).toEqual([false, [], []]);
+    await fresh.close();
+
+    localStorage.clear();
+    const filesOff = allowing();
+    filesOff.files.access = "denied";
+    const stopped = await openOver(fakeWorld(filesOff), startupMounts(), { world: filesOff, requireNativeSignIn: true });
+    // spec/app/image/index.md, "Every access the startup walkthrough offers is one the image grants": all-files access is the preinstalled grant, and once the owner turns it off the walkthrough stops there
+    await until(stopped.alpha, stopped.alpha.runtime, Access, (s) => AccessGen.panel(s) === "Walkthrough" && AccessGen.nextKey(s) === "Files" && s.ahead === 6);
+    expect(document.body.textContent).toContain("Step 7 of");
+    await stopped.close();
   });
 
   // spec/app/startup/recovery.md, "Story: See that something went wrong, and get out of it"; spec/app/startup/recovery.md, "Story: Keep my drafts through a rebuild"; spec/app/startup/recovery.md, "Story: Come back after the page is lost"

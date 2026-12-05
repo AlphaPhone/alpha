@@ -60,23 +60,26 @@ export function filedBy(now: Asked, conversation: number): string | undefined {
 /** The request the Calendar card in Ask Alpha is bound to: it shows, and decides, that request only. */
 export const AskedRequest = createContext<string | undefined>(undefined);
 
-const store = externalStore<Asked>({ filed: [], shown: "NothingToShow", holds: "" });
+/** Calendar reply filings and the held card for one running phone. */
+export function createAsked() {
+  const store = externalStore<Asked>({ filed: [], shown: "NothingToShow", holds: "" });
+  return {
+    snapshot: store.snapshot,
+    subscribe: store.subscribe,
+    /** Keep the requests the Calendar action filed in the reply `message` of `conversation`; whether it filed one. @throws {never} */
+    file(conversation: number, message: string, ran: ReadonlyArray<Ran>): boolean {
+      const now = store.snapshot();
+      const ids = filedRequests(ran);
+      const added = ids.filter((request) => !now.filed.some((one) => one.request === request)).map((request) => ({ conversation, message, request }));
+      if (added.length > 0) store.set({ ...now, filed: [...now.filed, ...added] });
+      return ids.length > 0;
+    },
+    /** Calendar says what it has to show, and the request it holds. @throws {never} */
+    show(shown: InAskAlpha, holds: string): void {
+      const now = store.snapshot();
+      if (now.shown !== shown || now.holds !== holds) store.set({ ...now, shown, holds });
+    },
+  };
+}
 
-/** What Ask Alpha shows of the agent's Calendar requests, as a store its screen reads, and Calendar tells. */
-export const asked = {
-  snapshot: store.snapshot,
-  subscribe: store.subscribe,
-  /** Keep the requests the Calendar action filed in the reply `message` of `conversation`; whether it filed one. @throws {never} */
-  file(conversation: number, message: string, ran: ReadonlyArray<Ran>): boolean {
-    const now = store.snapshot();
-    const ids = filedRequests(ran);
-    const added = ids.filter((request) => !now.filed.some((one) => one.request === request)).map((request) => ({ conversation, message, request }));
-    if (added.length > 0) store.set({ ...now, filed: [...now.filed, ...added] });
-    return ids.length > 0;
-  },
-  /** Calendar says what it has to show, and the request it holds. @throws {never} */
-  show(shown: InAskAlpha, holds: string): void {
-    const now = store.snapshot();
-    if (now.shown !== shown || now.holds !== holds) store.set({ ...now, shown, holds });
-  },
-};
+export type AskedStore = ReturnType<typeof createAsked>;

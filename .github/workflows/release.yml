@@ -743,10 +743,12 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: write
+      contents: read
     steps:
-      - name: Queue the Pixel build for this published main release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Admit the exact published launcher before the next channel change
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run release-pixel.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f publish_run="$GITHUB_RUN_ID" -f publish_attempt="$GITHUB_RUN_ATTEMPT"
+        run: python3 scripts/ci/app_update_producer.py launcher-queue-pixel

@@ -21,7 +21,7 @@ case "$1" in
     ;;
   build)
     test "$(git rev-parse HEAD)" = "$2"
-    pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" --json
+    pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" "${@:6}" --json
     ;;
   sign)
     test "$(git rev-parse HEAD)" = "$(jq -er .toolCommit /srv/alpha-release/signer.json)"
@@ -31,7 +31,7 @@ case "$1" in
     sysctl -qw kernel.core_pattern=core
     test "$(stat -f -c %T /dev/shm)" = tmpfs
     exec node packages/cli/src/main.ts pixel-release sign --build /srv/alpha-release/input.json \
-      --signer-provenance /srv/alpha-release/signer.json --commit "$2" --controller-commit "$8" --run "$3" --attempt "$4" --build-sha256 "$5" --launcher-sha256 "$6" --purpose "${7:-release}" --json
+      --signer-provenance /srv/alpha-release/signer.json --commit "$2" --controller-commit "$8" --run "$3" --attempt "$4" --job-attempt "${9:-$4}" --build-sha256 "$5" --launcher-sha256 "$6" --purpose "${7:-release}" --json
     ;;
   *) exit 2 ;;
 esac

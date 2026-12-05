@@ -116,9 +116,3 @@ export const bodyOf = (items: Item[]) => items.filter((i) => i.text.trim()).map(
 }).join("") + "\n";
 /** A story's text, or a spec's introduction, from what was typed. */
 export const textBody = (text: string) => (text.trim() ? `\n${text.trim()}\n\n` : "\n");
-
-/** `text` cut to at most `max` characters, ending in … when cut, and never between the halves of one character. */
-export function clip(text: string, max: number): string {
-  const chars = Array.from(text);
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
-}

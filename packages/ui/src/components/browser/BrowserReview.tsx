@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
-import { cn, focusRing } from "../../lib/cn.ts";
+import { cn } from "../../lib/cn.ts";
+import { useLayerRef, usePortalContainer } from "../../lib/layers.tsx";
+import { aboveDock, aboveDockFootPadding, overlay, sheetHandle, sheetKeyboard, sheetPanel, surfaceTitle } from "../../lib/styles.ts";
+import { Button } from "../Button.tsx";
 
 export type BrowserReviewProps = {
   /** Whether the review is open; the parent keeps it. */
@@ -21,23 +24,44 @@ export type BrowserReviewProps = {
   onCancel: () => void;
 };
 
-const action = cn(focusRing, "min-h-11 min-w-11 rounded-sm border border-border bg-secondary px-3.5 py-2.5 text-md leading-normal text-foreground");
+const reviewOverlay = cn(overlay, "z-alert", aboveDock);
+const reviewPanel = cn(
+  sheetPanel,
+  sheetKeyboard,
+  aboveDock,
+  sheetHandle,
+  aboveDockFootPadding,
+  "z-alert border-t border-border/60 bg-popover px-6 pt-7.5 pb-[max(--spacing(11),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift before:bg-muted-foreground/45 in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-5 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-5 dark:border-border dark:shadow-lift-dark",
+);
 
-/** The Browser's review before an operation on the phone's browsing data: its details, then Cancel, focused first, and the operation. */
+/** The Browser's bottom-sheet review before an operation on the phone's browsing data: its details, then Cancel, focused first, and the operation. */
 export function BrowserReview({ open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, onConfirm, onCancel }: BrowserReviewProps) {
+  const container = usePortalContainer();
+  const layerRef = useLayerRef("DialogLayer");
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
-      <AlertDialogPrimitive.Portal>
-        <AlertDialogPrimitive.Overlay className="fixed inset-0 z-dialog bg-foreground/53 dark:bg-background/53" />
-        <AlertDialogPrimitive.Content {...(children ? {} : { "aria-describedby": undefined })}
-          className="fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_1.5rem)] w-110 max-w-[calc(100vw-1.5rem)] -translate-1/2 flex-col overflow-hidden rounded-action border border-border bg-background text-md leading-normal text-foreground outline-none">
-          <section aria-label="Operation details" className="min-h-0 overflow-auto p-4 wrap-anywhere">
-            <AlertDialogPrimitive.Title className="mb-3 text-xl leading-normal font-bold">{title}</AlertDialogPrimitive.Title>
-            {children ? <AlertDialogPrimitive.Description asChild><div className="whitespace-pre-wrap">{children}</div></AlertDialogPrimitive.Description> : null}
+      <AlertDialogPrimitive.Portal container={container}>
+        <AlertDialogPrimitive.Overlay className={reviewOverlay} />
+        <AlertDialogPrimitive.Content ref={layerRef} {...(children ? {} : { "aria-describedby": undefined })} className={reviewPanel}>
+          <section aria-label="Operation details" className="min-h-0 flex-1 overflow-y-auto overscroll-contain wrap-anywhere">
+            <AlertDialogPrimitive.Title className={surfaceTitle}>{title}</AlertDialogPrimitive.Title>
+            {children ? (
+              <AlertDialogPrimitive.Description asChild>
+                <div className="mt-2 text-base leading-normal whitespace-pre-wrap text-muted-foreground">{children}</div>
+              </AlertDialogPrimitive.Description>
+            ) : null}
           </section>
-          <footer className="flex shrink-0 flex-wrap gap-2 border-t border-border px-4 py-3">
-            <AlertDialogPrimitive.Cancel className={action}>{cancelLabel}</AlertDialogPrimitive.Cancel>
-            <button type="button" data-consequence={destructive ? "destructive" : "outward"} className={cn(action, destructive && "border-current font-bold")} onClick={onConfirm}>{confirmLabel}</button>
+          <footer className="mt-6 flex shrink-0 gap-2.5 *:h-13 *:flex-1">
+            <AlertDialogPrimitive.Cancel asChild>
+              <Button variant="secondary">{cancelLabel}</Button>
+            </AlertDialogPrimitive.Cancel>
+            <Button
+              className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined}
+              consequence={destructive ? "destructive" : "outward"}
+              onClick={onConfirm}
+            >
+              {confirmLabel}
+            </Button>
           </footer>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>

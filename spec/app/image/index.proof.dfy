@@ -4,7 +4,6 @@ lemma lawAnAdmittedProductionStageWasReviewed_ensures(s: Stage)
   if stageAdmitted(s) && s.mode.Production? {
     StageProblemsEmpty(s);
     ReviewProblemsEmpty(s);
-    OwnerTelephonyProblemsEmpty(s);
   }
 }
 
@@ -30,21 +29,18 @@ lemma FilterAllEmpty(p: StageProblem -> bool, xs: seq<StageProblem>)
 lemma StageProblemsParts(s: Stage)
   requires stageAdmitted(s)
   ensures reviewProblems(s) == []
-  ensures ProofLib.Filter((set_x: StageProblem) => !((set_x in reviewProblems(s))), ownerTelephonyProblems(s)) == []
-  ensures ProofLib.Filter((set_x: StageProblem) => !((set_x in (reviewProblems(s) + Std.Collections.Seq.Filter((set_x: StageProblem) => !((set_x in reviewProblems(s))), ownerTelephonyProblems(s))))), listenerProblems(s)) == []
+  ensures ProofLib.Filter((set_x: StageProblem) => !((set_x in reviewProblems(s))), listenerProblems(s)) == []
 {
 }
 
 lemma StageProblemsEmpty(s: Stage)
   requires stageAdmitted(s)
   ensures reviewProblems(s) == []
-  ensures ownerTelephonyProblems(s) == []
   ensures listenerProblems(s) == []
 {
   StageProblemsParts(s);
-  FilterAllEmpty((set_x: StageProblem) => !((set_x in reviewProblems(s))), ownerTelephonyProblems(s));
   reveal Std.Collections.Seq.Filter();
-  FilterAllEmpty((set_x: StageProblem) => !((set_x in (reviewProblems(s) + Std.Collections.Seq.Filter((set_x: StageProblem) => !((set_x in reviewProblems(s))), ownerTelephonyProblems(s))))), listenerProblems(s));
+  FilterAllEmpty((set_x: StageProblem) => !((set_x in reviewProblems(s))), listenerProblems(s));
 }
 
 lemma ReviewProblemsParts(s: Stage)
@@ -61,14 +57,6 @@ lemma ReviewProblemsEmpty(s: Stage)
 {
   ReviewProblemsParts(s);
   FilterAllEmpty((set_x: StageProblem) => !((set_x in problemIf((reviewedStage(s) && !(s.descriptorReviewed)), StageProblem.NoReviewedDescriptor))), problemIf((reviewedStage(s) && !(s.productComplete)), StageProblem.ProductIncomplete));
-}
-
-lemma OwnerTelephonyProblemsEmpty(s: Stage)
-  requires ownerTelephonyProblems(s) == []
-  requires s.mode.Production?
-  ensures !(s.ownerTelephony)
-{
-  assert problemIf((s.ownerTelephony && (!s.mode.Development?)), StageProblem.OwnerTelephonyOutsideDevelopment) == [];
 }
 
 lemma ListenerProblemsParts(s: Stage)

@@ -82,11 +82,12 @@ pure def lawTheCoarsestLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: 
 
 Dragged, flung or zoomed out, the map asks for the sharp tiles of the view
 it will reach in about `framesAhead` frames at its present speed, beyond
-those it already shows: at most `aheadLimit` new tiles a frame. Come to
-rest north up and flat, it asks for the sharp tiles of a ring `ringAhead`
-tiles deep around the view, so the next drag, whichever way it goes, starts
-over ground already asked for; a turned or tilted view, whose edges do not
-follow the tiles, asks no ring. Each tile is asked once while the surface lives, and
+those it already shows: at most `aheadLimit` new tiles a frame. That view
+lies at most its own width and height beyond the one shown, so the ground
+asked ahead always meets the ground shown, however long a frame took. Come to
+rest, it asks for the sharp tiles of a ring `ringAhead` tiles deep around
+the tiles the view shows, north up, turned or tilted, so the next drag,
+whichever way it goes, starts over ground already asked for. Each tile is asked once while the surface lives, and
 none while Cloud asks Alpha to wait. These tiles are not drawn yet.
 Google's Maps terms forbid pre-fetching, and a tile asked ahead and never
 drawn is still paid for; the owner chose to ask ahead anyway, so that a
@@ -111,7 +112,7 @@ Tiles draw as they arrive. Once the style has loaded, a tile the provider
 refused or could not send leaves the rest of the map in place and is asked
 again when it is next in view. A drawing stops waiting when its tile leaves
 view, and the request stops when no drawing waits. Only an error before the
-style loaded, or one that is not a tile's, breaks the plane and offers Retry.
+style loaded, or one that is not a tile's, breaks a plane not yet drawn and offers Retry.
 The plane never zooms outside the provider's least and greatest zoom, so it
 never asks for a tile the provider does not serve.
 

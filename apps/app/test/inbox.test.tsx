@@ -16,6 +16,8 @@ import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import assistant from "../src/assistant/index.tsx";
 import { openInboxAccount } from "../src/account/profile.vibe";
+import { AccountShelf } from "../src/account/bridge.vibe";
+import { accountRuntime } from "../src/account/index.tsx";
 import { handOver } from "../src/inbox/adding.vibe";
 import { Offers, useInEmail } from "../src/inbox/suggestion.vibe";
 import { linkOf } from "../src/inbox/links.ts";
@@ -543,11 +545,12 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 });
 
-it(`Open and close Cloud sign-in without leaving Inbox, with the AI kept on the phone (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/account/provider.md, "Story: See where my requests go")`, async () => {
+it(`Open and close Cloud sign-in without leaving Inbox, with the AI on the phone until the owner signs in (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/account/provider.md, "Story: See where my requests go")`, async () => {
   const world = scene();
   world.signedIn = false;
-  localStorage.setItem("alpha.llmMode", "local");
-  onTestFinished(() => localStorage.removeItem("alpha.llmMode"));
+  const modes = ["alpha.llmMode", "alpha.aiMode", "alpha.voiceMode"];
+  localStorage.setItem("alpha.aiMode", "local");
+  onTestFinished(() => { for (const key of modes) localStorage.removeItem(key); });
   const { alpha } = await open(world, inboxAccountMounts);
   await openInboxFromHome(alpha);
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Inbox"));
@@ -583,13 +586,15 @@ it(`Open and close Cloud sign-in without leaving Inbox, with the AI kept on the 
   await drawn(() => alpha.runtime.runPromise(openInboxAccount(visit.route)));
   expect(sheet()).toBeNull();
 
-  // spec/app/inbox/index.md, "Mail is read only while signed in, for a selected account whose grant allows reading, and not once Google refused it as withdrawn"; spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all": once signed in, Inbox reads the mail and the AI stays on the phone.
+  // spec/app/inbox/index.md, "Mail is read only while signed in, for a selected account whose grant allows reading, and not once Google refused it as withdrawn"; spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": once signed in, Inbox reads the mail and the AI moves to Alpha Cloud.
   world.signedIn = true;
+  await seen(false);
+  await seen(true);
   await hardware("home");
   await openInboxFromHome(alpha);
   await until(alpha, inbox.runtime(alpha), List, (s) => s.signedIn && s.list.status === "Loaded" && s.pages >= 1);
   await afterDraw(() => expect(rows().length).toBeGreaterThan(0));
-  expect([Boolean(button("Sign in")), localStorage.getItem("alpha.llmMode")]).toEqual([false, "local"]);
+  await vi.waitFor(() => expect([Boolean(button("Sign in")), ...modes.map((key) => localStorage.getItem(key))]).toEqual([false, "cloud", "cloud", "cloud"]));
 });
 
 it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Connect Gmail and keep to its grant\")", async () => {
@@ -774,6 +779,15 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   await later(alpha, 2000);
   await until(alpha, runtime, Writing, (s) => s.stored && !s.pending && s.write.status === "Loaded");
   expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label=Message]")?.value).toBe("Thanks, it is all in order.\n\nSee you on Friday.");
+
+  // spec/app/inbox/drafts.md, "An address typed or a contact picked joins the draft it was picked for, and one Gmail does not accept is counted invalid until it is removed"
+  await press("Cc and Bcc");
+  await drawn(() => document.querySelector<HTMLInputElement>('input[aria-label="Cc"]')?.focus());
+  await fill("Cc", "maya@lumen.example");
+  await drawn(() => document.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.focus());
+  await later(alpha, 2000);
+  await until(alpha, runtime, Writing, (s) => s.letter.recipients === 2 && s.stored && !s.pending && s.write.status === "Loaded");
+  expect([Boolean(button("Remove maya@lumen.example")), document.querySelector<HTMLInputElement>('input[aria-label="Cc"]')?.value]).toEqual([true, ""]);
 
   // spec/app/inbox/sending.md, "Story: Save my draft to Gmail, or delete it there, knowingly"
   await menu("Save to Gmail", "Draft actions");
@@ -1448,4 +1462,97 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
     spy.mockRestore();
   }
   expect(world.inbox.changes).toEqual(["send sam@okafor.example Re: Standup notes"]);
+});
+
+it(`Offers "Add another Google account" from Inbox (1 account menu, multi-account chooser, and account chip bar) and purges disconnected account mail on AccountShelf.forgottenMailAccounts (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers")`, async () => {
+  const world = { ...scene(), phone: true };
+  const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-add-google", requests: [] as string[][], opened: [] as string[] };
+  world.inbox.consent = consent;
+  const fullCaps = ["google.basic_identity", "google.gmail.triage", "google.gmail.send", "google.gmail.drafts", "google.gmail.mailbox"] as const;
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps, "google.calendar.read"] },
+  ];
+  world.inbox.mailByGrant = new Map([
+    ["grant-personal", [letter(101, "Personal hello", ["INBOX", "UNREAD"], "Personal body", "Pat <pat@alpha.test>")]],
+    ["grant-work", [letter(202, "Work brief", ["INBOX", "UNREAD"], "Work body", "Boss <boss@work.test>")]],
+  ]);
+
+  const { alpha } = await open(world, inboxAccountMounts);
+  const runtime = inbox.runtime(alpha);
+  const accRuntime = accountRuntime(alpha);
+  await openInboxFromHome(alpha);
+  await until(alpha, runtime, List, (s) => s.accounts.status === "Loaded" && s.list.status === "Loaded");
+  expect(rows()).toEqual(["Personal hello"]);
+
+  await menu("Add another Google account", "Mail options");
+  await afterDraw(() => expect([consent.requests, consent.opened]).toEqual([[fullCaps], [consent.authUrl]]));
+
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps] },
+    { email: "work@alpha.test", connection: "grant-work", capabilities: [...fullCaps] },
+  ];
+  await seen(false);
+  await seen(true);
+  await until(alpha, runtime, List, (s) => s.connected.length === 2);
+  expect(Boolean(button("personal@alpha.test"))).toBe(true);
+  expect(Boolean(button("work@alpha.test"))).toBe(true);
+  expect(Boolean(button("Add another Google account"))).toBe(true);
+
+  await press(/work@alpha\.test/);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Work brief");
+  const mailService = await runtime.runPromise(Mail);
+  const selectedBefore = (await runtime.runPromise(List.use((m) => m.get()))).selected.account;
+  expect(mailService.email(selectedBefore)).toBe("work@alpha.test");
+
+  await press("Add another Google account");
+  await afterDraw(() => expect(consent.requests.length).toBe(2));
+
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps] },
+  ];
+  const checkBefore = (await runtime.runPromise(List.use((m) => m.get()))).accounts.ticket;
+  const personalShelf = { id: 901, grantId: "grant-personal", email: "personal@alpha.test", linkedAt: "", read: true, modify: true, send: true };
+  const workShelf = { id: 902, grantId: "grant-work", email: "work@alpha.test", linkedAt: "", read: true, modify: true, send: true };
+  const setShelf = (googleAccounts: typeof personalShelf[], forgotten: number[]) =>
+    accRuntime.runPromise(Effect.flatMap(AccountShelf, (shelf) => shelf.update((current) => ({
+      ...current,
+      googleAccounts,
+      forgottenMailAccounts: [...current.forgottenMailAccounts, ...forgotten],
+    }))));
+  await setShelf([personalShelf, workShelf], []);
+  await setShelf([personalShelf], [902]);
+  await until(alpha, runtime, List, (s) => s.accounts.ticket > checkBefore && s.accounts.status === "Loaded" && s.connected.length === 1);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Personal hello");
+  expect(mailService.email(selectedBefore)).toBe("");
+});
+
+it(`Renders the multi-account chooser inside Inbox main without duplicating top account chips and marks the active account chip pressed (spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers")`, async () => {
+  const world = { ...scene(), phone: true };
+  const fullCaps = ["google.basic_identity", "google.gmail.triage", "google.gmail.send", "google.gmail.drafts", "google.gmail.mailbox"] as const;
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps] },
+    { email: "work@alpha.test", connection: "grant-work", capabilities: [...fullCaps] },
+  ];
+  world.inbox.mailByGrant = new Map([
+    ["grant-personal", [letter(301, "Personal ping", ["INBOX", "UNREAD"], "Personal body", "Pat <pat@alpha.test>")]],
+    ["grant-work", [letter(402, "Work brief", ["INBOX", "UNREAD"], "Work body", "Boss <boss@work.test>")]],
+  ]);
+
+  const { alpha } = await open(world, inboxAccountMounts);
+  const runtime = inbox.runtime(alpha);
+  await openInboxFromHome(alpha);
+  await until(alpha, runtime, List, (s) => s.accounts.status === "Loaded" && s.connected.length === 2 && s.selected.account === 0);
+
+  expect(document.querySelector('[role="group"][aria-label="Mail actions"]')).toBeNull();
+  const listMain = document.querySelector('[data-alpha-subview="inbox-list"] main');
+  expect(listMain?.textContent).toContain("personal@alpha.test");
+  expect(listMain?.textContent).toContain("work@alpha.test");
+  expect(listMain?.textContent).toContain("Add another Google account");
+
+  await press(/work@alpha\.test/);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Work brief");
+  const chipGroup = document.querySelector('[role="group"][aria-label="Mail actions"]');
+  expect(chipGroup).not.toBeNull();
+  expect(chipGroup?.querySelector('button[aria-label="work@alpha.test"]')?.getAttribute("aria-pressed")).toBe("true");
+  expect(chipGroup?.querySelector('button[aria-label="personal@alpha.test"]')?.getAttribute("aria-pressed")).toBe("false");
 });

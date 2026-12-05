@@ -1,12 +1,13 @@
 // spec/app/startup/index.md, "Story: Come up knowing where Alpha runs"; spec/app/startup/index.md, "Story: Start in mock mode only in a test build"; spec/app/startup/index.md, "Story: Show the surface that fits"; spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/startup/index.md, "Story: Be called up as the assistant"
 import * as Startup from "../../gen/app__startup.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import * as Access from "../../gen/app__startup__access.effect.vibe"
 import type * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { ClockRecords } from "../clock/shelf.vibe"
 import { detectHour24 } from "../clock/time.ts"
 import { Agent, Device, Launcher, native, testMocks, SystemSettings } from "../platform/index.vibe"
-import { type Job, type Shelf, answer, contained, due, reacting, run, started, together, untimed, Time } from "../runtime/index.vibe"
+import { type Job, type Shelf, answer, contained, due, reacting, receipted, run, started, together, untimed, Time } from "../runtime/index.vibe"
 import { startupJournal } from "./journal.vibe"
 import { closeAssistantSurface, startupRecovery } from "./recovery.vibe"
 import { beginWalkthrough } from "./settingsAccess.vibe"
@@ -18,7 +19,6 @@ export interface StartupFacts {
   readonly launcher: boolean
   readonly assistant: boolean
   readonly image: boolean
-  readonly pregrants: boolean
   readonly contacts: boolean
   readonly locale: string
   readonly hours: Startup.TimeStyle
@@ -92,13 +92,11 @@ const startupDesk = Layer.sync(StartupDesk, () => {
       return { phone: native(), testBuild: testMocks(), mockAsked: queryFlag("mock"), fixturesAsked: queryFlag("fixtures") }
     },
     readFacts: () => effect {
-      const system = try SystemSettings
-      const [caps, presented, pregrants, clock] = try.all [(try Device).capabilities(), (try Launcher).presentation(), system.startupPermissionDefaults(), system.localeInfo()]
+      const [caps, presented, clock] = try.all [(try Device).capabilities(), (try Launcher).presentation(), (try SystemSettings).localeInfo()]
       return {
         launcher: presented.launcher,
         assistant: presented.assistant,
         image: caps.image,
-        pregrants,
         contacts: caps.contacts,
         locale: Option.isSome(clock) ? clock.value.locale : currentLocale(),
         hours: Option.isNone(clock) ? "ByLocale" as const : clock.value.hour24 ? "TwentyFourHour" as const : "TwelveHour" as const,
@@ -131,24 +129,32 @@ effect function readStartupFacts(ticket: number): Startup.Event!!(StartupDesk | 
 }
 
 // spec/app/startup/index.md, "Every answer about the phone is passed on: what it admits to the shell, and how it writes times to the areas that show them"
-effect function format(hours: Startup.TimeStyle): void!! {
+/** Write times in `hours` where the clock records are held: whether they were. */
+effect function format(hours: Startup.TimeStyle): boolean!! {
   const clock = try Effect.serviceOption(ClockRecords)
-  if (Option.isSome(clock)) clock.value.store.setHour24(hours === "ByLocale" ? detectHour24() : hours === "TwentyFourHour")
+  if (Option.isNone(clock)) return false
+  clock.value.store.setHour24(hours === "ByLocale" ? detectHour24() : hours === "TwentyFourHour")
+  return true
 }
 
-function carry(fx: Startup.Effect): Job<Startup.Event, StartupDesk | Device | Launcher | SystemSettings | Shell.Machine | Access.Machine | Recovery.Machine, []> {
+function carry(fx: Startup.Effect, proof: Accepted<"app__startup", Startup.Event>): Job<Startup.Event, StartupDesk | Device | Launcher | SystemSettings | Shell.Machine | Access.Machine | Recovery.Machine, []> {
+  const filed = () => fileReceipt("app__startup", fx.tag, proof)
+  const filedIf = (happened: boolean) => happened ? filed() : undefined
   return match (fx) {
-    when { tag: "ReadFacts", let ticket }: answer(`startup-facts-${ticket}`, readStartupFacts(ticket), { type: "miss", ticket } as const);
+    when { tag: "ReadFacts", let ticket }: answer(`startup-facts-${ticket}`, receipted(readStartupFacts(ticket), (said) => said.type === "learn", filed), { type: "miss", ticket } as const);
     when { tag: "Admit", let image, let contacts }: run("startup-admit", effect {
-      try ignore((try Shell.Machine).send({ type: "admit", image, contacts }))
+      filedIf(Exit.isSuccess(try exit((try Shell.Machine).send({ type: "admit", image, contacts }))))
     });
-    when { tag: "Format", let hours }: run("startup-format", format(hours));
-    when { tag: "Present", let presentation }: run("startup-present", effect { try (try Device).mark("presentation", presentation) });
-    when { tag: "Walk", let phone, let pregrants }: run("startup-walk", beginWalkthrough(phone, pregrants));
+    when { tag: "Format", let hours }: run("startup-format", map(format(hours), filedIf));
+    when { tag: "Present", let presentation }: run("startup-present", effect {
+      try (try Device).mark("presentation", presentation)
+      filed()
+    });
+    when { tag: "Walk", let phone, let pregrants }: run("startup-walk", map(beginWalkthrough(phone, pregrants), filedIf));
     when { tag: "Raise" }: run("startup-raise", effect {
-      try ignore((try Shell.Machine).send({ type: "raise", detent: "Full" }))
+      filedIf(Exit.isSuccess(try exit((try Shell.Machine).send({ type: "raise", detent: "Full" }))))
     });
-    when { tag: "CloseSurface" }: run("startup-close-surface", ignore(closeAssistantSurface()));
+    when { tag: "CloseSurface" }: run("startup-close-surface", map(closeAssistantSurface(), filedIf));
   }
 }
 

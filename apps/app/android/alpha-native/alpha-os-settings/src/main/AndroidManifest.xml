@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_alpha_adaptive_icon"
+        android:label="@string/app_name"
+        android:roundIcon="@drawable/ic_alpha_adaptive_icon"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AlphaOsSettings">
+
+        <!--
+            Real Seeker / GrapheneOS-style AOSP System Settings homepage injection (IA_SETTINGS)
+            plus direct launcher entry ("Alpha Settings") and deep-link route support.
+        -->
+        <activity
+            android:name=".AlphaSettingsHubActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="com.android.settings.action.IA_SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <meta-data
+                android:name="com.android.settings.category"
+                android:value="com.android.settings.category.ia.homepage" />
+            <meta-data
+                android:name="com.android.settings.title"
+                android:resource="@string/ia_settings_title" />
+            <meta-data
+                android:name="com.android.settings.summary"
+                android:resource="@string/ia_settings_summary" />
+            <meta-data
+                android:name="com.android.settings.icon"
+                android:resource="@drawable/ic_alpha_settings" />
+            <meta-data
+                android:name="com.android.settings.icon_tintable"
+                android:value="true" />
+            <meta-data
+                android:name="com.android.settings.order"
+                android:value="-10" />
+        </activity>
+
+    </application>
+</manifest>

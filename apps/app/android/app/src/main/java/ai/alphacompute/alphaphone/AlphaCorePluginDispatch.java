@@ -1536,7 +1536,6 @@ public final class AlphaCorePluginDispatch {
     private static JSObject buildSettingsFacts(Context context) {
         JSObject out = new JSObject();
         out.put("androidRelease", Build.VERSION.RELEASE);
-        out.put("startupPermissionDefaults", AlphaImageCapabilities.startupPermissionDefaults(context));
         out.put("systemUpdaterAvailable", AlphaDevicePlugin.systemUpdaterAvailable(context));
         try {
             int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);

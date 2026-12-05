@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "QUINT_HOME"],
+  "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "PLAYWRIGHT_BROWSERS_PATH", "QUINT_HOME", "XDG_CACHE_HOME"],
   "globalDependencies": [
     ".nvmrc",
     "pnpm-workspace.yaml",
@@ -12,11 +12,14 @@
     "vibestack/testing/**",
     "vibestack/stories/**",
     "vibestack/design/**",
+    "vibestack/redact.ts",
+    "vibestack/emulate/**",
+    "vibestack/qa/**",
     "!vibestack/**/{node_modules,.cache}/**",
     "!vibestack/selftest.ts",
     "!vibestack/remote-cache.ts",
     "!vibestack/proof/lib.dfy",
-    "!vibestack/{testing,stories,design}/test/**",
+    "!vibestack/{testing,stories,design,emulate,qa}/test/**",
     ".cache/toolchain.json"
   ],
   "tasks": {
@@ -94,6 +97,7 @@
         "test",
         "test:browser"
       ],
+      "passThroughEnv": ["CHROME"],
       "cache": false
     },
     "vibestack-studio#check": {
@@ -104,6 +108,7 @@
         "test:browser",
         "//#build"
       ],
+      "passThroughEnv": ["CHROME"],
       "cache": false
     },
     "//#gen": {
@@ -130,7 +135,7 @@
         "vibestack/**",
         "!vibestack/selftest.ts",
         "!vibestack/selftests/**",
-        "!vibestack/{testing,stories,design}/test/**",
+        "!vibestack/{testing,stories,design,emulate,qa}/test/**",
         "!vibestack/fixtures/**",
         "!vibestack/examples/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
@@ -215,6 +220,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -244,6 +250,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -273,6 +280,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -299,6 +307,8 @@
         ".agents/**",
         ".codex/hooks.json",
         ".cursor/hooks.json",
+        ".gemini/settings.json",
+        ".factory/hooks.json",
         "AGENTS.md",
         "SPEC.md",
         "README.md",
@@ -311,6 +321,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -318,6 +329,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.claude/worktrees/**",
+        "!.muse/worktrees/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
         "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**"
       ],
@@ -330,7 +342,7 @@
         "!vibestack/selftest.ts",
         "!vibestack/selftests/{docs,tools}.ts",
         "!vibestack/{studio,fixtures}/**",
-        "!vibestack/{testing,stories,design}/test/**",
+        "!vibestack/{testing,stories,design,emulate,qa}/test/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
         "!**/.DS_Store",
         "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**",
@@ -351,7 +363,7 @@
         "!vibestack/selftest.ts",
         "!vibestack/selftests/{docs,tools}.ts",
         "!vibestack/{studio,fixtures}/**",
-        "!vibestack/{testing,stories,design}/test/**",
+        "!vibestack/{testing,stories,design,emulate,qa}/test/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
         "!**/.DS_Store",
         "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**",
@@ -372,7 +384,7 @@
         "!vibestack/selftest.ts",
         "!vibestack/selftests/{docs,tools}.ts",
         "!vibestack/{studio,fixtures}/**",
-        "!vibestack/{testing,stories,design}/test/**",
+        "!vibestack/{testing,stories,design,emulate,qa}/test/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
         "!**/.DS_Store",
         "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**",
@@ -383,6 +395,7 @@
         "vibestack/examples/fullstack/.spec-cache/tests-*.json.{gz,zst}"
       ],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -393,7 +406,7 @@
         "!vibestack/selftest.ts",
         "!vibestack/selftests/{docs,tools}.ts",
         "!vibestack/{studio,fixtures}/**",
-        "!vibestack/{testing,stories,design}/test/**",
+        "!vibestack/{testing,stories,design,emulate,qa}/test/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
         "!**/.DS_Store",
         "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**",
@@ -486,7 +499,7 @@
     },
     "@repo/eliza-harness#test": {
       "dependsOn": ["gen", "//#gen", "^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "$TURBO_ROOT$/emulators/**"],
       "outputs": [".cache/test-result-*.json"],
       "env": ["VIBESTACK_QUINT_EVALUATOR"]
     },
@@ -574,6 +587,7 @@
         "@repo/site#typecheck",
         "@repo/site#test"
       ],
+      "passThroughEnv": ["CHROME"],
       "cache": false
     },
     "//#lint:js": {
@@ -607,6 +621,7 @@
       "inputs": [
         "**/*.css",
         "!.claude/**",
+        "!.muse/worktrees/**",
         "!.worktrees/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
         "!**/.DS_Store",

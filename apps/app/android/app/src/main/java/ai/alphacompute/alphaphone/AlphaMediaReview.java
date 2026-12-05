@@ -4,7 +4,6 @@ import ai.eliza.plugins.media.MediaLibraryKey;
 import ai.eliza.plugins.media.PermittedMediaCatalog;
 import ai.eliza.plugins.media.PhotoLibraryAccess;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
@@ -19,13 +18,11 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Alpha's native, one-shot review of a favorite, trash or permanent-removal change to selected
- * permitted library items. Alpha owns this dialog and its wording ({@link AlphaMediaCopy}); it is
- * forked from the shared PermittedMediaReview (elizaOS plugin-native-media) with the same checks in
- * the same order. The owner confirms a native dialog naming every item, then Android's own
- * MediaStore write request; the change is applied only to the reviewed revisions after the
- * activity resumes. Activity recreation discards authority; it never replays a write. The same
- * launcher carries Android's write consent for a photo edit that replaces one permitted original
- * ({@link #requestWrite}).
+ * permitted library items. Alpha's Photos screen already presents its own confirmation sheet where
+ * needed, so Android's MediaStore write request is the single system consent prompt; the change is
+ * applied only to the reviewed revisions after the activity resumes. Activity recreation discards
+ * authority; it never replays a write. The same launcher carries Android's write consent for a
+ * photo edit that replaces one permitted original ({@link #requestWrite}).
  *
  * <p>The refusal sentences and codes are the bridge contract the renderer words
  * ({@code apps/app/src/ui/photos/photos-messages.ts}), so they are kept exactly.
@@ -41,7 +38,6 @@ public final class AlphaMediaReview implements AutoCloseable {
   private final LaunchGate gate;
   private final ActivityResultLauncher<IntentSenderRequest> launcher;
   private final AtomicReference<Request> pending = new AtomicReference<>();
-  private volatile AlertDialog activeDialog;
   private volatile boolean closed;
   private static final class Request {
     final PluginCall call;
@@ -150,17 +146,12 @@ public final class AlphaMediaReview implements AutoCloseable {
     }
     try {
       List<Uri> uris = new ArrayList<>();
-      StringBuilder names = new StringBuilder();
       for (int i = 0; i < ids.size(); i++) {
         JSObject row = catalog.mutationSource(ids.get(i), revisions.get(i));
         if (favorite && Boolean.TRUE.equals(row.getBoolean("trashed"))
             || permanent && !Boolean.TRUE.equals(row.getBoolean("trashed")))
           throw new IllegalStateException();
         uris.add(catalog.uri(MediaLibraryKey.parse(ids.get(i))));
-        names.append(i + 1)
-            .append(". ")
-            .append(row.getString("name").replaceAll("[\\p{Cntrl}]", " "))
-            .append('\n');
       }
       android.app.PendingIntent grant =
           MediaStore.createWriteRequest(bridge.getContext().getContentResolver(), uris);
@@ -175,35 +166,11 @@ public final class AlphaMediaReview implements AutoCloseable {
           cancel(request, "Return to Photos to review this change.", DECLINED);
           return;
         }
-        AlertDialog dialog = new AlertDialog.Builder(activity)
-            .setTitle(AlphaMediaCopy.reviewTitle(permanent, favorite, desired, ids.size()))
-            .setMessage(names + "\n" + AlphaMediaCopy.reviewDetail(permanent))
-            .setNegativeButton(AlphaMediaCopy.REVIEW_CANCEL,
-                (shown, which)
-                    -> cancel(
-                        request, "Photo change cancelled. No change was dispatched.", DECLINED))
-            .setOnCancelListener(shown
-                -> cancel(request, "Photo change cancelled. No change was dispatched.", DECLINED))
-            .setPositiveButton(AlphaMediaCopy.reviewConfirm(permanent),
-                (shown, which) -> {
-                  if (closed || pending.get() != request
-                      || request.until < SystemClock.elapsedRealtime()) {
-                    cancel(request, "Photo review expired.", DECLINED);
-                    return;
-                  }
-                  if (!gate.ask(call,
-                          ()
-                              -> launcher.launch(
-                                  new IntentSenderRequest.Builder(grant.getIntentSender())
-                                      .build())))
-                    pending.compareAndSet(request, null);
-                })
-            .create();
-        dialog.setOnDismissListener(shown -> {
-          if (activeDialog == dialog) activeDialog = null;
-        });
-        activeDialog = dialog;
-        dialog.show();
+        if (!gate.ask(call,
+                ()
+                    -> launcher.launch(
+                        new IntentSenderRequest.Builder(grant.getIntentSender()).build())))
+          pending.compareAndSet(request, null);
       });
     } catch (Exception unavailable) {
       cancel(request, "Selected media changed or is unavailable. Refresh Photos.", STALE);
@@ -306,17 +273,6 @@ public final class AlphaMediaReview implements AutoCloseable {
   @Override
   public void close() {
     closed = true;
-    AlertDialog dialog = activeDialog;
-    activeDialog = null;
-    if (dialog != null) {
-      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-        try { dialog.dismiss(); } catch (RuntimeException ignored) {}
-      } else {
-        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-          try { dialog.dismiss(); } catch (RuntimeException ignored) {}
-        });
-      }
-    }
     Request request = pending.getAndSet(null);
     if (request != null)
       request.call.reject("Photos closed. No reviewed change will be replayed.");

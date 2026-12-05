@@ -224,10 +224,11 @@ builds, not a release-signed update on a phone.
 
 ### Cut a Pixel release from GitHub
 
-Successful CI on a push to `main` starts the launcher release. The launcher
-and OS have separate public channels. Publishing the launcher queues
-[the Pixel workflow](../.github/workflows/release-pixel.yml). It builds and signs a Pixel 10a
-production image privately, then queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
+Successful CI on a push to `main` starts the launcher release. Publishing the APK starts
+[the Pixel workflow](../.github/workflows/release-pixel.yml). It checks that the public
+launcher channel still names that APK and records the build input. The next launcher can
+then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
+production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the OS pilot channel and opens the versioned downloads. The
 image's own OS updater starts disabled. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
@@ -380,7 +381,7 @@ terraform -chdir=infra/pixel-release apply pixel.tfplan
 
 **Enroll the signer once, and again when its trusted signing software or hardware policy changes.**
 Read the full `AlphaPhone/alpha/.github/workflows/pixel-sign.yml@` revision from the
-[production caller](../.github/workflows/release-pixel.yml). Set `SIGNER_COMMIT` to that
+[production compute workflow](../.github/workflows/pixel-compute.yml). Set `SIGNER_COMMIT` to that
 40-character revision. From a separate clean checkout at that revision, using the
 operator's Google account and the reviewed bake subnet, run:
 
@@ -572,7 +573,17 @@ Android's OS updater fetches the same whole archive from its reviewed pilot mani
 
 A Pixel build for an existing launcher publication can be dispatched with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
-Use a fresh run for a failed or partially stored release. Output writes are create-only.
+With the enrolled signer at `27238fff`, dispatch a fresh `release-pixel.yml` run
+to recover a failed build or signing job. Repeat the original publication, purpose
+and any explicit `delivery_run`, `os_ci_run` and `os_ci_attempt` inputs. For a
+versioned release whose OS source was selected automatically, pass the successful
+main-push CI run and attempt for that recorded source to rebuild the same commit.
+The new run ID gives it a fresh create-only storage prefix and works with earlier admitted
+product CLIs. An in-place retry after a partial upload requires both an OS source
+that understands `--job-attempt` and an enrolled signer that reads and writes those
+attempts. If both attempts uploaded a receipt, the publisher uses the immutable
+artifact ID and digest recorded by the successful signing job. A fresh run is
+needed if those records are missing or the failed continuation deleted its builder.
 For a versioned release, the automatic Pixel build uses the launcher's verified
 commit when its Pixel release inputs (board release configuration, `eliza.lock.json`,
 the Pixel descriptor, channel and enrollment records and `apps/app/aosp/signing`)

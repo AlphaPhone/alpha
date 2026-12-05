@@ -97,13 +97,14 @@ public final class AlphaLocalAgentRunner {
   private final AtomicLong nextEpoch = new AtomicLong(1_000L);
   private final Object lifecycleLock = new Object();
 
-  private volatile Phase phase = Phase.STOPPED;
-  private volatile long activeEpoch;
-  private volatile String failureReason;
-  private volatile String errorDetail;
-  private volatile boolean desiredRunning;
-  private volatile Path activeSocket;
-  private volatile String activeToken;
+  private record Status(Phase phase, long epoch, String failure, String detail) {
+    static Status starting(long epoch) { return new Status(Phase.STARTING, epoch, null, null); }
+  }
+  private static final Status STOPPED = new Status(Phase.STOPPED, 0L, null, null);
+  private volatile Status status = STOPPED;
+  private long handoffEpoch;
+  private volatile long childEpoch;
+  private Path activeSocket;
   private Process childProcess;
   private ScheduledFuture<?> watchdogTask;
   private ScheduledFuture<?> restartTask;
@@ -139,7 +140,7 @@ public final class AlphaLocalAgentRunner {
     Objects.requireNonNull(observer);
     READY_OBSERVERS.add(observer);
     AlphaLocalAgentRunner current = instance;
-    if (current != null && current.phase == Phase.RUNNING) {
+    if (current != null && current.status.phase() == Phase.RUNNING) {
       NOTICES.execute(observer);
     }
     return () -> READY_OBSERVERS.remove(observer);
@@ -147,21 +148,19 @@ public final class AlphaLocalAgentRunner {
 
   /** True while this runner owns a starting, running, or locally failed agent lifecycle. */
   public boolean isActive() {
-    return desiredRunning;
+    return status.phase() != Phase.STOPPED;
   }
 
   /** True when the local Node 26 agent is healthy and serving on {@link AgentService#channel()}. */
   public boolean isRunning() {
-    return phase == Phase.RUNNING && AgentService.channel().policy().servingEpoch() == activeEpoch && activeEpoch > 0;
+    Status current = status;
+    return current.phase() == Phase.RUNNING && AgentService.channel().policy().servingEpoch() == current.epoch();
   }
 
   /** Returns the {@code ElizaAgent.getStatus()} JSON snapshot for the local runner. */
   public JSONObject statusJson() {
-    Phase current = phase;
-    if (current == Phase.STOPPED && desiredRunning) {
-      current = Phase.STARTING;
-    }
-    String state = switch (current) {
+    Status current = status;
+    String state = switch (current.phase()) {
       case STOPPED -> "stopped";
       case STARTING -> "starting";
       case RUNNING -> "running";
@@ -171,12 +170,12 @@ public final class AlphaLocalAgentRunner {
     try {
       out.put("available", true)
         .put("state", state)
-        .put("epoch", current == Phase.RUNNING ? activeEpoch : 0L)
+        .put("epoch", current.epoch())
         .put("requestBodyLimit", AgentService.REQUEST_BODY_LIMIT)
         .put("mode", "local");
-      if (current == Phase.FAILED) {
-        if (failureReason != null) out.put("failure", failureReason);
-        if (errorDetail != null) out.put("error", errorDetail);
+      if (current.phase() == Phase.FAILED) {
+        out.put("failure", current.failure());
+        out.put("error", current.detail());
       }
     } catch (JSONException impossible) {
       throw new IllegalStateException(impossible);
@@ -184,19 +183,32 @@ public final class AlphaLocalAgentRunner {
     return out;
   }
 
+  private long beginLaunch(boolean handoff) {
+    var policy = AgentService.channel().policy();
+    if (handoff) handoffEpoch = policy.servingEpoch();
+    long epoch = nextEpoch.updateAndGet(current -> policy.firstOpenable(current + 1L));
+    status = Status.starting(epoch);
+    notifyObservers();
+    return epoch;
+  }
+
   /** Starts the local Node 26 agent if not already starting or running. */
   public void start(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
     synchronized (lifecycleLock) {
-      desiredRunning = true;
+      if (status.phase() != Phase.STARTING && status.phase() != Phase.RUNNING) {
+        beginLaunch(true);
+      }
+      long targetEpoch = status.epoch();
       serial.execute(() -> {
-        if (!desiredRunning) return;
+        if (status.epoch() != targetEpoch) return;
         lastEnvironment = envCopy;
         lastConsent = consent;
         restartAttempt = 0;
         cancelRestartLocked();
-        if (phase == Phase.STARTING || phase == Phase.RUNNING) return;
-        launchLocked(envCopy, consent);
+        if (childProcess != null && childEpoch == targetEpoch) return;
+        teardownChildLocked();
+        launchLocked(targetEpoch, envCopy, consent);
       });
     }
   }
@@ -205,34 +217,33 @@ public final class AlphaLocalAgentRunner {
   public void restart(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
     synchronized (lifecycleLock) {
-      desiredRunning = true;
+      long targetEpoch = beginLaunch(true);
       serial.execute(() -> {
-        if (!desiredRunning) return;
+        if (status.epoch() != targetEpoch) return;
         lastEnvironment = envCopy;
         lastConsent = consent;
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();
-        launchLocked(envCopy, consent);
+        launchLocked(targetEpoch, envCopy, consent);
       });
     }
   }
 
   /** Stops the local Node 26 agent, retiring its channel epoch before returning so a Cloud launch started next can open the channel. */
   public void stop() {
+    long serving;
     synchronized (lifecycleLock) {
-      desiredRunning = false;
+      serving = childEpoch;
+      handoffEpoch = 0L;
+      status = STOPPED;
+      notifyObservers();
       serial.execute(() -> {
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();
-        phase = Phase.STOPPED;
-        failureReason = null;
-        errorDetail = null;
-        notifyObservers();
       });
     }
-    long serving = activeEpoch;
     if (serving > 0L) AgentService.channel().retire(serving);
   }
 
@@ -255,25 +266,25 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  private void launchLocked(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
-    phase = Phase.STARTING;
-    failureReason = null;
-    errorDetail = null;
-    notifyObservers();
+  private void launchLocked(long epoch, Map<String, String> environment, AgentConfig.GoogleConsent consent) {
+    if (status.epoch() != epoch) return;
 
     AgentConfig config;
     try {
       config = AgentService.config(appContext);
     } catch (AgentConfig.Refused | IOException refused) {
-      failLocked("config", refused.getMessage());
+      failLocked(epoch, "config", refused.getMessage());
       return;
     }
 
     AgentChannel channel = AgentService.channel();
-    channel.policy().loadRoutes(CallerKind.NATIVE, config.routes(CallerKind.NATIVE));
-    if (!channel.policy().loadRoutes(CallerKind.RENDERER, config.routes(CallerKind.RENDERER))) {
-      failLocked("config", "The agent renderer route list could not be loaded");
-      return;
+    synchronized (lifecycleLock) {
+      if (status.epoch() != epoch) return;
+      channel.policy().loadRoutes(CallerKind.NATIVE, config.routes(CallerKind.NATIVE));
+      if (!channel.policy().loadRoutes(CallerKind.RENDERER, config.routes(CallerKind.RENDERER))) {
+        failLocked(epoch, "config", "The agent renderer route list could not be loaded");
+        return;
+      }
     }
 
     AgentDirectories directories = new AgentDirectories(appContext.getFilesDir().toPath(), AndroidRuntimeDirectories::syncRuntimeDirectory);
@@ -288,17 +299,16 @@ public final class AlphaLocalAgentRunner {
         directories.sync()
       );
       if (check instanceof PayloadCheck.Failed failed) {
-        failLocked("payload", String.join("; ", failed.errors()));
+        failLocked(epoch, "payload", String.join("; ", failed.errors()));
         return;
       }
       prepared = AlphaDevBuild.agent(appContext, ((PayloadCheck.Ready) check).payload());
     } catch (IOException | PackageManager.NameNotFoundException failed) {
-      failLocked("payload", "The agent runtime could not be verified: " + failed.getMessage());
+      failLocked(epoch, "payload", "The agent runtime could not be verified: " + failed.getMessage());
       return;
     }
 
-    long epoch = Math.max(nextEpoch.incrementAndGet(), channel.policy().lastEpoch() + 1L);
-    nextEpoch.set(epoch);
+    if (status.epoch() != epoch) return;
     String token = LaunchFrame.newToken();
 
     try {
@@ -335,6 +345,7 @@ public final class AlphaLocalAgentRunner {
       }
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
+      if (status.epoch() != epoch) return;
       Process spawned = builder.start();
       try (OutputStream stdin = spawned.getOutputStream()) {
         stdin.write(frame);
@@ -345,9 +356,12 @@ public final class AlphaLocalAgentRunner {
       }
 
       childProcess = spawned;
-      activeEpoch = epoch;
+      childEpoch = epoch;
       activeSocket = socketPath;
-      activeToken = token;
+      if (status.epoch() != epoch) {
+        teardownChildLocked();
+        return;
+      }
       Log.i(TAG, "Spawned zero-cloud local agent epoch=" + epoch + " socket=" + socketPath);
 
       Thread exitWatcher = new Thread(() -> watchExit(spawned, epoch), "AlphaLocalAgentExit");
@@ -359,13 +373,13 @@ public final class AlphaLocalAgentRunner {
       readyWatcher.start();
     } catch (IOException | JSONException | RuntimeException failed) {
       Log.e(TAG, "Failed to spawn zero-cloud local agent", failed);
-      failLocked("spawn", failed.getMessage() == null ? "Local agent failed to spawn" : failed.getMessage());
+      failLocked(epoch, "spawn", failed.getMessage() == null ? "Local agent failed to spawn" : failed.getMessage());
     }
   }
 
   private void awaitChildReady(Process process, long epoch, Path socketPath, String token) {
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READY_TIMEOUT_MS);
-    while (process.isAlive() && activeEpoch == epoch && desiredRunning) {
+    while (process.isAlive() && status.epoch() == epoch) {
       enforceSocketPermissions(socketPath);
       HealthPolicy.ProbeReply reply = probeHealth(socketPath, token, process::isAlive);
       if (HealthPolicy.classify(reply, epoch) == HealthPolicy.Probe.OK) {
@@ -376,10 +390,10 @@ public final class AlphaLocalAgentRunner {
       long remaining = deadline - System.nanoTime();
       if (remaining <= 0L) {
         serial.execute(() -> {
-          if (childProcess == process && activeEpoch == epoch) {
+          if (childProcess == process && status.epoch() == epoch) {
             Log.w(TAG, "Local agent readiness timed out for epoch=" + epoch);
             teardownChildLocked();
-            failOrScheduleRestartLocked("timeout", "Local agent did not become healthy in time");
+            failOrScheduleRestartLocked(epoch, "timeout", "Local agent did not become healthy in time");
           }
         });
         return;
@@ -392,23 +406,28 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  private void markReadyLocked(Process process, long epoch, Path socketPath, String token) {
-    if (childProcess != process || activeEpoch != epoch || !desiredRunning) return;
-    if (!AgentService.channel().open(epoch, token, socketPath)) {
-      long currentServing = AgentService.channel().policy().servingEpoch();
-      if (currentServing > 0L && currentServing != epoch) {
-        AgentService.channel().retire(currentServing);
+  private boolean publishReadyChannel(long epoch, Path socketPath, String token) {
+    synchronized (lifecycleLock) {
+      if (status.epoch() != epoch || status.phase() != Phase.STARTING) return false;
+      AgentChannel channel = AgentService.channel();
+      if (handoffEpoch > 0L) channel.retire(handoffEpoch);
+      if (!channel.open(epoch, token, socketPath)) {
+        failLocked(epoch, "channel", "Could not open local agent channel for epoch " + epoch);
+        return false;
       }
-      if (!AgentService.channel().open(epoch, token, socketPath)) {
-        teardownChildLocked();
-        failLocked("channel", "Could not open local agent channel for epoch " + epoch);
-        return;
-      }
+      handoffEpoch = 0L;
+      status = new Status(Phase.RUNNING, epoch, null, null);
+      return true;
     }
-    phase = Phase.RUNNING;
+  }
+
+  private void markReadyLocked(Process process, long epoch, Path socketPath, String token) {
+    if (childProcess != process) return;
+    if (!publishReadyChannel(epoch, socketPath, token)) {
+      teardownChildLocked();
+      return;
+    }
     restartAttempt = 0;
-    failureReason = null;
-    errorDetail = null;
     Log.i(TAG, "Zero-cloud local agent ready epoch=" + epoch);
     startWatchdogLocked(process, epoch, socketPath);
     notifyObservers();
@@ -427,71 +446,68 @@ public final class AlphaLocalAgentRunner {
     }
     int code = exitCode;
     serial.execute(() -> {
-      if (childProcess != process || activeEpoch != epoch) return;
+      if (childProcess != process) return;
       Log.i(TAG, "Local agent epoch=" + epoch + " exited code=" + code);
       cancelWatchdogLocked();
       AgentService.channel().retire(epoch);
       childProcess = null;
+      childEpoch = 0L;
       activeSocket = null;
-      activeToken = null;
-      if (!desiredRunning) {
-        phase = Phase.STOPPED;
-        notifyObservers();
-        return;
-      }
-      failOrScheduleRestartLocked("exit", "Local agent exited with code " + code);
+      failOrScheduleRestartLocked(epoch, "exit", "Local agent exited with code " + code);
     });
   }
 
   private void startWatchdogLocked(Process process, long epoch, Path socketPath) {
     cancelWatchdogLocked();
     watchdogTask = serial.scheduleWithFixedDelay(() -> {
-      if (childProcess != process || activeEpoch != epoch || phase != Phase.RUNNING || !desiredRunning) return;
+      if (childProcess != process || status.epoch() != epoch || status.phase() != Phase.RUNNING) return;
       if (!process.isAlive() || !socketAccepts(socketPath)) {
         Log.w(TAG, "Local agent watchdog detected dead process/socket for epoch=" + epoch);
         teardownChildLocked();
-        failOrScheduleRestartLocked("unhealthy", "Local agent stopped accepting connections");
+        failOrScheduleRestartLocked(epoch, "unhealthy", "Local agent stopped accepting connections");
       }
     }, WATCHDOG_INTERVAL_MS, WATCHDOG_INTERVAL_MS, TimeUnit.MILLISECONDS);
   }
 
-  private void failOrScheduleRestartLocked(String reason, String detail) {
-    if (!desiredRunning || restartAttempt >= MAX_RESTART_ATTEMPTS) {
-      failLocked(reason, detail);
-      return;
-    }
-    long delayMs = HealthPolicy.restartDelay(restartAttempt++);
-    phase = Phase.STARTING;
-    failureReason = null;
-    errorDetail = null;
-    notifyObservers();
-    cancelRestartLocked();
-    restartTask = serial.schedule(() -> {
-      if (desiredRunning && phase != Phase.RUNNING) {
-        launchLocked(lastEnvironment, lastConsent);
+  private void failOrScheduleRestartLocked(long epoch, String reason, String detail) {
+    synchronized (lifecycleLock) {
+      if (status.epoch() != epoch) return;
+      if (restartAttempt >= MAX_RESTART_ATTEMPTS) {
+        failLocked(epoch, reason, detail);
+        return;
       }
-    }, delayMs, TimeUnit.MILLISECONDS);
+      status = Status.starting(epoch);
+      notifyObservers();
+      cancelRestartLocked();
+      restartTask = serial.schedule(() -> {
+        long next;
+        synchronized (lifecycleLock) {
+          if (status.epoch() != epoch || status.phase() != Phase.STARTING) return;
+          next = beginLaunch(false);
+        }
+        launchLocked(next, lastEnvironment, lastConsent);
+      }, HealthPolicy.restartDelay(restartAttempt++), TimeUnit.MILLISECONDS);
+    }
   }
 
-  private void failLocked(String reason, String detail) {
-    cancelWatchdogLocked();
-    phase = Phase.FAILED;
-    failureReason = reason;
-    errorDetail = detail;
-    notifyObservers();
+  private void failLocked(long epoch, String reason, String detail) {
+    synchronized (lifecycleLock) {
+      if (status.epoch() != epoch) return;
+      cancelWatchdogLocked();
+      status = new Status(Phase.FAILED, epoch, reason, detail);
+      notifyObservers();
+    }
   }
 
   private void teardownChildLocked() {
     cancelWatchdogLocked();
-    long retiringEpoch = activeEpoch;
+    long retiringEpoch = childEpoch;
     Process stopping = childProcess;
     Path retiringSocket = activeSocket;
     childProcess = null;
     activeSocket = null;
-    activeToken = null;
-    if (retiringEpoch > 0L) {
-      AgentService.channel().retire(retiringEpoch);
-    }
+    if (retiringEpoch > 0L) AgentService.channel().retire(retiringEpoch);
+    childEpoch = 0L;
     if (stopping != null) {
       stopping.destroy();
       try {

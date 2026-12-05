@@ -1,0 +1,150 @@
+package ai.alphacompute.nativeapp.notes
+
+import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NotesLogicTest {
+
+    private fun createStore(
+        persistence: NotesPersistence = InMemoryNotesPersistence(),
+        probe: BinderBrokerProbe = object : BinderBrokerProbe {
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
+            override fun unbind() = Unit
+        },
+    ): NotesStore {
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        return NotesStore(transport, persistence)
+    }
+
+    @Test
+    fun sqliteSchemaAndChecklistCodecRoundTripSpecialCharacters() {
+        assertTrue(NotesDbSchema.CREATE_NOTES_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS notes"))
+        assertTrue(NotesDbSchema.CREATE_NOTES_TABLE_SQL.contains("checklist_json TEXT NOT NULL"))
+        assertTrue(NotesDbSchema.CREATE_META_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS meta"))
+
+        val items = listOf(
+            ChecklistItem("c1", "Buy \"oat\" milk", checked = false),
+            ChecklistItem("c2", "Pack 65W charger\n+ cable", checked = true),
+            ChecklistItem("c3", "", checked = false),
+        )
+        val encoded = NotesDbSchema.serializeChecklist(items)
+        val decoded = NotesDbSchema.deserializeChecklist(encoded)
+        assertEquals(items, decoded)
+        assertEquals(NoteTint.SAGE, NotesDbSchema.parseTint("SAGE"))
+        assertEquals(NoteTint.DEFAULT, NotesDbSchema.parseTint("unknown"))
+    }
+
+    @Test
+    fun durablePersistenceSurvivesSimulatedProcessRestart() {
+        val sharedDb = InMemoryNotesPersistence()
+        val firstLaunch = createStore(sharedDb)
+        val noteId = firstLaunch.createNote(initialTitle = "Persisted Across Kill", initialBody = "SQLite verified")
+        firstLaunch.togglePin(noteId)
+        firstLaunch.setNoteTint(noteId, NoteTint.MIST)
+        firstLaunch.toggleChecklistItem("note-groceries", "g1")
+
+        // Simulate `am force-stop` and cold relaunch reading from the same backing database
+        val relaunched = createStore(sharedDb)
+        val reloaded = relaunched.uiState.value.notes.firstOrNull { it.id == noteId }
+        assertNotNull("Newly created note must survive restart", reloaded)
+        assertEquals("Persisted Across Kill", reloaded!!.title)
+        assertEquals("SQLite verified", reloaded.body)
+        assertTrue(reloaded.isPinned)
+        assertEquals(NoteTint.MIST, reloaded.tint)
+
+        val groceries = relaunched.uiState.value.notes.first { it.id == "note-groceries" }
+        assertTrue(groceries.checkedItems.any { it.id == "g1" })
+    }
+
+    @Test
+    fun togglingChecklistItemUpdatesUncheckedAndCheckedPartitions() {
+        val store = createStore()
+        val before = store.uiState.value.notes.first { it.id == "note-groceries" }
+        assertEquals(4, before.uncheckedItems.size)
+        assertEquals(2, before.checkedItems.size)
+
+        store.toggleChecklistItem("note-groceries", "g1")
+        val after = store.uiState.value.notes.first { it.id == "note-groceries" }
+        assertEquals(3, after.uncheckedItems.size)
+        assertEquals(3, after.checkedItems.size)
+        assertTrue(after.checkedItems.any { it.id == "g1" })
+
+        store.toggleChecklistItem("note-groceries", "g1")
+        val reverted = store.uiState.value.notes.first { it.id == "note-groceries" }
+        assertEquals(4, reverted.uncheckedItems.size)
+    }
+
+    @Test
+    fun pinningAndUnpinningMovesNotesBetweenPinnedAndOthersSections() {
+        val store = createStore()
+        val initialPartitions = NotesOrganizer.filterAndPartition(store.uiState.value.notes, "")
+        assertEquals(2, initialPartitions.pinned.size)
+        assertEquals(4, initialPartitions.others.size)
+
+        store.togglePin("note-packing")
+        val afterPin = NotesOrganizer.filterAndPartition(store.uiState.value.notes, "")
+        assertEquals(3, afterPin.pinned.size)
+        assertEquals("note-packing", afterPin.pinned.first().id)
+
+        store.togglePin("note-groceries")
+        val afterUnpin = NotesOrganizer.filterAndPartition(store.uiState.value.notes, "")
+        assertEquals(2, afterUnpin.pinned.size)
+        assertTrue(afterUnpin.others.any { it.id == "note-groceries" })
+    }
+
+    @Test
+    fun searchMatchesChecklistItemsAndEmptyNoteDiscardsOnClose() {
+        val store = createStore()
+        val matches = NotesOrganizer.filterAndPartition(store.uiState.value.notes, "sourdough")
+        assertEquals("note-groceries", matches.pinned.single().id)
+        assertTrue(matches.others.isEmpty())
+
+        val createdId = store.createNote()
+        assertEquals(createdId, store.uiState.value.editingNoteId)
+        store.closeEditor()
+        assertNull(store.uiState.value.notes.firstOrNull { it.id == createdId })
+    }
+
+    @Test
+    fun askAlphaOverflowUsesLiveBinderWhenConnectedAndAppendsCleanly() = runTest {
+        val liveProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() = Unit
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                return BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"summary":"3 flight items left to pack before departure.","actionItems":["Pack 65W USB-C GaN charger","Pack SIM ejector pin"]}""",
+                )
+            }
+        }
+        val store = createStore(probe = liveProbe)
+        store.openNote("note-packing")
+        store.askAlphaAboutNote("note-packing")
+
+        val analysis = store.uiState.value.alphaAnalysis
+        assertNotNull(analysis)
+        assertFalse(AntiSlopGuard.containsCannedAck(analysis!!.summary))
+        assertEquals("3 flight items left to pack before departure.", analysis.summary)
+
+        store.appendAnalysisToNote("note-packing")
+        assertNull(store.uiState.value.alphaAnalysis)
+        val updated = store.uiState.value.notes.first { it.id == "note-packing" }
+        assertTrue(updated.body.contains("3 flight items left"))
+    }
+}

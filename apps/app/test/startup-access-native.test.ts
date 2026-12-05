@@ -26,6 +26,12 @@ it("Reads Android requestability and only asks the selected Access permission", 
     expect(Option.getOrUndefined(off)?.requestable).toBe(false);
     expect(world.settings.permissionRequests).toEqual(["camera"]);
     expect(world.settings.opened).toEqual([]);
+
+    // spec/app/image/index.md, "Every access the startup walkthrough offers is one the image grants": all-files access is Android's preinstalled grant, read and never asked for
+    expect(Option.getOrUndefined(await runtime.runPromise(SystemSettings.use((settings) => settings.startupAccess("FilesAccess"))))).toEqual({ grant: "Granted", on: true, requestable: false });
+    world.files.access = "denied";
+    expect(Option.getOrUndefined(await runtime.runPromise(SystemSettings.use((settings) => settings.askStartupAccess("FilesAccess"))))).toEqual({ grant: "Denied", on: true, requestable: false });
+    expect(world.settings.permissionRequests).toEqual(["camera"]);
   } finally {
     await runtime.dispose();
   }

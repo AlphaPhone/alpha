@@ -5,8 +5,9 @@ import * as Pages from "../../gen/app__settings.effect.vibe"
 import { CarrierSetup } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { type Nearby, WiFi } from "../platform/index.vibe"
-import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed } from "../runtime/index.vibe"
+import { type Due, type Job, type SentBy, From, answer, applying, contained, due, following, hearing, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
+import { joined } from "./join.egress.vibe"
 
 /** The networks the last scan found, kept beside the machine that counts them: the rows of the Network page. */
 export service Found {
@@ -30,15 +31,10 @@ const found = Layer.effect(Found, effect {
 effect function scanned(scan: number): Network.Event!!(WiFi | Found | Network.Machine) {
   const { scan: result, networks } = try (try WiFi).scan()
   const event: Network.Event = { type: "scanned", scan, result, found: result === "Found" ? networks.length : 0 }
-  if (Network.enabled(try (try Network.Machine).get(), event)) {
+  if (Network.enabled(try (try Network.Machine).get(), event, "Phone")) {
     try (try Found).set(result === "Found" ? networks : [])
   }
   return event
-}
-
-// spec/app/settings/network.md, "Only Android's answer to the newest join settles it, and the phone is then read again; a wrong password is said only of a join that had one"
-effect function joined(attempt: number, name: string, security: Network.Security, passphrase: string): Network.Event!!WiFi {
-  return { type: "joinAnswered", join: attempt, joined: try (try WiFi).join(name, security, Redacted.make(passphrase)), at: untimed }
 }
 
 // spec/app/settings/network.md, "Only the newest read is taken: Android's own flags for the active network, or unknown when it could not say"
@@ -49,21 +45,21 @@ effect function connectivity(reading: number): Network.Event!!WiFi {
     : { type: "connectivityRead", reading, answered: false, online: false, validated: false, portal: false }
 }
 
-function carryNetwork(fx: Network.Effect): Job<Network.Event, WiFi | Found | Network.Machine, []> {
+function carryNetwork(fx: Network.Effect): Job<Network.Event, WiFi | Found | Network.Machine, SentBy<Network.Sender>> {
   return match (fx) {
-    when { tag: "ScanNearby", let scan }: answer("scan", scanned(scan), { type: "scanned", scan, result: "ScanUnavailable", found: 0 });
-    when { tag: "JoinNetwork", let join, let name, let security, let passphrase }: answer("join", joined(join, name, security, Network.declassifyPassphraseToJoin(passphrase)), { type: "joinAnswered", join, joined: "NotConnected", at: untimed });
-    when { tag: "ReadConnectivity", let reading }: answer("connectivity", connectivity(reading), { type: "connectivityRead", reading, answered: false, online: false, validated: false, portal: false });
+    when { tag: "ScanNearby", let scan }: answer("scan", scanned(scan), { type: "scanned", scan, result: "ScanUnavailable", found: 0 }, From.phone);
+    when { tag: "JoinNetwork", let join, let name, let security, let passphrase }: answer("join", joined(join, name, security, passphrase), { type: "joinAnswered", join, joined: "NotConnected", at: untimed }, From.phone);
+    when { tag: "ReadConnectivity", let reading }: answer("connectivity", connectivity(reading), { type: "connectivityRead", reading, answered: false, online: false, validated: false, portal: false }, From.phone);
   }
 }
 
-function networkTimers(state: Network.Network): ReadonlyArray<Due<Network.Event, []>> {
+function networkTimers(state: Network.Network): ReadonlyArray<Due<Network.Event, SentBy<Network.Sender>>> {
   const waits: ReadonlyArray<[boolean, string, number, Network.Event]> = [
     [state.scanning.read.status === "Loading", "scan", state.scanning.due, { type: "giveUpOnScan", now: untimed }],
     [state.joining.read.status === "Loading", "join", state.joining.due, { type: "giveUpOnJoin", now: untimed, at: untimed }],
     [state.reading.read.status === "Loading", "connectivity", state.reading.due, { type: "giveUpOnReading", now: untimed }],
   ]
-  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Network.Event, []>(key, at, event)] : []))
+  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Network.Event, SentBy<Network.Sender>>(key, at, event, From.phone)] : []))
 }
 
 const pollNetwork = started(effect {
@@ -80,8 +76,8 @@ const pollNetwork = started(effect {
   const ticks = Stream.switchMap(active, (on) => on ? Stream.fromSchedule(Schedule.spaced("15 seconds")) : Stream.empty)
   try Stream.runForEach(ticks, effect () => {
     const state = try machine.get()
-    if ((try pages.get()).page === "NetworkPage" && (try device.showing()) && Network.canRescan(state, untimed)) {
-      try contained(machine.send({ type: "rescan", at: untimed }), "auto rescan nearby networks")
+    if ((try pages.get()).page === "NetworkPage" && (try device.showing()) && Network.canRescan(state, untimed, "Phone")) {
+      try contained(machine.send({ type: "rescan", at: untimed }, From.phone), "auto rescan nearby networks")
     }
   })
 }, "network nearby auto rescan")
@@ -89,7 +85,7 @@ const pollNetwork = started(effect {
 const network = Layer.provideMerge(together(
   reacting(Network, { carry: carryNetwork, timers: networkTimers }),
   // spec/app/settings/network.md, "Opening the page scans and reads whether the phone is online, each unless already asked, with ten seconds to answer"; spec/app/settings/network.md, "Leaving the page retires what it asked and forgets what it found; a join in flight is Android's and goes on"
-  following(Pages.Machine, (state) => state.page === "NetworkPage", Network.Machine, (shown): Network.Event => (shown ? { type: "opened", at: untimed } : { type: "leave" })),
+  following(Pages.Machine, (state) => state.page === "NetworkPage", Network.Machine, (shown): Network.Event => (shown ? { type: "opened", at: untimed } : { type: "leave" }), From.phone),
   applying(Network.Machine, (state) => state.found === 0, effect (empty) => { if (empty) try (try Found).set([]) }),
   pollNetwork,
 ), found)
@@ -113,21 +109,21 @@ effect function copied(copy: number, value: string): Carrier.Event!!CarrierSetup
 
 const missingEid: Carrier.Field = { kind: "Imei", index: -1, status: "Missing", value: "" }
 
-function carryCarrier(fx: Carrier.Effect): Job<Carrier.Event, CarrierSetup, []> {
+function carryCarrier(fx: Carrier.Effect): Job<Carrier.Event, CarrierSetup, SentBy<Carrier.Sender>> {
   return match (fx) {
-    when { tag: "ReadIdentifiers", let reading }: answer("read", identifiers(reading), { type: "identifiersRead", reading, ok: false, identifiers: [], esim: false, smsChoice: false });
-    when { tag: "ReadEid", let eidReading }: answer("eid", eidOf(eidReading), { type: "eidRead", eidReading, eid: missingEid });
-    when { tag: "CopyIdentifier", let copy, let value }: answer("copy", copied(copy, value), { type: "copyAnswered", copy, ok: false });
+    when { tag: "ReadIdentifiers", let reading }: answer("read", identifiers(reading), { type: "identifiersRead", reading, ok: false, identifiers: [], esim: false, smsChoice: false }, From.phone);
+    when { tag: "ReadEid", let eidReading }: answer("eid", eidOf(eidReading), { type: "eidRead", eidReading, eid: missingEid }, From.phone);
+    when { tag: "CopyIdentifier", let copy, let value }: answer("copy", copied(copy, value), { type: "copyAnswered", copy, ok: false }, From.phone);
   }
 }
 
-function carrierTimers(state: Carrier.Carrier): ReadonlyArray<Due<Carrier.Event, []>> {
+function carrierTimers(state: Carrier.Carrier): ReadonlyArray<Due<Carrier.Event, SentBy<Carrier.Sender>>> {
   const waits: ReadonlyArray<[boolean, string, number, Carrier.Event]> = [
     [state.read.read.status === "Loading", "read", state.read.due, { type: "giveUpOnRead", now: untimed }],
     [state.eidRead.read.status === "Loading", "eid", state.eidRead.due, { type: "giveUpOnEid", now: untimed }],
     [state.copying.read.status === "Loading", "copy", state.copying.due, { type: "giveUpOnCopy", now: untimed }],
   ]
-  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Carrier.Event, []>(key, at, event)] : []))
+  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Carrier.Event, SentBy<Carrier.Sender>>(key, at, event, From.phone)] : []))
 }
 
 const carrier = together(
@@ -142,6 +138,7 @@ const carrier = together(
     }),
     Carrier.Machine,
     (shown): Carrier.Event => shown ? { type: "show" } : { type: "hideCarrier" },
+    From.phone,
   ),
 )
 

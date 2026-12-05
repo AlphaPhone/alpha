@@ -50,12 +50,20 @@ which was meant, where the old phone went to its home screen. So the prompt
 tells the agent that the phone's screens are its views and Home is the home
 screen, and that a request to go to one of these screens by its name, with no
 directions, route or travel asked for, means that screen, shown with VIEWS
-without asking. When the person asks to start a new text and gives only its
-recipient, the system prompt directs the model to open the addressed
-conversation with an empty composer. A request to create a contact with only
-a phone number once met an unnecessary request for a name, so the prompt
-directs the model to open the new-contact form with the number alone, for the
-person to review and save.
+without asking. Told "Tap Notes" on Home, the model opened Notes with VIEWS,
+where the [screen-control rule](../app/assistant/context.md) presses the
+visible Notes control. A sentence that called that press `screen_press`
+changed nothing: `screen_press` is an operation of `PROPOSE_DEVICE_ACTION`,
+not a tool the model sees, and the press sentence beside it excluded Home. So
+the prompt tells the agent that tap, press or click followed by the whole name
+of a control the screen description lists, Home's tiles included, is
+`PROPOSE_DEVICE_ACTION` with a `screen_press` of that whole label, never VIEWS, and
+that a request to open or show an app on Home is VIEWS. When the person asks
+to start a new text and gives only its recipient, the system prompt directs
+the model to open the addressed conversation with an empty composer. A
+request to create a contact with only a phone number once met an unnecessary
+request for a name, so the prompt directs the model to open the new-contact
+form with the number alone, for the person to review and save.
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
 it. The new-event form gets start and end in ISO timestamps with the
@@ -81,19 +89,30 @@ nothing. The prompt also grounds Alpha in its actual on-screen setup paths
 and capability boundaries: exact labels for connecting Gmail (`Inbox >
 Connect Gmail` or `Settings > Account > Google > Connect Google`, not a phone
 settings change or nonexistent providers), Calendar, Slack, Telegram,
-Voice/Listening, and Permissions; using the open Settings or Account section
+Voice/Listening, and Permissions; Home editing, which the agent cannot do
+itself and answers without opening any view; saving a password; clearing
+Browser history; and Contacts access, which Contacts asks for and App
+Permissions does not hold (without these paths the model gave a generic
+Android launcher's, Chrome's or a made-up one); using the open Settings or Account section
 identifier instead of repeating already-open steps or guessing unseen screen
-contents; explaining plainly when Contacts, Phone, or Messages are
-unavailable because they belong only to the Alpha phone system image (not
-the installed Alpha app on stock Android) while using them normally when
-offered; changing the volume, the appearance and the text size itself when
-asked, and explaining plainly that Alpha cannot change other Android system
-settings (such as brightness, Wi-Fi, Bluetooth, battery saver, or Do Not
-Disturb) directly, opening the matching Settings section instead; and
-telling the owner to tap Open or Approve on an existing approval card rather
-than re-proposing when they confirm in chat. The model still decides what a
-request means; nothing matches the owner's words, and nothing is taken out
-of a reply. The words are in `apps/agent/host/character.json`.
+contents; pressing a control the screen description lists when the owner
+asks to tap, press, open, show, select, switch to or turn it on, a tab
+included, with `PROPOSE_DEVICE_ACTION`'s `screen_press` (on Home, only a
+request to tap, press or click it, open or show there being VIEWS), rather than telling them to tap it, a consequential one reaching
+them as a review card; reading a listed toggle's value, so a toggle listed
+off is not on; using the Contacts, Phone and Messages operations whenever
+they are offered, and only when a request needs one that is not offered
+explaining plainly that it comes with the Alpha phone system image (not the
+installed Alpha app on stock Android); changing the volume, the appearance and
+the text size itself when asked, and explaining plainly that Alpha cannot
+change other Android system settings (such as brightness, Wi-Fi, Bluetooth,
+battery saver, or Do Not Disturb) directly, opening the matching Settings
+section instead; and calling `DECIDE_PENDING_REVIEW` with the exact
+`reviewId` from `PENDING_REVIEWS` when the owner confirms, declines, or
+picks an option on a waiting review card rather than re-proposing, while
+keeping Wallet transfers tap-only. The model still decides what a request
+means; nothing matches the owner's words, and nothing is taken out of a
+reply. The words are in `apps/agent/host/character.json`.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
@@ -237,7 +256,7 @@ The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
-`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
+`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -306,7 +325,7 @@ Safari.
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -318,7 +337,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_MESSAGES_TODAY", "TELEGRAM_READ_DAY"
@@ -710,9 +729,10 @@ the agent's drafts and revises, approves or declines one, and asks what
 changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
 reads the account's status and takes each sign-in step, signs out, lists
 chats by filter, folder and search, reads a chat's history, a current
-account or chat photo, and media from a named message in its chat, searches
-messages, sends, edits, deletes, reacts,
-marks read, mutes, says which chat
+account or chat photo, media from a named message in its chat, and a peer's
+profile and group members, updates the owner's profile and photo, searches
+messages, sends text or media, edits, deletes, reacts, forwards, pins or
+unpins, marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
 the agent's proposals. The phone applies a request body limit in bytes
 before each of these writes reaches the agent:
@@ -720,6 +740,7 @@ before each of these writes reaches the agent:
 - control stop: 1024
 - each local-LLM mode, activate and delete request: 1024
 - each Telegram account write: the Telegram module's own limit
+- each Slack file upload: the Slack module's own limit
 
 A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
@@ -897,6 +918,7 @@ pure val pageRoutesMessaging: List[Route] = List(
   { method: Post, path: "/api/slack/accounts/{accountId}/messages/edit", stream: false },
   { method: Post, path: "/api/slack/accounts/{accountId}/messages/delete", stream: false },
   { method: Post, path: "/api/slack/accounts/{accountId}/reactions", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", stream: false },
   { method: Get, path: "/api/slack/accounts/{accountId}/search", stream: false },
   { method: Get, path: "/api/slack/drafts", stream: false },
   { method: Post, path: "/api/slack/drafts/{draftId}/revise", stream: false },
@@ -919,11 +941,16 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Get, path: "/api/telegram/account/history", stream: false },
   { method: Get, path: "/api/telegram/account/search", stream: false },
   { method: Post, path: "/api/telegram/account/send", stream: false },
+  { method: Post, path: "/api/telegram/account/send-media", stream: false },
   { method: Post, path: "/api/telegram/account/edit", stream: false },
   { method: Post, path: "/api/telegram/account/delete", stream: false },
   { method: Post, path: "/api/telegram/account/react", stream: false },
+  { method: Post, path: "/api/telegram/account/forward", stream: false },
+  { method: Post, path: "/api/telegram/account/pin", stream: false },
   { method: Post, path: "/api/telegram/account/read", stream: false },
   { method: Post, path: "/api/telegram/account/mute", stream: false },
+  { method: Get, path: "/api/telegram/account/profile", stream: false },
+  { method: Post, path: "/api/telegram/account/me/profile", stream: false },
   { method: Get, path: "/api/telegram/account/resolve", stream: false },
   { method: Post, path: "/api/telegram/account/front", stream: false },
   { method: Get, path: "/api/telegram/account/proposals", stream: false },
@@ -931,7 +958,7 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
 type RequestBodyLimit = { path: str, bytes: int }
-pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
+pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/code", bytes: 1024 },
@@ -940,14 +967,19 @@ pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/sign-in/back", bytes: 1024 },
   { path: "/api/telegram/account/sign-out", bytes: 64 },
   { path: "/api/telegram/account/send", bytes: 16384 },
+  { path: "/api/telegram/account/send-media", bytes: 6291456 },
   { path: "/api/telegram/account/edit", bytes: 16384 },
   { path: "/api/telegram/account/delete", bytes: 4096 },
   { path: "/api/telegram/account/react", bytes: 1024 },
+  { path: "/api/telegram/account/forward", bytes: 4096 },
+  { path: "/api/telegram/account/pin", bytes: 1024 },
   { path: "/api/telegram/account/read", bytes: 1024 },
   { path: "/api/telegram/account/mute", bytes: 1024 },
+  { path: "/api/telegram/account/me/profile", bytes: 6291456 },
   { path: "/api/telegram/account/front", bytes: 256 },
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
-  { path: "/api/telegram/account/proposals/decline", bytes: 256 }
+  { path: "/api/telegram/account/proposals/decline", bytes: 256 },
+  { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))
@@ -1153,7 +1185,8 @@ and limit. History takes the chat, cursor and limit. A photo read names a
 user, chat or channel key and the signed decimal revision Telegram supplied.
 A media read names the chat by its user, chat or channel key, the message
 by its positive decimal number, and the signed decimal media id Telegram
-supplied.
+supplied. A profile read names the peer by its user, chat or channel key,
+a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
 its name. The phone's native digest inbox reads a result page for its
 client by the same `clientId` pattern.
@@ -1223,6 +1256,9 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/search", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
   { method: Get, path: "/api/telegram/account/search", key: "cursor", kind: AnyQuery, value: "", example: "120" },
   { method: Get, path: "/api/telegram/account/search", key: "limit", kind: AnyQuery, value: "", example: "20" },
+  { method: Get, path: "/api/telegram/account/profile", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "chat:20" },
+  { method: Get, path: "/api/telegram/account/profile", key: "offset", kind: PatternQuery, value: "0|[1-9][0-9]{0,6}", example: "0" },
+  { method: Get, path: "/api/telegram/account/profile", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
   { method: Get, path: "/api/telegram/account/resolve", key: "name", kind: AnyQuery, value: "", example: "@sam" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
@@ -1333,8 +1369,12 @@ phone's own provider, `alpha-local-llm`, whether or not the agent was given
 a way to reach the phone's model. Without one, eliza finds no handler for
 the pinned provider and the turn fails; it never falls through to Cloud,
 which would answer it and bill the owner's account. In Cloud mode and with
-the owner's own key nothing is pinned. Being signed in to Alpha Cloud, for
-mail or anything else, never changes this.
+the owner's own key nothing is pinned. The pin lasts exactly as long as
+local mode; being signed in does not lift it while local mode is chosen.
+Account ends a local mode the owner never chose once they are signed in to a
+plan with AI ([account session](../app/account/session.md), "Signed in to an
+account whose plan allows AI, a language model or voice the owner never
+chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
 ```quint
 pure val localTextProvider: str = "alpha-local-llm"

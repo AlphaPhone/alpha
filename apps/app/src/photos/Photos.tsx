@@ -8,7 +8,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { chooserTakes, chooserTypes, memoryShown, type Density, type Event } from "../../gen/app__photos.ts";
+import { chooserTakes, chooserTypes, memoryShown, type Density, type Event, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -184,11 +184,11 @@ function PhotosSectionTabs({
   onSelectTab,
   onOpenMemory,
 }: {
-  readonly activeTab: "Library" | "Albums";
+  readonly activeTab: Tab;
   readonly memoryOpen: boolean;
   readonly memoryAvailable: boolean;
   readonly hasPrompts: boolean;
-  readonly onSelectTab: (tab: "Library" | "Albums") => void;
+  readonly onSelectTab: (tab: Tab) => void;
   readonly onOpenMemory: () => void;
 }) {
   return (
@@ -415,7 +415,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const inner = Boolean(selection) || inTrash || album !== undefined;
   const header = <AppHeader title={title} detail={inner} className={cn("shrink-0", inner ? launcherInnerHeader : launcherFirstHeader)}
     leading={inner ? <Button variant="ghost" size="icon" aria-label={selection ? "Cancel selection" : "Back to albums"}
-      onClick={() => selection ? cancelSelection() : void alpha.back()}>{selection ? <X /> : <ChevronLeft />}</Button>
+      onClick={() => selection ? cancelSelection() : inTrash ? binTalk({ type: "leave" }) : talk({ type: "closeAlbum" })}>{selection ? <X /> : <ChevronLeft />}</Button>
       : <AppBack alpha={alpha} firstPage label="Back to apps" />}>
     {selection && (inTrash ? binOwner({ type: "selectAll" }) : owner({ type: "selectAll" })) && <Button variant="ghost" className="h-11 px-3 text-body font-semibold whitespace-nowrap text-primary hover:text-primary" onClick={() => inTrash ? binTalk({ type: "selectAll" }) : talk({ type: "selectAll" })}>{allSelected ? "Deselect all" : "Select all"}</Button>}
     {!selection && (menu.length > 0 || scanFromMenu) && <Menu><MenuTrigger asChild><Button variant="ghost" size="icon" ref={toolsRef} aria-label="Photos tools"><Ellipsis /></Button></MenuTrigger>

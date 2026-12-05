@@ -29,14 +29,24 @@ export function soongNativePatch() {
     patchFile: asset("patches/soong-app-native/soong-app-native.patch") };
 }
 
+const brandingPatch = (name: string, directory: string, patchFileName: string) => {
+  const base = new URL(`../aosp/branding/${directory}/`, import.meta.url);
+  const manifestFile = fileURLToPath(new URL("manifest.json", base));
+  return {
+    name,
+    manifestFile,
+    manifestSha256: digest(readFileSync(manifestFile)),
+    patchFile: fileURLToPath(new URL(patchFileName, base)),
+  };
+};
+
 /** Source changes required in both Pixel image build and signing guests. */
 export function pixelImagePatches() {
-  const alarm = new URL("../aosp/branding/alarm-volume/", import.meta.url);
-  const manifestFile = fileURLToPath(new URL("manifest.json", alarm));
-  return [soongNativePatch(), {
-    name: "alpha-alarm-volume", manifestFile, manifestSha256: digest(readFileSync(manifestFile)),
-    patchFile: fileURLToPath(new URL("alpha-alarm-volume.patch", alarm)),
-  }];
+  return [
+    soongNativePatch(),
+    brandingPatch("alpha-alarm-volume", "alarm-volume", "alpha-alarm-volume.patch"),
+    brandingPatch("alpha-shared-storage", "shared-storage", "alpha-shared-storage.patch"),
+  ];
 }
 
 type SourceInputs = Pick<Parameters<typeof verifyDeviceSource>[0], "sourceRoot" | "patches"> & { readonly factory: string };

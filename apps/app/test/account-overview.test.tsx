@@ -17,7 +17,7 @@ import { formatLocalModelName } from "../src/account/ProviderView.tsx";
 import { accountRuntime } from "../src/account/index.tsx";
 import { accountProfile } from "../src/account/profile.vibe";
 import { shownSection } from "../src/account/sections.vibe";
-import { LLM_MODE_KEY, LOCAL_MODEL_KEY } from "../src/platform/index.vibe";
+import { LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY } from "../src/platform/index.vibe";
 import type { Resident as RootResident } from "../src/runtime/area.tsx";
 import { rooted, together, whole } from "../src/runtime/index.vibe";
 import { button, closeAll, drawn, press, pressOnTop, underAct } from "./alpha.tsx";
@@ -76,7 +76,7 @@ async function mountAccountPanel(overrides: Partial<AccountScene> = {}) {
 }
 
 describe("Account Overview polish", () => {
-  it("formats local model labels cleanly and hides the healthy resident card (spec/app/account/provider.md, \"Story: See where my requests go\"; spec/app/account/index.md, \"Story: Have the agent running\")", async () => {
+  it("formats local model labels cleanly and hides the healthy resident card (spec/app/account/provider.md, \"Story: See where my requests go\"; spec/app/account/index.md, \"Story: Have the agent running\"; spec/app/account/session.md, \"Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it\")", async () => {
     expect(formatLocalModelName("gemma-4-e2b-it-q4")).toBe("Gemma 4 E2B");
     expect(formatLocalModelName("qwen3.5-4b-q4")).toBe("Qwen 3.5 4B");
     expect(formatLocalModelName("gemma-4-e4b-it-q2xl")).toBe("Gemma 4 E4B");
@@ -84,12 +84,9 @@ describe("Account Overview polish", () => {
     expect(formatLocalModelName("custom-7b-q4", [{ id: "custom-7b-q4", name: "Custom 7B (Q4_K_M)" }])).toBe("Custom 7B");
     expect(formatLocalModelName("")).toBe("");
 
-    localStorage.setItem(LLM_MODE_KEY, "local");
-    localStorage.setItem(LOCAL_MODEL_KEY, "gemma-4-e2b-it-q4");
-    onTestFinished(() => {
-      localStorage.removeItem(LLM_MODE_KEY);
-      localStorage.removeItem(LOCAL_MODEL_KEY);
-    });
+    const kept = [[LLM_MODE_KEY, "local"], [LOCAL_MODEL_KEY, "gemma-4-e2b-it-q4"]] as const;
+    for (const [key, value] of kept) localStorage.setItem(key, value);
+    onTestFinished(() => { for (const [key] of kept) localStorage.removeItem(key); });
 
     const { runtime, host } = await mountAccountPanel({ signedIn: true });
     await awaitState(runtime, Session.Machine, (s) => s.known && s.account > 0);
@@ -100,6 +97,8 @@ describe("Account Overview polish", () => {
       expect(host.textContent).toContain("Gemma 4 E2B");
       expect(host.textContent).toContain("This phone");
     });
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": an On-Device pick an earlier build stored without a marker is kept as the owner's choice.
+    expect([localStorage.getItem(LLM_MODE_CHOSEN_KEY), localStorage.getItem(LLM_MODE_KEY)]).toEqual(["true", "local"]);
     expect(host.textContent).not.toContain("gemma-4-e2b-it-q4");
     expect(host.textContent).not.toContain("Resident agent");
     expect(host.textContent).not.toContain("Alpha assistant");

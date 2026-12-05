@@ -24,6 +24,19 @@ interface Flow {
 interface Taint { outer: boolean; inner: boolean }
 const taint = (outer: boolean, inner = outer): Taint => ({ outer, inner: outer || inner });
 
+/** Field and element type lookups shared by secrecy checking and sealing. */
+function typeAccessors({ resolve, fields }: Pick<Types, "resolve" | "fields">) {
+  const field = (t: Json | undefined, f: string): Json | undefined => {
+    const r = t && resolve(t);
+    return r?.kind === "rec" ? fields(r).find((x: Json) => x.fieldName === f)?.fieldType : undefined;
+  };
+  const elem = (t: Json | undefined): Json | undefined => {
+    const r = t && resolve(t);
+    return r?.kind === "list" || r?.kind === "set" ? r.elem : r?.kind === "fun" ? r.res : undefined;
+  };
+  return { field, elem };
+}
+
 /** Fails with every place a secret reaches that is not secret. */
 export function checkSecrets({ funs, vals, sig, inferred, where, variants, importedTypes = new Map() }: Flow, roles: Roles, { isSecret, typedef, resolve, fields, payload, ownerOf, named }: Types) {
   /** A type that is secret itself, directly or as an alias of one, or a list, set or map of such: what is read from it is secret. */
@@ -67,13 +80,8 @@ export function checkSecrets({ funs, vals, sig, inferred, where, variants, impor
   const rules = new Set([...roles.always, ...roles.sometimes, ...roles.steps.map((r) => r.name), ...roles.leadsTo,
     ...[...roles.laws, ...roles.opaques.flatMap((o) => o.laws)].map((l) => l.name), ...(roles.refines ? [roles.refines.fn] : [])]);
   const found = new Set<string>();
-  /** The field `f` of a record type, as declared. */
-  const field = (t: Json | undefined, f: string): Json | undefined => {
-    const r = t && resolve(t);
-    return r?.kind === "rec" ? fields(r).find((x: Json) => x.fieldName === f)?.fieldType : undefined;
-  };
+  const { field, elem } = typeAccessors({ resolve, fields });
   const mapKey = (t: Json | undefined): Json | undefined => { const r = t && resolve(t); return r?.kind === "fun" ? r.arg : undefined; };
-  const elem = (t: Json | undefined): Json | undefined => { const r = t && resolve(t); return r?.kind === "list" || r?.kind === "set" ? r.elem : r?.kind === "fun" ? r.res : undefined; };
   // Types as the spec declares them: an inferred type may have lost the name of a secret type to unification.
   const result = (d: Json): Json => d.typeAnnotation?.res ?? sig(d).result;
   /** The declared type of a record value: the place it goes into, else the named type with its fields (preserving its name). */
@@ -249,11 +257,7 @@ const OPERATORS = new Set(["iadd", "isub", "imul", "ilt", "ilte", "igt", "igte",
 export function sealing({ funs, vals, sig, inferred, variants }: Omit<Flow, "where">, { isSecret, resolve, fields, payload, ownerOf, named }: Types) {
   const reveal = new Set<number>(), conceal = new Set<number>();
   const byName = new Map(funs.map((d) => [d.name as string, d]));
-  const field = (t: Json | undefined, f: string): Json | undefined => {
-    const r = t && resolve(t);
-    return r?.kind === "rec" ? fields(r).find((x: Json) => x.fieldName === f)?.fieldType : undefined;
-  };
-  const elem = (t: Json | undefined): Json | undefined => { const r = t && resolve(t); return r?.kind === "list" || r?.kind === "set" ? r.elem : r?.kind === "fun" ? r.res : undefined; };
+  const { field, elem } = typeAccessors({ resolve, fields });
   const record = (e: Json, slot: Json | undefined) => (slot && resolve(slot).kind === "rec" ? slot : named(inferred(e.id) ?? { kind: "none" }, "rec")?.type ?? inferred(e.id));
   const visit = (e: Json, slot?: Json): void => {
     if (slot) {

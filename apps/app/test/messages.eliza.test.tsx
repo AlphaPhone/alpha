@@ -42,9 +42,8 @@ it('Open Messages and address a conversation by name or number from Ask Alpha (s
     await raiseConversation(alpha, runtime);
     await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free" && !state.unsettled);
     const before = await turnId(runtime);
-    const modelPrompt = /[0-9]/u.test(prompt) ? undefined : prompt;
-    await mine.script({ kind: "tool", name: tool, input }, modelPrompt);
-    await mine.script({ kind: "text", parts: ["[answer] Opening Messages."] }, modelPrompt);
+    await mine.script({ kind: "tool", name: tool, input }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] Opening Messages."] }, prompt);
     await fill("Message Alpha", prompt);
     await onScreen(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
@@ -107,7 +106,7 @@ it('Approve the resident agent\'s exact text once and read its recorded outcome 
   const review = button("Send this text")?.closest("[data-alpha-sms-review]");
   expect(review?.textContent).toContain(operation.body);
   expect(review?.textContent).toContain("(415) 555-0100");
-  expect(review?.textContent).toContain("SIM 1");
+  expect(review?.textContent).not.toContain("SIM 1");
   const proposals = await readProposals();
   const pending = proposals.find((one) => typeof one === "object" && one !== null && "id" in one && one.id === review?.getAttribute("data-alpha-review"));
   expect(pending).toMatchObject({ state: "pending", payload: { operation } });

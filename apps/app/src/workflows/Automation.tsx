@@ -2,7 +2,7 @@
 import { Alert, Button, ConfirmDialog, Input, Spinner, Switch, Textarea, WorkflowAction, WorkflowActions, WorkflowChoice, cn, focusRing } from "@repo/ui";
 import { Play, Repeat } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
-import { type Event, type Change, maxText } from "../../gen/app__workflows__automations.ts";
+import { type Event, type Change, maxText, reviewPreparationReady } from "../../gen/app__workflows__automations.ts";
 import { useMachine } from "../../gen/app__workflows__automations.react.ts";
 import type { Machine } from "../../gen/app__workflows__automations.effect.vibe";
 import type { Preset, When } from "../../gen/app__workflows__schedule.ts";
@@ -127,6 +127,7 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
     ? savedSchedule(draft.source.prompt) : editedSchedule(state.when, time, draft.zone);
   const reviewEdit = state.proposed === "Edit" || state.proposed === "Create";
   const reviewedTitle = reviewEdit ? draft.title : row?.title ?? draft.title;
+  const canConfirm = model.can({ type: "confirmChange" });
   const canSetCurrentTime = model.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
   const reviewedPower = state.review.showing && (state.proposed === "Enable" || state.proposed === "Disable")
     ? snapshot.power : undefined;
@@ -189,7 +190,7 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
             }} />
           </label>
         </fieldset> : <p className="text-sm text-muted-foreground">{schedule}</p>}
-        <EditFields key={number} initial={draft} canReview={model.can({ type: "setText", chars: 1 })}
+        <EditFields key={number} initial={draft} canReview={reviewPreparationReady(state) && model.can({ type: "setText", chars: 1 })}
           onReview={(title, instructions) => void runtime.runPromiseExit(reviewAutomation(title, instructions))} />
         <Button variant="ghost" disabled={!model.can({ type: "closeEditor" })} onClick={() => send({ type: "closeEditor" })}>Cancel</Button>
       </>}
@@ -217,14 +218,14 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
           <p className="leading-chat font-semibold">{reviewedPower ? `${reviewLabel(state.proposed)} “${reviewedPower.name}”?`
             : state.proposed === "Remove" ? `${menuLabel(row, "Remove")}?` : `${reviewLabel(state.proposed)}?`}</p>
           <div className="mt-6 flex flex-wrap gap-2.5">
-            <button type="button" onClick={() => send({ type: "confirmChange" })}
-              className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 py-2.5 text-base text-primary-foreground")}>Confirm {state.proposed === "Remove" ? menuLabel(row, "Remove") : reviewLabel(state.proposed)}</button>
+            {canConfirm && <button type="button" onClick={() => send({ type: "confirmChange" })}
+              className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 py-2.5 text-base text-primary-foreground")}>Confirm {state.proposed === "Remove" ? menuLabel(row, "Remove") : reviewLabel(state.proposed)}</button>}
             <button type="button" onClick={() => send({ type: "cancelReview" })}
               className={cn(focusRing, "min-h-11 rounded-full bg-secondary px-4.5 py-2.5 text-base")}>Cancel</button>
           </div>
         </div>
       )}
-      <ConfirmDialog open={state.review.showing && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
+      <ConfirmDialog open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
         confirmLabel={reviewLabel(state.proposed)} destructive={state.proposed === "Remove"}
         onConfirm={() => send({ type: "confirmChange" })} onCancel={() => send({ type: "cancelReview" })}>
         {reviewEdit ? `${draft.text} · ${schedule}` : undefined}

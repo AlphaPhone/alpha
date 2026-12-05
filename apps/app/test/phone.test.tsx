@@ -397,13 +397,10 @@ describe("Phone on an Alpha image", () => {
     const operation = { type: "phone_call", target: { kind: "contact", query } } as const;
     const current = () => Promise.resolve(true);
 
-    const choices = await alpha.runtime.runPromise(phoneContactChoices(query));
-    const choice = choices.tag === "Choices" && choices.options.length === 1 ? choices.options.at(0) : undefined;
-    if (choice === undefined) throw new Error("expected one exact choice");
-    expect(choice.number).toBe("+14155550100");
+    const reviewed = await alpha.runtime.runPromise(phoneContactChoices(query));
+    if (reviewed.tag !== "Exact") throw new Error("expected a sole match to resolve directly to Exact");
+    expect(reviewed.selected.number).toBe("+14155550100");
     expect(await alpha.runtime.runPromise(phoneAction(operation, current))).toMatchObject({ kind: "refused" });
-    const reviewed = await alpha.runtime.runPromise(pickPhoneContact(query, choice));
-    if (reviewed.tag !== "Exact") throw new Error("expected the chosen number's review");
     expect([world.telephony.placed, world.telephony.dialed]).toEqual([[], []]);
 
     const provider = world.telephony.people.find((person) => person.id === reviewed.selected.contact);
@@ -414,14 +411,20 @@ describe("Phone on an Alpha image", () => {
     expect(await alpha.runtime.runPromise(phoneAction(operation, current, reviewed.selected))).toMatchObject({ kind: "refused" });
     expect([world.telephony.placed, world.telephony.dialed]).toEqual([[], []]);
 
-    const revised = await alpha.runtime.runPromise(phoneContactChoices(query));
-    if (revised.tag !== "Choices" || !revised.options[0]) throw new Error("expected the replacement number as a fresh choice");
-    const exact = await alpha.runtime.runPromise(pickPhoneContact(query, revised.options[0]));
-    if (exact.tag !== "Exact") throw new Error("expected a fresh number review");
+    const exact = await alpha.runtime.runPromise(phoneContactChoices(query));
+    if (exact.tag !== "Exact") throw new Error("expected a fresh exact number review");
     expect(await alpha.runtime.runPromise(phoneAction(operation, current, exact.selected))).toEqual({
       kind: "applied", result: { kind: "phone-call", status: "placed", contact: true },
     });
     expect([world.telephony.placed, world.telephony.dialed]).toEqual([["+14155550122"], []]);
+
+    provider.phoneNumbers.push({ number: "+14155550198", type: "work" });
+    provider.revision += 1;
+    const multiple = await alpha.runtime.runPromise(phoneContactChoices(query));
+    if (multiple.tag !== "Choices" || multiple.options.length !== 2) throw new Error("expected multiple numbers to require a choice");
+    const picked = await alpha.runtime.runPromise(pickPhoneContact(query, multiple.options[1]));
+    if (picked.tag !== "Exact") throw new Error("expected picked second number to resolve to Exact");
+    expect(picked.selected.number).toBe("+14155550198");
   });
 
   it(`Gates ordinary calls on Android's carrier and emergency readings (spec/app/phone/index.md, "Story: Know when a call is live")`, async () => {
@@ -590,11 +593,9 @@ describe("Phone on an Alpha image", () => {
     const review = textReview(world.notes.owner, "reviewed-voicemail", { type: "voicemail_read_selected" });
     const { alpha, runtime } = await openReviewedVoicemail(world, review);
     await until(alpha, alpha.runtime, Voicemail, (state) => state.list.status === "Loaded" && state.items === 1);
-    await pressVoicemailRow();
-    await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.carrierText && state.audio.status === "Loaded");
     await askOverPhone(alpha, runtime);
 
-    const ask = async (prompt: string) => {
+    const ask = async (prompt: string, offered = "Approve") => {
       const reads = review.pendingReads;
       world.ask.nextReplyChunks = ["Review the open voicemail on your phone."];
       world.ask.nextActions = () => {
@@ -608,8 +609,15 @@ describe("Phone on an Alpha image", () => {
       await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
       await press("Send");
       await until(alpha, runtime, Conversation, (state) => review.pendingReads > reads && state.turn.reply === "Complete");
-      await vi.waitFor(() => expect(button("Approve")).toBeDefined());
+      await vi.waitFor(() => expect(button(offered)).toBeDefined());
     };
+    await ask("What does this voicemail say?", "Decline");
+    expect([document.body.textContent?.includes("Open a voicemail in Phone to share it."), button("Approve")]).toEqual([true, undefined]);
+    await press("Decline");
+    await vi.waitFor(() => expect(review.rejections).toEqual([review.proposal.id]));
+    review.proposal = { ...review.proposal, id: "reviewed-open-voicemail", state: "pending" };
+    await pressVoicemailRow();
+    await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.carrierText && state.audio.status === "Loaded");
     await ask("Please read the voicemail I have open.");
     expect(review.receipts).toEqual([]);
     await pressVoicemailRow(true);
@@ -931,10 +939,9 @@ describe("The call strip on an Alpha image", () => {
     const alpha = await mountedImage(world);
 
     const fromContacts = await alpha.runtime.runPromise(phoneContactChoices("Shaw"));
-    expect(fromContacts).toEqual({
-      tag: "Choices",
-      more: false,
-      options: [{ contact: "200", lookup: "lookup-200", name: "Shaw Walters", number: shawNumber }],
+    expect(fromContacts).toMatchObject({
+      tag: "Exact",
+      selected: { contact: "200", lookup: "lookup-200", name: "Shaw Walters", number: shawNumber, query: "Shaw" },
     });
 
     world.telephony.people = world.telephony.people.filter((person) => person.id !== "200");
@@ -946,17 +953,13 @@ describe("The call strip on an Alpha image", () => {
     });
     const fromThreads = await alpha.runtime.runPromise(phoneContactChoices("Shaw", true));
     expect(fromThreads).toEqual({
-      tag: "Choices",
-      more: false,
-      options: [{ source: "thread", contact: "thread:5", name: "Shaw Walters", number: shawNumber }],
+      tag: "Exact",
+      selected: { source: "thread", contact: "thread:5", name: "Shaw Walters", number: shawNumber, query: "Shaw" },
     });
-    if (fromThreads.tag !== "Choices") throw new Error("expected thread fallback choice");
-    const picked = await alpha.runtime.runPromise(pickPhoneContact("Shaw", fromThreads.options[0]));
-    expect(picked.tag).toBe("Exact");
-    if (picked.tag !== "Exact") throw new Error("expected exact reviewed thread contact");
-    expect(await alpha.runtime.runPromise(currentPhoneContact(picked.selected))).toBe(true);
+    if (fromThreads.tag !== "Exact") throw new Error("expected exact reviewed thread contact");
+    expect(await alpha.runtime.runPromise(currentPhoneContact(fromThreads.selected))).toBe(true);
 
     world.telephony.threadNames = { [shawNumber]: "Someone Else" };
-    expect(await alpha.runtime.runPromise(currentPhoneContact(picked.selected))).toBe(false);
+    expect(await alpha.runtime.runPromise(currentPhoneContact(fromThreads.selected))).toBe(false);
   });
 });

@@ -25,9 +25,10 @@ import { citationLookup, pending, pendingKey, pendingContracts, changesLedger, r
 import { dafnyVersion, entry, installedProgram, isUnsure, otherToolBuild, recall, remembered, store, certifyInstallation, collectGarbage, explainMisses, isActionEntry, openCache, withStableInstallation, type Memory } from "./cache.ts";
 import { generated, instantiated, keepLast, mirrorGen, publishGen, typecheckAll, unstaged, proofUnits, proofFiles, strayProofFiles } from "./units.ts";
 import { simulation, type Simulation } from "./simulate.ts";
+import { vibestackCommand } from "./skill-links.ts";
 import { runTasks } from "./tasks.ts";
 import { tests } from "./testing/check.ts";
-import { sha, digest, indent, packageScripts, pruneSidecars, configuredSnapshot, watchStamp, testInputs, readSrc, codeDirs, codeDirOf, owner, specOwnerPaths, projectRoot, allDone, UNREAD, workspacePackages, fileDigestIfExists, filesUnder, withSpecDir, SIMULATIONS, TRACES, type Citation, type Reported, type SrcFile, type WatchedPath } from "./util.ts";
+import { sha, digest, indent, packageScripts, pruneSidecars, configuredSnapshot, watchStamp, testInputs, readSrc, codeDirs, codeDirOf, owner, specOwnerPaths, projectRoot, allDone, pool, UNREAD, workspacePackages, fileDigestIfExists, filesUnder, withSpecDir, SIMULATIONS, TRACES, type Citation, type Reported, type SrcFile, type WatchedPath } from "./util.ts";
 import { profile, type TestProfile } from "./testing/profile.ts";
 
 export { readSpecs, parseSpec, expandListHelpers, type Spec, type Rule, type Story } from "./parse.ts";
@@ -621,6 +622,13 @@ async function typecheck(memory: Memory, root: string, dir: string, compiler: "v
   return { ok: r.ok, out: lines.filter((line) => !line.startsWith("bundled:///") && !local(line)).join("\n"), cacheable, extraFiles };
 }
 
+/**
+ * What one package's tests are given of the memory the check may use, so that the packages tested at once fit in it:
+ * an application's journeys, each beside a real agent and compiling its sources on a cold cache, reach 4 GB on one
+ * worker, and a 16 GB box running every package's tests at once lets the kernel kill whichever is largest.
+ */
+const TEST_PACKAGE_BYTES = 5 * 1024 ** 3;
+
 type CheckPhase = "generation" | "simulation" | "types" | "proof" | "tests" | "traces" | "explore" | "review";
 type EndPhase = (at?: number) => void;
 type StartPhase = (phase: CheckPhase) => EndPhase;
@@ -702,7 +710,7 @@ function takeGuardSnapshot(root: string, config: ReturnType<typeof loadConfig>, 
 
 function sourcesChanged(root: string, snap: GuardSnapshot, srcFiles: readonly SrcFile[]): boolean {
   const specsChanged = JSON.stringify(loadConfig(root).spec) !== snap.specConfigKey
-    || !sameEntries(snap.specDigests, specFiles(root).map((file): [string, string] => [file, fileDigestIfExists(path.join(root, file))]));
+    || !sameEntries(snap.specDigests, specFiles(root).sort().map((file): [string, string] => [file, fileDigestIfExists(path.join(root, file))]));
   const proofsChanged = !sameEntries(snap.proofDigests, proofFiles(root).map((file): [string, string] => [file, fileDigestIfExists(path.join(root, file))]));
   const afterDirs = codeDirs(root);
   const srcChanged = !sameEntries(snap.srcStamps, srcStampEntries(root, afterDirs)) && !isDeepStrictEqual(readSrc(root), srcFiles);
@@ -959,7 +967,7 @@ async function checkLocked(root: string, accept: false | "frozen" | "reviews" | 
           }
           else {
             const code = ["src", "test"].filter((d) => fs.existsSync(path.join(root, dir, d)));
-            types(!code.length, code.length ? `${code.join(" and ")} exist but there is no tsconfig.json, so nothing checks them against the generated contract; run \`spec init\` to add one` : "skipped: there is no tsconfig.json and no src/ or test/");
+            types(!code.length, code.length ? `${code.join(" and ")} exist but there is no tsconfig.json, so nothing checks them against the generated contract; run \`${vibestackCommand("init")}\` to add one` : "skipped: there is no tsconfig.json and no src/ or test/");
           }
         }
       }
@@ -968,6 +976,31 @@ async function checkLocked(root: string, accept: false | "frozen" | "reviews" | 
       ledger = proofs.ledger;
       if (!allOk) skip("tests, traces and explore", restates);
       else {
+        if (config.stages.tests === "skip") {
+          skip("tests", "disabled by vibestack config");
+        } else {
+          const tested = observe?.("tests");
+          const testsRemembered = new Set<string>();
+          const maxWorkers = Math.max(1, Math.floor(os.availableParallelism() / Math.max(1, dirs.length * activePeerCount())));
+          const usable = Math.min(os.totalmem(), process.constrainedMemory() || Number.POSITIVE_INFINITY);
+          const packagesAtOnce = Math.max(1, Math.floor(usable / TEST_PACKAGE_BYTES));
+          const allTestRows = await withSpecDir(config.spec.dir, () => pool(dirs, (dir) =>
+            tests(root, dir, specs, (key, ran, keep) => {
+              if (!key.startsWith("static-v1:")) testsRemembered.add(dir);
+              return remembered(memory, entry(root, "tests", dir, { inputs: key }), ran, keep);
+            }, mode, memory.fresh, config.stages.tests === "vitest", {
+              maxWorkers,
+              onCitations: (rows) => { citationDirs++; collectedCitations.push(...rows); },
+            }), packagesAtOnce));
+          for (let i = 0; i < dirs.length; i++) {
+            const ranSuite = allTestRows[i].some(([ok, , summary, , where]) => ok && summary === "pass" && where?.endsWith("run test"));
+            if (ranSuite && !testsRemembered.has(dirs[i])) manifestSafe = false;
+            for (const r of allTestRows[i]) report(within(dirs[i], result(r)));
+          }
+          tested?.();
+        }
+        // The pages are explored once the tests are done: a dev server, its browser and every package's tests at once
+        // outgrow a 16 GB box, and the kernel then kills whichever of them is largest.
         const exploreRemembered = new Map<string, number>();
         const explored = config.stages.explore === "skip" ? undefined : observe?.("explore");
         const explorePromise = config.stages.explore === "skip"
@@ -979,27 +1012,6 @@ async function checkLocked(root: string, accept: false | "frozen" | "reviews" | 
             }, mode, root)))
             .finally(() => explored?.());
         if (explorePromise) running.push(explorePromise.catch(() => {}));
-        if (config.stages.tests === "skip") {
-          skip("tests", "disabled by vibestack config");
-        } else {
-          const tested = observe?.("tests");
-          const testsRemembered = new Set<string>();
-          const maxWorkers = Math.max(1, Math.floor(os.availableParallelism() / Math.max(1, dirs.length * activePeerCount())));
-          const allTestRows = await withSpecDir(config.spec.dir, () => allDone(dirs.map((dir) =>
-            tests(root, dir, specs, (key, ran, keep) => {
-              if (!key.startsWith("static-v1:")) testsRemembered.add(dir);
-              return remembered(memory, entry(root, "tests", dir, { inputs: key }), ran, keep);
-            }, mode, memory.fresh, config.stages.tests === "vitest", {
-              maxWorkers,
-              onCitations: (rows) => { citationDirs++; collectedCitations.push(...rows); },
-            }))));
-          for (let i = 0; i < dirs.length; i++) {
-            const ranSuite = allTestRows[i].some(([ok, , summary, , where]) => ok && summary === "pass" && where?.endsWith("run test"));
-            if (ranSuite && !testsRemembered.has(dirs[i])) manifestSafe = false;
-            for (const r of allTestRows[i]) report(within(dirs[i], result(r)));
-          }
-          tested?.();
-        }
         const traced = observe?.("traces");
         await loadConformanceDomains(root, dirs, scripts, machines, loadDomain);
         const tracesRemembered = new Map<string, number>();
@@ -1302,9 +1314,9 @@ const COMMANDS = [
   ["accept", "[<directory>] [unproved] [--timings]", "sign off what was reviewed (with \"signOff\": true), or record the obligations that are simulated only; reruns only what changed since the last check; --timings prints phase durations"],
   ["new", "[<path>]", "fill an empty spec/index.md, or write a starter spec/<path>/index.md"],
   ["init", "[<directory>] [--mode vibelang|typescript|specs-only] [--exclude <dirs>] [--yes]", "set up Vibestack in a project"],
-  ["link", "[<directory>]", "create or refresh gitignored agent skill symlinks and the git hook that registers worktrees (postinstall-safe)"],
+  ["link", "[<directory>]", "create or refresh gitignored agent skill symlinks and the git hook that registers worktrees (postinstall-safe); a workspace root a release before 0.3.3 made gains the template's overrides it lacks, then one pnpm install"],
   ["upgrade", "[version] [--dry-run] [--from <path>] [--force]", "upgrade Vibestack, managed assets, and aligned toolchain pins"],
-  ["doctor", "[<directory>] [--install-dafny]", "check Node, pnpm, Dafny 4.11 and its Z3, Quint, Chromium, skills, and manifest"],
+  ["doctor", "[<directory>] [--install-dafny | --install]", "check Node, pnpm, Dafny 4.11 and its Z3, Quint, Chromium, skills, and manifest; install Dafny, or every tool check runs"],
   ["cache why", "[<directory>] [--json]", "say which part of each key changed where a result was produced again"],
   ["conformance", "[<module>] [--nightly]", "run conformance drivers and traces for one or all modules"],
   ["explore", "[<directory>] [--nightly]", "run Bombadil page exploration"],
@@ -1314,6 +1326,8 @@ const COMMANDS = [
   ["tests", "[<directory>]", "generate tests from a package's declared contracts"],
   ["stories", "gen [--watch] [--check]", "generate component stories"],
   ["tokens", "build|check|apply", "build, check or change design tokens"],
+  ["emulate", "audit|status|capture|verify [options]", "audit external services, inspect emulator verification status, capture real API shapes, or verify emulator parity"],
+  ["qa", "plan|run|record|status|clean [options]", "plan and run cached, change-scoped story-driven QA over spec/**/*.md stories"],
   ["tasks", "[<task>…]", "run the workspace's tasks through Turborepo and its cache"],
   ["worktrees", "[--json] | add <name> --purpose <text> [--base <ref>] | note <path> <purpose> | hook uninstall", "list this repository's worktrees with their class, size and purpose, add one, record why it exists, or remove the hooks that register them"],
   ["clean", "[--json] [--apply] [--idle] [--orphans] [--machine] [--days <n>]", "show what stale worktrees and agent leftovers take; --apply removes them"],
@@ -1673,7 +1687,7 @@ function parseUpgradeArgs(args: string[]): { version?: string; dryRun: boolean; 
 export async function main(argv = process.argv.slice(2)) {
   let root = process.cwd();
   let [command, ...args] = argv;
-  if (command && !["tasks", "create", "stories", "tokens"].includes(command)) {
+  if (command && !["tasks", "create", "stories", "tokens", "emulate", "qa"].includes(command)) {
     const sep = args.indexOf("--");
     if (sep >= 0) args.splice(sep, 1);
   }
@@ -1689,6 +1703,7 @@ export async function main(argv = process.argv.slice(2)) {
       const job = hosted ? process.env.GITHUB_JOB : undefined;
       const fixture = job === "vibestack-fixture-selftests";
       const preparing = process.env.npm_lifecycle_event === "prepare";
+      if (preparing && process.env.VIBESTACK_SKIP_PREPARE === "1") return;
       const precomputeInstall = preparing && job === "vibestack-precompute-simulations" && process.env.npm_command === "install"
         && process.env.GITHUB_WORKSPACE === root
         && process.env.GITHUB_WORKFLOW_REF?.startsWith(`${process.env.GITHUB_REPOSITORY}/.github/workflows/ci.yml@`);
@@ -1715,7 +1730,7 @@ export async function main(argv = process.argv.slice(2)) {
       accept: ["unproved", "--timings"],
       watch: [],
       link: [],
-      doctor: ["--install-dafny"],
+      doctor: ["--install-dafny", "--install"],
       cache: ["why", "--json"],
       explore: ["--nightly"],
     };
@@ -1771,8 +1786,8 @@ export async function main(argv = process.argv.slice(2)) {
       const summary = await upgradeProject(root, upgradeOpts);
       console.log(formatUpgradeResult(summary));
       if (summary.doctor && !summary.doctor.ok) process.exitCode = 1;
-    } else if (command === "doctor" && args.every((arg) => arg === "--install-dafny")) {
-      const report = await doctor(root, { installDafny: args.includes("--install-dafny") });
+    } else if (command === "doctor" && takes([], ["--install-dafny"], ["--install"])) {
+      const report = await doctor(root, { install: args.includes("--install") ? "all" : args.includes("--install-dafny") ? "dafny" : "none" });
       console.log(formatDoctorReport(report));
       process.exitCode = report.ok ? 0 : 1;
     } else if (command === "cache" && args[0] === "why" && args.slice(1).every((arg) => arg === "--json")) {
@@ -1802,6 +1817,10 @@ export async function main(argv = process.argv.slice(2)) {
       // Each is a command line of its own, reading its arguments after its name (stories/cli.ts, design/cli.ts).
       process.argv.splice(2, 1);
       await (command === "stories" ? import("./stories/cli.ts") : import("./design/cli.ts"));
+    } else if (command === "emulate") {
+      process.exitCode = await (await import("./emulate/cli.ts")).runEmulateCommand(args, root);
+    } else if (command === "qa") {
+      process.exitCode = await (await import("./qa/cli.ts")).runQaCommand(args, root);
     } else if (command === "tests" && takes([], ["*"])) {
       await (await import("./testing/generate.ts")).main(args[0]);
     } else if (command === "new" && takes([], ["*"])) {

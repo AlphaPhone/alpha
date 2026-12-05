@@ -76,6 +76,7 @@ export function useStartupPanel(onEscape: () => void) {
  */
 export function StartupAccessPanel({ rows, current, review = false, place, continueReady = true, native, notice, onAct, onReview, onContinue, onSkip, onDone }: StartupAccessPanelProps) {
   const said = notice ? notices[notice] : undefined;
+  const activeIndex = !review && current ? rows.findIndex((row) => row.access === current) : -1;
   const { headingRef, content } = useStartupPanel(() => {
     if (review) onDone?.();
   });
@@ -84,14 +85,41 @@ export function StartupAccessPanel({ rows, current, review = false, place, conti
       <DialogContent {...content}>
         <div className="m-auto flex w-full max-w-90 flex-col">
           <DialogTitle ref={headingRef} tabIndex={-1} className={startupHeading}>Access</DialogTitle>
-          {place ? <p role="status" className="mb-2 text-center text-sm leading-chat text-muted-foreground">Step {place.step} of {place.count}</p> : null}
-          <ol>
-            {rows.map(({ reviewable, ...row }) => (
+          {place ? (
+            <div className="mb-4 flex flex-col items-center gap-2.5">
+              <p role="status" className="text-center text-sm leading-chat font-medium text-muted-foreground tabular-nums">
+                Step {place.step} of {place.count}
+              </p>
+              <div aria-hidden data-alpha-access-progress="" className="flex w-full max-w-44 items-center gap-1.5">
+                {Array.from({ length: place.count }, (_, index) => {
+                  const stepNumber = index + 1;
+                  const active = stepNumber === place.step;
+                  const completed = stepNumber < place.step;
+                  return (
+                    <span
+                      key={stepNumber}
+                      className={
+                        active
+                          ? "h-1.5 flex-[1.6] rounded-full bg-alpha transition-all"
+                          : completed
+                            ? "h-1.5 flex-1 rounded-full bg-alpha/35 transition-all"
+                            : "h-1.5 flex-1 rounded-full bg-border transition-all"
+                      }
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+          <ol className="flex flex-col">
+            {rows.map(({ reviewable, ...row }, index) => (
               <StartupAccessRow
                 key={row.access}
                 {...row}
                 native={native}
                 current={row.access === current}
+                upcoming={activeIndex >= 0 && index > activeIndex}
+                divider={index !== activeIndex - 1 && index < rows.length - 1}
                 onAct={onAct && row.action ? () => onAct(row.access) : undefined}
                 onReview={onReview && reviewable ? () => onReview(row.access) : undefined}
               />

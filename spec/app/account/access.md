@@ -17,6 +17,10 @@ sign-in from [Session](./session.md) reads them again.
 
 ### The switches are held as the phone last read them back, with which ones were saved since and not yet confirmed
 
+Only the owner, at the phone, switches; the phone reads and saves them, and
+says when the sign-in changes, Alpha restarts or is erased. Neither the
+agent nor a card it shows reaches a switch.
+
 ```quint
 import read as R from "../../kit/read"
 import outside as O from "./outside"
@@ -27,6 +31,12 @@ type Trouble = Fine | NotSaved
 type Effect = ReadAccess({ check: int }) | SaveAccess({ ticket: int, mail: bool, calendar: bool })
 type AgentAccess = { known: Access, unsure: Access, read: R::Read, saving: bool, ticket: int, trouble: Trouble }
 type Moved = { state: AgentAccess, out: List[Effect] }
+
+type Sender = Owner | Phone
+
+pure def owns(by: Sender): bool = by == Owner
+
+pure def answers(by: Sender): bool = by == Phone
 
 pure val off: Access = { mail: false, calendar: false }
 
@@ -52,13 +62,13 @@ pure def stepASwitchIsShownOnOnlyAsReadBack(before: AgentAccess, via: str, after
 ### The switches are read from the phone, and only the newest reading is taken
 
 ```quint
-pure def canReadAccess(a: AgentAccess): bool = a.read.status != R::Loading
+pure def canReadAccess(a: AgentAccess, by: Sender): bool = answers(by) and a.read.status != R::Loading
 
-pure def readAccess(a: AgentAccess): Moved = { state: { ...a, read: R::ask(a.read) }, out: List(ReadAccess({ check: a.read.ticket + 1 })) }
+pure def readAccess(a: AgentAccess, by: Sender): Moved = { state: { ...a, read: R::ask(a.read) }, out: List(ReadAccess({ check: a.read.ticket + 1 })) }
 
-pure def canAccessRead(a: AgentAccess, ticket: int): bool = R::canAnswer(a.read, ticket)
+pure def canAccessRead(a: AgentAccess, ticket: int, by: Sender): bool = answers(by) and R::canAnswer(a.read, ticket)
 
-pure def accessRead(a: AgentAccess, ticket: int, ok: bool, mail: bool, calendar: bool): AgentAccess =
+pure def accessRead(a: AgentAccess, ticket: int, ok: bool, mail: bool, calendar: bool, by: Sender): AgentAccess =
   if (ok and not(a.saving)) { ...a, read: R::answer(a.read, true), known: { mail: mail, calendar: calendar }, unsure: off }
   else { ...a, read: R::answer(a.read, ok) }
 ```
@@ -70,20 +80,20 @@ reads back. A switch never read, or saved and not yet read back, is
 never written over.
 
 ```quint
-pure def canSetAccess(a: AgentAccess, which: Switch, on: bool, origin: O::Origin): bool =
-  not(a.saving) and O::acts(origin) and a.read.status == R::Loaded and a.unsure == off
+pure def canSetAccess(a: AgentAccess, which: Switch, on: bool, by: Sender): bool =
+  owns(by) and not(a.saving) and a.read.status == R::Loaded and a.unsure == off
 
-pure def setAccess(a: AgentAccess, which: Switch, on: bool, origin: O::Origin): Moved =
+pure def setAccess(a: AgentAccess, which: Switch, on: bool, by: Sender): Moved =
   val now = shown(a)
   val want = if (which == MailChanges) { ...now, mail: on } else { ...now, calendar: on }
   { state: { ...a, saving: true, ticket: a.ticket + 1, trouble: Fine,
       unsure: if (which == MailChanges) { ...a.unsure, mail: true } else { ...a.unsure, calendar: true } },
     out: List(SaveAccess({ ticket: a.ticket + 1, mail: want.mail, calendar: want.calendar })) }
 
-pure def canAccessSaved(a: AgentAccess, ticket: int): bool = a.saving and ticket == a.ticket
+pure def canAccessSaved(a: AgentAccess, ticket: int, by: Sender): bool = answers(by) and a.saving and ticket == a.ticket
 
-pure def accessSaved(a: AgentAccess, ticket: int, ok: bool): Moved =
-  readAccess({ ...a, saving: false, trouble: if (ok) Fine else NotSaved })
+pure def accessSaved(a: AgentAccess, ticket: int, ok: bool, by: Sender): Moved =
+  readAccess({ ...a, saving: false, trouble: if (ok) Fine else NotSaved }, by)
 
 pure def stepASaveWritesOnlyTheSwitchChanged(before: AgentAccess, after: AgentAccess, out: List[Effect]): bool =
   out.every(e => match e {
@@ -142,11 +152,11 @@ pure def sometimesNotSaved(a: AgentAccess): bool = a.trouble == NotSaved and a.r
 ### A new sign-in, or signing out, shows both switches off until they are read again for it
 
 ```quint
-pure def canReset(a: AgentAccess, signIn: int): bool = signIn >= 0
+pure def canReset(a: AgentAccess, signIn: int, by: Sender): bool = answers(by) and signIn >= 0
 
-pure def reset(a: AgentAccess, signIn: int): Moved =
+pure def reset(a: AgentAccess, signIn: int, by: Sender): Moved =
   val r = { ...a, unsure: { mail: true, calendar: true }, saving: false, read: O::retire(a.read), trouble: Fine }
-  if (signIn > 0) readAccess(r) else { state: r, out: List() }
+  if (signIn > 0) readAccess(r, by) else { state: r, out: List() }
 
 pure def stepANewSignInShowsNothingUntilReadBack(before: AgentAccess, via: str, after: AgentAccess): bool =
   via == "reset" implies (not(shown(after).mail) and not(shown(after).calendar) and not(after.saving))
@@ -161,11 +171,15 @@ pure def sometimesReadAgainForANewSignIn(a: AgentAccess): bool = a.unsure.mail a
 ### A restart reads the switches again and keeps a save cut short unconfirmed
 
 ```quint
-pure def restart(a: AgentAccess): Moved = readAccess({ ...a, saving: false, read: O::retire(a.read) })
+pure def canRestart(a: AgentAccess, by: Sender): bool = answers(by)
+
+pure def restart(a: AgentAccess, by: Sender): Moved = readAccess({ ...a, saving: false, read: O::retire(a.read) }, by)
 ```
 
 ### Erasing Alpha turns both switches off and refuses every answer still in flight
 
 ```quint
-pure def erase(a: AgentAccess): AgentAccess = { ...a, known: off, unsure: off, saving: false, read: O::retire(a.read), trouble: Fine }
+pure def canErase(a: AgentAccess, by: Sender): bool = answers(by)
+
+pure def erase(a: AgentAccess, by: Sender): AgentAccess = { ...a, known: off, unsure: off, saving: false, read: O::retire(a.read), trouble: Fine }
 ```

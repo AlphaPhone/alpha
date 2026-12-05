@@ -3,7 +3,7 @@ import type { DeviceOperation } from "@elizaos/agent"
 import { type AddressBookContact, type ContactCursor, type ContactDetail, type ContactDraft, type ContactDraftProblem, contactDraftProblem, isContactId } from "@elizaos/os-bridges"
 import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import type { Change, Effect as Out, Event, Sheet } from "../../gen/app__contacts.effect.vibe"
-import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
+import { Machine as PhoneMachine, clear } from "../../gen/app__phone.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import { Device, SystemSettings, draftOpened } from "../platform/index.vibe"
@@ -292,7 +292,9 @@ effect function openNewContact(form: Form, current: () => Promise<boolean>): boo
   if (!approved || !(try (try Device).showing())) return false
   const shell = try Shell
   if (!showing(try shell.get(), "Contacts") && !(try contained(shell.send({ type: "agentOpenView", view: "Contacts" }), "opening Contacts for the new contact"))) return false
-  if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the new contact beside Ask Alpha"))) return false
+  while ((try shell.get()).assistant === "Full" || (try shell.get()).assistant === "Sheet") {
+    if (!(try contained(shell.send({ type: "goBack" }), "showing the new contact editor clearly"))) break
+  }
   const contacts = try Contacts.Machine
   const settled = (state: Contacts.Contacts) => state.form !== "Shut" || Contacts.canCloseContact(state) || Contacts.canCompose(state) || Contacts.canComposeElsewhere(state)
   if (!settled(try contacts.get())) {
@@ -302,7 +304,6 @@ effect function openNewContact(form: Form, current: () => Promise<boolean>): boo
   if (!showing(try shell.get(), "Contacts")) return false
   if (Contacts.canCloseContact(try contacts.get()) && !(try contained(contacts.send({ type: "closeContact" }), "closing the open contact for the new one"))) return false
   const state = try contacts.get()
-  if (Contacts.canComposeElsewhere(state)) return try contained(contacts.send({ type: "composeElsewhere" }), "opening the phone's own contact editor")
   if (!Contacts.canCompose(state)) return false
   try (try Rows).set({ form, editBase: undefined, problem: undefined })
   if (!(try contained(contacts.send({ type: "compose" }), "opening the new contact"))) return false
@@ -317,6 +318,26 @@ effect function openNewContact(form: Form, current: () => Promise<boolean>): boo
 /** The agent's approved new contact: Contacts' form opens holding what the owner gave, and the owner saves it there. */
 export effect function draftContact(operation: NewContact, current: () => Promise<boolean>): unknown!!(Device | Shell | Contacts.Machine | Rows) {
   return draftOpened(operation, "contact-draft", try openNewContact(formOf(operation), current))
+}
+
+/** Save an agent-proposed new contact directly from Ask Alpha once the owner taps Save, without leaving chat. */
+export effect function saveNewContact(operation: NewContact, current: () => Promise<boolean>): unknown!!(Device | Telephony | PhoneMachine | Contacts.Machine) {
+  const ready = effect {
+    const approved = tryPromise(current) catch () => false
+    return approved && (try (try Device).showing()) && clear(try (try PhoneMachine).get())
+  }
+  if (!(try ready)) return draftOpened(operation, "contact-draft", false)
+  const form = formOf(operation)
+  const draft = draftFrom(undefined, linesOfForm(form, undefined))
+  if (contactDraftProblem(draft, { create: true }) !== null) return draftOpened(operation, "contact-draft", false)
+  const opened = readAddressBook("open contacts", (c) => c.open()) catch () => undefined
+  if (opened === undefined || !opened.writable || !(try ready)) return draftOpened(operation, "contact-draft", false)
+  const done = telephony("createContact", (c) => c.contacts.createContact(draft)) catch (failure) => (answered(false, failure).known ? { status: "refused" as const } : { status: "unknown" as const })
+  if (done.status === "unknown") return undefined
+  if (done.status !== "saved") return draftOpened(operation, "contact-draft", false)
+  const contacts = try Contacts.Machine
+  if (Contacts.canBookChanged(try contacts.get())) try ignore(contacts.send({ type: "bookChanged" }))
+  return draftOpened(operation, "contact-draft", true)
 }
 
 // spec/app/contacts/index.md, "A contact named by Messages opens on its card, and closing what Messages brought hands back to it"

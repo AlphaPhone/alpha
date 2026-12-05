@@ -1,7 +1,23 @@
 // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"
 
-/** Calendar's own machines, reached from Ask Alpha before Calendar was ever opened: they read the requests a reply filed and refresh after direct Calendar writes. */
+import type { AskedStore } from "./asked.ts"
+
+export interface CalendarPendingReview {
+  readonly id: string
+  readonly title: string
+  readonly detail: string
+  readonly approvable: boolean
+}
+
+export type CalendarDecisionOutcome =
+  | { readonly settled: true; readonly approved: boolean; readonly note: string }
+  | { readonly settled: false; readonly note: string }
+
+/** Calendar's own machines, reached from Ask Alpha before Calendar was ever opened: they read the requests a reply filed, summarize pending ones, decide them through Changes, and refresh after direct Calendar writes. */
 export service CalendarReviews {
+  readonly asked: AskedStore
   relist(): void!!
   syncNow(): void!!
+  pending(requestId: string): (CalendarPendingReview | undefined)!!
+  decide(requestId: string, approve: boolean): CalendarDecisionOutcome!!
 }

@@ -25,6 +25,8 @@ stay in native password screens and never cross the page bridge.
 A change sent to the vault is an attempt: sent once, and answered as done,
 refused or unknown. The pages wait for it only during the visit that sent
 it; it may still be answered after they are left.
+The site of a field the Browser asks to fill is named by an id of its own,
+never taken for a read's ticket or a change's.
 
 ```quint
 import read as R from "../../kit/read"
@@ -32,6 +34,7 @@ import review as V from "../../kit/review"
 import attempt as A from "../../kit/attempt"
 import entry as E from "./entry"
 
+type OriginId = int
 type Lock = Locked | Unlocking | Unlocked
 type Change = NoChange | Saving | Removing | Resetting
 type Service = Unknown | Unsupported | Alpha | Other | NoService
@@ -48,12 +51,12 @@ type Effect =
   | Reset({ task: int })
   | Status({ ticket: int })
   | AutofillSettings
-  | Fill({ origin: int })
+  | Fill({ origin: OriginId })
 type Vault = {
   open: bool, foreground: bool, lock: Lock, until: int, listing: R::Read, count: int, query: str,
   entry: E::Entry, password: E::SecretPassword,
   change: Change, job: A::Attempt, waiting: bool, damaged: bool, reset: V::Review,
-  status: R::Read, service: Service, browserFill: bool, opening: bool, field: int, notice: Notice,
+  status: R::Read, service: Service, browserFill: bool, opening: bool, field: OriginId, notice: Notice,
 }
 type Step = { state: Vault, out: List[Effect] }
 
@@ -71,6 +74,21 @@ pure def shown(v: Vault): bool = v.open and v.foreground
 pure def outstanding(v: Vault): bool = v.job.outcome == A::Sent
 
 pure def nextChange(job: A::Attempt): A::Attempt = A::dispatch(A::record(A::plan(job.id + 1)))
+```
+
+### The owner sends what a control of these pages does, and the phone sends its signals, its timers and the vault's answers
+
+Opening and leaving the pages, Alpha going to the background and coming
+back, the end of the unlock, a refresh, a field the Browser focused and
+every answer of the vault reach the vault's pages from the phone; nothing
+the phone sends unlocks, changes or fills a password.
+
+```quint
+type Sender = Owner | Phone
+
+pure def owns(by: Sender): bool = by == Owner
+
+pure def answers(by: Sender): bool = by == Phone
 ```
 
 ### What the simulator tries
@@ -103,44 +121,44 @@ pure val weight_answered = 8
 A change still under way is no longer waited for on the pages.
 
 ```quint
-pure def canEnter(v: Vault): bool = not(v.open) and v.foreground
+pure def canEnter(v: Vault, by: Sender): bool = answers(by) and not(v.open) and v.foreground
 
-pure def enter(v: Vault): Step =
+pure def enter(v: Vault, by: Sender): Step =
   val asked = R::ask(v.status)
   { state: { ...v, open: true, status: asked, notice: Quiet }, out: List(Observe({ paused: true }), Status({ ticket: asked.ticket })) }
 
 pure def locked(notice: Notice, v: Vault): Vault =
   { ...v, notice: notice, lock: Locked, listing: forget(v.listing), count: 0, query: "", entry: E::closed, password: "", reset: V::dismiss(V::revise(v.reset)) }
 
-pure def canLeave(v: Vault): bool = v.open
+pure def canLeave(v: Vault, by: Sender): bool = answers(by) and v.open
 
-pure def leave(v: Vault): Step =
+pure def leave(v: Vault, by: Sender): Step =
   { state: { ...locked(Quiet, v), open: false, waiting: false }, out: List(LockVault, Observe({ paused: false })) }
 ```
 
 ### Alpha going to the background locks the vault and forgets the form; coming back shows the pages locked
 
 ```quint
-pure def canBackground(v: Vault): bool = v.foreground
+pure def canBackground(v: Vault, by: Sender): bool = answers(by) and v.foreground
 
-pure def background(v: Vault): Step =
+pure def background(v: Vault, by: Sender): Step =
   { state: { ...locked(v.notice, v), foreground: false, waiting: false }, out: if (v.open) List(LockVault) else List() }
 
-pure def canComeBack(v: Vault): bool = not(v.foreground)
+pure def canComeBack(v: Vault, by: Sender): bool = answers(by) and not(v.foreground)
 
-pure def comeBack(v: Vault): Vault = { ...v, foreground: true }
+pure def comeBack(v: Vault, by: Sender): Vault = { ...v, foreground: true }
 ```
 
 ### Unlocking asks the vault, which asks the owner; once unlocked the list is read and the lock ends after the vault's window
 
 ```quint
-pure def canUnlock(v: Vault): bool = shown(v) and v.lock == Locked and not(v.damaged) and not(v.waiting)
+pure def canUnlock(v: Vault, by: Sender): bool = owns(by) and shown(v) and v.lock == Locked and not(v.damaged) and not(v.waiting)
 
-pure def unlock(v: Vault): Step = { state: { ...v, lock: Unlocking, notice: Quiet }, out: List(Unlock) }
+pure def unlock(v: Vault, by: Sender): Step = { state: { ...v, lock: Unlocking, notice: Quiet }, out: List(Unlock) }
 
-pure def canUnlocked(v: Vault, ok: bool, now: int, window: int): bool = v.lock == Unlocking and window > 0
+pure def canUnlocked(v: Vault, ok: bool, now: int, window: int, by: Sender): bool = answers(by) and v.lock == Unlocking and window > 0
 
-pure def unlocked(v: Vault, ok: bool, now: int, window: int): Step =
+pure def unlocked(v: Vault, ok: bool, now: int, window: int, by: Sender): Step =
   val asked = R::ask(v.listing)
   if (not(ok)) { state: { ...v, lock: Locked }, out: List() }
   else { state: { ...v, lock: Unlocked, until: now + window, listing: asked }, out: List(ReadList({ ticket: asked.ticket })) }
@@ -151,10 +169,10 @@ pure def unlocked(v: Vault, ok: bool, now: int, window: int): Step =
 A read that a lock overtook is refused, so a locked page never fills again.
 
 ```quint
-pure def canListed(v: Vault, ticket: int, found: Found, count: int): bool =
-  R::canAnswer(v.listing, ticket) and v.lock == Unlocked and count >= 0
+pure def canListed(v: Vault, ticket: int, found: Found, count: int, by: Sender): bool =
+  answers(by) and R::canAnswer(v.listing, ticket) and v.lock == Unlocked and count >= 0
 
-pure def listed(v: Vault, ticket: int, found: Found, count: int): Vault =
+pure def listed(v: Vault, ticket: int, found: Found, count: int, by: Sender): Vault =
   if (found == FoundLocked) { ...locked(Expired, v), entry: E::expire(v.entry) }
   else if (found == Unreadable) { ...v, listing: R::answer(v.listing, false), notice: Failed }
   else { ...v, listing: R::answer(v.listing, true), count: count }
@@ -166,30 +184,30 @@ pure def listed(v: Vault, ticket: int, found: Found, count: int): Vault =
 when nothing matches.
 
 ```quint
-pure def canSearch(v: Vault, query: str): bool = v.listing.status == R::Loaded
+pure def canSearch(v: Vault, query: str, by: Sender): bool = owns(by) and v.listing.status == R::Loaded
 
-pure def search(v: Vault, query: str): Vault = { ...v, query: query }
+pure def search(v: Vault, query: str, by: Sender): Vault = { ...v, query: query }
 ```
 
 ### The unlock ends at its time, dropping the typed password but keeping the rest of the form; Lock ends it at once and forgets the form
 
 ```quint
-pure def canExpire(v: Vault, now: int): bool = v.lock == Unlocked and now >= v.until
+pure def canExpire(v: Vault, now: int, by: Sender): bool = answers(by) and v.lock == Unlocked and now >= v.until
 
-pure def expire(v: Vault, now: int): Vault =
+pure def expire(v: Vault, now: int, by: Sender): Vault =
   { ...locked(Expired, v), entry: E::expire(v.entry) }
 
-pure def canLockNow(v: Vault): bool = shown(v) and v.lock == Unlocked and not(v.waiting)
+pure def canLockNow(v: Vault, by: Sender): bool = owns(by) and shown(v) and v.lock == Unlocked and not(v.waiting)
 
-pure def lockNow(v: Vault): Step = { state: locked(v.notice, v), out: List(LockVault) }
+pure def lockNow(v: Vault, by: Sender): Step = { state: locked(v.notice, v), out: List(LockVault) }
 ```
 
 ### Refresh reads the list and the autofill status again
 
 ```quint
-pure def canRefresh(v: Vault): bool = shown(v) and v.listing.status != R::Loading and v.status.status != R::Loading
+pure def canRefresh(v: Vault, by: Sender): bool = answers(by) and shown(v) and v.listing.status != R::Loading and v.status.status != R::Loading
 
-pure def refresh(v: Vault): Step =
+pure def refresh(v: Vault, by: Sender): Step =
   val status = R::ask(v.status)
   val listing = R::ask(v.listing)
   if (v.lock == Unlocked) {
@@ -258,38 +276,38 @@ pure def sometimesEmptyVault(v: Vault): bool = v.lock == Unlocked and v.listing.
 ```quint
 pure def editable(v: Vault): bool = shown(v) and v.lock == Unlocked and v.entry.form != E::Closed
 
-pure def canOpenNew(v: Vault): bool = shown(v) and v.lock == Unlocked and not(v.waiting)
+pure def canOpenNew(v: Vault, by: Sender): bool = owns(by) and shown(v) and v.lock == Unlocked and not(v.waiting)
 
-pure def openNew(v: Vault): Vault = { ...v, entry: E::startNew(v.entry), password: "" }
+pure def openNew(v: Vault, by: Sender): Vault = { ...v, entry: E::startNew(v.entry), password: "" }
 
-pure def canOpenEdit(v: Vault): bool = shown(v) and v.lock == Unlocked and not(v.waiting) and v.count > 0
+pure def canOpenEdit(v: Vault, by: Sender): bool = owns(by) and shown(v) and v.lock == Unlocked and not(v.waiting) and v.count > 0
 
-pure def openEdit(v: Vault): Vault = { ...v, entry: E::startEdit(v.entry), password: "" }
+pure def openEdit(v: Vault, by: Sender): Vault = { ...v, entry: E::startEdit(v.entry), password: "" }
 
-pure def canDetails(v: Vault, named: bool, website: bool): bool = editable(v)
+pure def canDetails(v: Vault, named: bool, website: bool, by: Sender): bool = owns(by) and editable(v)
 
-pure def details(v: Vault, named: bool, website: bool): Vault = { ...v, entry: E::details(v.entry, named, website) }
+pure def details(v: Vault, named: bool, website: bool, by: Sender): Vault = { ...v, entry: E::details(v.entry, named, website) }
 
-pure def canTypePassword(v: Vault, p: E::SecretPassword): bool = editable(v)
+pure def canTypePassword(v: Vault, p: E::SecretPassword, by: Sender): bool = owns(by) and editable(v)
 
-pure def typePassword(v: Vault, p: E::SecretPassword): Vault =
+pure def typePassword(v: Vault, p: E::SecretPassword, by: Sender): Vault =
   { ...v, password: p, entry: E::typePassword(v.entry, E::declassifyTyped(p)) }
 
-pure def canGenerate(v: Vault, chars: int): bool = editable(v) and not(v.waiting)
+pure def canGenerate(v: Vault, chars: int, by: Sender): bool = owns(by) and editable(v) and not(v.waiting)
 
-pure def generate(v: Vault, chars: int): Vault = { ...v, entry: E::generate(v.entry, chars), password: "" }
+pure def generate(v: Vault, chars: int, by: Sender): Vault = { ...v, entry: E::generate(v.entry, chars), password: "" }
 
-pure def canCloseForm(v: Vault): bool = v.entry.form != E::Closed
+pure def canCloseForm(v: Vault, by: Sender): bool = owns(by) and v.entry.form != E::Closed
 
-pure def closeForm(v: Vault): Vault = { ...v, entry: E::closed, password: "" }
+pure def closeForm(v: Vault, by: Sender): Vault = { ...v, entry: E::closed, password: "" }
 ```
 
 ### Save checks the form and then sends it to the vault, the typed password with it, once no earlier change is still unanswered
 
 ```quint
-pure def canSave(v: Vault): bool = editable(v) and not(outstanding(v))
+pure def canSave(v: Vault, by: Sender): bool = owns(by) and editable(v) and not(outstanding(v))
 
-pure def save(v: Vault): Step =
+pure def save(v: Vault, by: Sender): Step =
   val problem = E::problemOf(v.entry)
   val job = nextChange(v.job)
   if (problem != E::Fine) { state: { ...v, entry: { ...v.entry, problem: problem } }, out: List() }
@@ -302,9 +320,9 @@ pure def save(v: Vault): Step =
 ### Delete takes a second tap, then sends the removal once no earlier change is still unanswered
 
 ```quint
-pure def canRemove(v: Vault): bool = editable(v) and v.entry.form == E::Edit and not(outstanding(v))
+pure def canRemove(v: Vault, by: Sender): bool = owns(by) and editable(v) and v.entry.form == E::Edit and not(outstanding(v))
 
-pure def remove(v: Vault): Step =
+pure def remove(v: Vault, by: Sender): Step =
   val job = nextChange(v.job)
   if (not(v.entry.confirmDelete)) { state: { ...v, entry: E::armDelete(v.entry) }, out: List() }
   else { state: { ...v, change: Removing, job: job, waiting: true }, out: List(Remove({ task: job.id })) }
@@ -318,9 +336,9 @@ though a reset it confirms still leaves the vault repaired and an unlocked
 list is read again.
 
 ```quint
-pure def canAnswered(v: Vault, task: int, result: Result): bool = A::canConclude(v.job, task)
+pure def canAnswered(v: Vault, task: int, result: Result, by: Sender): bool = answers(by) and A::canConclude(v.job, task)
 
-pure def answered(v: Vault, task: int, result: Result): Step =
+pure def answered(v: Vault, task: int, result: Result, by: Sender): Step =
   val ended = {
     ...v, job: A::conclude(v.job, result == Done, result != Lost), waiting: false,
     damaged: v.damaged and not(v.change == Resetting and result == Done),
@@ -359,7 +377,7 @@ hands it to the phone's vault. Apart from these, the only thing read from
 it is whether it is empty ([Password entry](./entry.md)).
 
 ```quint
-pure def declassifyIntoField(p: E::SecretPassword): str = p
+pure def declassifyToField(p: E::SecretPassword): str = p
 
 pure def declassifyToVault(p: E::SecretPassword): str = p
 ```
@@ -414,7 +432,9 @@ pure def sometimesUnsure(v: Vault): bool = v.notice == Unsure and v.entry.form !
 ### A vault whose key was lost is damaged: it locks, forgets the form, and can only be reset
 
 ```quint
-pure def keyLost(v: Vault): Step =
+pure def canKeyLost(v: Vault, by: Sender): bool = answers(by)
+
+pure def keyLost(v: Vault, by: Sender): Step =
   { state: { ...locked(Failed, v), damaged: true }, out: if (v.lock != Locked) List(LockVault) else List() }
 ```
 
@@ -423,17 +443,17 @@ pure def keyLost(v: Vault): Step =
 The vault asks the owner to authenticate again before it erases anything.
 
 ```quint
-pure def canAskReset(v: Vault): bool = shown(v) and v.damaged and not(outstanding(v)) and not(v.reset.showing)
+pure def canAskReset(v: Vault, by: Sender): bool = owns(by) and shown(v) and v.damaged and not(outstanding(v)) and not(v.reset.showing)
 
-pure def askReset(v: Vault): Vault = { ...v, reset: V::present(V::revise(v.reset)) }
+pure def askReset(v: Vault, by: Sender): Vault = { ...v, reset: V::present(V::revise(v.reset)) }
 
-pure def canCancelReset(v: Vault): bool = v.reset.showing
+pure def canCancelReset(v: Vault, by: Sender): bool = owns(by) and v.reset.showing
 
-pure def cancelReset(v: Vault): Vault = { ...v, reset: V::dismiss(v.reset) }
+pure def cancelReset(v: Vault, by: Sender): Vault = { ...v, reset: V::dismiss(v.reset) }
 
-pure def canConfirmReset(v: Vault): bool = shown(v) and v.damaged and not(outstanding(v)) and V::canConfirm(v.reset)
+pure def canConfirmReset(v: Vault, by: Sender): bool = owns(by) and shown(v) and v.damaged and not(outstanding(v)) and V::canConfirm(v.reset)
 
-pure def confirmReset(v: Vault): Step =
+pure def confirmReset(v: Vault, by: Sender): Step =
   val job = nextChange(v.job)
   { state: { ...v, reset: V::confirm(v.reset), change: Resetting, job: job, waiting: true }, out: List(Reset({ task: job.id })) }
 ```
@@ -476,10 +496,10 @@ pure def sometimesResetAfterLeaving(v: Vault): bool = not(v.open) and outstandin
 ### The autofill status says whether Browser autofill is on and which service Android uses
 
 ```quint
-pure def canStatusRead(v: Vault, ticket: int, ok: bool, service: Service, browserFill: bool): bool =
-  R::canAnswer(v.status, ticket) and (ok implies service != Unknown)
+pure def canStatusRead(v: Vault, ticket: int, ok: bool, service: Service, browserFill: bool, by: Sender): bool =
+  answers(by) and R::canAnswer(v.status, ticket) and (ok implies service != Unknown)
 
-pure def statusRead(v: Vault, ticket: int, ok: bool, service: Service, browserFill: bool): Vault =
+pure def statusRead(v: Vault, ticket: int, ok: bool, service: Service, browserFill: bool, by: Sender): Vault =
   if (ok) { ...v, status: R::answer(v.status, true), service: service, browserFill: browserFill }
   else { ...v, status: R::answer(v.status, false) }
 ```
@@ -487,14 +507,14 @@ pure def statusRead(v: Vault, ticket: int, ok: bool, service: Service, browserFi
 ### "Use for autofill" opens Android's settings, offered only where Android has autofill and Alpha is not already chosen; coming back reads the status again
 
 ```quint
-pure def canUseForAutofill(v: Vault): bool =
-  shown(v) and not(v.opening) and (v.service == Other or v.service == NoService)
+pure def canUseForAutofill(v: Vault, by: Sender): bool =
+  owns(by) and shown(v) and not(v.opening) and (v.service == Other or v.service == NoService)
 
-pure def useForAutofill(v: Vault): Step = { state: { ...v, opening: true }, out: List(AutofillSettings) }
+pure def useForAutofill(v: Vault, by: Sender): Step = { state: { ...v, opening: true }, out: List(AutofillSettings) }
 
-pure def canSettingsClosed(v: Vault): bool = v.opening
+pure def canSettingsClosed(v: Vault, by: Sender): bool = answers(by) and v.opening
 
-pure def settingsClosed(v: Vault): Step =
+pure def settingsClosed(v: Vault, by: Sender): Step =
   val asked = R::ask(v.status)
   { state: { ...v, opening: false, status: asked }, out: List(Status({ ticket: asked.ticket })) }
 ```
@@ -502,9 +522,9 @@ pure def settingsClosed(v: Vault): Step =
 ### A sign-in field in the Browser names its site
 
 ```quint
-pure def canFieldFocused(v: Vault, origin: int): bool = v.browserFill
+pure def canFieldFocused(v: Vault, origin: OriginId, by: Sender): bool = answers(by) and v.browserFill
 
-pure def fieldFocused(v: Vault, origin: int): Vault = { ...v, field: origin }
+pure def fieldFocused(v: Vault, origin: OriginId, by: Sender): Vault = { ...v, field: origin }
 ```
 
 ### A password is filled only into a field of exactly the site it was saved for, while Alpha is shown
@@ -515,10 +535,10 @@ for the fill itself, and the password goes from the vault to the field:
 neither the Browser nor these pages ever hold it.
 
 ```quint
-pure def canFill(v: Vault, origin: int): bool =
-  v.browserFill and v.foreground and not(v.damaged) and v.field != 0 and origin == v.field
+pure def canFill(v: Vault, origin: OriginId, by: Sender): bool =
+  owns(by) and v.browserFill and v.foreground and not(v.damaged) and v.field != 0 and origin == v.field
 
-pure def fill(v: Vault, origin: int): Step = { state: { ...v, field: 0, notice: Filled }, out: List(Fill({ origin: origin })) }
+pure def fill(v: Vault, origin: OriginId, by: Sender): Step = { state: { ...v, field: 0, notice: Filled }, out: List(Fill({ origin: origin })) }
 
 pure def stepAPasswordFillsOnlyItsOwnSite(before: Vault, via: str, after: Vault, out: List[Effect]): bool =
   out.every(e => match e { | Fill(f) => via == "fill" and f.origin == before.field and before.field != 0 and before.browserFill | _ => true })

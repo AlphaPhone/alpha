@@ -1,5 +1,5 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/trash.md, "Story: Delete a note and get it back"
-import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogTitle, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
+import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, Sheet, SheetContent, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
 import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import * as Notes from "../../gen/app__notes.ts";
@@ -499,16 +499,20 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
       {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Pin unconfirmed" : "Transcript unconfirmed"}</Alert>}
       {state.play.status === "Failed" && <Alert variant="warn" className="mt-4">Playback failed</Alert>}
       {state.unconfirmed && <Alert variant="warn" className="mt-4">Couldn't stop playback</Alert>}
-      <Dialog open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, From.owner); }}>
-        <DialogContent aria-describedby={undefined}>
-          <DialogTitle>Review transcript</DialogTitle>
-          <div className="max-h-60 overflow-y-auto whitespace-pre-wrap">{pending?.lines.map((line) => <p key={`${line.at}:${line.t}`} className="mb-2">{line.t}</p>)}</div>
-          <div className="flex justify-end gap-2">
-            {voice.can(back, "Owner") && <Button variant="secondary" onClick={() => void voice.send(back, From.owner)}>Cancel</Button>}
-            {voice.can(addTranscript, "Owner") && <Button onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
+      <Sheet open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, From.owner); }}>
+        <SheetContent
+          title="Review transcript"
+          description="Check the generated transcript before adding it to this note."
+          actions={<>
+            {voice.can(back, "Owner") && <Button variant="secondary" size="lg" onClick={() => void voice.send(back, From.owner)}>Cancel</Button>}
+            {voice.can(addTranscript, "Owner") && <Button size="lg" onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
+          </>}
+        >
+          <div className="space-y-2 text-base leading-relaxed whitespace-pre-wrap text-foreground">
+            {pending?.lines.map((line) => <p key={`${line.at}:${line.t}`}>{line.t}</p>)}
           </div>
-        </DialogContent>
-      </Dialog>
+        </SheetContent>
+      </Sheet>
     </>}
   />;
 }
@@ -541,7 +545,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     if (note === undefined) return null;
     const open = { type: "openRow", id: entry.id, covered } as const;
     const toggle = { type: "toggleSelection", id: entry.id } as const;
-    return <NoteRow key={entry.id} className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
+    return <NoteRow key={entry.id} data-consequence="none" className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
       aria-label={`${selecting ? "Select" : "Open"} ${titleOf(note)}`}
       aria-pressed={selecting ? state.selected.includes(entry.id) : undefined}
       date={dated(note, collection.readAt)} preview={preview(note)} voice={entry.kind === "Voice"}

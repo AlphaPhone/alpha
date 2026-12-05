@@ -13,6 +13,8 @@ export const SHARED_PREFERENCE_KEYS = [
   "alpha.aiMode",
   "alpha.llmMode",
   "alpha.voiceMode",
+  "alpha.llmModeChosen",
+  "alpha.voiceModeChosen",
   "alpha.localModel",
 ] as const
 

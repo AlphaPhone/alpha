@@ -1,25 +1,23 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
 import { Button, cn } from "@repo/ui";
 import { ChevronLeft } from "lucide-react";
-import { type Shell, drawsAppBack } from "../../gen/app__shell.ts";
+import { type AppPage, type Shell, drawsAppBack } from "../../gen/app__shell.ts";
 import { useMachineSelector as useShellSelector } from "../../gen/app__shell.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useCanvasSelector } from "../../gen/app__shell__keyboard.react.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 
-type Page = "FirstPage" | "InnerPage";
-
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 
-const drawsOn = (launcher: boolean, page: Page) => (shell: Shell | undefined) => shell !== undefined && drawsAppBack(shell, launcher, page);
+const drawsOn = (launcher: boolean, page: AppPage) => (shell: Shell | undefined) => shell !== undefined && drawsAppBack(shell, launcher, page);
 
 /** Whether Back is drawn, by whether Alpha is the launcher and which page asks: one selector each, so a header redraws only when its answer changes. */
-const drawsBack: Readonly<Record<"launcher" | "app", Readonly<Record<Page, (shell: Shell | undefined) => boolean>>>> = {
+const drawsBack: Readonly<Record<"launcher" | "app", Readonly<Record<AppPage, (shell: Shell | undefined) => boolean>>>> = {
   launcher: { FirstPage: drawsOn(true, "FirstPage"), InnerPage: drawsOn(true, "InnerPage") },
   app: { FirstPage: drawsOn(false, "FirstPage"), InnerPage: drawsOn(false, "InnerPage") },
 };
 
-function useBack(alpha: Alpha, page: Page): boolean {
+function useBack(alpha: Alpha, page: AppPage): boolean {
   const launcher = useCanvasSelector(alpha.runtime, launcherOf);
   return useShellSelector(alpha.runtime, drawsBack[launcher ? "launcher" : "app"][page]);
 }

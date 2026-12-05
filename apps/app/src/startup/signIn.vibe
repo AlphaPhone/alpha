@@ -11,7 +11,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import type { SignInCard } from "../../gen/app__update.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { type AiMode, Agent, CLOUD_ENVIRONMENT, DEFAULT_LOCAL_MODEL_ID, Device, LOCAL_MODEL_KEY, Launcher, SystemSettings, WiFi, readStoredLlmMode, registered, setLocalLlmMode, setVoiceMode, signInAccounts } from "../platform/index.vibe"
+import { type AiMode, Agent, CLOUD_ENVIRONMENT, DEFAULT_LOCAL_MODEL_ID, Device, LLM_MODE_CHOSEN_KEY, LOCAL_MODEL_KEY, Launcher, SystemSettings, VOICE_MODE_CHOSEN_KEY, WiFi, readStoredLlmMode, registered, setLocalLlmMode, setVoiceMode, signInAccounts, writeModeChosen } from "../platform/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
@@ -634,6 +634,8 @@ export function startupSignIn(enabled: boolean) {
           ? existingModel.trim()
           : DEFAULT_LOCAL_MODEL_ID
         provide KeyValueStore.KeyValueStore = store, Agent = agent {
+          try ignore(writeModeChosen(LLM_MODE_CHOSEN_KEY, false))
+          try ignore(writeModeChosen(VOICE_MODE_CHOSEN_KEY, false))
           try ignore(setLocalLlmMode("local", selectedModel))
           try ignore(setVoiceMode("local"))
         }

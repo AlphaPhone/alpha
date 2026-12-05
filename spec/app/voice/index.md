@@ -18,9 +18,11 @@ Alpha is raised; voice asks it to move and hears where it went.
 
 The conversation is idle, starting, listening, transcribing, thinking,
 speaking, stopping, or failed. A session counts conversations and a
-turn counts what was said in one; every answer from the voice service names
-them, and an answer to an earlier one is refused. The microphone is off,
-asked for, opening, on or closing. Voice also tracks whether the speech
+turn counts what was said in one. Capture events name the current session,
+and reply and playback events also name the turn. Events for an earlier
+session or turn are refused. The microphone is off,
+asked for, opening, on or closing. A conversation the owner stopped while
+speaking is ending: it answers what they said, then shuts down. Voice also tracks whether the speech
 pipeline has been prewarmed for the current foreground and account, whether
 the native speech engine is held open for the active conversation, and
 whether an agent action is waiting for the owner's review in chat while
@@ -42,7 +44,7 @@ type Mic = Off | Asking | Opening | On | Closing
 type Output = SpeakerUnknown | SpeakerChecking | SpeakerUnavailable | SpeakerOn | SpeakerMuting | SpeakerOff | SpeakerUnmuting
 
 type Voice = {
-  phase: Phase, session: int, turn: int, sent: int, mic: Mic, muted: bool, heard: bool, duplex: bool,
+  phase: Phase, session: int, turn: int, sent: int, mic: Mic, muted: bool, heard: bool, ending: bool, duplex: bool,
   speaker: Output, speakerTicket: int,
   network: bool, disclosing: bool, retries: int, retryAt: int,
   queued: int, played: int, replied: bool, playing: int,
@@ -52,7 +54,7 @@ type Voice = {
 }
 
 pure val initial: Voice = {
-  phase: Idle, session: 0, turn: 0, sent: 0, mic: Off, muted: false, heard: false, duplex: false,
+  phase: Idle, session: 0, turn: 0, sent: 0, mic: Off, muted: false, heard: false, ending: false, duplex: false,
   speaker: SpeakerUnknown, speakerTicket: 0,
   network: false, disclosing: false, retries: 0, retryAt: 0,
   queued: 0, played: 0, replied: false, playing: 0,
@@ -104,7 +106,8 @@ release the native speech engine across an active conversation, ask for the
 microphone, open app settings, listen or record, close the microphone, send
 a turn, play a sentence of the reply, set the speaker output, hush the reply,
 shut the conversation down, ask again after a while whether a stop that
-could not be confirmed has gone quiet, open a screen, transcribe a clip, abandon a
+could not be confirmed has gone quiet, open a screen, check whether
+recognition is ready for Ask Alpha's recorder, transcribe a clip, abandon a
 recording, or fill a field with dictated text.
 
 ```quint
@@ -115,7 +118,7 @@ type Effect =
   | AskMicrophone
   | OpenSettings
   | Listen({ session: int, network: bool })
-  | CloseMicrophone({ session: int })
+  | CloseMicrophone({ session: int, keep: bool })
   | Send({ session: int, turn: int, network: bool })
   | Play({ session: int, turn: int })
   | SetSpeakerOutput({ session: int, speakerTicket: int, muted: bool })
@@ -141,12 +144,12 @@ pure def alphaResponds(v: Voice): bool = v.phase == Transcribing or v.phase == T
 
 pure def hearsOverAlpha(v: Voice): bool = v.duplex
 
-pure def mayListen(v: Voice): bool = v.phase == Listening or (v.phase == Speaking and hearsOverAlpha(v))
+pure def mayListen(v: Voice): bool = not(v.ending) and (v.phase == Listening or ((v.phase == Speaking or v.phase == Thinking) and hearsOverAlpha(v)))
 
 pure def closedMic(m: Mic): Mic = if (opened(m)) Closing else if (m == Asking) Off else m
 
-pure def closeOut(v: Voice): List[Effect] =
-  if (opened(v.mic)) List(CloseMicrophone({ session: v.session })) else List()
+pure def closeOut(v: Voice, keep: bool): List[Effect] =
+  if (opened(v.mic)) List(CloseMicrophone({ session: v.session, keep: keep })) else List()
 
 pure def holdOut(v: Voice): List[Effect] =
   if (v.engineHeld) List() else List(HoldEngine)
@@ -236,7 +239,8 @@ Nor does one start while a stop made while Alpha was hidden waits to be
 explained: after Alpha's hiding, or a call while it was hidden, ended a
 conversation, Talk starts again only once Alpha shows again or the phone
 reports the call while Alpha is in the foreground. Each start is a new
-session and a new turn. A conversation that starts over while muted listens with the microphone off until the owner unmutes. Holding
+session and a new turn, with the microphone unmuted. If the microphone was
+already asked for and is still denied, Talk ends without asking again. Holding
 the speech engine while talking keeps models warm across turns until the
 conversation stops or fails. Speaking to Alpha and hearing its reply are the
 owner's use of the phone, so the phone holds the screen on with the engine
@@ -259,7 +263,7 @@ pure def canStartTalking(v: Voice, now: int): bool =
   quiet(v) and v.recorder.stage == D::Closed and not(v.latched) and not(v.prompting) and v.callNotice == NoCallNotice
 
 pure def startTalking(v: Voice, now: int): Change =
-  val fresh = { ...v, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, muted: false,
+  val fresh = { ...v, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, muted: false, ending: false,
     failure: D::NoFailure, retries: 0, retryAt: 0, followed: 0, network: false, reviewPending: false }
   if (R::asksConsent(v.route, now)) { state: { ...fresh, disclosing: true }, out: List() }
   else begin(onNetwork(v.route, now), fresh)
@@ -358,7 +362,9 @@ pure def sometimesListeningAfterTheFirstGrant(v: Voice): bool =
 The microphone says, as it opens, whether its capture cancels Alpha's own
 voice: the phone's echo canceller is on for it, on the phone's own
 recognizer and on the Cloud speech relay alike. A microphone that opens
-without it while Alpha speaks is closed again until Alpha has finished.
+without it while Alpha thinks or speaks is closed again until Alpha has finished.
+A microphone that cannot open while Alpha thinks fails only itself: Alpha's
+reply to the turn already sent still comes.
 
 ```quint
 pure def canMicOpened(v: Voice, session: int, duplex: bool): bool = v.mic == Opening and session == v.session and talking(v)
@@ -366,8 +372,8 @@ pure def canMicOpened(v: Voice, session: int, duplex: bool): bool = v.mic == Ope
 pure def micOpened(v: Voice, session: int, duplex: bool): Change =
   val listening = { ...v, mic: On, duplex: duplex, phase: if (v.phase == Starting) Listening else v.phase }
   val ticket = v.speakerTicket + 1
-  if (v.phase == Speaking and not(duplex))
-    { state: { ...v, mic: Closing, duplex: false }, out: List(CloseMicrophone({ session: v.session })) }
+  if ((v.phase == Speaking or v.phase == Thinking) and not(duplex))
+    { state: { ...v, mic: Closing, duplex: false }, out: List(CloseMicrophone({ session: v.session, keep: false })) }
   else if (v.speaker != SpeakerUnknown) { state: listening, out: List() }
   else
     { state: { ...listening, speaker: SpeakerChecking, speakerTicket: ticket },
@@ -379,6 +385,7 @@ pure def micFailed(v: Voice, session: int): Change =
   if (v.phase == Starting)
     { state: { ...v, phase: Failed, failure: D::NoMicrophone, network: false, mic: Off, speaker: SpeakerUnknown, engineHeld: false, reviewPending: false },
       out: releaseOut(v) }
+  else if (v.phase == Thinking) { state: { ...v, mic: Off }, out: List() }
   else shutDown(D::NoMicrophone, false, v)
 ```
 
@@ -393,10 +400,27 @@ stays out of drafts and history. It clears when the capture, owner, chat
 or screen context changes, the microphone is muted, or Talk leaves
 Listening.
 
+Android's native capture reports when speech starts, before the final
+words arrive. A completed utterance without words clears what was heard
+and leaves the number of sent turns unchanged. If the owner pressed
+Stop during that utterance, Talk ends quietly.
+
 ```quint
 pure def canSpeechHeard(v: Voice, session: int): bool = v.phase == Listening and v.mic == On and session == v.session
 
 pure def speechHeard(v: Voice, session: int): Voice = { ...v, heard: true }
+
+pure def canUtteranceEmpty(v: Voice, session: int): bool =
+  v.phase == Listening and v.heard and not(v.muted) and session == v.session
+    and (v.mic == On or (v.ending and v.network and (v.mic == Closing or v.mic == Off)))
+
+pure def utteranceEmpty(v: Voice, session: int): Change =
+  val cleared = { ...v, heard: false }
+  if (v.ending) shutDown(D::NoFailure, false, cleared) else { state: cleared, out: List() }
+
+pure def stepAnEmptyUtteranceSendsNothing(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  via == "utteranceEmpty" implies (after.sent == before.sent and not(after.heard)
+    and out.every(e => match e { | Send(_) => false | _ => true }))
 ```
 
 ### When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically
@@ -408,40 +432,34 @@ and its voice session's long gap). Speech that starts again within them
 continues the same turn: its words join the ones before, so a pause inside
 a sentence never sends half of it. Speech on the phone keeps its own timing.
 
-Mute pressed within that gap shuts the microphone at once, and the words
-already heard are still sent when the gap ends, as the Sunday demo build's
-voice session closed the capture on Mute and then still sent the utterance
-waiting on its long gap (v119, .eliza/client-features/packages/voice/src/
-voice-assistant-session.ts:596-611). Mute pressed while the owner is still
-speaking keeps what they said up to then: the relay's final words for it
-still arrive as the microphone shuts, and are sent once the gap after them
-ends, as that session's Mute finalized the speech up to then and sent it
-(voice-assistant-session.ts:593-611). Unmute pressed within the gap opens
-the microphone again and keeps those words and their gap: speech that
-starts on the reopened microphone joins them, and they are sent once, when
-the gap ends, as that session kept the utterance and its timer across the
-capture Unmute opened (voice-assistant-session.ts:612-622 and 722-735).
-Mute pressed again while that microphone is still opening keeps them too:
-they are still sent once, when the gap ends, as that session's Mute kept the
-utterance whether or not its capture had opened (voice-assistant-session.ts:
-593-622). A
-gap that ends while the reopened microphone is still closing ends the turn
-as it closes, and one that ends while it is still opening ends the turn as
-soon as it is open. Stop, or the relay's capture ending,
-within the gap sends nothing, as that session dropped an utterance not yet
-sent (voice-assistant-session.ts:574-575 and 786-797).
+Stop pressed while the owner is still speaking, or within that gap, still
+sends what they said: Stop means they are done, not that they take it back.
+Over the Cloud speech relay the microphone shuts at once, the relay's final
+words still arrive as it shuts, and they are sent once the gap after them
+ends. The phone's own recognizer drops its words when its microphone shuts,
+so there the microphone stays open until the owner's words end. Before
+pressing Stop, the owner can take those words back by pressing Mute. The
+relay drops the words it holds, and speech after Unmute starts a new turn.
+A gap that ends while the microphone is still closing ends the turn as
+it closes, and one that ends while it is still opening ends the
+turn as soon as it is open. An unexpected relay capture end within the gap
+sends nothing, as the Sunday demo build's voice session dropped an
+utterance whose capture ended (voice-assistant-session.ts:786-797).
+
+The turn's own capture has closed before it is sent; a microphone opened
+after the send is a new capture that hears the owner over Alpha's thinking.
 
 ```quint
 pure def canTurnEnded(v: Voice, session: int): bool =
   v.phase == Listening and v.heard and session == v.session
-    and (v.mic == On or (v.network and (v.muted or v.mic == Closing)))
+    and (v.mic == On or (v.network and (v.mic == Closing or (v.ending and v.mic == Off))))
 
 pure def turnEndWaits(v: Voice, session: int): bool =
   v.phase == Listening and v.heard and session == v.session and v.network and not(v.muted) and v.mic == Opening
 
 pure def turnEnded(v: Voice, session: int): Change =
   if (v.mic == On)
-    { state: { ...v, phase: Transcribing, mic: Closing }, out: List(CloseMicrophone({ session: v.session })) }
+    { state: { ...v, phase: Transcribing, mic: Closing }, out: List(CloseMicrophone({ session: v.session, keep: false })) }
   else if (v.mic == Closing) { state: { ...v, phase: Transcribing }, out: List() }
   else
     { state: { ...v, phase: Thinking, sent: v.turn, heard: false },
@@ -450,9 +468,11 @@ pure def turnEnded(v: Voice, session: int): Change =
 pure def canMicClosed(v: Voice, session: int): bool = v.mic == Closing and session == v.session and talking(v)
 
 pure def micClosed(v: Voice, session: int): Change =
+  val reopen = hearsOverAlpha(v) and not(v.muted) and not(v.ending)
   if (v.phase == Transcribing)
-    { state: { ...v, phase: Thinking, mic: Off, sent: v.turn, heard: false },
-      out: List(Send({ session: v.session, turn: v.turn, network: v.network })) }
+    { state: { ...v, phase: Thinking, mic: if (reopen) Opening else Off, sent: v.turn, heard: false },
+      out: List(Send({ session: v.session, turn: v.turn, network: v.network }))
+        .concat(if (reopen) List(Listen({ session: v.session, network: v.network })) else List()) }
   else if (mayListen(v) and not(v.muted))
     { state: { ...v, mic: Opening }, out: List(Listen({ session: v.session, network: v.network })) }
   else { state: { ...v, mic: Off }, out: List() }
@@ -460,8 +480,10 @@ pure def micClosed(v: Voice, session: int): Change =
 pure def stepATurnIsSentOnlyOnceTheMicrophoneHasClosed(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
   out.every(e => match e {
     | Send(x) => ((via == "micClosed" and before.phase == Transcribing)
-        or (via == "turnEnded" and before.phase == Listening and before.muted and before.network and before.mic == Off))
-        and after.mic == Off and out.length() == 1
+        or (via == "turnEnded" and before.phase == Listening and before.ending and before.network and before.mic == Off))
+        and ((after.mic == Off and out.length() == 1)
+          or (before.duplex and after.mic == Opening and out.length() == 2
+            and out[1] == Listen({ session: before.session, network: before.network })))
         and x.session == before.session and x.turn == before.turn and after.sent == before.turn
     | _ => true
   })
@@ -517,8 +539,10 @@ copied, quoted, emailed or spoken, and a reply still being written holds
 back what may become one"), and a streamed reply that ends in what may
 become one is not said past it until the next words decide.
 
-Where the microphone's capture cancels Alpha's own voice, the first
-sentence opens the microphone again, so the owner speaking over Alpha
+Where the microphone's capture cancels Alpha's own voice, the microphone
+opens again once the turn is sent, or at the latest with the first
+sentence, while Talk continues with its microphone unmuted. The owner
+speaking over Alpha then
 interrupts it, as the Sunday demo build kept the phone's microphone open
 through the reply (v119 apps/app/src/prototype/voice-adapter.ts:885-889).
 This holds on the phone's own recognizer and on the Cloud speech relay
@@ -535,7 +559,7 @@ pure def canSentence(v: Voice, session: int, turn: int): bool =
   (v.phase == Thinking or v.phase == Speaking) and session == v.session and turn == v.turn and not(v.replied)
 
 pure def sentence(v: Voice, session: int, turn: int): Change =
-  val reopen = not(v.muted) and v.mic == Off and hearsOverAlpha(v)
+  val reopen = not(v.muted) and not(v.ending) and v.mic == Off and hearsOverAlpha(v)
   { state: { ...v, phase: Speaking, queued: v.queued + 1, playing: v.turn, retries: 0, mic: if (reopen) Opening else v.mic },
     out: List(Play({ session: v.session, turn: v.turn }))
       .concat(if (reopen) List(Listen({ session: v.session, network: v.network })) else List()) }
@@ -598,13 +622,15 @@ pure def lawMinutesAreAlwaysSaid(hour: int, minute: int, written: Meridiem): boo
 
 ### When the whole reply has been heard, Alpha listens for the next turn
 
-On the Cloud speech relay, the microphone reopens on the conversation's own
-relay stream under the same owner, for every turn of the conversation.
+If the owner pressed Stop while saying this turn, Talk ends after its
+reply. Otherwise, on the Cloud speech relay, the microphone reopens on
+the conversation's own relay stream under the same owner.
 
 ```quint
 pure def nextTurn(heard: bool, v: Voice): Change =
   val reopen = not(v.muted) and v.mic == Off
-  { state: { ...v, phase: Listening, turn: v.turn + 1, heard: heard, queued: 0, played: 0, replied: false, playing: 0,
+  if (v.ending) shutDown(D::NoFailure, false, v)
+  else { state: { ...v, phase: Listening, turn: v.turn + 1, heard: heard, queued: 0, played: 0, replied: false, playing: 0,
       mic: if (reopen) Opening else v.mic },
     out: if (reopen) List(Listen({ session: v.session, network: v.network })) else List() }
 
@@ -619,32 +645,44 @@ pure def sentencePlayed(v: Voice, session: int, turn: int): Change =
 ### A reply that needs the owner's review in chat keeps voice listening with the microphone open
 
 Talk takes a proposal from the agent's completed action result and the
-phone's matching current enrollment, request and review target. An
-admitted review shows in Ask Alpha. If Talk is on the bar, it brings up
+phone's matching current enrollment, request and review target, as well as
+any pending Email draft, Calendar approval, Telegram send proposal, or Slack
+send draft filed by the reply (never Wallet transfers, which remain tap-only).
+An admitted review shows in Ask Alpha. If Talk is on the bar, it brings up
 the sheet for the review. The reply's prose creates no review. The owner
-reviews and decides in chat. Any pre-review reply speech is hushed, and
-Talk returns to listening with the microphone open when unmuted. Its
-notice follows the last matching review still shown, including while the
+reviews and decides in chat or by voice. Any pre-review reply speech is hushed. If
+the owner pressed Stop while saying this turn, Talk ends and the owner
+can still decide the review in chat. Otherwise, Talk returns to listening
+with the microphone open when unmuted. While Talk listens, its notice
+follows any matching pending review still shown, including while the
 decision is being confirmed. When that review settles or leaves this
 chat, the notice clears without stopping Talk. A turn that asked Files
 directly and ran its Files step says that step's result even beside the
 page's card it shows ([Files](../files/index.md)), as v119 never hushed a
-direct turn: the result is said in full, Talk then listens, and the notice
-still follows that card.
+direct turn. The result is said in full. Talk then listens and the notice
+still follows that card, or Talk ends if Stop made this the last turn.
 
-Nothing the owner says decides a review, and the owner's words are never
-matched against a phrase. The review stays shown with its Send and Decline
-while Talk listens, and the owner decides it there by touch, as typed chat
-does. Silence decides nothing. The owner's next words are a turn for the
-agent like any other, and the model reads what they mean. When the agent's
-reply to them names that same pending text again, unchanged, its review is
-shown again for that turn, with its Send and Decline; otherwise it leaves.
+The owner's words are never matched against a phrase regex to approve or
+decline a review. Silence decides nothing. While non-sensitive pending
+reviews are shown in Ask Alpha (excluding Wallet transfers), the turn
+carries their structured summaries (`pendingReviews`) to the agent so the
+model reads what the owner means and may return a structured
+`DECIDE_PENDING_REVIEW` decision for a review that was already pending
+before the turn began. The phone refuses any `DECIDE_PENDING_REVIEW` that
+does not match a review captured before the turn (preventing same-turn
+self-approval) and executes admitted decisions through the exact same
+guarded path as a tap. When the agent neither decides a pending spoken text
+review nor proposes the same pending text again unchanged, that spoken text
+review leaves; otherwise it stays shown with its Send and Decline while Talk
+listens.
 
 Whether a spoken turn asks for a text is the model's to read: Talk matches
-nothing in the owner's words to route a turn, and a text review names the
-recipient the agent proposed, for the owner to check before Send: by the
-contact's name with its number where Messages names that number, as v119's
-review did, and by its number otherwise. A spoken
+nothing in the owner's words to route a turn, and a text review works from
+any non-sensitive screen (using Messages' chosen SIM on Messages or the
+phone's default texting SIM away from Messages) and names the recipient the
+agent proposed, for the owner to check before Send: by the contact's name
+with its number where Messages names that number, as v119's review did, and
+by its number otherwise. A spoken
 turn from another screen such as Messages keeps the session's capabilities
 and non-Files review cards even when direct Files actions are allowed, and
 a direct Files result from Messages is still spoken aloud.
@@ -657,12 +695,12 @@ before. A step that ran here, a direct Files filter or open or a page the
 owner asked for, lets the reply be said, and a direct Files step says its
 own result. A review shown as a card is decided there, so the reply beside
 it is not said. A claimed step Talk neither showed as a card nor ran, such
-as a text whose review Talk cannot show, from a Messages chat or off
-Messages, or a step the agent marked to run at once that nothing here
-runs, means the reply speaks of something that did not happen: the turn
-ends quietly without setting the review notice, any queued speech is
-hushed, and Talk says nothing of its own about it. The chat still shows
-the reply as written.
+as a text whose review Talk cannot show (for example, a mismatched or
+unavailable SIM or missing SMS permission) or a step the agent marked to
+run at once that nothing here runs, means the reply speaks of something that
+did not happen: the turn ends quietly without setting the review notice,
+any queued speech is hushed, and Talk says nothing of its own about it. The
+chat still shows the reply as written.
 
 ```quint
 pure def canReplyEnds(v: Voice, session: int, turn: int, asks: bool, says: bool): bool =
@@ -742,11 +780,11 @@ pure def sometimesListeningWithReviewPending(v: Voice): bool = v.phase == Listen
 pure def sometimesListeningAgain(v: Voice): bool = v.phase == Listening and v.sent >= 1
 ```
 
-### The microphone is off while Alpha transcribes, thinks or is stopping
+### The microphone is off while Alpha transcribes or is stopping, and while it thinks unless its capture cancels Alpha's voice
 
 ```quint
 pure def alwaysTheMicrophoneIsClosedWhileAlphaWorks(v: Voice): bool =
-  (v.phase == Transcribing or v.phase == Thinking or v.phase == Stopping)
+  ((v.phase == Transcribing or v.phase == Stopping) or (v.phase == Thinking and not(hearsOverAlpha(v))))
     implies not(opened(v.mic) or v.mic == Asking)
 ```
 
@@ -757,7 +795,8 @@ pure def alwaysTheMicrophoneIsAskedForOnlyWhileStarting(v: Voice): bool =
   (v.mic == Asking implies (v.phase == Starting and not(v.disclosing)))
     and (v.disclosing implies (v.phase == Starting and v.mic == Off))
     and (talking(v) implies (v.prompting == (v.mic == Asking)))
-    and (opened(v.mic) implies (v.phase == Starting or v.phase == Listening or v.phase == Speaking))
+    and (opened(v.mic) implies (v.phase == Starting or v.phase == Listening or v.phase == Speaking
+      or (v.phase == Thinking and hearsOverAlpha(v))))
 ```
 
 ### A quiet or stopping conversation holds nothing: no disclosure, no speech, no engine hold, no review notice and no claim, and a quiet one no microphone
@@ -774,7 +813,9 @@ pure def alwaysAQuietConversationHoldsNothing(v: Voice): bool =
 
 ### Talk keeps what it sends in the selected Ask Alpha conversation
 
-Starting Talk leaves the selected conversation and typed draft alone. A
+Starting Talk leaves the selected conversation and typed draft alone.
+Every turn Talk counts or sends, and every running conversation, belongs to
+a session that has started. A
 first accepted utterance uses the owner's selected conversation. From a
 blank chat, the first utterance may ask Chats to make one conversation
 while the editor is empty and no other send is in hand. An unsent draft
@@ -784,7 +825,9 @@ rows appear under the identities the agent confirms, on the latest page
 of that conversation. Opening older history keeps its place. An explicit
 voice mode command uses that same posting place and the active
 owner. Its phone-handled answer is spoken and appears with the utterance
-on the latest page of the selected conversation on this phone.
+on the latest page of the selected conversation on this phone. A command
+that changes the voice ends Talk, and its answer is read once Talk has
+stopped, while that conversation still shows.
 
 ```quint
 pure def alwaysSentTurnsBelongToASession(v: Voice): bool =
@@ -816,7 +859,8 @@ the send it waited for is never refused because of it, and it is then sent
 once, after that send, in the selected conversation. Only a send still in
 hand 30 s after the owner's turn ended gives the turn up, and then quietly,
 as a turn that ends unsent: nothing is said or shown, the turn is never
-sent later, and Alpha listens again. A turn that has taken the posting
+sent later. Alpha listens again, or Talk ends if Stop made this its final
+turn. A turn that has taken the posting
 place is no longer given up for the wait: making its conversation and
 asking for its reply go on as any turn's do.
 
@@ -875,7 +919,7 @@ pure def alwaysPlaybackIsTheCurrentTurns(v: Voice): bool =
 > As the owner, I want to mute the microphone, cut Alpha off when it is
 > talking, and end the conversation at any time.
 
-### Mute turns the microphone off, and unmuting opens it again only where Alpha listens
+### Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens
 
 The microphone control acts while Alpha listens, and whenever the
 microphone is open while Alpha answers. While Talk connects it waits,
@@ -886,21 +930,24 @@ while Alpha responds" only while its input was held closed, v119
 apps/app/src/prototype/voice-adapter.ts:1116-1118 and 1631-1633,
 phone.css:920; demo frames v89-064, v89-072, v89-076). Where the
 microphone's capture does not cancel Alpha's voice that is the whole reply.
-Where the microphone opens again while Alpha speaks, so that speaking over
+Where the microphone opens again while Alpha thinks or speaks, so that speaking over
 Alpha interrupts it, the control shows it open and mutes it, as v119 kept the phone's
 microphone open through the reply and offered Mute there
 (voice-adapter.ts:885-889, 1117 and 1631). The control never shows the
-microphone paused or off while it is open, and an open microphone can
-always be shut without ending Talk.
-Stop and the speaker stay available.
+microphone paused or off while it is open. After Stop during speech, the
+control stays disabled and says whether the microphone is still listening,
+its closing is unconfirmed, or it is off. Stop and the speaker stay
+available. Mute while Alpha listens discards what the owner said that
+has not been sent.
 
 ```quint
 pure def canMute(v: Voice): bool =
-  talking(v) and not(v.muted) and v.mic != Asking and (v.phase == Listening or (alphaResponds(v) and opened(v.mic)))
+  talking(v) and not(v.muted) and not(v.ending) and v.mic != Asking and (v.phase == Listening or (alphaResponds(v) and opened(v.mic)))
 
 pure def micHeld(v: Voice): bool = alphaResponds(v) and not(v.muted) and (v.mic == Off or v.mic == Closing)
 
-pure def mute(v: Voice): Change = { state: { ...v, muted: true, mic: closedMic(v.mic) }, out: closeOut(v) }
+pure def mute(v: Voice): Change =
+  { state: { ...v, muted: true, mic: closedMic(v.mic), heard: false }, out: closeOut(v, false) }
 
 pure def canUnmute(v: Voice): bool = talking(v) and v.muted
 
@@ -911,13 +958,15 @@ pure def unmute(v: Voice): Change =
 
 pure def alwaysMutedMeansTheMicrophoneIsOff(v: Voice): bool = v.muted implies (v.mic == Off or v.mic == Closing)
 
+pure def alwaysMutedMeansNothingHeardWaitsToBeSent(v: Voice): bool = v.muted implies not(v.heard)
+
 pure def sometimesMutedWhileListening(v: Voice): bool = v.muted and v.phase == Listening
 
 pure def alwaysAnOpenMicrophoneCanBeShut(v: Voice): bool =
   (alphaResponds(v) and not(v.muted) and opened(v.mic)) implies (canMute(v) and not(micHeld(v)))
 
 pure def alwaysAMicrophoneThatHearsAlphaIsClosedWhileItSpeaks(v: Voice): bool =
-  (v.phase == Speaking and not(hearsOverAlpha(v))) implies not(opened(v.mic) or v.mic == Asking)
+  ((v.phase == Speaking or v.phase == Thinking) and not(hearsOverAlpha(v))) implies not(opened(v.mic) or v.mic == Asking)
 ```
 
 ### Speaker mute is offered after the current speech bridge confirms gain control
@@ -954,54 +1003,233 @@ pure def stepChangingOutputKeepsTheMicrophone(before: Voice, via: str, after: Vo
   (via == "setSpeakerMuted" or via == "speakerSet") implies (before.mic == after.mic and before.muted == after.muted)
 ```
 
-### The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does
+### Only admitted speech interrupts Alpha's thinking or spoken reply
 
-The owner's speech stops Alpha at once: the reply is hushed and what the
-owner says is the next turn. Everything Alpha is saying and has just said,
-streamed sentences included, is the reference the voice service compares
-what it hears with. Discovered in the existing app: during streamed
+Recognized words admitted by the current capture hush playback or give
+up the reply Alpha is thinking about. Those words start the next turn.
+Alpha's recent spoken words, including streamed sentences, are the
+reference for detecting echo. Discovered in the existing app: during streamed
 playback that reference was empty, so Alpha's own reply could interrupt it.
+A hush silences the whole reply, the sentences still waiting to be spoken
+included. Discovered on the owner's Pixel: a hush asked the phone to stop
+only the newest sentence, which was still waiting behind the one being
+spoken, so the phone ignored it and Alpha talked on for about ten seconds.
 Discovered on the owner's Pixel: Alpha sometimes heard its own reply and
 answered it, again and again. The phone's echo canceller does not promise
 to take all of Alpha's voice out of the microphone, and the last of a reply
 can still sound as the microphone reopens. So words that began while Alpha
 spoke, or within a moment of its last audio, that are mostly Alpha's own
-words in order, with at least three of them word for word as Alpha said
-them, are its echo. The voice service decides what is echo and says so with
-each interruption it reports. While Alpha speaks, echo never interrupts it,
-and nothing heard then becomes a turn. Once Alpha listens again, the voice
-service never reports echo as the owner's speech, so it never becomes a
-turn: the rules here take every reported utterance as the owner's. Two
-words are echo only when Alpha said them together. One word is echo only
-while Alpha is still saying it, or, once heard whole, when it is one of the
-first words of what Alpha is saying, where the echo canceller is still
-adapting, so the owner's short "no", "wait" or "yes" still interrupts or
-answers. Discovered on the owner's Pixel: one word was echo only when it
-was the whole reply, so the "sure" of "Sure, taking you home" came back as
-the owner's next turn. When they began is when
+words in order, with at least three matching a consecutive run (allowing minor
+recognition errors), are its echo. The voice service classifies what it hears
+before Talk can accept it as a turn. Alpha's echo never interrupts it or
+becomes a turn, even when its final transcript arrives after Alpha has stopped
+speaking. Heard words are compared only with what Alpha was sounding when they
+began: the sentence sounding then, the one before it, and those it has sounded
+since; a sentence Alpha has queued but not yet sounded is never its echo. Two
+words are echo only when Alpha sounded them together. One word is echo only
+while Alpha is still sounding it, or, once heard whole, when it is one of the
+first words of Alpha's reply and began within two seconds of that reply
+starting to sound, where the echo canceller is still adapting, so the
+owner's short "no", "wait" or "yes" still interrupts or answers. Discovered
+on the owner's Pixel: one word was echo only when it was the whole reply, so
+the "sure" of "Sure, taking you home" came back as the owner's next turn; and
+the owner's "No." heard over the first sentence of a story was taken for
+Alpha's echo because a sentence still queued said "no one", so Alpha stopped
+only at the final, 1.4 seconds after the owner spoke. When they began is when
 the speech started, not when the recognizer's final arrived after its
-end-of-speech silence; and the phone's own voice, which does not report its
-end, is taken to say each sentence after the ones queued before it. A
-capture that does not cancel Alpha's voice hears only echo while Alpha
-speaks. Over the Cloud speech relay the owner interrupts once their first
-words are heard, so the relay's words can be compared; on the phone's own
-recognizer, once its voice detector hears speech over Alpha's audio.
+end-of-speech silence. A capture that cannot cancel Alpha's voice keeps the
+microphone closed while Alpha speaks. Over the Cloud speech relay the owner interrupts once their first
+words are heard, so the relay's words can be compared.
+
+On either recognizer Alpha is interrupted only once words are recognised.
+On the phone's own recognizer, the phone asks its recognizer for the words
+heard so far once its voice detector hears sustained speech over a reply
+that is still playing, and again as the speech goes on; a short word too
+brief to ask about interrupts when its final arrives. Over the Cloud speech
+relay, what the relay has heard so far is weighed the same way. A sound
+with no recognized words, a recognizer's sound tag such as [Music] or
+(coughs), an empty transcript, and identified echo cannot interrupt or
+become a turn. Interim previews show only speech eligible to become a
+turn. A filler such as um or hmm can hush Alpha while it speaks. An interim
+filler leaves the preview unchanged. A filler never starts a turn or gives
+up a reply Alpha is still thinking about. The owner's words while Alpha
+thinks give up that reply and are the next turn. One word, fillers aside,
+heard over Alpha's voice or within a moment of it, and two words that
+began while Alpha's voice was sounding, interrupt Alpha only when the
+first is one of the owner's interrupt words, or the second is a word that
+asks it to stop. The words that ask it to stop are stop, wait, no, nope,
+pause, hold, hang, shush, quiet, enough and cancel; the other interrupt
+words, yes, yep, hey, sorry, actually, alpha, what, never, go, thanks and
+thank, count only first, so "okay stop" and "Captain wait" interrupt Alpha
+and "That's what" does not. Any other such word or pair is
+neither an interruption nor a turn, even when its final arrives after
+Alpha has finished, and even after the owner's words have interrupted
+Alpha. Two words begun once Alpha's voice has ended, such as "And Friday"
+asked right after a reply, are the owner's turn, and words heard away from
+Alpha's voice are the owner's turn however few; while Alpha thinks they
+give up that reply. Discovered on the owner's Pixel: both recognizers wrote a single
+word for about one sound in sixteen, "Yeah." for breathing or footsteps,
+"Oh" for a keyboard, "Okay." for breathing and "Have." for hmm, and once
+"Yeah." for Alpha's own voice; the phone's recognizer wrote "And very" and
+"I can" for a door knock, and "That's what" over Alpha's story where no
+one spoke to the phone; and once the owner's "Stop" had hushed Alpha, the
+last of Alpha's voice came back as "Long anyone." and was sent as a second
+turn that gave up the reply to "Stop". Known limits: the Cloud speech relay
+writes hmm as "Have.", so a hmm heard over Alpha on that relay does not stop
+it; an owner's one- or two-word answer outside the interrupt words, such as
+"okay" or "sounds good" said as Alpha stops, is dropped; and a sound written
+as words while Alpha thinks, away from its voice, gives up the reply.
+
+How loud the words were never decides whether they are the owner's. Discovered
+on the owner's Pixel with the voice QA harness, on the phone's recognizer:
+while Alpha speaks, the level of what is heard is set by Alpha's own echo
+and the echo canceller, so the owner's "Wait, what time is it?", "No." and
+"Wait" were heard at -40 to -46 dBFS, below the -38 dBFS a near voice had to
+reach, and never interrupted Alpha; a television's words, played 15 dB
+quieter, were heard at -43 to -48.5 dBFS, in the same band. The owner chose
+words interrupting Alpha as a requirement and a television not interrupting
+it as best effort, so words from a television or across the room that are
+not Alpha's echo and are more than a stray word or pair do interrupt it; the
+voice QA harness reports how often.
+
+Once the owner's words have interrupted Alpha, that segment is theirs, on
+either recognizer: Talk removes a matching run of at least three words
+from its start, or one or two matching recent words before the owner's
+first interrupt word. The owner's last words are always kept. Discovered on the owner's Pixel: "Wait, what time is it?" over Alpha's
+story was sent as "Captain Wait, what time? Is it?". Discovered on the
+owner's Pixel: a cough, a clap or the room stopped Alpha mid-sentence,
+because the phone's voice detector alone hushed it; and over the Cloud
+speech relay an empty transcript of what was heard so far hushed Alpha.
 
 ```quint
-pure def canBargeIn(v: Voice, session: int, echo: bool): bool =
-  v.phase == Speaking and v.mic == On and not(v.muted) and not(echo) and session == v.session and v.queued > 0
+type Heard = Words | Filler | Stray | NoWords | Echo
 
-pure def bargeIn(v: Voice, session: int, echo: bool): Change =
-  val n = nextTurn(true, v)
+type Hearing = { words: int, fillers: int, first: str, second: str, echo: bool, overAlpha: bool, duringAlpha: bool }
+
+pure val stopWords = Set(
+  "stop", "wait", "no", "nope", "pause", "hold", "hang", "shush", "quiet", "enough", "cancel")
+
+pure val leadWords = Set(
+  "yes", "yep", "hey", "sorry", "actually", "alpha", "what", "never", "go", "thanks", "thank")
+
+pure def interruptWord(word: str): bool = stopWords.contains(word) or leadWords.contains(word)
+
+pure def interruptHeard(h: Hearing): bool = interruptWord(h.first) or stopWords.contains(h.second)
+
+pure def shortStray(h: Hearing): bool =
+  h.overAlpha and not(interruptHeard(h)) and (h.words == 1 or (h.words == 2 and h.duringAlpha))
+
+pure def heardOf(h: Hearing): Heard =
+  if (h.words + h.fillers <= 0) NoWords
+  else if (h.overAlpha and h.echo) Echo
+  else if (h.words <= 0) Filler
+  else if (shortStray(h)) Stray
+  else Words
+
+pure def makesATurn(heard: Heard): bool = heard == Words
+
+pure def interrupts(phase: Phase, heard: Heard): bool =
+  (phase == Speaking and (heard == Words or heard == Filler)) or (phase == Thinking and heard == Words)
+
+pure def canBargeIn(v: Voice, session: int, heard: Heard): bool =
+  v.mic == On and v.duplex and not(v.muted) and session == v.session and interrupts(v.phase, heard)
+
+pure def bargeIn(v: Voice, session: int, heard: Heard): Change =
+  val n = nextTurn(heard == Words, v)
   { state: n.state, out: List(Hush({ turn: v.turn })).concat(n.out) }
 
-pure def lawAlphasOwnVoiceNeverInterruptsIt(session: int): bool =
-  not(canBargeIn({ ...initial, phase: Speaking, mic: On, session: session, turn: 1, queued: 1, playing: 1 }, session, true))
+pure def answering(phase: Phase, session: int): Voice =
+  { ...initial, phase: phase, mic: On, duplex: true, session: session, turn: 1, sent: 1,
+    queued: if (phase == Speaking) 1 else 0, playing: if (phase == Speaking) 1 else 0 }
+
+pure def oneWord(word: str): Hearing = { words: 1, fillers: 0, first: word, second: "", echo: false, overAlpha: true, duringAlpha: true }
+
+pure val hearingValues = Set(
+  { words: 0, fillers: 0, first: "", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 0, fillers: 1, first: "", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 0, fillers: 1, first: "", second: "", echo: false, overAlpha: false, duringAlpha: false },
+  { words: 3, fillers: 0, first: "", second: "", echo: true, overAlpha: true, duringAlpha: true },
+  { words: 3, fillers: 0, first: "", second: "", echo: true, overAlpha: false, duringAlpha: false },
+  { words: 2, fillers: 0, first: "", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 2, fillers: 0, first: "", second: "", echo: false, overAlpha: false, duringAlpha: false },
+  { words: 2, fillers: 1, first: "", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 1, fillers: 0, first: "yeah", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 1, fillers: 0, first: "okay", second: "", echo: false, overAlpha: false, duringAlpha: false },
+  { words: 1, fillers: 1, first: "oh", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 1, fillers: 0, first: "stop", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 1, fillers: 0, first: "yes", second: "", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 1, fillers: 0, first: "wait", second: "", echo: true, overAlpha: true, duringAlpha: true },
+  { words: 2, fillers: 0, first: "long", second: "anyone", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 2, fillers: 0, first: "and", second: "very", echo: false, overAlpha: false, duringAlpha: false },
+  { words: 2, fillers: 0, first: "captain", second: "wait", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 3, fillers: 0, first: "tell", second: "me", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 2, fillers: 0, first: "and", second: "friday", echo: false, overAlpha: true, duringAlpha: false },
+  { words: 2, fillers: 0, first: "that's", second: "what", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 2, fillers: 0, first: "okay", second: "stop", echo: false, overAlpha: true, duringAlpha: true })
+
+pure val wordValues = Set("stop", "wait", "no", "yes", "yep", "what", "um", "yeah", "okay", "oh", "have", "you", "")
+
+pure def lawASoundWithoutWordsNeverInterruptsAlphaOrBecomesATurn(hearing: Hearing, phase: Phase, session: int): bool =
+  (hearing.words + hearing.fillers <= 0)
+    implies (not(makesATurn(heardOf(hearing))) and not(canBargeIn(answering(phase, session), session, heardOf(hearing))))
+
+pure def lawAlphasEchoNeverInterruptsItOrBecomesATurn(hearing: Hearing, phase: Phase, session: int): bool =
+  (hearing.overAlpha and hearing.echo)
+    implies (not(makesATurn(heardOf(hearing))) and not(canBargeIn(answering(phase, session), session, heardOf(hearing))))
+
+pure def lawAStrayWordOrPairOverAlphaNeverInterruptsItNorBecomesATurn(hearing: Hearing, phase: Phase, session: int): bool =
+  shortStray(hearing)
+    implies (not(makesATurn(heardOf(hearing))) and not(canBargeIn(answering(phase, session), session, heardOf(hearing))))
+
+pure def lawAFewWordsAwayFromAlphaAreTheOwnersTurn(word: str): bool =
+  heardOf({ words: 1, fillers: 0, first: word, second: "", echo: false, overAlpha: false, duringAlpha: false }) == Words
+    and heardOf({ words: 2, fillers: 0, first: word, second: word, echo: false, overAlpha: false, duringAlpha: false }) == Words
+
+pure def lawTwoWordsBegunAfterAlphasVoiceEndedAreTheOwnersTurn(word: str): bool =
+  heardOf({ words: 2, fillers: 0, first: word, second: word, echo: false, overAlpha: true, duringAlpha: false }) == Words
+
+pure def lawThreeWordsOverAlphaThatAreNotItsEchoInterruptIt(session: int): bool =
+  canBargeIn(answering(Speaking, session), session,
+    heardOf({ words: 3, fillers: 0, first: "tell", second: "me", echo: false, overAlpha: true, duringAlpha: true }))
+
+pure def pairOverAlpha(first: str, second: str): Heard =
+  heardOf({ words: 2, fillers: 0, first: first, second: second, echo: false, overAlpha: true, duringAlpha: true })
+
+pure def lawAStopWordInterruptsAlphaAfterAnyWordButOtherInterruptWordsOnlyFirst(word: str, session: int): bool =
+  (stopWords.contains(word) implies canBargeIn(answering(Speaking, session), session, pairOverAlpha("okay", word)))
+    and (leadWords.contains(word) implies pairOverAlpha("that's", word) == Stray)
+
+pure def lawShortInterruptWordsInterruptAlpha(word: str, session: int): bool =
+  interruptWord(word)
+    implies (canBargeIn(answering(Speaking, session), session, heardOf(oneWord(word)))
+      and canBargeIn(answering(Thinking, session), session, heardOf(oneWord(word))))
+
+pure def lawAFillerStopsAlphaSpeakingButIsNeverSentNorGivesUpAReply(session: int): bool =
+  canBargeIn(answering(Speaking, session), session, Filler)
+    and not(bargeIn(answering(Speaking, session), session, Filler).state.heard)
+    and not(canBargeIn(answering(Thinking, session), session, Filler))
+    and not(makesATurn(Filler))
+
+pure def lawTheOwnersWordsInterruptAlphaThinkingOrSpeaking(session: int): bool =
+  canBargeIn(answering(Speaking, session), session, Words) and canBargeIn(answering(Thinking, session), session, Words)
+    and bargeIn(answering(Thinking, session), session, Words).out.includes(Hush({ turn: 1 }))
+
+pure def lawAlphasOwnVoiceNeverInterruptsIt(session: int, heard: Heard): bool =
+  not(canBargeIn({ ...answering(Speaking, session), duplex: false }, session, heard))
 
 pure def sometimesInterruptedBySpeech(v: Voice): bool = v.phase == Listening and v.heard and v.sent >= 1 and v.mic == On
+
+pure def sometimesListeningWhileAlphaThinks(v: Voice): bool = v.phase == Thinking and v.mic == On
+
+pure val eval_witness_sometimesListeningWhileAlphaThinks = (
+  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, true), ("speechHeard", 1),
+  ("turnEnded", 1), ("micClosed", 1), ("micOpened", 1, true)
+)
 ```
 
 ### Interrupt stops Alpha speaking and listens for the next turn
+
+If Talk is finishing a turn after Stop, interrupting the reply ends Talk.
 
 ```quint
 pure def canInterrupt(v: Voice): bool = v.phase == Speaking
@@ -1011,9 +1239,39 @@ pure def interrupt(v: Voice): Change =
   { state: n.state, out: List(Hush({ turn: v.turn })).concat(n.out) }
 ```
 
+### Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends
+
+If Alpha has heard speech, pressing Stop while it listens sends those
+words once, as when the owner finishes speaking. Alpha answers aloud
+with the microphone closed, then ends Talk. If the reply needs review,
+Talk ends and the review is available in chat. Pressing Stop again
+shuts it down at once, the answer included. If the words the owner
+began bring nothing once the microphone has shut, nothing is asked
+and Talk ends. A stop asked for the keyboard sends nothing.
+
+```quint
+pure def stopSends(v: Voice): bool = v.phase == Listening and v.heard and not(v.ending) and v.mic != Asking
+
+pure def alwaysAnEndingConversationOnlyAnswersWhatWasSaid(v: Voice): bool =
+  v.ending implies ((v.phase == Listening and v.heard and not(v.muted)) or (alphaResponds(v) and not(opened(v.mic))))
+
+pure def stepStopWhileSpeakingSendsInsteadOfShuttingDown(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  (via == "stop" and stopSends(before) and after.phase != Stopping)
+    implies (after.ending and after.heard and after.sent == before.sent
+      and out.every(e => match e { | Shut(_) => false | CloseMicrophone(x) => x.keep | _ => true }))
+
+pure def sometimesAnsweringAfterStop(v: Voice): bool = v.ending and v.phase == Thinking
+
+pure val eval_witness_sometimesAnsweringAfterStop = (
+  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, false), ("speechHeard", 1),
+  ("stop", false), ("turnEnded", 1), ("micClosed", 1)
+)
+```
+
 ### Stop shuts the conversation down, and a stop asked for the keyboard then hands it over
 
-A stop is settled once the microphone and speech are confirmed off. Only
+Any other Stop shuts the conversation down at once. A stop is settled once
+the microphone and speech are confirmed off. Only
 what could go on listening or making sound counts: the agent acknowledging
 that it closed its side of the speech session, a Cloud speech session the
 relay was never asked to start or refused to start, and the speaker's volume
@@ -1023,13 +1281,16 @@ demo build.
 
 ```quint
 pure def shutDown(failure: D::Failure, keyboard: bool, v: Voice): Change =
-  { state: { ...v, phase: Stopping, failure: failure, mic: closedMic(v.mic), disclosing: false, retryAt: 0,
+  { state: { ...v, phase: Stopping, failure: failure, mic: closedMic(v.mic), disclosing: false, retryAt: 0, ending: false,
       queued: 0, played: 0, replied: false, playing: 0, claim: 0, claimRoute: 0, engineHeld: false, reviewPending: false, speaker: SpeakerUnknown },
     out: List(Shut({ session: v.session, keyboard: keyboard })).concat(releaseOut(v)) }
 
 pure def canStop(v: Voice, keyboard: bool): bool = talking(v)
 
-pure def stop(v: Voice, keyboard: bool): Change = shutDown(D::NoFailure, keyboard, v)
+pure def stop(v: Voice, keyboard: bool): Change =
+  if (keyboard or not(stopSends(v))) shutDown(D::NoFailure, keyboard, v)
+  else if (v.network and opened(v.mic)) { state: { ...v, ending: true, mic: Closing }, out: closeOut(v, true) }
+  else { state: { ...v, ending: true }, out: List() }
 
 pure def canStopped(v: Voice, confirmed: bool): bool = v.phase == Stopping
 
@@ -1145,7 +1406,11 @@ pure def sometimesCallNoticeOnReturn(v: Voice): bool = v.callNotice == CallNotic
 ### A network failure before Alpha has spoken moves the conversation to the phone at once, and the failed turn is not sent again
 
 The phone's speech must be ready; the route then holds the network off. A
-failure with the phone's speech unavailable holds nothing.
+failure with the phone's speech unavailable holds nothing. A failure of the
+microphone opened while Alpha thinks is not a failure of the turn, which
+was already sent: see "A microphone that fails while Alpha thinks loses only
+itself, and Alpha's reply still comes". A failure after the owner pressed
+Stop while speaking does not move the conversation: Talk ends, as Stop does.
 
 ```quint
 pure def canSpeechFailed(v: Voice, session: int, fault: R::Fault, wait: int, deviceReady: bool, now: int): bool =
@@ -1158,7 +1423,9 @@ pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, device
   val base = { ...v, route: route, queued: 0, played: 0, replied: false, playing: 0, claim: 0, claimRoute: 0, speaker: SpeakerUnknown }
   val shut = List(Shut({ session: v.session, keyboard: false }))
   val onPhone = begin(false, { ...base, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, mic: Off })
-  if (v.network and R::fallsBack(fault) and v.played == 0 and v.queued == 0 and deviceReady)
+  if (v.ending) shutDown(if (transient) D::NoFailure else D::Recognition, false, { ...v, route: route })
+  else if (v.phase == Thinking and opened(v.mic)) { state: { ...v, mic: Off }, out: List() }
+  else if (v.network and R::fallsBack(fault) and v.played == 0 and v.queued == 0 and deviceReady)
     { state: onPhone.state, out: shut.concat(onPhone.out) }
   else if (transient and v.retries < 2 and wait <= 30000)
     { state: { ...base, phase: Starting, mic: Off, turn: v.turn + 1, heard: false, retries: v.retries + 1,
@@ -1166,6 +1433,35 @@ pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, device
   else shutDown(if (transient) D::NoFailure else D::Recognition, false, { ...v, route: route })
 
 pure def sometimesFellBackToThePhone(v: Voice): bool = v.phase == Listening and not(v.network) and v.route.holdUntil > 0 and v.session >= 2
+```
+
+### A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes
+
+If the microphone opened to hear the owner over Alpha's thinking reports
+a fault, only that microphone closes. The turn sent stays in hand and the
+reply can continue. Alpha can reopen the microphone with the reply or once
+it has been heard. The Cloud speech relay carries Alpha's
+voice too, so a relay that failed is not used again: the reply is said in
+the phone's own voice, and the next microphone opens a new relay.
+Discovered in review: with the
+microphone open while Alpha thinks, the Cloud relay refusing to start or
+falling silent, as it did every few minutes on the owner's Pixel, moved
+the conversation to the phone or ended it, and the turn already sent was
+given up without a word.
+
+```quint
+pure def stepAFailedMicrophoneWhileAlphaThinksKeepsItsReply(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  ((via == "speechFailed" or via == "micFailed") and before.phase == Thinking and opened(before.mic))
+    implies (after.phase == Thinking and after.session == before.session and after.turn == before.turn
+      and after.sent == before.sent and after.mic == Off and out.length() == 0)
+
+pure def sometimesAlphaThinksOnAfterItsMicrophoneFailed(v: Voice): bool =
+  v.phase == Thinking and v.duplex and not(v.muted) and v.mic == Off
+
+pure val eval_witness_sometimesAlphaThinksOnAfterItsMicrophoneFailed = (
+  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, true), ("speechHeard", 1),
+  ("turnEnded", 1), ("micClosed", 1), ("micFailed", 1)
+)
 ```
 
 ### A brief refusal is retried quietly after the server's wait, at most twice; a long wait or a third refusal ends voice calmly

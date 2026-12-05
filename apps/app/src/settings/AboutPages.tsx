@@ -9,7 +9,7 @@ import { useMachine as useLicences } from "../../gen/app__settings__licences.rea
 import { Machine as LicencesMachine } from "../../gen/app__settings__licences.effect.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
 import { useStore, useTimed, useTyped } from "../runtime/ui.tsx";
-import { untimed } from "../runtime/index.vibe";
+import { From, untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import { type Notice, type Notices, noticesShelf } from "./about.vibe";
 import { type Common, useConfirmDialogLayer } from "./Settings.tsx";
@@ -104,7 +104,9 @@ const storesNamed = Object.fromEntries(Object.entries(stores).map(([store, name]
 // spec/app/settings/developer.md, "Clear is offered only for a log with problems, one at a time; once the startup area answers, the log is read again"; spec/app/settings/developer.md, "Saved data that cannot be read is listed, and each such store is handed to its owner to recover"
 /** The Problem log: what it holds, Retry when it could not be read, Clear and Export, and each store to recover. */
 export function Problems({ runtime, alpha, common }: AboutProps) {
-  const { state, can, send } = useTimed(runtime, useDeveloper);
+  const { state, can: allows, send: sends } = useTimed(runtime, useDeveloper);
+  const can = (event: DeveloperGen.Event) => allows(event, "Owner");
+  const send = (event: DeveloperGen.Event) => sends(event, From.owner);
   const { asking, openDialog, closeDialog } = useConfirmDialogLayer(alpha, "settings-clear-log-confirm");
   if (!state) return null;
   const clear = { type: "clearLog", at: untimed } as const;

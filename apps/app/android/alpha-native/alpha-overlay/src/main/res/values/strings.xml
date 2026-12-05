@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ask Alpha</string>
+    <string name="ask_alpha_label">Ask Alpha</string>
+    <string name="qs_tile_subtitle">Assistant</string>
+    <string name="phone_use_hud_label">Phone Use HUD</string>
+</resources>

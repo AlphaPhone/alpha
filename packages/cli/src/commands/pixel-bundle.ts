@@ -7,6 +7,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { defineCommand } from "../runner.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey } from "./pixel-release.ts";
 
 const repo = "AlphaPhone/alpha";
 const bucket = "alpha-aosp-lab-20261024-private-apks";
@@ -110,11 +111,13 @@ function pixelSourceCI(source: string, sourceRecord: Json, prior?: Json) {
   throw new Error("No successful main push CI for the exact Pixel source");
 }
 
-export function pixelBundleInputs(input: { run: string; attempt: string; source: string; sdk: string; inventory: string; avbSha: string;
+export function pixelBundleInputs(input: { run: string; attempt: string; signAttempt?: string; source: string; sdk: string; inventory: string; avbSha: string;
   delivery: Json; build: Json; sign: Json; manifest: Json }) {
   const { delivery, build, sign, manifest } = input;
   const id = string(input.run, positive, "Pixel run");
   const attempt = string(input.attempt, positive, "admitted Pixel attempt");
+  const expectedSignAttempt = input.signAttempt === undefined ? attempt : string(input.signAttempt, positive, "sign job attempt");
+  if (BigInt(expectedSignAttempt) < BigInt(attempt)) throw new Error("Different Pixel production attempt");
   const source = string(input.source, commit, "Pixel source");
   const buildNumber = "alpha." + id + "." + attempt;
   for (const [receipt, schema] of [[build, "alpha-pixel-build/v1"], [sign, "alpha-pixel-signing/v1"]] as const) {
@@ -122,26 +125,42 @@ export function pixelBundleInputs(input: { run: string; attempt: string; source:
         receipt.sdkCommit !== string(input.sdk, commit, "reviewed SDK") || receipt.buildNumber !== buildNumber ||
         receipt.purpose !== undefined || receipt.qualificationSha256 !== undefined) throw new Error("Different Pixel production attempt");
   }
+  const buildAttempt = build.buildAttempt === undefined ? attempt : string(build.buildAttempt, positive, "build job attempt");
+  if (BigInt(buildAttempt) < BigInt(attempt) || BigInt(buildAttempt) > BigInt(expectedSignAttempt)) {
+    throw new Error("Different Pixel production attempt");
+  }
+  let signObjectAttempt: string;
+  if (sign.signAttempt === undefined && sign.buildAttempt === undefined) {
+    if (buildAttempt !== attempt) throw new Error("Different Pixel production attempt");
+    signObjectAttempt = attempt;
+  } else {
+    if (sign.signAttempt !== expectedSignAttempt || sign.buildAttempt !== buildAttempt) {
+      throw new Error("Different Pixel production attempt");
+    }
+    signObjectAttempt = expectedSignAttempt;
+  }
   if (build.sourceLockSha256 !== string(input.inventory, sha, "reviewed source inventory") ||
       build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256 || delivery.public !== false) throw new Error("Different admitted source or launcher");
   const version = number(delivery.number, "launcher version");
   if (version > 2100000000) throw new Error("Invalid launcher version");
   const apkName = "alpha-phone-" + version + ".apk";
   const apk = stored(delivery, string(delivery.object, new RegExp("^delivered/[1-9][0-9]*-[1-9][0-9]*/alpha-phone-" + version + "\\.apk$"), "signed delivery"), apkName);
-  const prefix = "pixel-builds/" + id + "/" + attempt + "/sign/";
+  const prefix = pixelObjectPrefix("release", id, attempt, signObjectAttempt) + "/sign/";
   const image = stored(sign.image, prefix + "fastboot-image.zip", "alpha-pixel10a-" + buildNumber + "-fastboot.zip");
   const avb = stored(sign.avb, prefix + "avb_pkmd.bin", "avb_pkmd.bin");
   if (avb.sha256 !== string(input.avbSha, sha, "enrolled AVB public key") || avb.bytes > 65536 || apk.bytes >= githubLimit ||
       Math.ceil(image.bytes / partBytes) + 4 > 1000) throw new Error("Unpublishable size or unenrolled AVB key");
   const fingerprint = string(sign.fingerprint, /^Alpha\/alpha_stallion_phone\/stallion:17\/[A-Za-z0-9._-]+\/alpha\.[0-9]+\.[0-9]+:user\/release-keys$/, "production fingerprint");
   const otaSha = string(manifest.sha256, sha, "OTA digest");
-  const key = createHash("sha256").update(id + ":" + attempt).digest("hex").slice(0, 32);
+  const key = pixelOtaAttemptKey(id, attempt, signObjectAttempt);
   const ota = stored(sign.ota, "signed/os-ota/" + otaSha + "/" + key + "/ota.zip", "ota.zip");
   if (manifest.schema !== 1 || manifest.device !== "stallion" || manifest.product !== "alpha_stallion_phone" ||
       !fingerprint.endsWith("/" + buildNumber + ":user/release-keys") || manifest.buildFingerprint !== fingerprint ||
       manifest.sizeBytes !== ota.bytes || ota.bytes >= githubLimit) throw new Error("Signed OTA differs from the published manifest");
-  const url = string(manifest.url, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/os-pilot\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/, "canonical OTA URL");
-  return { id, attempt, source, version, buildNumber, fingerprint, apk, image, avb, ota: { ...ota, url } };
+  const url = string(manifest.url, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/(os-[A-Za-z0-9][A-Za-z0-9._-]{0,124})\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/, "canonical OTA URL");
+  const otaTag = /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/(os-[A-Za-z0-9][A-Za-z0-9._-]{0,124})\//.exec(url)?.[1];
+  if (!otaTag) throw new Error("Invalid canonical OTA URL");
+  return { id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb, ota: { ...ota, tag: otaTag, url } };
 }
 
 async function transfer(from: AsyncIterable<Uint8Array>, size: number, dest?: string): Promise<string> {
@@ -220,6 +239,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
   const pins = await json(path.join(receipts, "pins.json"));
   const input = pixelBundleInputs({
     run: string(pins.run, positive, "Pixel run"), attempt: string(pins.attempt, positive, "receipt attempt"),
+    signAttempt: string(pins.signAttempt, positive, "sign job attempt"),
     source: string(pins.source, commit, "Pixel source"), sdk: string(pins.sdk, commit, "reviewed SDK"),
     inventory: string(pins.inventory, sha, "source inventory"), avbSha: string(pins.avb, sha, "reviewed AVB digest"),
     delivery: await json(path.join(receipts, "private-storage-receipt.json")), build: await json(path.join(receipts, "build-receipt.json")),
@@ -238,7 +258,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
   if (verified.sourceSha !== launcher || verified.version !== version) throw new Error("Green draft differs from the admitted launcher");
   if (input.ota.object !== pins.otaObject || input.ota.generation !== pins.otaGeneration) throw new Error("Selected OTA generation differs from signed Pixel receipt");
 
-  const attempt = { run: input.id, attempt: input.attempt, signAttempt: string(pins.signAttempt, positive, "sign job attempt") };
+  const attempt = { run: input.id, attempt: input.attempt, signAttempt: input.signAttempt };
   let release = green;
   if (!green.draft) {
     const previous = smallAsset(assets(green), bundleName).data;
@@ -277,7 +297,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
     }
   }
   if (checkOnly) return { version, source, osCI, tag: release.tag, signedOta: ota.sha256 };
-  await anonymous("os-pilot", { name: path.posix.basename(ota.url), bytes: ota.bytes, sha256: ota.sha256 });
+  await anonymous(ota.tag, { name: path.posix.basename(ota.url), bytes: ota.bytes, sha256: ota.sha256 });
   const space = await statfs(dir, { bigint: true });
   const needed = BigInt(apk.bytes + image.bytes + avb.bytes + Math.min(image.bytes, partBytes));
   if (space.bavail * space.bsize < needed) throw new Error("Insufficient space for the signed downloads");

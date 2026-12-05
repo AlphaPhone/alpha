@@ -54,7 +54,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import android.content.Intent;
-import android.app.AlertDialog;
+import ai.alphacompute.alphaphone.browser.AlphaBottomSheet;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -166,7 +166,7 @@ public class AlphaBrowserPlugin extends Plugin {
  private final Map<String,List<java.io.File>> privateCameraFiles=new HashMap<>();
  private boolean autofillCallbackRegistered;
  /** One site prompt at a time: permission, HTTP authentication or camera choice. */
- private AlertDialog siteDialog;
+ private AlphaBottomSheet siteDialog;
  private Tab siteDialogTab;
  private Runnable siteDialogCancel;
  private View customView;
@@ -204,7 +204,41 @@ public class AlphaBrowserPlugin extends Plugin {
   BrowserTabHostConfig identity=config();namespace=freshNamespace();
   androidx.appcompat.app.AppCompatActivity activity=getActivity();
   if(activity==null)return;
-  reading=new AlphaReviewedReading(activity,this::cancelReadingSpeech,identity.allowLoopback);
+  reading=new AlphaReviewedReading(activity,this::cancelReadingSpeech,identity.allowLoopback,new AlphaReviewedReading.OverlayBridge() {
+   @Override public boolean available() { return !destroyed && session != null && hasListeners("readingOverlay"); }
+   @Override public void showReview(String requestId, boolean question, String source, String voiceOrigin, String text, boolean truncated) {
+    if (destroyed || session == null) return;
+    JSObject event = new JSObject();
+    event.put("session", session);
+    event.put("active", true);
+    event.put("kind", "review");
+    event.put("requestId", requestId);
+    event.put("question", question);
+    event.put("source", source);
+    if (voiceOrigin != null) event.put("voiceOrigin", voiceOrigin);
+    event.put("text", text);
+    event.put("truncated", truncated);
+    notifyListeners("readingOverlay", event);
+   }
+   @Override public void showSpeaking(String requestId, boolean onDevice) {
+    if (destroyed || session == null) return;
+    JSObject event = new JSObject();
+    event.put("session", session);
+    event.put("active", true);
+    event.put("kind", "speaking");
+    event.put("requestId", requestId);
+    event.put("onDevice", onDevice);
+    notifyListeners("readingOverlay", event);
+   }
+   @Override public void hide(String requestId) {
+    if (destroyed || session == null) return;
+    JSObject event = new JSObject();
+    event.put("session", session);
+    event.put("active", false);
+    if (requestId != null) event.put("requestId", requestId);
+    notifyListeners("readingOverlay", event);
+   }
+  });
   pageShare=getBridge().registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{shareOutstanding=false;});
   downloads=new AlphaBrowserDownloads(activity,new AlphaBrowserDownloads.Config(identity.downloadPreferences,identity.allowLoopback));
   downloads.purgeStaleCaptures();
@@ -533,7 +567,7 @@ public class AlphaBrowserPlugin extends Plugin {
     }
     /** A capture-enabled image input offers the camera only after an explicit choice. */
     private void offerCamera(Tab t,FileChooserParams params) {
-     AlertDialog dialog=new AlertDialog.Builder(getActivity()).setTitle(AlphaBrowserCopy.PHOTO_TITLE).setMessage(AlphaBrowserCopy.photoMessage(Uri.parse(t.url).getHost(),t.priv))
+     AlphaBottomSheet dialog=new AlphaBottomSheet.Builder(getActivity()).setTitle(AlphaBrowserCopy.PHOTO_TITLE).setMessage(AlphaBrowserCopy.photoMessage(Uri.parse(t.url).getHost(),t.priv))
       .setPositiveButton(AlphaBrowserCopy.USE_CAMERA,(d,w)->{siteDialogCancel=null;cameraForFile(t);})
       .setNeutralButton(AlphaBrowserCopy.CHOOSE_FILE,(d,w)->{siteDialogCancel=null;if(fileTab==t&&t.navigation==fileNavigation)openPicker(t,params);else{pickerOutstanding=false;cancelFile();}})
       .setNegativeButton(AlphaBrowserCopy.CANCEL,null).create();
@@ -656,7 +690,7 @@ public class AlphaBrowserPlugin extends Plugin {
  }
 
  private boolean promptable(Tab t){return !paused&&!destroyed&&!t.dead&&tabs.get(t.id)==t&&Objects.equals(presentedId,t.id)&&t.error.isEmpty();}
- private void showSiteDialog(Tab t,AlertDialog dialog,Runnable cancel){
+ private void showSiteDialog(Tab t,AlphaBottomSheet dialog,Runnable cancel){
   dismissSiteDialogs();siteDialog=dialog;siteDialogTab=t;siteDialogCancel=cancel;siteDialogAutofill=false;siteDialogRevoke=null;
   for(Tab tab:tabs.values())disableAutofill(tab);
   dialog.setOnDismissListener(d->{
@@ -670,7 +704,7 @@ public class AlphaBrowserPlugin extends Plugin {
   * dismissal (a provider may save when all fields become invisible) nor a later commit can
   * offer Save for values the site never accepted. */
  private void dismissSiteDialogs(){
-  AlertDialog dialog=siteDialog;if(dialog==null)return;
+  AlphaBottomSheet dialog=siteDialog;if(dialog==null)return;
   revokeSiteDialogAutofill();
   if(siteDialogAutofill){siteDialogAutofill=false;android.app.Activity activity=getActivity();AutofillManager manager=activity==null?null:activity.getSystemService(AutofillManager.class);if(manager!=null)manager.cancel();}
   Runnable pending=siteDialogCancel;siteDialog=null;siteDialogTab=null;siteDialogCancel=null;
@@ -738,7 +772,7 @@ public class AlphaBrowserPlugin extends Plugin {
   };
   if(plan.asked.isEmpty()){runtime.accept(plan.granted(false));return;}
   boolean[] answered={false};
-  AlertDialog dialog=new AlertDialog.Builder(getActivity()).setTitle(AlphaBrowserCopy.permissionTitle(plan.asked)).setMessage(AlphaBrowserCopy.permissionMessage(Uri.parse(origin).getHost(),plan.asked,t.priv))
+  AlphaBottomSheet dialog=new AlphaBottomSheet.Builder(getActivity()).setTitle(AlphaBrowserCopy.permissionTitle(plan.asked)).setMessage(AlphaBrowserCopy.permissionMessage(Uri.parse(origin).getHost(),plan.asked,t.priv))
    .setPositiveButton(AlphaBrowserCopy.ALLOW,(d,w)->{if(answered[0]||siteDialog!=d)return;answered[0]=true;siteDialogCancel=null;
     if(!current.getAsBoolean()){result.accept(Collections.emptySet());return;}
     if(!t.priv)for(String kind:plan.asked)try{sessionStore.setPermission(origin,kind,true);}catch(Exception unavailable){}
@@ -830,14 +864,14 @@ public class AlphaBrowserPlugin extends Plugin {
   AlphaBrowserCopy.Manager manager=authOrigin==null?AlphaBrowserCopy.Manager.REFUSED:!autofillOn?AlphaBrowserCopy.Manager.OFF:autofillState.hasEnabledAutofillServices()?AlphaBrowserCopy.Manager.ALPHA:AlphaBrowserCopy.Manager.OTHER;
   String message=AlphaBrowserCopy.signInMessage(asked,label,manager,authOrigin,t.authAttempts>1);
   boolean[] answered={false};
-  AlertDialog dialog=new AlertDialog.Builder(getActivity()).setTitle(AlphaBrowserCopy.SIGN_IN).setMessage(message).setView(form)
+  AlphaBottomSheet dialog=new AlphaBottomSheet.Builder(getActivity()).setTitle(AlphaBrowserCopy.SIGN_IN).setMessage(message).setView(form)
    .setPositiveButton(AlphaBrowserCopy.SIGN_IN,null).setNegativeButton(AlphaBrowserCopy.CANCEL,null).create();
   dialog.setCancelable(authOrigin==null);dialog.setCanceledOnTouchOutside(false);
   showSiteDialog(t,dialog,()->{if(answered[0])return;handler.cancel();if(tabs.get(t.id)!=t||t.dead)return;if(t.committed)notice(t,"Sign-in was cancelled.");else fail(t,"Sign-in was cancelled. Reload to try again.");});
   siteDialogAutofill=authOrigin!=null;
   siteDialogRevoke=()->{if(authBinding!=null)authBinding.revoke();AlphaSignInFields.exclude(user,pass);};
-  dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{if(siteDialog==dialog)dismissSiteDialogs();else dialog.dismiss();});
-  dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+  dialog.getNegativeButton().setOnClickListener(v->{if(siteDialog==dialog)dismissSiteDialogs();else dialog.dismiss();});
+  dialog.getPositiveButton().setOnClickListener(v->{
    if(answered[0]||siteDialog!=dialog)return;answered[0]=true;siteDialogCancel=null;
    String u=user.getText().toString(),p=pass.getText().toString();
    if(tabs.get(t.id)!=t||t.dead){handler.cancel();dismissSiteDialogs();return;}
@@ -1018,7 +1052,7 @@ public class AlphaBrowserPlugin extends Plugin {
    case UNSUPPORTED:if(!fresh&&loadFallback(t,raw))return;notice(report,"This link type is not supported.");if(fresh)closePopup(t);else settleLeftWeb(t);return;
    case ASK:{
     long revision=report.navigation,shown=presentationRevision;
-    AlertDialog dialog=new AlertDialog.Builder(getActivity()).setTitle(AlphaBrowserCopy.LEAVE_PRIVATE_TITLE).setMessage(AlphaBrowserCopy.LEAVE_PRIVATE_LINK)
+    AlphaBottomSheet dialog=new AlphaBottomSheet.Builder(getActivity()).setTitle(AlphaBrowserCopy.LEAVE_PRIVATE_TITLE).setMessage(AlphaBrowserCopy.LEAVE_PRIVATE_LINK)
      .setPositiveButton(AlphaBrowserCopy.OPEN_APP,(d,w)->{siteDialogCancel=null;
       if(!LinkHandoff.answerStillValid(!paused&&!destroyed,!report.dead&&tabs.get(report.id)==report,revision,report.navigation,shown,presentationRevision,fresh,tabs.get(t.id)==t)){if(fresh)closePopup(t);return;}
       launchHandoff(t,report,fresh,raw,intent);})
@@ -1070,7 +1104,7 @@ public class AlphaBrowserPlugin extends Plugin {
  private void resubmission(Tab t,android.os.Message dontResend,android.os.Message resend) {
   Runnable keep=()->{dontResend.sendToTarget();if(!restoreCommitted(t))fail(t,"Loading stopped. Reload from the menu to try again.");};
   if(!promptable(t)){keep.run();return;}
-  AlertDialog dialog=new AlertDialog.Builder(getActivity()).setTitle(AlphaBrowserCopy.RESUBMIT_TITLE).setMessage(AlphaBrowserCopy.RESUBMIT_MESSAGE)
+  AlphaBottomSheet dialog=new AlphaBottomSheet.Builder(getActivity()).setTitle(AlphaBrowserCopy.RESUBMIT_TITLE).setMessage(AlphaBrowserCopy.RESUBMIT_MESSAGE)
    .setPositiveButton(AlphaBrowserCopy.RESUBMIT,(d,w)->{siteDialogCancel=null;resend.sendToTarget();})
    .setNegativeButton(AlphaBrowserCopy.CANCEL,null).create();
   showSiteDialog(t,dialog,keep);
@@ -1403,6 +1437,7 @@ public class AlphaBrowserPlugin extends Plugin {
   attemptRef[0].run();
  }
  @PluginMethod public void cancelReading(PluginCall call) { onUi(call,()->{if(Objects.equals(session,call.getString("session")))reading.cancel();call.resolve();}); }
+ @PluginMethod public void respondReading(PluginCall call) { onUi(call,()->{if(Objects.equals(session,call.getString("session"))&&reading!=null)reading.respondOverlay(call.getString("requestId"),Boolean.TRUE.equals(call.getBoolean("approved")));call.resolve();}); }
  /** Releases the approved excerpt once to the host's bound speech request. */
  public String consumeReading(PluginCall call)throws Exception{return reading.consume(call);}
  @PluginMethod public void share(PluginCall call) { run(call,t->{

@@ -8,6 +8,48 @@ import { askOnPhone, elizaOwner, finishTurn, onScreen, raiseConversation } from 
 
 const owner = elizaOwner("contacts");
 
+it('Shows a Contacts search only after approval (spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list"; spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")', async () => {
+  const mine = owner();
+  const { alpha, runtime, world, journal, send } = await askOnPhone(mine);
+  world.telephony.people.push({
+    id: "42", displayName: "Shaw Walters", givenName: "Shaw", familyName: "Walters",
+    phoneNumbers: [{ number: "+14155550101", type: "mobile" }], emailAddresses: [], revision: 1,
+  });
+  const people = structuredClone(world.telephony.people);
+  const ask = async (query: string) => {
+    const prompt = `Find ${query} in my contacts`;
+    const operation = { type: "contact_show", query } satisfies DeviceOperation;
+    await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] Review the contact search on your phone."] }, prompt);
+    const turn = await send(prompt);
+    await onScreen(() => {
+      expect(button("Approve")?.disabled).toBe(false);
+      expect(document.body.textContent).toContain(`Show contacts matching “${query}”.`);
+    });
+    return { turn, operation };
+  };
+
+  await raiseConversation(alpha, runtime);
+  await ask("Maya");
+  await press("Decline");
+  await onScreen(() => expect(button("Approve")).toBeUndefined());
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
+  expect(journal.size).toBe(0);
+
+  const { turn, operation } = await ask("Walters");
+  expect(button("Clear filter Walters")).toBeUndefined();
+  await press("Approve");
+  await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.sought && state.list.status === "Loaded" && state.rows === 1);
+  await finishTurn(alpha, runtime, turn);
+  await onScreen(() => {
+    expect([button("Clear filter Walters"), button("Shaw Walters")].every(Boolean)).toBe(true);
+    expect(button("Maya Chen")).toBeUndefined();
+    const receipt = [...journal.values()].find((entry) => entry.operation === JSON.stringify(operation));
+    expect([receipt?.acknowledged, receipt?.evidence.result]).toEqual([true, { kind: "contact-show", status: "shown" }]);
+  });
+  expect([world.telephony.people, world.telephony.placed, world.telephony.sent]).toEqual([people, [], []]);
+});
+
 it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"; spec/app/contacts/agent.md, "Nothing is done but what the owner approved, as it was shown, once"; spec/app/contacts/agent.md, "Only the phone answers the action, and the request ends as that answer says")', async () => {
   const mine = owner();
   const { alpha, runtime, world, journal, send } = await askOnPhone(mine);
@@ -39,7 +81,7 @@ it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts
     expect(receiptFor(operation)).toBeUndefined();
     await press("Approve");
     await onScreen(() => {
-      expect(document.querySelector('[role="dialog"][data-alpha-review]')).not.toBeNull();
+      expect(document.querySelector('[role="region"][data-alpha-review]')).not.toBeNull();
       expect(receiptFor(operation)?.acknowledged).toBe(false);
     });
   };
@@ -49,22 +91,32 @@ it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts
   };
 
   const drafts = [
-    { prompt: "Create a new contact named Test User", contact: { displayName: nameOnly }, names: 1, phones: 0 },
-    { prompt: `Create a new contact for ${nameAndNumber} with phone number ${savedNumber}`, contact: { displayName: nameAndNumber, phoneNumbers: [savedNumber] }, names: 1, phones: 1 },
-    { prompt: `Create a new contact for ${replacementNumber}`, contact: { phoneNumbers: [replacementNumber] }, names: 0, phones: 1 },
-  ] satisfies { prompt: string; contact: Extract<DeviceOperation, { type: "contact_create" }>["contact"]; names: number; phones: number }[];
-  for (const { prompt, contact, names, phones } of drafts) {
+    { prompt: "Create a new contact named Test User", contact: { displayName: nameOnly }, names: 1, phones: 0, mode: "save" as const },
+    { prompt: `Create a new contact for ${nameAndNumber} with phone number ${savedNumber}`, contact: { displayName: nameAndNumber, phoneNumbers: [savedNumber] }, names: 1, phones: 1, mode: "edit" as const },
+    { prompt: `Create a new contact for ${replacementNumber}`, contact: { phoneNumbers: [replacementNumber] }, names: 0, phones: 1, mode: "save" as const },
+  ];
+  for (const { prompt, contact, names, phones, mode } of drafts) {
     await raiseConversation(alpha, runtime);
     const before = new Set(people().map(({ id }) => id));
     const operation = { type: "contact_create", contact } satisfies DeviceOperation;
     const turn = await say(prompt, operation);
-    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Adding" && state.sheet.names === names && state.sheet.phones === phones);
-    await hasReceipt(operation, { kind: "contact-draft", status: "opened" });
-    await finishTurn(alpha, runtime, turn);
+    await onScreen(() => expect(document.querySelector("[data-alpha-contact-create]")).not.toBeNull());
     expect(people().map(({ id }) => id)).toEqual([...before]);
-    await onScreen(() => expect(button("Save")?.disabled).toBe(false));
-    await press("Save");
-    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Shut");
+    if (mode === "edit") {
+      await press("Edit");
+      await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Adding" && state.sheet.names === names && state.sheet.phones === phones);
+      await hasReceipt(operation, { kind: "contact-draft", status: "opened" });
+      await finishTurn(alpha, runtime, turn);
+      expect(people().map(({ id }) => id)).toEqual([...before]);
+      await onScreen(() => expect(button("Save")?.disabled).toBe(false));
+      await press("Save");
+      await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Shut");
+    } else {
+      await onScreen(() => expect(button("Save")?.disabled).toBe(false));
+      await press("Save");
+      await hasReceipt(operation, { kind: "contact-draft", status: "opened" });
+      await finishTurn(alpha, runtime, turn);
+    }
     expect(people().filter(({ id }) => !before.has(id))).toEqual([
       expect.objectContaining({
         ...(contact.displayName === undefined ? { givenName: "", familyName: "" } : { displayName: contact.displayName }),

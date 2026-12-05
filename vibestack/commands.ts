@@ -15,7 +15,8 @@ import { simulation, type Simulation } from "./simulate.ts";
 import { profile, type TestProfile } from "./testing/profile.ts";
 import { holding } from "./kinds.ts";
 import { generated, instantiated, mirrorGen, typecheckAll } from "./units.ts";
-import { latestReleaseTarballUrl } from "./upgrade.ts";
+import { resolvePackageAssets } from "./skill-links.ts";
+import { type ReleasePackage, versionedReleaseTarballUrl } from "./upgrade.ts";
 import { allDone, codeDirs, packageScripts, type Reported } from "./util.ts";
 import type { Model } from "./gen.ts";
 import type { Spec } from "./parse.ts";
@@ -379,7 +380,7 @@ export function launchStudio(root: string, args: string[]) {
     return;
   }
 
-  attachAndPropagateExit("pnpm", ["dlx", `--package=${latestReleaseTarballUrl("vibestack-studio")}`, "vibestack-studio", ...args], root, "studio");
+  runOwnRelease("vibestack-studio", root, args, "studio");
 }
 
 export function launchCreate(root: string, args: string[]) {
@@ -406,5 +407,14 @@ export function launchCreate(root: string, args: string[]) {
     return;
   }
 
-  attachAndPropagateExit("pnpm", ["dlx", `--package=${latestReleaseTarballUrl("create-vibestack")}`, "create-vibestack", ...args], root, "create-vibestack");
+  runOwnRelease("create-vibestack", root, args, "create-vibestack");
+}
+
+/**
+ * Runs `pkg` from the tarball of the release this Vibestack came from: a release's tarballs never change, where pnpm
+ * and npx keep whatever they first downloaded from the moving `latest` URL.
+ */
+function runOwnRelease(pkg: Exclude<ReleasePackage, "vibestack">, root: string, args: string[], label: string) {
+  const tarball = versionedReleaseTarballUrl(pkg, resolvePackageAssets().version);
+  attachAndPropagateExit("pnpm", ["dlx", `--package=${tarball}`, pkg, ...args], root, label);
 }

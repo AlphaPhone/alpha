@@ -86,7 +86,7 @@ export const DEFAULTS = {
   setup: ["pnpm install --frozen-lockfile --prefer-offline"],
   setupInputs: ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".npmrc", "patches/**"],
   /** A vendored vibestack names the Dafny its doctor installs in its own source, not in a lockfile. */
-  provisionInputs: ["**/vibestack/doctor.ts"],
+  provisionInputs: ["**/vibestack/src/doctor.ts"],
   timeoutMinutes: 1440,
   stallMinutes: 45,
   detachHours: 12,

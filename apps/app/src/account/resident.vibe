@@ -1,4 +1,4 @@
-// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "Story: Change what the agent runs on"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
+// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "Story: Change what the agent runs on"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/records.md, "Story: Restart after a failure that kept records"; spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it"
 import type { AgentStatus } from "@elizaos/os-bridges"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Binding from "../../gen/app__account__binding.effect.vibe"
@@ -19,7 +19,7 @@ type ResidentPorts = Agent | Session.Machine | Provider.Machine | Binding.Machin
 function landed(status: AgentStatus): Resident.Outcome {
   if (status.state === "running") return "Came"
   if (status.state === "failed" && status.failure === "storage") return "KeptRecords"
-  if (status.state === "unavailable") return "RefusedToStart"
+  if (status.state === "unavailable" || (status.state === "failed" && status.failure === "credential")) return "RefusedToStart"
   return "Crashed"
 }
 
@@ -32,14 +32,18 @@ function landed(status: AgentStatus): Resident.Outcome {
 effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
   const before = life.status() catch () => undefined
-  if (before !== undefined && landed(before) !== "Crashed" && (joining || before.state !== "running")) {
-    return { type: "started", ticket, result: landed(before), now: untimed }
+  if (before !== undefined) {
+    if (before.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
+    if (before.state === "failed" && before.failure === "storage") return { type: "started", ticket, result: "KeptRecords", now: untimed }
+    if (joining && before.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
   }
   const answered = life.start() catch () => undefined
   if (answered === undefined) {
     return { type: "started", ticket, result: before?.state === "running" ? "Came" : "Crashed", now: untimed }
   }
-  if (landed(answered) !== "Crashed") return { type: "started", ticket, result: landed(answered), now: untimed }
+  if (answered.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
+  if (answered.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
+  if (answered.state === "failed" && answered.failure === "storage") return { type: "started", ticket, result: "KeptRecords", now: untimed }
   const since = answered.state === "starting" ? answered.epoch - 1 : answered.epoch
   const settled = (status: AgentStatus) => status.state === "unavailable" || (status.state !== "starting" && status.epoch > since)
   const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), settled)), "8 minutes") catch () => Option.none()
@@ -125,8 +129,13 @@ const watchAgentStatus = started(effect {
   const resident = try Resident.Machine
   const agent = try Agent
   try Stream.runForEach(Stream.catch(agent.life.changes, () => Stream.empty), effect (status) => {
-    if (status.state === "running") return
     const state = try resident.get()
+    if (status.state === "running") {
+      if (Resident.canJoinRunning(state)) {
+        try contained(resident.send({ type: "joinRunning" }, residentBy), "resident join running")
+      }
+      return
+    }
     if (state.phase === "Up") try contained(resident.send({ type: "doubt", now: untimed }, residentBy), "resident doubt")
   })
 }, "resident status watcher")
@@ -189,6 +198,7 @@ const syncBinding = started(effect {
     Stream.zipLatest(plan.changes, provider.changes),
   )
   try Stream.runForEach(inputs, effect ([[res, ses], [pl, prov]]) => {
+    try contained(shelf.followAccount(Session.cloudOpen(ses, Plan.aiOn(pl))), "follow account")
     const up = res.phase === "Up"
     const signIn = Session.currentSignIn(ses)
     const cloud = signIn > 0 && Plan.aiOn(pl) && !Provider.ownKeyInUse(prov) && shelf.snapshot().aiMode !== "local"

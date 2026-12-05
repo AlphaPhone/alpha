@@ -11,6 +11,7 @@ import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Reset from "../gen/app__settings__reset.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import * as Access from "../gen/app__account__access.effect.vibe";
+import * as Walkthrough from "../gen/app__startup__access.effect.vibe";
 import * as Session from "../gen/app__account__session.effect.vibe";
 import * as Journal from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
@@ -27,11 +28,13 @@ import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, press, seen, underAct, until } from "./alpha.tsx";
+import { From } from "../src/runtime/index.vibe";
+import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
 import { account, checkoutSession, checkoutUrl, type CheckoutScene, type RedemptionScene } from "./fakes/cloud.ts";
 import { type ListenerScene, notices } from "./fakes/settings.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -46,7 +49,8 @@ const fetchWithNotices: typeof fetch = (input, init) => {
 };
 vi.stubGlobal("fetch", fetchWithNotices);
 
-const open = (world: Scene, ...more: Place[]) => openAlpha(world, only("home", "view:Settings", "settings/phone", "settings/activity", "settings/notification-collection", "overlay", ...more));
+const settingsMounts = (...more: Place[]) => only("home", "view:Settings", "settings/phone", "settings/activity", "settings/notification-collection", "overlay", ...more);
+const open = (world: Scene, ...more: Place[]) => openAlpha(world, settingsMounts(...more));
 
 /** The row, switch or choice whose title is `title`, as a person reads it: a row's title, never its decorative icon or its value beside it, and never a row on a page covered by the one open over it. */
 const titled = (title: string) => [...document.querySelectorAll<HTMLElement>("button, label")].find((found) => !found.closest("[inert]") && found.querySelector("span:not([aria-hidden]) > span")?.textContent === title);
@@ -78,7 +82,24 @@ async function returnedToAccountRow(alpha: Awaited<ReturnType<typeof open>>["alp
 
 /** Alpha on a phone, its Settings open at the first page with the phone's facts read. */
 async function settingsOpen(world = { ...scene(), phone: true }, ...more: Place[]) {
-  const running = await open(world, ...more);
+  return settingsOver(await open(world, ...more), world);
+}
+
+/** Settings on the phone as its owner has it: signed in, with the startup walkthrough passed step by step and closed. */
+async function signedInSettingsOpen(world = { ...scene(), phone: true }) {
+  const running = await openOver(fakeWorld(world), settingsMounts(), { world, requireNativeSignIn: true });
+  const passed = (s: Walkthrough.Access) => s.begun && Walkthrough.completed(s);
+  const walkthrough = () => running.alpha.runtime.runPromise(Walkthrough.Machine.use((access) => access.get()));
+  while (!passed(await walkthrough())) {
+    await until(running.alpha, running.alpha.runtime, Walkthrough.Machine, (s) => passed(s) || Walkthrough.canSkip(s, "Owner"));
+    if (button("Skip")) await press("Skip");
+  }
+  if (Walkthrough.panel(await walkthrough()) === "AllSet") await press("Done");
+  await until(running.alpha, running.alpha.runtime, Walkthrough.Machine, (s) => Walkthrough.panel(s) === "Hidden");
+  return settingsOver(running, world);
+}
+
+async function settingsOver(running: Awaited<ReturnType<typeof open>>, world: Scene) {
   await until(running.alpha, home.runtime(running.alpha), Home, (state) => state.tiles.load.status === "Loaded");
   await vi.waitFor(() => expect(button("Settings")).toBeDefined(), { timeout: 15_000 });
   await press("Settings");
@@ -708,11 +729,15 @@ describe("Settings", () => {
     await until(alpha, machines, Pages.Machine, (s) => s.page === "Privacy");
   });
 
-  it("Look at access again (spec/app/startup/access.md, \"Story: Look at access again\")", async () => {
-    const { alpha, world, machines } = await settingsOpen();
+  it("Look at access again, also asked from under Ask Alpha's sheet (spec/app/startup/access.md, \"Story: Look at access again\")", async () => {
+    const { alpha, world, machines } = await signedInSettingsOpen();
     await press("Privacy");
     await until(alpha, machines, Facts.Machine, (s) => Facts.accessWord(s, "MicrophoneAccess") === "Off");
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent: "Sheet" }))));
     await press("Review access setup");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (where) => where.assistant === "Bar");
     const microphone = () => [...document.querySelectorAll('[role="dialog"] li')]
       .find((row) => row.textContent?.includes("Microphone"))?.querySelector("button");
     await vi.waitFor(() => expect(microphone()).toBeTruthy());
@@ -1198,5 +1223,23 @@ describe("Settings", () => {
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Set up");
     await tap("Voicemail settings");
     await vi.waitFor(() => expect(ready.settings.opened).toEqual(["mobile"]));
+  });
+
+  it('Keeps Settings Privacy Google toggles and Account Google Agent access synchronized in both directions (spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer")', async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const { alpha } = await settingsOpen(world);
+    const runtime = accountRuntime(alpha);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges") && Prefs.allows(s, "CalendarEdits"));
+    await until(alpha, runtime, Session.Machine, (s) => s.account > 0 && s.known);
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
+
+    await press("Privacy");
+    await tap("Gmail changes");
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges"));
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !Access.shown(a).mail && Access.shown(a).calendar);
+
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && !a.saving);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
   });
 });

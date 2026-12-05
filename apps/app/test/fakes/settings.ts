@@ -21,6 +21,8 @@ export interface RecoveryScene {
 export interface ListenerScene {
   status: ListenerStatus;
   readonly pauseReply: Promise<unknown>;
+  /** What the listener answers a turn-off with; unset, it turns off and says so. */
+  turnOffReply?: Promise<unknown>;
   openSettings: boolean;
 }
 
@@ -42,7 +44,8 @@ export interface SettingsScene {
   version: string;
   /** Whether Android's clock is set to 24 hours. */
   hour24: boolean;
-  hostFacts: { androidRelease: string; startupPermissionDefaults?: boolean; systemUpdaterAvailable?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
+  /** Alpha's own facts of the phone. Android always answers Camera, true or false; unset, it is left out as the journeys read it. */
+  hostFacts: { androidRelease: string; systemUpdaterAvailable?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
   /** Reads of the phone's facts wait for this before they answer. */
   gate: Promise<unknown>;
   /** Android takes the Home role for Alpha when its dialog closes. */
@@ -55,6 +58,10 @@ export interface SettingsScene {
   timeoutScalePercent: number;
   refusesCopy: boolean;
   passwordsUnlocked: boolean;
+  /** Android's screen-lock prompt is cancelled, so each unlock is refused. */
+  refusesUnlock?: boolean;
+  /** Android's password editor gives this instead of saving: the owner backed out of it, or it failed. */
+  passwordEditorAnswer?: "cancelled" | "failed";
   readonly passwords: PasswordEntrySummary[];
   readonly passwordEdits: Array<PasswordEditorInput | undefined>;
   readonly passwordRowActions: Array<{ choice: "copy" | "reveal" | "remove"; id: string; revision: number }>;
@@ -63,6 +70,7 @@ export interface SettingsScene {
   readonly mirrorHistory: MirrorHistoryRow[];
   autofill: PasswordsStatus["autofill"];
   autofillDestination: Awaited<ReturnType<ElizaPasswordsPlugin["openAutofillSettings"]>>["destination"];
+  /** What Proton Pass is on this phone. Its `selection` and `autofill` together say which one service Android has (`autofillService`), which is answered for both. */
   passwordProvider?: PasswordProvider;
   readonly permissionRequests: AppPermission[];
   readonly permissionStates: Partial<Record<AppPermission, PermissionState>>;
@@ -77,6 +85,8 @@ export interface SettingsScene {
   joinAnswer: ApprovedJoinResult["status"];
   readonly joins: ConnectOptions[];
   connectivity: ConnectivityResult;
+  /** The notification channels Android holds for Alpha. The journeys' blocked one is no phone's: `alphaChannels` are those Alpha creates. */
+  channels: ReadonlyArray<{ id: string; name: string; importance: number; blocked: boolean; groupBlocked: boolean }>;
   carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField; refusesSettings?: boolean };
   /** Each Google consent Alpha's host kept to launch the agent with, oldest first: one told again unchanged is kept once, as `AlphaAgentService.keep` does. */
   readonly consents: Array<{ gmailChanges: boolean; calendarEdits: boolean }>;
@@ -86,7 +96,18 @@ export interface SettingsScene {
   refusesConsent: boolean;
   /** What the host waits for before it answers a consent, as when a restart of the agent is slow. */
   consentGate: Promise<void>;
+  /** What Android answers a Clock handoff with; unset, it refuses the call as a phone without the method does. */
+  clockAnswer?: "opened" | "failed" | "unavailable" | "denied" | "unknown";
 }
+
+/** The channels a fresh Alpha creates: its agent service's two, the mail notices' one and the Workflow ones of the notifications host. Their ids are opaque to the page. */
+export const alphaChannels: SettingsScene["channels"] = [
+  { id: "opaque-agent", name: "Alpha assistant", importance: 2, blocked: false, groupBlocked: false },
+  { id: "opaque-agent-alerts", name: "Alpha alerts", importance: 2, blocked: false, groupBlocked: false },
+  { id: "opaque-mail", name: "New Gmail messages", importance: 3, blocked: false, groupBlocked: false },
+  { id: "opaque-workflow-steps", name: "Workflow updates", importance: 3, blocked: false, groupBlocked: false },
+  { id: "opaque-workflow-approvals", name: "Workflow approvals", importance: 4, blocked: false, groupBlocked: false },
+];
 
 export function settingsScene(): SettingsScene {
   return {
@@ -106,13 +127,15 @@ export function settingsScene(): SettingsScene {
     mirror: { revision: "policy-1", enabled: false, paused: false, accessGranted: true, connected: true, history: false, historyUnavailable: false, apps: [] },
     mirrorChoices: [{ packageName: "example.reader", label: "News reader" }], mirrorHistory: [],
     autofill: { supported: true, selected: "none" }, autofillDestination: "autofill-picker",
+    passwordProvider: { installation: "absent", selection: "none", support: "available" },
+    channels: [{ id: "opaque-reminders", name: "Reminders", importance: 0, blocked: true, groupBlocked: false }],
     permissionRequests: [], permissionStates: {}, permissionReplies: {},
     gate: Promise.resolve(), hour24: false, grantsHome: true, opened: [], copied: [], refusesCopy: false, shared: [], haptics: [], systemBars: [], timeoutScalePercent: 100,
     crashes: [], reset: { status: "cancelled", message: "Nothing was reset." }, reviews: [],
     networks: [{ ssid: "home", bssid: "00:11:22:33:44:55", rssi: -50, frequency: 2412, capabilities: "[WPA2-PSK-CCMP]", secured: true, security: "wpa2" }],
     joinAnswer: "connected", joins: [], connectivity: { online: true, validated: true, captivePortal: false, ssid: "home" }, consents: [], told: 0, refusesConsent: false, consentGate: Promise.resolve(),
     carrier: {
-      slots: [{ slotIndex: 0, imei: { status: "available", value: "356938035643809" }, simState: { status: "available", value: "Ready" } }, { slotIndex: 1, imei: { status: "permission-denied" }, simState: { status: "available", value: "Absent" } }],
+      slots: [{ slotIndex: 0, imei: { status: "available", value: "356938035643809" }, simState: { status: "available", value: "Ready" } }, { slotIndex: 1, imei: { status: "permission-denied" }, simState: { status: "available", value: "No SIM" } }],
       iccid: { status: "permission-denied" }, eid: { status: "available", value: "89049032000000000000000000000001" },
     },
   };
@@ -163,7 +186,7 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       },
       openSettings: () => page(scene, "home"),
       openNetworkSettings: () => page(scene, "network"),
-      getDeviceSettings: () => Promise.resolve({ brightness: 50, brightnessMode: "manual", canWriteSettings: false, volumes: scene.volumes.map(readVolume) }),
+      getDeviceSettings: () => Promise.resolve({ brightness: 128 / 255, brightnessMode: "manual", canWriteSettings: false, volumes: scene.volumes.map(readVolume) }),
       setScreenBrightness: () => Promise.reject(rejection("unsupported")),
       setVolume: async (request) => readVolume(await setVolume(request)),
       async setStreamLevel(request) {
@@ -214,7 +237,7 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
         scene.opened.push(`app-info ${target.packageName}`);
         return known(target) ? Promise.resolve() : Promise.reject(rejection("not-installed"));
       },
-      openClock: () => Promise.reject(rejection("unsupported")),
+      openClock: ({ action }) => scene.clockAnswer === undefined ? Promise.reject(rejection("unsupported")) : Promise.resolve({ action, status: scene.clockAnswer, message: "" }),
       crashLog: () => Promise.resolve({ entries: scene.crashes.map((entry) => ({ ...entry })), exitHistory: true }),
       recordRendererFailure: () => Promise.resolve(),
       clearCrashLog: () => {
@@ -275,20 +298,28 @@ export function alphaAgentConsent(scene: SettingsScene) {
   };
 }
 
-/** Alpha's own `AlphaCarrierSetup` plugin, which reads only when asked. */
-export function alphaCarrierSetup(scene: SettingsScene): Faked {
+/** Alpha's own `AlphaCarrierSetup` plugin, which reads only when asked; `roles` says which of Android's calling roles Alpha holds. */
+export function alphaCarrierSetup(scene: SettingsScene, image: boolean, roles: () => { readonly sms: boolean; readonly dialer: boolean }): Faked {
+  const field = (value: string): CarrierField => ({ status: "available", value });
+  const role = (held: boolean) => field(held ? "held" : "not-held");
   return () => ({
     read: () => Promise.resolve({
-      canChooseSms: false, smsRole: { status: "available", value: "Messages" }, dialerRole: { status: "available", value: "Phone" }, eid: { status: "not-read" },
-      hardware: { manufacturer: { status: "available", value: "Google" }, model: { status: "available", value: "Pixel" }, baseband: { status: "unsupported" } },
+      status: "ready", aospImage: image, canChooseSms: image && !roles().sms, smsRole: role(roles().sms), dialerRole: role(roles().dialer), eid: { status: "not-read" },
+      hardware: {
+        manufacturer: field("Google"), model: field("Pixel 9"), device: field("tokay"), android: field(scene.hostFacts.androidRelease), baseband: field("g5400c-250130-250331-B-13302564"),
+      },
       slots: scene.carrier.slots,
-      subscriptions: { status: "available", items: [{ subscriptionId: 1, embedded: true, slotIndex: 0, defaultData: true, carrier: { status: "available", value: "Carrier" }, iccid: scene.carrier.iccid, operator: { status: "available", value: "Carrier" }, operatorCode: { status: "available", value: "310260" }, dataEnabled: { status: "available", value: "on" }, roaming: { status: "available", value: "off" } }] },
+      subscriptions: { status: "available", items: [{
+        subscriptionId: 1, embedded: true, slotIndex: 0, defaultData: true, carrier: field("Carrier"), name: field("Carrier"), iccid: scene.carrier.iccid,
+        operator: field("Carrier"), operatorCode: field("310260"), dataState: field(scene.facts.mobileDataEnabled === true ? "Connected" : "Disconnected"),
+        networkType: field("5G NR"), dataEnabled: field(scene.facts.mobileDataEnabled === true ? "On" : "Off"), roaming: field("Not roaming"),
+      }] },
     }),
     readEid: () => Promise.resolve(scene.carrier.eid),
     openSettings: async ({ page: target }: { page: string }) => {
       if (scene.carrier.refusesSettings) throw new Error("Unsupported carrier settings page.");
       await page(scene, target);
-      return { status: "opened", specific: true };
+      return { status: "opened", page: target, specific: true };
     },
   });
 }
@@ -300,6 +331,7 @@ export function elizaSense(scene: SettingsScene, listener: ListenerScene): Faked
     status: () => Promise.resolve(listener.status),
     pause: () => listener.pauseReply,
     turnOff: () => {
+      if (listener.turnOffReply !== undefined) return listener.turnOffReply;
       listener.status = { available: true, state: "OFF", label: "Off", consented: false, listening: false, microphoneOpen: false };
       return Promise.resolve({ ...listener.status, saved: true });
     },
@@ -319,9 +351,14 @@ export function elizaPasswords(scene: SettingsScene): Faked {
     scene.passwordRowActions.push({ choice, id, revision });
     return index;
   };
+  const selected = () => {
+    const service = autofillService(scene);
+    return service === "proton" ? "other" : service;
+  };
   return () => ({
-    status: () => Promise.resolve<PasswordsStatus>({ available: true, locked: !scene.passwordsUnlocked, unlockRemainingMs: scene.passwordsUnlocked ? 60000 : 0, unlockSeconds: 60, biometric: false, autofill: { ...scene.autofill } }),
+    status: () => Promise.resolve<PasswordsStatus>({ available: true, locked: !scene.passwordsUnlocked, unlockRemainingMs: scene.passwordsUnlocked ? 60000 : 0, unlockSeconds: 60, biometric: false, autofill: { ...scene.autofill, selected: selected() } }),
     unlock: (): ReturnType<ElizaPasswordsPlugin["unlock"]> => {
+      if (scene.refusesUnlock) return Promise.reject(rejection("cancelled"));
       scene.passwordsUnlocked = true;
       return Promise.resolve({ unlocked: true, unlockRemainingMs: 60000 });
     },
@@ -347,6 +384,8 @@ export function elizaPasswords(scene: SettingsScene): Faked {
     }),
     openEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput>): ReturnType<ElizaPasswordsPlugin["openEditor"]> => answered(() => {
       if (!scene.passwordsUnlocked) throw rejection("locked");
+      if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
+      if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
       if (entryId === undefined && expectedRevision === undefined) {
         scene.passwordEdits.push(undefined);
         scene.passwords.push({ id: "entry-new", label: "New account", username: "owner", updatedAt: 1000, revision: 1,
@@ -366,6 +405,22 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       return { status: "opened", destination: scene.autofillDestination };
     },
   });
+}
+
+/** The one autofill service Android has, which `PasswordsPlugin.status` and `PasswordProviderSupport.status` both read: none without autofill, Alpha where it is chosen, else the one Proton Pass's `selection` names. */
+function autofillService({ passwordProvider: proton, autofill }: SettingsScene) {
+  if (autofill.supported === false) return "none";
+  return autofill.selected === "this-app" || proton === undefined || proton.selection === "none" ? autofill.selected : proton.selection;
+}
+
+/** Proton Pass as `PasswordProviderSupport.status` answers it. */
+function passwordProvider(scene: SettingsScene): PasswordProvider | undefined {
+  const service = autofillService(scene);
+  return scene.passwordProvider && {
+    ...scene.passwordProvider,
+    selection: service === "this-app" ? "other" : service,
+    support: scene.autofill.supported === false ? "unavailable" : scene.passwordProvider.support,
+  };
 }
 
 /** The Android-only Settings and device methods exposed by AlphaDevice. */
@@ -393,7 +448,7 @@ export function settingsHost(scene: SettingsScene) {
       }
       return Promise.resolve({ state: permissionState(permission) });
     },
-    passwordProviderStatus: () => Promise.resolve(scene.passwordProvider),
+    passwordProviderStatus: () => Promise.resolve(passwordProvider(scene)),
     openPasswordProvider: async ({ action }: { action: PasswordProviderAction }) => {
       await page(scene, `password-provider ${action}`);
       return { status: "opened", destination: action === "settings" ? "provider-picker" : "external" };
@@ -432,11 +487,11 @@ export function elizaNotices(scene: SettingsScene): Faked {
   return () => ({
     status: () => Promise.resolve({
       appEnabled: true, permissionGranted: true, interruption: "all", scope: "alpha-phone",
-      channels: [{ id: "opaque-reminders", name: "Reminders", importance: 0, blocked: true, groupBlocked: false }],
+      channels: scene.channels.map((channel) => ({ ...channel })),
     }),
     mirrorStatus: () => Promise.resolve({ ...scene.mirror }),
     openChannelSettings: async ({ id }: { id: string }) => {
-      if (id !== "opaque-reminders") throw rejection("This notification channel is no longer available");
+      if (!scene.channels.some((channel) => channel.id === id)) throw rejection("This notification channel is no longer available");
       await page(scene, `channel ${id}`);
       return { status: "opened" };
     },

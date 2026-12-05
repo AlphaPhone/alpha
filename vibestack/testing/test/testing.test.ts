@@ -208,8 +208,7 @@ const tree = (dir: string) => Object.fromEntries(fs.globSync("**/*", { cwd: dir,
   .map((f) => path.join(f.parentPath, f.name)).sort().map((f) => [path.relative(dir, f), fs.readFileSync(f, "utf8")]));
 /** The package's own test run: `vitest run` on its vitest.config.ts. */
 const vitest = (dir: string, env: Record<string, string> = {}, rerun?: string, mode = "normal", filters: string[] = []) => new Promise<{ status: number | null; said: string }>((resolve) => {
-  const { SPEC_TESTS: _, ...inherited } = process.env;
-  const options = { env: { ...inherited, NO_COLOR: "1", ...env } };
+  const options = { env: { ...process.env, NO_COLOR: "1", SPEC_TESTS: "", ...env } };
   const child = rerun
     ? spawn(rerun, { ...options, cwd: dir, shell: true })
     : spawn(process.execPath, [path.join(root, "node_modules/vitest/vitest.mjs"), "run", "--root", dir, "--mode", mode === "normal" ? "test" : mode, ...filters], options);

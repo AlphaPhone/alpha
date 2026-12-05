@@ -24,6 +24,7 @@ import { BrowserFrames } from "./browser/BrowserFrames.tsx";
 import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
 import { FilesPlaces, parseFilesPlace } from "./files/places.vibe";
+import { photosTabs } from "./photos/places.vibe";
 import { addLayerAt } from "./home/addHome.vibe";
 import { MessagingBridge } from "./messaging/bridge.vibe";
 import { noteSubjects, notesSelection } from "./notes/selection.vibe";
@@ -436,7 +437,7 @@ async function handleAppViewIntent(
     if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
       return { switched: false, errorCode: "IntentFailed" };
     }
-    const [{ default: photos }, { photosTabs, showTab }] = await Promise.all([
+    const [{ default: photos }, { showTab }] = await Promise.all([
       import("./photos/index.tsx"),
       import("./photos/tabs.vibe"),
     ]);

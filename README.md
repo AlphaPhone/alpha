@@ -376,9 +376,13 @@ phone or publishes an update.
   (Pixel 10a with `--factory-image`) checks that the AOSP checkout carries
   eliza's `soong-app-native` patch and every patch named with `--patch`, and
   is a production stage, which needs a reviewed `--descriptor` and a
-  distributable release APK. `--development` leaves Phone, Contacts and SMS
-  off; `--development --owner-telephony` turns them on for an owner's own
-  image and admits only a release (non-debuggable, mocks off) launcher. A
+  distributable release APK; `--development` stages the owner's own build.
+  Every stage gives the launcher, at first boot, every permission, role and
+  access it uses (`spec/app/image/`), and `pnpm aosp launcher-check` (run by
+  both staging commands and by `pnpm cli pixel-release build`), eliza's
+  launcher check with Alpha's policy, refuses a launcher that is not a
+  product priv-app or would still have to ask; with `--out` it reads the
+  built product's defaults after every overlay Android applies. A
   Pixel build host that applied the `soong-memory` patch names it with
   `--patch soong-memory`. A Sense listener image is Pixel 10a only, staged
   with `--listener-apk`, `--listener-descriptor` and its

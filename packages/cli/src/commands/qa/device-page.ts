@@ -69,6 +69,12 @@ export interface Page {
   readonly insertText: (text: string) => Promise<void>;
   /** The smallest control outside Ask Alpha whose text holds `words`, ignoring case. */
   readonly locate: (words: string) => Promise<PageControl | undefined>;
+  /** The value of `expression` evaluated in the page, awaited when it is a promise. */
+  readonly evaluate: (expression: string) => Promise<unknown>;
+  /** Gives the page a function `name` whose every call hands its one text argument to `onCall`; the returned function takes it away. */
+  readonly bind: (name: string, onCall: (payload: string) => void) => Promise<() => Promise<void>>;
+  /** Whether the debugging socket is still open, so the page this lever reads is the one it opened. */
+  readonly open: () => boolean;
   readonly close: () => Promise<void>;
 }
 
@@ -218,8 +224,14 @@ export async function openPage(adb: Adb): Promise<Page> {
   });
   const waiting = new Map<number, { readonly resolve: (result: Readonly<Record<string, unknown>>) => void; readonly reject: (error: Error) => void }>();
   let sent = 0;
+  const bound = new Map<string, (payload: string) => void>();
   socket.addEventListener("message", (event) => {
     const answer = record(JSON.parse(text(event.data)) as unknown);
+    if (answer.method === "Runtime.bindingCalled") {
+      const { name, payload } = record(answer.params);
+      bound.get(text(name))?.(text(payload));
+      return;
+    }
     const asked = waiting.get(count(answer.id));
     if (asked === undefined) return;
     waiting.delete(count(answer.id));
@@ -231,12 +243,16 @@ export async function openPage(adb: Adb): Promise<Page> {
     waiting.clear();
   });
   const call = (method: string, params: Readonly<Record<string, unknown>>) => new Promise<Readonly<Record<string, unknown>>>((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      reject(new Error("The WebView debugging socket closed."));
+      return;
+    }
     sent += 1;
     waiting.set(sent, { resolve, reject });
     socket.send(JSON.stringify({ id: sent, method, params }));
   });
   const evaluate = async (expression: string): Promise<unknown> => {
-    const answer = await call("Runtime.evaluate", { expression, returnByValue: true });
+    const answer = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
     if (answer.exceptionDetails !== undefined) throw new Error(`The page threw: ${JSON.stringify(answer.exceptionDetails).slice(0, 400)}`);
     return record(answer.result).value;
   };
@@ -249,6 +265,17 @@ export async function openPage(adb: Adb): Promise<Page> {
       await call("Input.insertText", { text: typed });
     },
     locate: async (words) => controlOf(await evaluate(`(${LOCATE})(${JSON.stringify(words)})`)),
+    evaluate,
+    bind: async (name, onCall) => {
+      bound.set(name, onCall);
+      await call("Runtime.enable", {});
+      await call("Runtime.addBinding", { name });
+      return async () => {
+        bound.delete(name);
+        await call("Runtime.removeBinding", { name }).catch(() => undefined);
+      };
+    },
+    open: () => socket.readyState === WebSocket.OPEN,
     close: async () => {
       socket.close();
       await adb.host(["forward", "--remove", `tcp:${String(port)}`]).catch(() => undefined);

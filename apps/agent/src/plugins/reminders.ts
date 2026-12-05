@@ -10,6 +10,7 @@ import {
   normalizeListIcon, normalizePriority, normalizeRecurrence, parseCivilDate, parseListColor,
   parseListIcon, parsePriority, parseRecurrence, todayCivilDate,
 } from "./store.ts";
+import { DestructiveActionGate, askFirstConfirmedParam } from "./ask-first.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute, type AgentRuntimeLike,
   type NotificationServiceLike,
@@ -429,7 +430,15 @@ function queryReminders(store: AlphaAppsStore, params: Record<string, unknown>, 
   });
 }
 
-async function handleListOp(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string, op: string, params: Record<string, unknown>) {
+async function handleListOp(
+  store: AlphaAppsStore,
+  runtime: AgentRuntimeLike | undefined,
+  timeZone: string,
+  op: string,
+  params: Record<string, unknown>,
+  message: Memory,
+  gate: DestructiveActionGate,
+) {
   if (op === "create_list") {
     const name = readString(params, "name") ?? readString(params, "listName") ?? readString(params, "title");
     if (name === undefined) return { success: false, text: "Please provide a name for the new reminder list." };
@@ -446,6 +455,20 @@ async function handleListOp(store: AlphaAppsStore, runtime: AgentRuntimeLike | u
     return { success: true, text: `Renamed list to "${updated.name}".`, data: { op, list: updated } };
   }
   const mode = readString(params, "mode") === "cascade" ? "cascade" : "reassign";
+  if (targetId !== DEFAULT_LIST_ID) {
+    const targetList = store.getReminders().lists.find((list) => list.id === targetId);
+    const blocked = gate.requireConfirmation({
+      message,
+      params,
+      action: "REMINDERS_MANAGE",
+      op,
+      targetKey: `delete_list:${targetId}:${mode}`,
+      summary: `deleting the reminder list "${targetList?.name ?? targetId}"`,
+      nowMs: store.now(),
+      targets: { listId: targetId, mode },
+    });
+    if (blocked !== undefined) return blocked;
+  }
   const { removed, followed } = await deleteListFollowingTasks(store, runtime, targetId, mode, timeZone);
   if (!followed) return { success: false, text: "A reminder in that list kept its scheduled task, so the list was not deleted." };
   if (removed === undefined) return { success: false, text: "Cannot delete that reminder list." };
@@ -485,11 +508,11 @@ function withReceipt<R extends { readonly success: boolean; readonly data?: unkn
 
 async function handleRemindersManage(
   store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string,
-  params: Record<string, unknown>, message: Memory,
+  params: Record<string, unknown>, message: Memory, gate: DestructiveActionGate,
 ) {
   await reconcileScheduledTasks(store, runtime, timeZone);
   const op = (readString(params, "op") ?? readString(params, "action") ?? "list").toLowerCase();
-  if (op === "create_list" || op === "rename_list" || op === "delete_list") return handleListOp(store, runtime, timeZone, op, params);
+  if (op === "create_list" || op === "rename_list" || op === "delete_list") return handleListOp(store, runtime, timeZone, op, params, message, gate);
   if (op === "list" || op === "query") {
     const listFilter = readString(params, "listId") ?? readString(params, "list") ?? readString(params, "listName");
     if (listFilter !== undefined && findListId(store, params) === undefined) {
@@ -590,6 +613,17 @@ async function handleRemindersManage(
     return { success: true, text: `Moved "${target.title}" to "${destination?.name ?? listId}".`, data: { op, item: updated } };
   }
   if (op === "delete") {
+    const blocked = gate.requireConfirmation({
+      message,
+      params,
+      action: "REMINDERS_MANAGE",
+      op,
+      targetKey: `delete:${target.id}`,
+      summary: `deleting the reminder "${target.title}"`,
+      nowMs: store.now(),
+      targets: [target.id],
+    });
+    if (blocked !== undefined) return blocked;
     if (!(await followTask(store, runtime, target, undefined, timeZone)).followed) {
       return { success: false, text: `"${target.title}" kept its scheduled task, so it was not deleted.`, data: { op, item: target } };
     }
@@ -666,7 +700,11 @@ async function handleRemindersManage(
 }
 
 /** Alpha Reminders umbrella action (`REMINDERS_MANAGE`) bound to the shared store and runtime services. */
-export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentAction {
+export function remindersAction(
+  store: AlphaAppsStore,
+  timeZone: string,
+  gate: DestructiveActionGate = new DestructiveActionGate(),
+): AgentAction {
   const action: AgentAction = {
     name: "REMINDERS_MANAGE",
     similes: ["MANAGE_REMINDERS", "ALPHA_REMINDERS", "REMINDER_LISTS"],
@@ -696,11 +734,12 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "subtasks", description: "Subtask titles (create/update).", required: false, schema: { type: "array", items: { type: "string" } } },
       { name: "subtaskTitle", description: "Subtask (add/toggle).", required: false, schema: { type: "string" } },
       { name: "subtaskId", description: "Subtask ID (toggle_subtask).", required: false, schema: { type: "string" } },
+      askFirstConfirmedParam(),
     ],
     validate: () => Promise.resolve(true),
     handler: async (runtime, message, _state, options) => {
       const params = asRecord(asRecord(options).parameters ?? asRecord(options));
-      return withReceipt(await handleRemindersManage(store, runtime, timeZone, params, message), store.now());
+      return withReceipt(await handleRemindersManage(store, runtime, timeZone, params, message, gate), store.now());
     },
   };
   showsApp(action, "reminders");

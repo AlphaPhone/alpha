@@ -95,11 +95,12 @@ export interface Spec<I, S, Ev, M, Refused, Undecoded, By extends ReadonlyArray<
  * How the shell carries out one item of `out`. `Run` sends each of its answers to the machine as an event from `by`.
  * It ends with its stream, at the first answer the rules refuse, or when it dies; ended in one of the last two ways it
  * sends `lost`, so that no state waits for ever on a job that is gone. A later `Run` or a `Stop` under the same key
- * interrupts it, and then nothing more is sent.
+ * interrupts it, and then nothing more is sent; a `Stop` then files what `filed` files, the receipt of the item it
+ * carried out.
  */
 export data Job<Ev, R, By> {
   Run { key: string; answers: Stream.Stream<Ev, never, R>; lost: Option.Option<Ev>; by: By; allowEmpty: boolean }
-  Stop { key: string }
+  Stop { key: string; filed: () => unknown }
 }
 
 /** A deadline a state waits on: `event`, from `by`, once the time is `at`. */
@@ -115,6 +116,31 @@ export function answer<Ev, R, By extends ReadonlyArray<unknown>>(key: string, an
   return stream(key, Stream.fromEffect(answered), lost, ...by)
 }
 
+/** `answered`, filing the receipt of the item it carries out with `filed` where `happened` says its answer is that the item happened. */
+export effect function receipted<Ev, R>(answered: Ev!!R, happened: (answer: Ev) => boolean, filed: () => unknown): Ev!!R {
+  const said = try answered
+  if (happened(said)) filed()
+  return said
+}
+
+/** Whether an answer affirms that the item it answers happened: its `ok` or its `confirmed` is true. */
+export function affirmed(answer: unknown): boolean {
+  const fields = fieldsOf(answer)
+  return fields?.ok === true || fields?.confirmed === true
+}
+
+/** `answers`, filing the receipt of the item they carry out with `filed` at the first answer `happened` says is that the item happened. */
+export function receiptedStream<Ev, R>(answers: Stream.Stream<Ev, never, R>, happened: (answer: Ev) => boolean, filed: () => unknown): Stream.Stream<Ev, never, R> {
+  let done = false
+  return Stream.map(answers, (said) => {
+    if (!done && happened(said)) {
+      done = true
+      filed()
+    }
+    return said
+  })
+}
+
 /** Every answer of `answers`, a stream that has already turned its failure into a last event; `lost` where it is cut short. */
 export function stream<Ev, R, By extends ReadonlyArray<unknown>>(key: string, answers: Stream.Stream<Ev, never, R>, lost: Ev, ...by: By): Job<Ev, Exclude<R, Attempts>, By> {
   return Job.Run({ key, answers: answers as Stream.Stream<Ev, never, Exclude<R, Attempts>>, lost: Option.some(lost), by, allowEmpty: false })
@@ -125,9 +151,9 @@ export function run<Ev, R, By extends ReadonlyArray<unknown>>(key: string, work:
   return Job.Run({ key, answers: Stream.fromEffectDrain(work), lost: Option.none(), by, allowEmpty: true })
 }
 
-/** Interrupt what runs under `key`. */
-export function stop<Ev, By extends ReadonlyArray<unknown>>(key: string): Job<Ev, never, By> {
-  return Job.Stop({ key })
+/** Interrupt what runs under `key`, and then do `filed`, which files the receipt of the item that asked for it. */
+export function stop<Ev, By extends ReadonlyArray<unknown>>(key: string, filed: () => unknown = () => undefined): Job<Ev, never, By> {
+  return Job.Stop({ key, filed })
 }
 
 /** `event` once the time is `at`, for a spec that asks for its own wakes in `out`; a deadline the state holds is a `due` in `timers`. */
@@ -293,7 +319,7 @@ interface Parts<S, Ev, M, Fx, R, By extends ReadonlyArray<unknown>> {
   readonly scope: string
   readonly stateOf: (moved: M) => S
   readonly outOf: (moved: M) => ReadonlyArray<Fx>
-  readonly carry: (fx: Fx) => Job<Ev, R, By>
+  readonly carry: (fx: Fx, proof: M) => Job<Ev, R, By>
   readonly timers: (state: S) => ReadonlyArray<Due<Ev, By>>
   readonly open: Opening<Ev, R, By> | undefined
 }
@@ -326,6 +352,10 @@ function reactor<I, S, Ev, M, Fx, Refused, Undecoded, By extends ReadonlyArray<u
       const found = FiberMap.getUnsafe(running, key)
       if (Option.isSome(found)) found.value.interruptUnsafe()
     }
+    function stopped(key: string, filed: () => unknown): void {
+      halt(key)
+      filed()
+    }
     effect function launch(key: string, work: void!!R): void!! {
       const provided = flatMap(whole.context, (context) => Effect.provideContext(Effect.provideService(work, Attempts, attempts), context as Context.Context<R>))
       try FiberMap.run(running, key, provided, { startImmediately: false })
@@ -357,9 +387,9 @@ function reactor<I, S, Ev, M, Fx, Refused, Undecoded, By extends ReadonlyArray<u
     }
     effect function start(moved: M): void!! {
       for (const fx of outOf(moved)) {
-        match (carry(fx)) {
+        match (carry(fx, moved)) {
           when { _tag: "Run", let key, let answers, let lost, let by, let allowEmpty }: try launch(key, job(key, answers, lost, by, allowEmpty));
-          when { _tag: "Stop", let key }: halt(key);
+          when { _tag: "Stop", let key, let filed }: stopped(key, filed);
         }
       }
     }
@@ -446,9 +476,13 @@ export type Options<S, Ev, R, By extends ReadonlyArray<unknown>> = Kept<Ev, R, B
   readonly timers?: (state: S) => ReadonlyArray<Due<Ev, By>>
 }
 
-/** `carry`, for a machine whose transitions return `{ state, out }`, and nothing for one whose transitions return the state. */
+/**
+ * `carry`, for a machine whose transitions return `{ state, out }`, and nothing for one whose transitions return the
+ * state. It takes each item of `out` with what `send` returned for the event that asked for it, the proof the item's
+ * receipt is filed from once the item has happened (SPEC.md, "Proofs, receipts and senders").
+ */
 type Carrying<M, Ev, R, By extends ReadonlyArray<unknown>> = M extends { readonly out: ReadonlyArray<infer Fx> }
-  ? { readonly carry: (fx: Fx) => Job<Ev, R, By> }
+  ? { readonly carry: (fx: Fx, proof: M) => Job<Ev, R, By> }
   : { readonly carry?: undefined }
 
 /** What a reacting machine needs to be built: the platform's part, and, in name only, what its jobs need when they run. */
@@ -464,13 +498,13 @@ export function reacting<I, S, Ev, M, Refused, Undecoded, By extends ReadonlyArr
   spec: Spec<I, S, Ev, M, Refused, Undecoded, By, SE, SR>,
   options: Options<S, Ev, RO, By> & Carrying<M, Ev, R, By>,
 ): Layer.Layer<I, never, Needs<SR, R | RO>> {
-  const carry = options.carry as ((fx: unknown) => Job<Ev, R | RO, By>) | undefined
+  const carry = options.carry as ((fx: unknown, proof: M) => Job<Ev, R | RO, By>) | undefined
   const key = options.keep === undefined ? undefined : storeKey(spec.Machine.key, options.keep)
   const parts: Parts<S, Ev, M, unknown, R | RO, By> = {
     scope: key ?? (options.attemptScope === undefined ? spec.Machine.key : `${spec.Machine.key}/${options.attemptScope}`),
     stateOf: (moved) => (carry === undefined ? moved as unknown as S : (moved as unknown as Moved<S, unknown>).state),
     outOf: (moved) => (carry === undefined ? [] : (moved as unknown as Moved<S, unknown>).out),
-    carry: carry ?? ((fx: unknown) => Job.Stop({ key: written(fx) })),
+    carry: carry ?? ((fx: unknown) => stop<Ev, By>(written(fx))),
     timers: options.timers ?? (() => []),
     open: options.open,
   }

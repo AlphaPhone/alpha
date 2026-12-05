@@ -3,6 +3,7 @@ import path from "node:path";
 import type { CommandResult } from "../../runner.ts";
 import { list, record, text, texts } from "./device-data.ts";
 import { conversations, loadMatrix } from "./matrix.ts";
+import { type SpecStoryCoverage, specStoryCoverageLines, summarizeSpecStories } from "./stories.ts";
 
 /** The accounting `qa surface` reads, and where the areas and journeys it names are. */
 const SOURCES = {
@@ -71,6 +72,7 @@ export interface SurfaceCoverage {
   readonly unclaimed: readonly string[];
   /** Names the accounting holds that point at nothing: case ids, journeys, areas, resources and malformed entries. */
   readonly stale: readonly string[];
+  readonly specStories: SpecStoryCoverage;
 }
 
 function readSurface(raw: unknown): { readonly surface: Surface; readonly stale: readonly string[] } {
@@ -117,8 +119,19 @@ function tally(capabilities: readonly Capability[]): Tally {
   };
 }
 
-const groupBy = <T>(items: readonly T[], key: (item: T) => string): Record<string, T[]> =>
-  items.reduce<Record<string, T[]>>((groups, item) => ({ ...groups, [key(item)]: [...(groups[key(item)] ?? []), item] }), {});
+function groupBy<T>(items: readonly T[], key: (item: T) => string): Record<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const bucketKey = key(item);
+    const bucket = groups.get(bucketKey);
+    if (bucket === undefined) {
+      groups.set(bucketKey, [item]);
+    } else {
+      bucket.push(item);
+    }
+  }
+  return Object.fromEntries(groups);
+}
 
 /** The accounting in `surface.json` held against the matrix in `matrixDir`, the areas Alpha mounts and the journeys on disk. */
 export function surface(rootDir: string, matrixDir: string): SurfaceCoverage {
@@ -155,6 +168,7 @@ export function surface(rootDir: string, matrixDir: string): SurfaceCoverage {
       ]),
       ...[...resources.keys()].filter((resource) => !crud.some((one) => one.resource === resource)).map((resource) => `resource ${resource}: no capability changes it`),
     ],
+    specStories: summarizeSpecStories(rootDir),
   };
 }
 
@@ -178,6 +192,7 @@ export function qaSurface(rootDir: string, matrixDir: string): CommandResult<Sur
     ...section("mounted areas with no capability", found.unaccountedAreas.length, found.unaccountedAreas.map((area) => `  ${area}`)),
     ...section(`matrix cases no capability claims: add each to the cases of a capability in ${SOURCES.surface}`, found.unclaimed.length, found.unclaimed.map((id) => `  ${id}`)),
     ...section("stale", found.stale.length, found.stale.map((problem) => `  ${problem}`)),
+    ...(found.specStories.total === 0 ? [] : specStoryCoverageLines(found.specStories)),
   ];
   return found.stale.length + found.unclaimed.length === 0 ? { ok: true, data: found, lines } : { ok: false, message: lines.join("\n"), data: found };
 }

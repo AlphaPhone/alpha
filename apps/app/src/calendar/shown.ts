@@ -22,8 +22,12 @@ export interface Row {
   readonly source: Source;
   readonly key: string;
   readonly calendarId: string;
+  readonly provider?: string;
+  readonly grantId?: string;
+  readonly accountEmail?: string;
+  readonly calendarSummary?: string;
   readonly creationId?: string;
-  /** The calendar's number as Calendar and Home hide it: 0 is the agent's, any other one of the phone's. */
+  /** The calendar's number as Calendar and Home hide it: 0 is the agent's, any other one of the phone's or a distinct Google calendar. */
   readonly calendar: number;
   readonly title: string;
   readonly place: string;
@@ -122,6 +126,16 @@ export function androidWindowOf({ begin, end, allDay }: Pick<Row, "begin" | "end
   return allDay ? { begin: utcStart(civilDay(begin)), end: utcStart(civilDay(end)) } : { begin, end };
 }
 
+/** One calendar summary reported by the agent's calendar list. */
+export interface ListedCalendar {
+  readonly calendarId: string;
+  readonly summary?: string;
+  readonly primary?: boolean;
+  readonly provider?: string;
+  readonly grantId?: string;
+  readonly accountEmail?: string | null;
+}
+
 /** Scoped per-runtime cache of calendar events read from each source, backed by a reactive shelf. */
 export interface ShownStore {
   /** @throws {never} */
@@ -165,7 +179,13 @@ export interface ShownStore {
   /** The event numbered `id`, wherever it was last read. @throws {never} */
   readonly find: (id: number) => Row | undefined;
   /** Keep the summaries the agent lists for its calendars, and its own calendar's for a new event: the one it lists as "primary", else the first it marks primary, else the first. @throws {never} */
-  readonly listed: (calendars: ReadonlyArray<{ readonly calendarId: string; readonly summary?: string; readonly primary?: boolean }>) => void;
+  readonly listed: (calendars: ReadonlyArray<ListedCalendar>) => void;
+  /** All calendars listed by the agent in the last calendar list read. @throws {never} */
+  readonly listedCalendars: () => ReadonlyArray<ListedCalendar>;
+  /** The stable toggle number used for a calendar in CalendarSwitches and row hiding. @throws {never} */
+  readonly calendarNumberFor: (source: Source, calendarId: string, grantId?: string, accountEmail?: string, provider?: string) => number;
+  /** The display label for an event or calendar, including account email when multiple Google accounts are connected. @throws {never} */
+  readonly calendarLabel: (calendarId: string, grantId?: string, accountEmail?: string, calendarSummary?: string) => string;
   /** The summary the agent listed for `calendarId`, or else its own calendar's, or "" where it listed none. @throws {never} */
   readonly listedName: (calendarId: string) => string;
   /** The summary the agent listed for `calendarId` itself, or "" where it listed none for it. @throws {never} */
@@ -250,6 +270,37 @@ export function occurrenceOf(source: Source, read: Pick<Read, "key" | "recurring
 /** The calendar eliza lists as its own, its resident calendar, where it writes a new event (plugin-calendar providers.vibe `residentCalendarId`, host.vibe `writeTarget`). */
 const ownCalendarId = "primary";
 
+function formatCalendarLabel(
+  listedEntries: ReadonlyArray<ListedCalendar>,
+  googleRows: ReadonlyArray<Row>,
+  names: ReadonlyMap<string, string>,
+  ownName: string,
+  calendarId: string,
+  grantId?: string,
+  accountEmail?: string,
+  calendarSummary?: string,
+): string {
+  const matched = listedEntries.find((entry) =>
+    entry.calendarId === calendarId
+    && (grantId === undefined || entry.grantId === undefined || entry.grantId === grantId)
+    && (accountEmail === undefined || entry.accountEmail == null || entry.accountEmail.toLowerCase() === accountEmail.toLowerCase()));
+  const base = (calendarSummary?.trim() || matched?.summary?.trim() || names.get(calendarId) || ownName).trim();
+  const email = (accountEmail ?? matched?.accountEmail ?? "").trim();
+  if (email === "") return base;
+  const distinctEmails = new Set<string>();
+  for (const entry of listedEntries) {
+    const value = entry.accountEmail?.trim().toLowerCase() ?? "";
+    if (value !== "") distinctEmails.add(value);
+  }
+  for (const row of googleRows) {
+    const value = row.accountEmail?.trim().toLowerCase() ?? "";
+    if (value !== "") distinctEmails.add(value);
+  }
+  if (distinctEmails.size <= 1) return base;
+  if (base === "") return email;
+  return base.toLowerCase().includes(email.toLowerCase()) ? base : `${base} (${email})`;
+}
+
 let activeStore: ShownStore | undefined;
 let fallbackStore: ShownStore | undefined;
 
@@ -263,11 +314,13 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
   const given = new Set(numbers.values());
   const trusted = keepNumbers !== undefined;
   const calendars = new Map<string, number>();
+  const googleCalendars = new Map<string, number>();
   const seen = new Map<string, { readonly content: string; readonly revision: number }>();
   const windows = new Map<Source, ReadonlyArray<Row>>();
   const last = new Map<number, Row>();
   const cut = new Set<Source>();
   const names = new Map<string, string>();
+  let listedEntries: ReadonlyArray<ListedCalendar> = [];
   let ownName = "";
   const version = createShelf(0);
   let nextNumber = kept === undefined ? 0 : kept.last + startGap;
@@ -319,8 +372,18 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
   }
 
   /** @throws {never} */
-  function calendarNumber(source: Source, calendarId: string): number {
-    if (source === "Google") return 0;
+  function calendarNumber(source: Source, calendarId: string, grantId?: string, accountEmail?: string, provider?: string): number {
+    if (source === "Google") {
+      if (provider === "eliza" || grantId === "resident") return 0;
+      const scope = (grantId && grantId.trim() !== "" ? grantId.trim() : accountEmail?.trim().toLowerCase()) ?? "";
+      if (scope === "") return 0;
+      const key = `${scope}:${calendarId}`;
+      const known = googleCalendars.get(key);
+      if (known !== undefined) return known;
+      const made = 2_000_000 + googleCalendars.size;
+      googleCalendars.set(key, made);
+      return made;
+    }
     const own = Number(calendarId);
     if (Number.isInteger(own) && own > 0) return own;
     const known = calendars.get(calendarId);
@@ -349,7 +412,7 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
       ...rest,
       source,
       id: numbered(source, occurrenceOf(source, read), read.begin),
-      calendar: calendarNumber(source, read.calendarId),
+      calendar: calendarNumber(source, read.calendarId, read.grantId, read.accountEmail, read.provider),
       revision: revised(source, { ...rest, changedAt }),
     };
   }
@@ -449,16 +512,27 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
     // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
     listed(list) {
       names.clear();
-      const named = list.map((one) => ({ ...one, summary: one.summary?.trim() ?? "" })).filter((one) => one.summary !== "");
-      for (const one of named) names.set(one.calendarId, one.summary);
-      ownName = (named.find((one) => one.calendarId === ownCalendarId) ?? named.find((one) => one.primary === true) ?? named[0])?.summary ?? "";
+      if (list.length === 0) googleCalendars.clear();
+      listedEntries = list.map((one) => ({ ...one, summary: one.summary?.trim() ?? "" }));
+      const named = listedEntries.filter((one) => (one.summary ?? "") !== "");
+      for (const one of named) names.set(one.calendarId, one.summary ?? "");
+      ownName = (named.find((one) => one.calendarId === ownCalendarId && one.provider !== "google")
+        ?? named.find((one) => one.calendarId === ownCalendarId)
+        ?? named.find((one) => one.primary === true)
+        ?? named[0])?.summary ?? "";
       told();
     },
+    listedCalendars: () => listedEntries,
+    calendarNumberFor: (source, calendarId, grantId, accountEmail, provider) => calendarNumber(source, calendarId, grantId, accountEmail, provider),
+    calendarLabel: (calendarId, grantId, accountEmail, calendarSummary) =>
+      formatCalendarLabel(listedEntries, windows.get("Google") ?? [], names, ownName, calendarId, grantId, accountEmail, calendarSummary),
     listedName: (calendarId) => names.get(calendarId) ?? ownName,
     listedSummary: (calendarId) => names.get(calendarId) ?? "",
     reset() {
       open = false;
       names.clear();
+      listedEntries = [];
+      googleCalendars.clear();
       ownName = "";
       numbers.clear();
       begins.clear();
@@ -521,6 +595,9 @@ export const shown: ShownStore = {
   lastSeen: (id) => currentStore().lastSeen(id),
   find: (id) => currentStore().find(id),
   listed: (calendars) => currentStore().listed(calendars),
+  listedCalendars: () => currentStore().listedCalendars(),
+  calendarNumberFor: (source, calendarId, grantId, accountEmail, provider) => currentStore().calendarNumberFor(source, calendarId, grantId, accountEmail, provider),
+  calendarLabel: (calendarId, grantId, accountEmail, calendarSummary) => currentStore().calendarLabel(calendarId, grantId, accountEmail, calendarSummary),
   listedName: (calendarId) => currentStore().listedName(calendarId),
   listedSummary: (calendarId) => currentStore().listedSummary(calendarId),
   reset: () => currentStore().reset(),

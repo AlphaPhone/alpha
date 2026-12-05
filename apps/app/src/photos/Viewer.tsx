@@ -246,7 +246,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   }
   const close = () => {
     videoRef.current?.pause();
-    onBack();
+    if (backToCamera && !state.cropping && !state.editing) onBack();
+    else action(state.cropping ? { type: "cancelCrop" } : state.editing ? { type: "cancelEdit" } : { type: "close" });
   };
   const backLabel = clipEditor ? "Close video editor" : state.editing ? "Cancel edit" : backToCamera ? "Back to Camera" : "Back from photo";
   const crop = { type: state.kind === "Still" ? "beginCrop" : "crop" } satisfies Event;

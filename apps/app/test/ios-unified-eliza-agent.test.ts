@@ -4,13 +4,11 @@ import { createNotesClient } from "@elizaos/plugin-notes-client";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
-  BrowserAsyncContextStorage,
-  IosElizaAgentHost,
-  ensureIosCoreHostPrimitives,
   loadIosAgentHostConfig,
   saveIosAgentHostConfig,
   type AppleFoundationModelPlugin,
 } from "../src/platform/index.vibe";
+import { BrowserAsyncContextStorage, IosElizaAgentHost, ensureIosCoreHostPrimitives } from "../src/platform/iosAgentRuntime.ts";
 import { foundationText, framesAbortedOnceStarted, freshIosStores, nativeListeners, nativeStreamStart, sseEvents } from "./fakes/ios.ts";
 
 function createFakeFoundationModel(

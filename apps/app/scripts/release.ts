@@ -66,9 +66,13 @@ const USAGE = [
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
-  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute]",
-  "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE]",
+  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--tag TAG] [--enrollment FILE] [--execute]",
+  "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE] [--tag TAG]",
 ].join("\n");
+
+const OS_CHANNEL_TAG = /^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$/;
+/** Whether `tag` names a dedicated OS OTA release channel (`os-*`), excluding launcher and versioned release tags. */
+export const osChannelTagValid = (tag: string) => OS_CHANNEL_TAG.test(tag);
 
 /** The manifest phones read, at the release of the channel's tag. */
 export const manifestUrl = (tag: string = channelTag) => `https://github.com/${channelRepository}/releases/download/${tag}/${channelManifest}`;
@@ -83,9 +87,9 @@ export const osManifestUrl = (tag: string = osChannelTag) => `https://github.com
 /** Where the OS archive `asset` is kept on the OS channel. */
 export const osArchiveUrl = (asset: string, repository: string = osChannelRepository, tag: string = osChannelTag) =>
   `https://github.com/${repository}/releases/download/${tag}/${asset}`;
-/** Whether `url` is an OS archive of `asset` kept under Alpha's repository or its earlier names. */
-export const osKept = (url: string, asset: string) =>
-  [osChannelRepository, ...osEarlierRepositories].some((repository) => url === osArchiveUrl(asset, repository, osChannelTag));
+/** Whether `url` is an OS archive of `asset` kept under Alpha's repository or its earlier names for `tag`. */
+export const osKept = (url: string, asset: string, tag: string = osChannelTag) =>
+  [osChannelRepository, ...osEarlierRepositories].some((repository) => url === osArchiveUrl(asset, repository, tag));
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const sha256File = (file: string) => sha256(readFileSync(file));
@@ -478,8 +482,12 @@ export function createGithubChannel(runGh: (...args: string[]) => Effect.Effect<
 
 /** The launcher channel on GitHub: its stable release through `gh`, and what anyone downloads from it. */
 export const githubChannel: ChannelPort = createGithubChannel();
-/** The OS channel on GitHub: its `os-pilot` release through `gh`, and what anyone downloads from it. */
-export const githubOsChannel: ChannelPort = githubChannelFor(osChannelTag, osChannelRepository, osChannelRepositoryId, { allowedHosts: OS_ALLOWED_HOSTS, maxHops: maxOsRedirects });
+/** Builds an OS GitHub release channel port for `tag` over `runGh`. */
+export function createGithubOsChannel(tag: string = osChannelTag, runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh): ChannelPort {
+  return githubChannelFor(tag, osChannelRepository, osChannelRepositoryId, { allowedHosts: OS_ALLOWED_HOSTS, maxHops: maxOsRedirects }, runGh);
+}
+/** The default OS channel on GitHub: its `os-pilot` release through `gh`, and what anyone downloads from it. */
+export const githubOsChannel: ChannelPort = createGithubOsChannel(osChannelTag);
 
 const text = (served: Served) => new TextDecoder().decode(served.bytes);
 
@@ -653,13 +661,71 @@ export interface OsManifestWire {
 }
 
 const OS_ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/;
+const OS_BUILD_VARIANT = /^[^\s:/]+\/[^\s:/]+\/[^\s:/]+:[^\s:/]+\/[^\s:/]+\/[^\s:/]+:([A-Za-z0-9._-]+)\/([A-Za-z0-9._,-]+)$/;
+
+/** Parsed `:<build-type>/<build-tags>` identity from an Android build fingerprint. */
+export interface OsBuildVariant {
+  readonly buildType: string;
+  readonly buildTags: string;
+  readonly flavor: string;
+}
+
+/** Extracts the trailing `:<build-type>/<build-tags>` suffix (such as `user/release-keys` or `userdebug/test-keys`) from a build fingerprint. */
+export function osBuildVariant(fingerprint: string): OsBuildVariant | undefined {
+  if (fingerprint.trim() !== fingerprint || /\s/.test(fingerprint)) return undefined;
+  const match = OS_BUILD_VARIANT.exec(fingerprint);
+  if (match === null) return undefined;
+  const [, buildType = "", buildTags = ""] = match;
+  return { buildType, buildTags, flavor: `${buildType}/${buildTags}` };
+}
+
+/**
+ * Returns true only when both OS fingerprints parse valid `:<build-type>/<build-tags>` suffixes and share
+ * the exact same build type and signing key tags (refusing `userdebug/test-keys` <-> `user/release-keys` cross-key OTAs).
+ */
+export function isCompatibleOsBuildTransition(liveFingerprint: string, candidateFingerprint: string): boolean {
+  const live = osBuildVariant(liveFingerprint);
+  const candidate = osBuildVariant(candidateFingerprint);
+  return live !== undefined && candidate !== undefined && live.buildType === candidate.buildType && live.buildTags === candidate.buildTags;
+}
+
+/** Subset of `pilot-system-update-enrollment.json` checked before publishing onto an enrolled OS channel tag. */
+export interface OsPilotEnrollmentRecord {
+  readonly manifestUrl?: string;
+  readonly legacyBuildFingerprint?: string;
+  readonly rotatePlatformOrAVBKeys?: boolean;
+}
+
+/**
+ * Refuses publishing a cross-key candidate (for example `user/release-keys`) onto a channel pinned by a
+ * non-rotating pilot enrollment descriptor (for example `os-pilot` carrying `userdebug/test-keys` phones),
+ * even if the live channel manifest is temporarily absent.
+ */
+export function assertOsChannelEnrollmentCompatible(
+  tag: string,
+  candidateFingerprint: string,
+  enrollment: OsPilotEnrollmentRecord,
+): void {
+  if (enrollment.rotatePlatformOrAVBKeys !== false) return;
+  if (enrollment.manifestUrl !== osManifestUrl(tag)) return;
+  const legacy = typeof enrollment.legacyBuildFingerprint === "string" ? enrollment.legacyBuildFingerprint : "";
+  if (!isCompatibleOsBuildTransition(legacy, candidateFingerprint)) {
+    const legacyFlavor = osBuildVariant(legacy)?.flavor ?? "unknown";
+    const candidateFlavor = osBuildVariant(candidateFingerprint)?.flavor ?? "unknown";
+    throw new ReleaseRefused({
+      message: `OS channel ${tag} is pinned by pilot enrollment to ${legacyFlavor} (${legacy}) with rotatePlatformOrAVBKeys=false and refuses cross-key ${candidateFlavor} (${candidateFingerprint}); publish ${candidateFlavor} OTAs to a dedicated os-* channel tag instead`,
+    });
+  }
+}
 
 const osRunOf = (file: string) => ledger<Os.Os, Os.Event>(Os, file);
 
-type OsPointer = { readonly kind: "Absent" } | { readonly kind: "Named"; readonly timestamp: number; readonly sha256: string };
+type OsPointer =
+  | { readonly kind: "Absent" }
+  | { readonly kind: "Named"; readonly timestamp: number; readonly sha256: string; readonly buildFingerprint?: string };
 
-const readOsPointer = (port: ChannelPort): Effect.Effect<OsPointer, ReleaseRefused | UsageError> => Effect.gen(function* () {
-  const read = yield* Effect.catch(port.read(osManifestUrl(), MANIFEST_BYTES), (failure) =>
+const readOsPointer = (port: ChannelPort, tag: string = osChannelTag): Effect.Effect<OsPointer, ReleaseRefused | UsageError> => Effect.gen(function* () {
+  const read = yield* Effect.catch(port.read(osManifestUrl(tag), MANIFEST_BYTES), (failure) =>
     failure.httpStatus === 404 ? Effect.succeed(undefined) : Effect.fail(failure));
   if (read === undefined) {
     if ((yield* port.listed).includes(osChannelManifest)) {
@@ -675,7 +741,12 @@ const readOsPointer = (port: ChannelPort): Effect.Effect<OsPointer, ReleaseRefus
   if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
     return yield* new ReleaseRefused({ message: "the live OS manifest does not name a positive integer build timestamp" });
   }
-  return { kind: "Named", timestamp, sha256: read.sha256 };
+  const rawFingerprint = typeof parsed === "object" && parsed !== null && "buildFingerprint" in parsed ? parsed.buildFingerprint : undefined;
+  if (rawFingerprint !== undefined && typeof rawFingerprint !== "string") {
+    return yield* new ReleaseRefused({ message: "the live OS manifest has a non-string buildFingerprint" });
+  }
+  const buildFingerprint = typeof rawFingerprint === "string" && rawFingerprint !== "" ? rawFingerprint : undefined;
+  return { kind: "Named", timestamp, sha256: read.sha256, ...(buildFingerprint === undefined ? {} : { buildFingerprint }) };
 });
 
 /** Translates a candidate or live OS manifest into the domain facts `spec/release/os.md` checks. */
@@ -758,7 +829,7 @@ export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinn
  * uploads the archive immutably (reusing without overwriting if present), verifies anonymous HTTPS download
  * within the redirect cap, moves `alpha-os-update.json` only after verification, and reads it back.
  */
-export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, manifest, modelManifest }: {
+export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, manifest, modelManifest, tag = osChannelTag }: {
   readonly run: ReturnType<typeof osRunOf>;
   readonly port: ChannelPort;
   readonly ota: string;
@@ -766,10 +837,21 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
   readonly assetName: string;
   readonly manifest: OsManifestWire;
   readonly modelManifest: OsManifest;
+  readonly tag?: string;
 }) => Effect.gen(function* () {
+  if (!osChannelTagValid(tag)) {
+    return yield* new ReleaseRefused({ message: `OS channel tag must match os-*, not ${JSON.stringify(tag)}` });
+  }
   yield* attempt(() => requireGithubOtaSize(ota));
   const expectedSha256 = yield* attempt(() => sha256File(manifestFile));
-  const before = yield* readOsPointer(port);
+  const before = yield* readOsPointer(port, tag);
+  if (before.kind === "Named" && (before.buildFingerprint === undefined || !isCompatibleOsBuildTransition(before.buildFingerprint, manifest.buildFingerprint))) {
+    const liveFlavor = before.buildFingerprint === undefined ? "missing" : (osBuildVariant(before.buildFingerprint)?.flavor ?? "unknown");
+    const candidateFlavor = osBuildVariant(manifest.buildFingerprint)?.flavor ?? "unknown";
+    return yield* new ReleaseRefused({
+      message: `refusing cross-key OS publication to ${tag}: live manifest serves ${liveFlavor} (${before.buildFingerprint ?? "missing buildFingerprint"}), candidate is ${candidateFlavor} (${manifest.buildFingerprint}); publish ${candidateFlavor} OTAs to a dedicated os-* channel tag instead`,
+    });
+  }
   const observe = { type: "observeOsPointer" as const, observedTimestamp: before.kind === "Named" ? before.timestamp : 0 };
   if (run.can(observe)) yield* attempt(() => run.take(observe));
 
@@ -794,7 +876,7 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
 
   if (!pendingReadBack) {
     const present = (yield* port.listed).includes(assetName);
-    const current = yield* readOsPointer(port);
+    const current = yield* readOsPointer(port, tag);
     const unchanged = current.kind === "Absent" ? before.kind === "Absent"
       : before.kind === "Named" && current.timestamp === before.timestamp && current.sha256 === before.sha256;
     const move = { type: "moveOsPointer" as const, present, unchanged };
@@ -803,7 +885,7 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
     yield* attempt(() => run.take(move));
   }
 
-  const after = yield* readOsPointer(port);
+  const after = yield* readOsPointer(port, tag);
   const exactPointer = after.kind === "Named" && after.timestamp === manifest.buildTimestamp && after.sha256 === expectedSha256;
   if (after.kind === "Named" && after.timestamp === manifest.buildTimestamp && !exactPointer) {
     return yield* new ReleaseRefused({ message: "the live OS manifest has the candidate timestamp but different bytes" });
@@ -817,20 +899,24 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
 });
 
 /** Verifies the live OS channel manifest, anonymous archive download, whole-file CMS signer, metadata, redirect cap, and timestamp floor. */
-export const checkOsChannelStatus = ({ port, minTimestamp = 0, expectedCert = Os.pinned.certificate, expectedManifestSha256 }: {
+export const checkOsChannelStatus = ({ port, tag = osChannelTag, minTimestamp = 0, expectedCert = Os.pinned.certificate, expectedManifestSha256 }: {
   readonly port: ChannelPort;
+  readonly tag?: string;
   readonly minTimestamp?: number;
   readonly expectedCert?: string;
   readonly expectedManifestSha256?: string;
 }) => Effect.gen(function* () {
-  const manifestRead = yield* port.read(osManifestUrl(), MANIFEST_BYTES);
+  if (!osChannelTagValid(tag)) {
+    return yield* new ReleaseRefused({ message: `OS channel tag must match os-*, not ${JSON.stringify(tag)}` });
+  }
+  const manifestRead = yield* port.read(osManifestUrl(tag), MANIFEST_BYTES);
   if (expectedManifestSha256 !== undefined && manifestRead.sha256 !== expectedManifestSha256) {
     return yield* new ReleaseRefused({ message: "the live OS manifest differs from the expected bytes" });
   }
   const manifestRedirects = manifestRead.redirects ?? 0;
   const manifest = yield* attempt(() => JSON.parse(text(manifestRead)) as Partial<OsManifestWire>);
   const assetName = typeof manifest.url === "string" ? manifest.url.split("/").at(-1) ?? "" : "";
-  const keptAsset = OS_ASSET_NAME.test(assetName) && osKept(manifest.url ?? "", assetName);
+  const keptAsset = OS_ASSET_NAME.test(assetName) && osKept(manifest.url ?? "", assetName, tag);
   const scratch = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-os-status-")));
   try {
     const archiveFile = join(scratch, "ota.zip");
@@ -1158,6 +1244,7 @@ const commands = {
     const [ota = "", asset = "", out = ""] = yield* attempt(() => found.need("ota", "asset", "out"));
     if (!OS_ASSET_NAME.test(asset)) return yield* new UsageError({ message: `--asset must be a safe .zip filename, not ${JSON.stringify(asset)}` });
     const tag = found.values.tag ?? osChannelTag;
+    if (!osChannelTagValid(tag)) return yield* new UsageError({ message: `--tag must name an os-* release channel, not ${JSON.stringify(tag)}` });
     const inspected = yield* attempt(() => inspectOsOtaArchive(ota));
     if (!inspected.enrolled || !inspected.abType || inspected.preDevice !== Os.pinned.device) {
       return yield* new ReleaseRefused({ message: `OS archive ${ota} is not an enrolled A/B update for ${Os.pinned.device}` });
@@ -1190,12 +1277,19 @@ const commands = {
     return manifest;
   }),
   "os-publish": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest"], ["execute"]));
+    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest", "tag", "enrollment"], ["execute"]));
     const [file = "", ota = "", manifestFile = ""] = yield* attempt(() => found.need("run", "ota", "manifest"));
+    const tag = found.values.tag ?? osChannelTag;
+    if (!osChannelTagValid(tag)) return yield* new UsageError({ message: `--tag must name an os-* release channel, not ${JSON.stringify(tag)}` });
     const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as OsManifestWire);
     const assetName = manifest.url.split("/").at(-1) ?? "";
-    if (!OS_ASSET_NAME.test(assetName) || !osKept(manifest.url, assetName)) {
-      return yield* new ReleaseRefused({ message: `OS manifest URL ${manifest.url} does not name a kept ${osChannelTag} asset` });
+    if (!OS_ASSET_NAME.test(assetName) || !osKept(manifest.url, assetName, tag)) {
+      return yield* new ReleaseRefused({ message: `OS manifest URL ${manifest.url} does not name a kept ${tag} asset` });
+    }
+    const enrollmentFile = found.values.enrollment;
+    if (enrollmentFile !== undefined) {
+      const enrollment = yield* attempt(() => JSON.parse(readFileSync(enrollmentFile, "utf8")) as OsPilotEnrollmentRecord);
+      yield* attempt(() => assertOsChannelEnrollmentCompatible(tag, manifest.buildFingerprint, enrollment));
     }
     const inspected = yield* attempt(() => inspectOsOtaArchive(ota));
     if (!inspected.enrolled || !inspected.abType || inspected.preDevice !== Os.pinned.device
@@ -1207,14 +1301,16 @@ const commands = {
     if (!osManifestValid(modelManifest)) {
       return yield* new ReleaseRefused({ message: `OS manifest refused by spec: ${JSON.stringify(modelManifest)}` });
     }
-    const plan = { upload: assetName, verify: manifest.url, then: osManifestUrl() };
+    const plan = { upload: assetName, verify: manifest.url, then: osManifestUrl(tag) };
     if (!found.on.has("execute")) return { plan, executed: false };
-    const osPort = port === githubChannel ? githubOsChannel : port;
+    const osPort = port === githubChannel ? (tag === osChannelTag ? githubOsChannel : createGithubOsChannel(tag)) : port;
     const run = yield* attempt(() => osRunOf(file));
-    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, ota, manifestFile, assetName, manifest, modelManifest }) };
+    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, ota, manifestFile, assetName, manifest, modelManifest, tag }) };
   }),
   "os-status": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["run", "min-timestamp", "manifest"]));
+    const found = yield* attempt(() => flags(argv, ["run", "min-timestamp", "manifest", "tag"]));
+    const tag = found.values.tag ?? osChannelTag;
+    if (!osChannelTagValid(tag)) return yield* new UsageError({ message: `--tag must name an os-* release channel, not ${JSON.stringify(tag)}` });
     let minTimestamp = 0;
     if (found.values.run !== undefined) {
       const runState = yield* attempt(() => osRunOf(found.values.run ?? "").state);
@@ -1223,10 +1319,10 @@ const commands = {
     if (found.values["min-timestamp"] !== undefined) {
       minTimestamp = Math.max(minTimestamp, yield* attempt(() => whole(found.values["min-timestamp"] ?? "", "min-timestamp")));
     }
-    const osPort = port === githubChannel ? githubOsChannel : port;
+    const osPort = port === githubChannel ? (tag === osChannelTag ? githubOsChannel : createGithubOsChannel(tag)) : port;
     const manifestFile = found.values.manifest;
     const expectedManifest = manifestFile === undefined ? {} : { expectedManifestSha256: yield* attempt(() => sha256File(manifestFile)) };
-    return yield* checkOsChannelStatus({ port: osPort, minTimestamp, ...expectedManifest });
+    return yield* checkOsChannelStatus({ port: osPort, tag, minTimestamp, ...expectedManifest });
   }),
 } as const;
 

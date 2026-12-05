@@ -546,7 +546,9 @@ a collection on), and otherwise a button, link or toggle whose name begins
 with such a word (Send, Call, Answer, Accept, Join, Pay, Share, Delete,
 Remove, Clear, Deny, Decline, Unsubscribe, Sign out and their like) or holds
 Send, Call, Pay, Delete or Sign out anywhere, or a link that is not a web
-address of Alpha's own.
+address of Alpha's own. A control a view itself marks
+`data-consequence="none"` is not consequential whatever its name: a note's
+row, named by the title the owner wrote, only opens or selects that note.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WithheldView

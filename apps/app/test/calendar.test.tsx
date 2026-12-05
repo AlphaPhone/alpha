@@ -31,6 +31,8 @@ import { Requests } from "../src/calendar/stores.vibe";
 import { civilDay, dateOf, dayStart, localWallTime, shiftDays, utcDate, wallDateTime } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { RemindersShelf } from "../src/reminders/shelf.vibe";
+import { AccountShelf } from "../src/account/bridge.vibe";
+import { accountRuntime } from "../src/account/index.tsx";
 import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { asleep, button, closeAll, coverLifted, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
@@ -250,6 +252,11 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await until(alpha, runtime, View, (state) => state.front && !state.wide);
   expect(button("Search events")).toBeUndefined();
   expect(button("New event")).toBeDefined();
+  expect(button("Calendars")).toBeDefined();
+  await press("Calendars");
+  await until(alpha, runtime, View, (state) => state.overlay === "CalendarsSheet");
+  await hardware("back");
+  await until(alpha, runtime, View, (state) => state.overlay === "NoOverlay");
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
@@ -260,9 +267,11 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await resize(1024, 768);
   await until(alpha, runtime, View, (state) => state.wide);
   expect(button("Search events")).toBeDefined();
+  expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(button("Schedule")).toBeDefined();
+  expect(button("Calendars")).toBeDefined();
 });
 
 const calendarSettings = () => document.querySelector('[data-settings-page="Calendar"]');
@@ -1606,12 +1615,15 @@ describe("on a phone", () => {
 
   const askedCard = () => document.querySelector("section[aria-label='Calendar change']")?.textContent ?? "";
 
-  async function fileTwoCalendarRequests() {
+  async function fileTwoCalendarRequests(earlier = "approval-earlier-reply", newer = "approval-newer-reply", previousQuestions: readonly string[] = []) {
     const world = morning(true);
-    const { alpha, agent, file } = await askingCalendar(world);
-    await file("approval-earlier-reply", "camera setup", 9);
+    const { alpha, agent, file, send } = await askingCalendar(world);
+    for (const question of previousQuestions) await send(question);
+    await file(earlier, "camera setup", 9);
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
-    await file("approval-newer-reply", "lens check", 11);
+    const lists = world.calendar.approvalsAnswered ?? 0;
+    await file(newer, "lens check", 11);
+    await vi.waitFor(() => expect(world.calendar.approvalsAnswered).toBeGreaterThan(lists));
     return { world, alpha, agent };
   }
 
@@ -1900,7 +1912,9 @@ describe("on a phone", () => {
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
     expect(["Eliza Calendar", "Family", "Agent Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false, false]);
     await press("Decline");
+    await until(alpha, agent, Changes, (a) => a.result === "Declined");
     await file("approval-google", "lens check", 11, "owner@alpha.test");
+    await until(alpha, agent, Changes, (a) => a.stage === "Awaiting" && a.result === "NoResult");
     await vi.waitFor(() => expect(askedCard()).toContain("lens check"));
     expect(["Family", "Eliza Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false]);
     expect([Boolean(button("Approve")), world.calendar.writes]).toEqual([true, ["reject approval-resident"]]);
@@ -1999,12 +2013,14 @@ describe("on a phone", () => {
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   it("How the earlier reply's request ended draws under that reply, never under the newer reply that filed another (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
-    const { world, alpha, agent } = await fileTwoCalendarRequests();
-    const earlier = world.calendar.approvals.find((one) => one.id === "approval-earlier-reply")?.payload.change["fields"];
-    if (typeof earlier !== "object" || earlier === null) throw new Error("no fields");
-    Object.assign(earlier, { title: "camera setup, moved" });
+    const requests = ["approval-reopened-camera", "approval-reopened-lens"] as const;
+    await fileTwoCalendarRequests(...requests, ["What time is it?", "What day is tomorrow?"]);
+    await closeAll();
+    const { world, alpha, agent } = await fileTwoCalendarRequests(...requests);
+    world.calendar.syncedEvents = [...world.calendar.events];
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
+    expect(world.calendar.writes).toEqual([`approve ${requests[0]}`, "create ev-camera-setup"]);
     await waitForApprovalOutcomeRows((rows) => {
       const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
       const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
@@ -2024,9 +2040,7 @@ describe("on a phone", () => {
     };
     await send("Put camera setup on my calendar tomorrow.");
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
-    const fields = world.calendar.approvals.find((one) => one.id === "approval-blank")?.payload.change["fields"];
-    if (typeof fields !== "object" || fields === null) throw new Error("no fields");
-    Object.assign(fields, { title: "camera setup, moved" });
+    world.calendar.syncedEvents = [...world.calendar.events];
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
     await waitForApprovalOutcomeRows((rows) => {
@@ -2823,5 +2837,97 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, Editor, (state) => state.form === "NoForm" && state.write.outcome === "Confirmed");
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Flight")).toMatchObject([{ begin: startMs, end: startMs + hour }]);
     expect(world.calendar.writes).toEqual([]);
+  });
+
+  it(`Links Google Calendar cleanly across two connected Google accounts, lets the owner choose among multiple primary calendars, groups calendars by account email, and pauses sync when AccountShelf disconnects an account (spec/app/calendar/link.md, "Story: Link a Google calendar I can write to, and be told it is synced only when it is"; spec/app/calendar/link.md, "Story: Disconnect Google from Calendar without leaving sync running"; spec/app/calendar/index.md, "A switch of the Calendars sheet hides or shows one calendar")`, async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.inbox.googleAccounts = [
+      { email: "personal@alpha.test", connection: "grant-personal", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] },
+      { email: "work@alpha.test", connection: "grant-work", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] },
+    ];
+    world.calendar.listed = [
+      { provider: "eliza", side: "owner", calendarId: "eliza-calendar/primary", summary: "Eliza Calendar", primary: true },
+      { provider: "google", side: "owner", calendarId: "primary", grantId: "grant-personal", accountEmail: "personal@alpha.test", summary: "Personal", primary: true },
+      { provider: "google", side: "owner", calendarId: "primary", grantId: "grant-work", accountEmail: "work@alpha.test", summary: "Work", primary: true },
+    ];
+    world.calendar.events = [
+      agentEvent("Resident sync", world.at(0, 9), world.at(0, 9.5)),
+      agentEvent("Personal lunch", world.at(0, 12), world.at(0, 13), {
+        provider: "google", calendarId: "primary", grantId: "grant-personal", accountEmail: "personal@alpha.test", calendarSummary: "Personal",
+      }),
+      agentEvent("Board sync", world.at(0, 15), world.at(0, 16), {
+        provider: "google", calendarId: "primary", grantId: "grant-work", accountEmail: "work@alpha.test", calendarSummary: "Work",
+      }),
+    ];
+    world.calendar.control.candidates = [
+      { connectorAccountId: "resident:agent", providerCalendarId: "primary", grantId: "grant-personal", primary: true, accountEmail: "personal@alpha.test", summary: "Personal" },
+      { connectorAccountId: "resident:agent", providerCalendarId: "primary", grantId: "grant-work", primary: true, accountEmail: "work@alpha.test", summary: "Work" },
+    ];
+    const { alpha } = await open(world, [...only("view:Calendar", "settings/account")]);
+    const runtime = calendar.runtime(alpha);
+    const accRuntime = accountRuntime(alpha);
+    await openCalendar(alpha);
+    await until(alpha, runtime, Link, (l) => l.owner > 0 && l.checked === "CheckedOk" && l.account === "Writable");
+    await until(alpha, runtime, View, (s) => s.front && s.googleRows === 3);
+
+    await tap("Board sync");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    expect(document.querySelector("[data-alpha-subview=calendar-detail]")?.textContent).toContain("Work (work@alpha.test)");
+    await press("Back to calendar");
+    await until(alpha, runtime, View, (s) => s.open === 0);
+
+    await fromMonth("Calendars");
+    await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
+    const sheetText = document.querySelector("[role=dialog]")?.textContent ?? "";
+    expect([
+      sheetText.includes("Eliza Calendar"),
+      sheetText.includes("personal@alpha.test"),
+      sheetText.includes("work@alpha.test"),
+      sheetText.includes("Personal"),
+      sheetText.includes("Work"),
+    ]).toEqual([true, true, true, true, true]);
+
+    const switches = [...document.querySelectorAll<HTMLElement>("[role=switch]")];
+    expect(switches.length).toBeGreaterThanOrEqual(3);
+    const elizaLabel = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Eliza Calendar"))?.closest("label");
+    expect(elizaLabel?.closest("section")).not.toBeNull();
+    expect(elizaLabel?.className).toContain("px-4");
+    const workSwitch = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Work"));
+    if (!workSwitch) throw new Error("missing Work switch");
+    await drawn(() => workSwitch.click());
+    await until(alpha, runtime, View, (s) => s.hidden.length === 1 && !s.hidden.includes(0));
+    await hardware("back");
+    await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay");
+    const visibleLabels = events().map((found) => found.getAttribute("aria-label") ?? "");
+    expect([
+      visibleLabels.some((label) => label.includes("Resident sync")),
+      visibleLabels.some((label) => label.includes("Personal lunch")),
+      visibleLabels.some((label) => label.includes("Gym")),
+      visibleLabels.some((label) => label.includes("Board sync")),
+    ]).toEqual([true, true, true, false]);
+
+    await fromMonth("Calendars");
+    await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
+    await press("Link Google Calendar");
+    await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.said === "ChoosePrimary");
+    const linkWork = button("Link Work (work@alpha.test)");
+    expect(Boolean(linkWork)).toBe(true);
+    expect(linkWork?.className).toContain("bg-background");
+    expect(linkWork?.className).toContain("border");
+    await press("Link Work (work@alpha.test)");
+    await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.ending === "Synced");
+    expect(world.calendar.control.destination).toEqual({
+      connectorAccountId: "resident:agent",
+      providerCalendarId: "primary",
+      grantId: "grant-work",
+    });
+
+    await accRuntime.runPromise(Effect.flatMap(AccountShelf, (shelf) => shelf.update((current) => ({
+      ...current,
+      pausedSyncAccounts: [...current.pausedSyncAccounts, 42],
+    }))));
+    await until(alpha, runtime, Link, (l) => l.pause === "PauseConfirmed");
+    expect(world.calendar.control.paused).toBe(true);
   });
 });

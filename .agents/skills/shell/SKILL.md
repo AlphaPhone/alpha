@@ -56,12 +56,19 @@ through. A sender never comes from what the caller sent, and `decodeSender`
 returns no `Sender`: it reads the one a stored log recorded. Import `Sender`,
 `authenticated`, `fileReceipt` and `fileDebt` from the package's own
 `gen/_machine.ts` by relative path (`../gen/_machine.ts`), never from another
-package's. `vibestack/examples/order/src/sign-in.auth.vibe` is the smallest
-such module; `apps/app/src/runtime/senders.auth.vibe` names the phone's own
-senders. What `send` returns files a receipt:
+package's. `examples/order/src/sign-in.auth.vibe` in the vibestack
+repository is the smallest such module. A secret the outside world takes
+whole, a key for a header or a signer, leaves the same way through a
+`declassifyTo<Sink>` function of the spec, called only in a module named
+`*.egress.vibe` that hands what it returns straight to that sink
+(SPEC.md, "Secrets"). What `send` returns files a receipt:
 `fileReceipt("<name>", "notice", sent)`, or `fileDebt("<name>", "email")` for
 an effect the spec does not model
 ([SPEC.md, "Proofs, receipts and senders"](../../../SPEC.md#proofs-receipts-and-senders)).
+A driver whose `observeReceipts` returns what the shell filed has `traces`
+compare them with the events the spec accepted, and its `options.receipts`
+names the effects each accepted event of a transition must file
+([SPEC.md, "Receipts in traces"](../../../SPEC.md#receipts-in-traces)).
 
 A shell, `src/app.vibe`, and its test, `test/app.test.vibe`, on the order
 example's spec. `answer` needs a `Machine`, which the caller provides;
@@ -135,7 +142,8 @@ exports it, a `Bound`, and returns what the program runs, a route or an
 action. Type it from the instance, so that what its handler may do is what
 the instance says: the event of its step alone, a sender of its own, the
 proof of that step to answer with. `route()` in
-`vibestack/examples/order/src/kinds/endpoint.vibe` is one:
+`examples/order/src/kinds/endpoint.vibe` of the vibestack repository is
+one:
 
 ```vibe
 export function route<I extends Endpoint, In, Ev extends { readonly type: string }, Proof extends Accepted<I["machine"]["spec"], Sends<I, Ev>>, Undecoded, Refused, Needs>(
@@ -143,6 +151,17 @@ export function route<I extends Endpoint, In, Ev extends { readonly type: string
   decode: (input: unknown) => Ev!Undecoded,
   send: (id: string, event: Sends<I, Ev>, by: Sender<I["as"]>) => Proof!Refused!Needs,
 ): Route<I, Proof, Undecoded | Refused, Needs>
+```
+
+A lowering in another package than the instance's, as a framework's that
+plugins use, cannot import the instance's `gen/_machine.ts` (`machine/own`).
+It takes the bound by its shape and the receipts its handlers return as
+what the bound's `receipt` and `debt` return, and files with them, never
+with `fileReceipt` or `fileDebt` of its own package:
+
+```vibe
+type Filed<B> = B extends { receipt(...args: never[]): infer R; debt(...args: never[]): infer D } ? R | D : never
+export function lower<B extends { readonly instance: Action }>(bound: B, handle: (bound: B) => readonly Filed<B>[]): Lowered
 ```
 
 Code that serves every instance at once reads `instances` of
@@ -180,7 +199,7 @@ must hold in every state the page reaches goes in `test/bombadil.ts`
 ([SPEC.md, "Exploring the page"](../../../SPEC.md#exploring-the-page)).
 
 `pnpm dev` serves on `localhost` only. Apps include `...vibestackVite()` from
-`vibestack/vite.ts` (the package's `./vite` export) in `vite.config.ts` (`vibelangHmrGuard` to preserve React Fast
+`vibestack/vite` in `vite.config.ts` (`vibelangHmrGuard` to preserve React Fast
 Refresh on `.tsx`/`.ts`/`.json` edits outside `.vibe` imports, `designTokens`
 to rebuild `generated/{tokens,theme}.css` live when `tokens.json` changes, and
 `mobileHmr` for `.local` host/Capacitor CORS defaults, safe-area-padded
@@ -192,7 +211,7 @@ spacing utilities) from `@repo/design-system`.
 A module that exports a component exports nothing else, or Fast Refresh reloads
 the whole page: the lint's `react-refresh/only-export-components` enforces it.
 In `src/main.tsx`, render the app once and accept each `.vibe` module the
-runtime is built from, as a scaffolded project's entry does:
+runtime is built from, as the template's entry does:
 `import.meta.hot?.accept("./greeter.vibe", (saved) => …)`, written out in
 full, because Vite finds the call by its text. A saved `.vibe` edit then hands
 the callback the new module and the entry does not run again: build a new
@@ -206,7 +225,10 @@ instead. `useMachine` never shows a runtime's state before that runtime has
 one: a component handed a runtime nothing readied reads `undefined` until its
 machine gives a state. Readied, nothing under a loading gate unmounts and `can`
 answers from the new state at once, so the app keeps what its components hold
-and focus stays where it was. Send what the page was opened with once, from
+and focus stays where it was. The machine's own state is the new layer's: it
+carries over only as far as that layer keeps it, as `stored` does in the
+browser's storage, and a layer that keeps nothing starts again from `initial`
+on each save. Send what the page was opened with once, from
 the entry on its first runtime, never from an effect that a new runtime runs
 again. A module that failed to evaluate reaches the callback as `undefined`:
 keep the page, since Vite has said why; one that loaded without the layer
@@ -231,7 +253,11 @@ project's `pnpm cli device`:
   the server on the same port.
 - It runs `adb reverse` on each attached Android device, and on each one
   attached later, for the app's port and the local ports `server.proxy`
-  targets, and removes those forwards when it stops.
+  targets, and removes those forwards when it stops. A run that reuses a
+  server forwards only the devices attached at that moment, exits at once and
+  leaves those forwards in place, so the emulator keeps reaching the server;
+  only a run that started its own server follows devices attached later, and
+  it removes the forwards for its port when it stops.
 - `--ios` opens it in an iOS Simulator, and `--android` in an Android emulator
   or a phone over USB, booting one when none runs; `--target` names the device
   when several fit.
@@ -239,11 +265,14 @@ project's `pnpm cli device`:
   emulator, not on a phone: a `.tsx` edit or a design token is a hot update
   that keeps what was typed. A `.vibe` edit is a hot update that `src/main.tsx`
   takes without running again, which neither reloads the page nor loses what
-  was typed, focus, on the name field or on Greet, or what a component holds;
-  that was checked in desktop Chromium only.
+  was typed, focus or what a component holds, there and in desktop Chromium;
+  the machine's state is the new layer's.
 - `--https` serves it with a self-signed certificate, for what a phone's
   browser allows only on a secure page; `--ios` and `--android` refuse it,
-  since `localhost` is already secure.
+  since `localhost` is already secure. Android Chrome opens it from its
+  warning; Safari in the iOS Simulator shows an internal error until the
+  Simulator trusts the certificate:
+  `xcrun simctl keychain booted add-root-cert .cache/device-tls/cert.pem`.
 - For Capacitor apps, use a **Dev Shell APK/IPA** in local dev: hash native
   inputs (`android/`/`ios/`, manifests, native deps) and rebuild native binaries
   only when those change; point debug-only `server.url` at

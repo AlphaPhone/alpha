@@ -22,6 +22,9 @@ are [Sheet](./sheet.md).
 
 ### Runs holds the owner signed in, the latest run and its reading, the Run now and its review, and the stop
 
+A run is named by an id of its own, never taken for a request, a ticket or
+a version.
+
 ```quint
 import read as R from "../../kit/read"
 import review as V from "../../kit/review"
@@ -29,16 +32,17 @@ import attempt as A from "../../kit/attempt"
 import request as Q from "./request"
 
 type Status = NoRun | Running | Done | Failed | Stopped | Missed | Skipped | Interrupted
-type Run = { id: int, status: Status, version: int, request: int, owner: int }
+type RunId = int
+type Run = { id: RunId, status: Status, version: int, request: int, owner: int }
 type Effect =
   | ReadLatest({ ticket: int, owner: int })
   | StartRun({ id: int, version: int, owner: int })
   | ReadRunRecord({ ticket: int, id: int })
-  | StopRun({ id: int, runId: int })
+  | StopRun({ id: int, runId: RunId })
 type Runs = {
   owner: int, workflow: int, latest: Run, skipped: int, reading: R::Read,
   review: V::Review, reviewed: int, request: Q::Request, named: int, asker: int,
-  stop: A::Attempt, target: int,
+  stop: A::Attempt, target: RunId,
 }
 type Moved = { state: Runs, out: List[Effect] }
 
@@ -105,7 +109,7 @@ skipped because another was still running is counted, and the one running
 stays shown.
 
 ```quint
-pure def learn(id: int, status: Status, version: int, request: int, r: Runs): Runs =
+pure def learn(id: RunId, status: Status, version: int, request: int, r: Runs): Runs =
   if (status == Skipped and id > r.latest.id and running(r)) { ...r, skipped: r.skipped + 1 }
   else if (id > r.latest.id) { ...r, latest: { id: id, status: status, version: version, request: request, owner: r.owner } }
   else if (id == r.latest.id and running(r) and ended(status)) { ...r, latest: { ...r.latest, status: status } }
@@ -115,7 +119,7 @@ pure def learn(id: int, status: Status, version: int, request: int, r: Runs): Ru
 ### The agent never runs two runs of a workflow at once, and a report that says so is refused
 
 ```quint
-pure def possible(r: Runs, id: int, status: Status, version: int): bool =
+pure def possible(r: Runs, id: RunId, status: Status, version: int): bool =
   id >= 1 and version >= 1 and status != NoRun and not(status == Running and running(r) and id != r.latest.id)
 ```
 
@@ -128,10 +132,10 @@ pure def readLatest(r: Runs): Moved =
   val asked = R::ask(r.reading)
   { state: { ...r, reading: asked }, out: List(ReadLatest({ ticket: asked.ticket, owner: r.owner })) }
 
-pure def canLatestRead(r: Runs, ticket: int, runId: int, status: Status, version: int): bool =
+pure def canLatestRead(r: Runs, ticket: int, runId: RunId, status: Status, version: int): bool =
   R::canAnswer(r.reading, ticket) and (runId == 0 or possible(r, runId, status, version))
 
-pure def latestRead(r: Runs, ticket: int, ok: bool, runId: int, status: Status, version: int): Runs =
+pure def latestRead(r: Runs, ticket: int, ok: bool, runId: RunId, status: Status, version: int): Runs =
   val answered = { ...r, reading: R::answer(r.reading, ok) }
   if (ok and runId >= 1) learn(runId, status, version, 0, answered) else answered
 ```
@@ -139,10 +143,10 @@ pure def latestRead(r: Runs, ticket: int, ok: bool, runId: int, status: Status, 
 ### A run the agent starts or ends on its own is reported to the phone, and a report for another owner is refused
 
 ```quint
-pure def canRunReported(r: Runs, runId: int, status: Status, version: int, owner: int): bool =
+pure def canRunReported(r: Runs, runId: RunId, status: Status, version: int, owner: int): bool =
   possible(r, runId, status, version) and owner == r.owner and owner >= 1
 
-pure def runReported(r: Runs, runId: int, status: Status, version: int, owner: int): Runs =
+pure def runReported(r: Runs, runId: RunId, status: Status, version: int, owner: int): Runs =
   learn(runId, status, version, 0, r)
 ```
 
@@ -240,13 +244,13 @@ A refusal, because the workflow changed or a run was going, is a known
 non-run. A run already reported, because it was quick, is not shown twice.
 
 ```quint
-pure def startable(r: Runs, runId: int, version: int): bool =
+pure def startable(r: Runs, runId: RunId, version: int): bool =
   version == r.named and runId >= 1 and (runId <= r.latest.id or possible(r, runId, Running, version))
 
-pure def canRunAnswered(r: Runs, id: int, accepted: bool, runId: int, version: int): bool =
+pure def canRunAnswered(r: Runs, id: int, accepted: bool, runId: RunId, version: int): bool =
   Q::canAnswer(r.request, id) and (not(accepted) or startable(r, runId, version))
 
-pure def runAnswered(r: Runs, id: int, accepted: bool, runId: int, version: int): Runs =
+pure def runAnswered(r: Runs, id: int, accepted: bool, runId: RunId, version: int): Runs =
   val answered = { ...r, request: Q::answer(r.request, accepted) }
   if (accepted) learn(runId, Running, version, id, answered) else answered
 ```
@@ -268,10 +272,10 @@ pure def checkRun(r: Runs): Moved =
   val asked = Q::check(r.request)
   { state: { ...r, request: asked }, out: List(ReadRunRecord({ ticket: asked.record.ticket, id: asked.attempt.id })) }
 
-pure def canRunChecked(r: Runs, ticket: int, found: bool, runId: int, version: int): bool =
+pure def canRunChecked(r: Runs, ticket: int, found: bool, runId: RunId, version: int): bool =
   Q::canChecked(r.request, ticket) and version >= 1 and (not(found) or startable(r, runId, r.named))
 
-pure def runChecked(r: Runs, ticket: int, ok: bool, found: bool, runId: int, version: int): Runs =
+pure def runChecked(r: Runs, ticket: int, ok: bool, found: bool, runId: RunId, version: int): Runs =
   val after = { ...r, request: Q::checked(r.request, ok, found, version != r.named) }
   if (ok and found) learn(runId, Running, r.named, r.request.attempt.id, after) else after
 ```

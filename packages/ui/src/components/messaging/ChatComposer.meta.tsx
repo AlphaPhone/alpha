@@ -4,6 +4,7 @@ import type { ChatComposerProps } from "./ChatComposer.tsx";
 
 const onValueChange = fn();
 const onSend = fn();
+const onAttach = fn();
 const onTalk = fn();
 const onSwapTarget = fn();
 const onCancelContext = fn();
@@ -48,6 +49,12 @@ export const meta: ComponentMeta<ChatComposerProps> = {
       targetAvatar: { name: "Ana Lima" },
       placeholder: "Ask Alpha",
       value: "Draft a short reply saying I am running 5m late",
+      onSend,
+    },
+    "With attach action": {
+      value: "",
+      placeholder: "Message #design",
+      onAttach,
       onSend,
     },
     "Alpha staged draft": {

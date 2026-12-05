@@ -300,13 +300,32 @@ describe("Ask Alpha dock", () => {
     expect(blackOnTheBar).toEqual([]);
   });
 
-  const openHomeSheet = async () => {
+  const openHomeSheet = async (when: "settled" | "opening" = "settled") => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Home" });
     const section = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha']");
-    await page.getByRole("button", { name: "Open conversation" }).click();
-    await shellReaches(runtime, (s) => s.assistant === "Sheet");
-    await Effect.runPromise(Effect.sleep("600 millis"));
+    let paused = false;
+    const opening = new MutationObserver(() => {
+      const sheet = section();
+      if (!sheet?.hasAttribute("data-alpha-sliding")) return;
+      const motions = sheet.getAnimations({ subtree: true }).filter((motion) => !(motion instanceof CSSAnimation || motion instanceof CSSTransition));
+      if (motions.length === 0) return;
+      for (const motion of motions) {
+        motion.pause();
+        motion.currentTime = 100;
+      }
+      paused = true;
+      opening.disconnect();
+    });
+    if (when === "opening") opening.observe(document.body, { subtree: true, childList: true, attributes: true });
+    try {
+      await openSheetByMark(runtime);
+      await expect.element(page.getByRole("button", { name: "Resize chat" })).toBeVisible();
+      if (when === "opening") await expect.poll(() => paused).toBe(true);
+      else await settled(page.getByRole("region", { name: "Ask Alpha" }).element());
+    } finally {
+      opening.disconnect();
+    }
     return { runtime, section };
   };
 
@@ -425,14 +444,18 @@ describe("Ask Alpha dock", () => {
   });
 
   // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's (45f6bed30 chat-overlay-motion-adapter.ts:261-272, 1037-1039), an open sheet pulled down fades by how far it is into the zone above a floor of 62 and 28 points, where no bar is drawn at the press, and a flick down lets its header slide down onto the bar as it fades
-  it("Flick an open sheet down onto the bar as v119 drew it (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
-    const { runtime, section } = await openHomeSheet();
+  it.each(["settled", "opening"] as const)("Flick an open sheet down while %s (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async (when) => {
+    const { runtime, section } = await openHomeSheet(when);
     const handle = section()?.querySelector("[aria-label='Resize chat']");
     const box = handle?.getBoundingClientRect();
     const y = Math.round((box?.top ?? 0) + (box?.height ?? 0) / 2);
     const finger = (type: string, clientY: number) => (handle?.isConnected ? handle : section())?.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientY, pointerId: 13, pointerType: "touch", isPrimary: true }));
     const header = () => section()?.querySelector("[data-alpha-chat-header]")?.getBoundingClientRect().top ?? 0;
-    const opened = section()?.getBoundingClientRect().height ?? 0;
+    const visibleHeight = () => {
+      const box = page.getByRole("region", { name: "Ask Alpha" }).element().getBoundingClientRect();
+      return Math.min(box.bottom, window.innerHeight) - box.top;
+    };
+    const opened = visibleHeight();
     const floor = 62 + 28;
     const v119Opacity = (height: number) => 1 - Math.min(1, Math.max(0, (floor + 120 - height) / 120));
 
@@ -443,8 +466,8 @@ describe("Ask Alpha dock", () => {
       by += 20;
       await pause(10);
       finger("pointermove", y + by);
-      const box = section()?.getBoundingClientRect();
-      const height = box === undefined ? 0 : Math.min(box.bottom, window.innerHeight) - box.top;
+      const height = visibleHeight();
+      expect(Math.abs(height - (opened - by))).toBeLessThanOrEqual(2);
       drawn.push({ height: Math.round(height), opacity: Number(getComputedStyle(section() as HTMLElement).opacity), v119: v119Opacity(height) });
     }
     const inZone = drawn.filter(({ height }) => height < floor + 120);

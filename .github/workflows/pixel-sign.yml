@@ -114,7 +114,7 @@ jobs:
       - id: signed
         run: |
           bash "$VM" receipt
-          jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '.commit == env.PIXEL_SOURCE and .controllerCommit == env.GITHUB_SHA and .signerCommit == $pins[0].toolCommit and .sdkCommit == $pins[0].productSdk and .signerImageId == $pins[0].signerImageId and .builderImageId == $pins[0].builderImageId' "$RUNNER_TEMP/sign-receipt.json"
+          jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '.commit == env.PIXEL_SOURCE and .controllerCommit == env.GITHUB_SHA and .attempt == env.PIXEL_ATTEMPT and .signAttempt == env.GITHUB_RUN_ATTEMPT and .signerCommit == $pins[0].toolCommit and .sdkCommit == $pins[0].productSdk and .signerImageId == $pins[0].signerImageId and .builderImageId == $pins[0].builderImageId' "$RUNNER_TEMP/sign-receipt.json"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           jq -r '.ota | "object=\(.object)\ngeneration=\(.generation)\nsha256=\(.sha256)"' "$RUNNER_TEMP/sign-receipt.json" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4

@@ -37,9 +37,9 @@
     "test:models": "node vibestack/spec.ts tasks check",
     "typecheck": "vibelang --noEmit -p tsconfig.json",
     "lint": "node vibestack/spec.ts tasks //#lint:js //#lint:css",
-    "lint:js": "eslint --max-warnings 0 --cache --cache-location .cache/eslint/root --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" . && eslint --max-warnings 0 --cache --cache-location .cache/eslint/packages packages && eslint --max-warnings 0 --cache --cache-location .cache/eslint/apps --ignore-pattern \"apps/app/**\" apps && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app apps/app",
+    "lint:js": "export NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=8192\" && eslint --max-warnings 0 --cache --cache-location .cache/eslint/root --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" . && eslint --max-warnings 0 --cache --cache-location .cache/eslint/packages packages && eslint --max-warnings 0 --cache --cache-location .cache/eslint/apps --ignore-pattern \"apps/app/**\" apps && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app --ignore-pattern \"apps/app/test/**\" apps/app && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app-test apps/app/test",
     "lint:css": "stylelint \"**/*.css\" --allow-empty-input",
-    "analyze": "knip && madge --circular vibestack packages apps && jscpd .",
+    "analyze": "knip & knip=$!; madge --circular vibestack packages apps & madge=$!; jscpd . & jscpd=$!; wait $knip && wait $madge && wait $jscpd",
     "quick": "node vibestack/spec.ts tasks typecheck test //#lint:js //#lint:css",
     "verify": "node vibestack/spec.ts tasks //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:tools:a //#selftest:tools:b //#selftest:tools:c //#selftest:tools:rest //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order",
     "all": "node vibestack/spec.ts tasks"
@@ -137,6 +137,8 @@
   },
   "exports": {
     "./alchemy": "./vibestack/alchemy.ts",
+    "./emulate": "./vibestack/emulate/index.ts",
+    "./qa": "./vibestack/qa/index.ts",
     "./formal": "./vibestack/formal.ts",
     "./testing": "./vibestack/testing/index.ts",
     "./testing/vitest": "./vibestack/testing/vitest.ts",
@@ -155,6 +157,8 @@
   "publishConfig": {
     "exports": {
       "./alchemy": "./dist/alchemy.js",
+      "./emulate": "./dist/emulate/index.js",
+      "./qa": "./dist/qa/index.js",
       "./formal": "./dist/formal.js",
       "./testing": "./dist/testing/index.js",
       "./testing/vitest": "./dist/testing/vitest.js",

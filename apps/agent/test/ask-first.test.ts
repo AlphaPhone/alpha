@@ -1,0 +1,315 @@
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+import type { AgentPlugin } from "@elizaos/agent-host";
+import { describe, expect, it } from "vitest";
+import {
+  AlphaAppsStore,
+  askBeforeActingOf,
+  createAlphaAppsPlugin,
+  withNotesAskFirst,
+} from "../src/plugins/index.ts";
+import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
+
+type MessageArg = Parameters<AgentAction["handler"]>[1];
+type StateArg = NonNullable<Parameters<AgentAction["handler"]>[2]>;
+
+const emptyState = {} as unknown as StateArg;
+const emptyRuntime = { getService: () => null } as unknown as AgentRuntimeLike;
+
+function turnMessage(options: {
+  readonly id: string;
+  readonly roomId?: string;
+  readonly text?: string;
+  readonly askBeforeActing?: boolean;
+}): MessageArg {
+  return {
+    id: options.id,
+    roomId: options.roomId ?? "room-1",
+    content: {
+      text: options.text ?? "",
+      ...(options.askBeforeActing === undefined ? {} : { metadata: { askBeforeActing: options.askBeforeActing } }),
+    },
+  } as unknown as MessageArg;
+}
+
+function findAction(plugin: ReturnType<typeof createAlphaAppsPlugin>["plugin"], name: string): AgentAction {
+  const action = plugin.actions?.find((entry) => entry.name === name);
+  if (action === undefined) throw new Error(`Missing action ${name}`);
+  return action;
+}
+
+describe("Honest Ask before Alpha acts gating for destructive local actions", () => {
+  it("reads askBeforeActing strictly from structured turn metadata", () => {
+    expect(askBeforeActingOf(turnMessage({ id: "t1" }))).toBe(false);
+    expect(askBeforeActingOf(turnMessage({ id: "t2", askBeforeActing: false }))).toBe(false);
+    expect(askBeforeActingOf(turnMessage({ id: "t3", askBeforeActing: true }))).toBe(true);
+  });
+
+  it("gates CLOCK_ALARM delete, disable_all, and delete_all only when askBeforeActing is true", async () => {
+    let nowMs = Date.UTC(2026, 11, 3, 9, 0);
+    const store = new AlphaAppsStore({ now: () => nowMs });
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: emptyRuntime });
+    const alarmAction = findAction(plugin, "CLOCK_ALARM");
+
+    const a1 = store.createAlarm({ hour: 7, minute: 0, label: "Gym", timeZone: "UTC" });
+    const directDelete = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m0", askBeforeActing: false }),
+      emptyState,
+      { parameters: { action: "delete", id: a1.id } },
+    );
+    expect(directDelete?.success).toBe(true);
+    expect(store.getClock().alarms).toHaveLength(0);
+
+    const noopAll = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m1", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete_all" } },
+    );
+    expect(noopAll?.success).toBe(true);
+    expect(noopAll?.text).toContain("no alarms");
+
+    const a2 = store.createAlarm({ hour: 8, minute: 30, label: "Standup", timeZone: "UTC" });
+    const a3 = store.createAlarm({ hour: 9, minute: 15, label: "Call", timeZone: "UTC" });
+
+    const blockedSingle = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete", id: a2.id, confirmed: true } },
+    );
+    expect(blockedSingle?.success).toBe(false);
+    expect(blockedSingle?.data).toMatchObject({ op: "delete", approvalRequired: true, awaitingUserInput: true });
+    expect(store.getClock().alarms).toHaveLength(2);
+
+    const sameTurnReplay = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete", id: a2.id, confirmed: true } },
+    );
+    expect(sameTurnReplay?.success).toBe(false);
+    expect(store.getClock().alarms).toHaveLength(2);
+
+    const wrongRoom = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m3", roomId: "room-2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete", id: a2.id, confirmed: true } },
+    );
+    expect(wrongRoom?.success).toBe(false);
+    expect(store.getClock().alarms).toHaveLength(2);
+
+    const confirmedSingle = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m4", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete", id: a2.id, confirmed: true } },
+    );
+    expect(confirmedSingle?.success).toBe(true);
+    expect(store.getClock().alarms.map((a) => a.id)).toEqual([a3.id]);
+
+    const blockedDisableAll = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m5", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "disable_all" } },
+    );
+    expect(blockedDisableAll?.success).toBe(false);
+    expect(store.getClock().alarms[0]?.enabled).toBe(true);
+
+    const confirmedDisableAll = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m6", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "disable_all", confirmed: true } },
+    );
+    expect(confirmedDisableAll?.success).toBe(true);
+    expect(store.getClock().alarms[0]?.enabled).toBe(false);
+
+    const blockedDeleteAll = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m7", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete_all" } },
+    );
+    expect(blockedDeleteAll?.success).toBe(false);
+    nowMs += 6 * 60_000;
+    const expiredDeleteAll = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m8", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete_all", confirmed: true } },
+    );
+    expect(expiredDeleteAll?.success).toBe(false);
+    expect(store.getClock().alarms).toHaveLength(1);
+
+    const confirmedDeleteAll = await alarmAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m9", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "delete_all", confirmed: true } },
+    );
+    expect(confirmedDeleteAll?.success).toBe(true);
+    expect(store.getClock().alarms).toHaveLength(0);
+  });
+
+  it("gates CLOCK_TIMER cancel and cancel_all when askBeforeActing is true", async () => {
+    const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 11, 3, 10, 0) });
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: emptyRuntime });
+    const timerAction = findAction(plugin, "CLOCK_TIMER");
+
+    const t1 = store.createTimer({ durationMs: 300_000, label: "Tea", startImmediately: true })!;
+    const t2 = store.createTimer({ durationMs: 600_000, label: "Pasta", startImmediately: true })!;
+
+    const blockedCancel = await timerAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "tm1", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "cancel", id: t1.id, confirmed: true } },
+    );
+    expect(blockedCancel?.success).toBe(false);
+    expect(store.getClock().timers).toHaveLength(2);
+
+    const confirmedCancel = await timerAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "tm2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "cancel", id: t1.id, confirmed: true } },
+    );
+    expect(confirmedCancel?.success).toBe(true);
+    expect(store.getClock().timers.map((t) => t.id)).toEqual([t2.id]);
+
+    const blockedCancelAll = await timerAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "tm3", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "cancel_all" } },
+    );
+    expect(blockedCancelAll?.success).toBe(false);
+    expect(store.getClock().timers).toHaveLength(1);
+
+    const confirmedCancelAll = await timerAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "tm4", askBeforeActing: true }),
+      emptyState,
+      { parameters: { action: "cancel_all", confirmed: true } },
+    );
+    expect(confirmedCancelAll?.success).toBe(true);
+    expect(store.getClock().timers).toHaveLength(0);
+  });
+
+  it("gates REMINDERS_MANAGE delete and delete_list when askBeforeActing is true", async () => {
+    const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 11, 3, 11, 0) });
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: emptyRuntime });
+    const reminders = findAction(plugin, "REMINDERS_MANAGE");
+
+    const list = store.createList({ name: "Errands" });
+    const item = store.createItem({ listId: list.id, title: "Buy milk" });
+
+    const created = await reminders.handler(
+      emptyRuntime,
+      turnMessage({ id: "r0", askBeforeActing: true }),
+      emptyState,
+      { parameters: { op: "create", title: "Call mom" } },
+    );
+    expect(created?.success).toBe(true);
+
+    const blockedDelete = await reminders.handler(
+      emptyRuntime,
+      turnMessage({ id: "r1", askBeforeActing: true }),
+      emptyState,
+      { parameters: { op: "delete", id: item.id, confirmed: true } },
+    );
+    expect(blockedDelete?.success).toBe(false);
+    expect(blockedDelete?.data).toMatchObject({ op: "delete", approvalRequired: true, awaitingUserInput: true });
+    expect(store.getReminders().items.some((entry) => entry.id === item.id)).toBe(true);
+
+    const confirmedDelete = await reminders.handler(
+      emptyRuntime,
+      turnMessage({ id: "r2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { op: "delete", id: item.id, confirmed: true } },
+    );
+    expect(confirmedDelete?.success).toBe(true);
+    expect(store.getReminders().items.some((entry) => entry.id === item.id)).toBe(false);
+
+    const blockedList = await reminders.handler(
+      emptyRuntime,
+      turnMessage({ id: "r3", askBeforeActing: true }),
+      emptyState,
+      { parameters: { op: "delete_list", listId: list.id, mode: "cascade" } },
+    );
+    expect(blockedList?.success).toBe(false);
+    expect(store.getReminders().lists.some((entry) => entry.id === list.id)).toBe(true);
+
+    const confirmedList = await reminders.handler(
+      emptyRuntime,
+      turnMessage({ id: "r4", askBeforeActing: true }),
+      emptyState,
+      { parameters: { op: "delete_list", listId: list.id, mode: "cascade", confirmed: true } },
+    );
+    expect(confirmedList?.success).toBe(true);
+    expect(store.getReminders().lists.some((entry) => entry.id === list.id)).toBe(false);
+  });
+
+  it("wraps NOTES_DELETE via withNotesAskFirst without blocking when askBeforeActing is false", async () => {
+    const deleted: string[] = [];
+    const notesAction: AgentAction = {
+      name: "NOTES_DELETE",
+      description: "Delete one note",
+      parameters: [
+        { name: "noteId", description: "Note id", required: false, schema: { type: "string" } },
+        { name: "content", description: "Note title", required: false, schema: { type: "string" } },
+      ],
+      validate: () => Promise.resolve(true),
+      handler: (_runtime, _message, _state, options) => {
+        const params = (options as { parameters?: { noteId?: string; content?: string } } | undefined)?.parameters;
+        const target = params?.noteId ?? params?.content ?? "";
+        deleted.push(target);
+        return Promise.resolve({ success: true, text: `Deleted ${target}` });
+      },
+    };
+    const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [notesAction] };
+    withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
+
+    expect(notesAction.parameters?.some((param) => param.name === "confirmed")).toBe(true);
+
+    const offRes = await notesAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "n0", askBeforeActing: false }),
+      emptyState,
+      { parameters: { noteId: "note-1" } },
+    );
+    expect(offRes?.success).toBe(true);
+    expect(deleted).toEqual(["note-1"]);
+
+    const onTurn1 = await notesAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "n1", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-2", confirmed: true } },
+    );
+    expect(onTurn1?.success).toBe(false);
+    expect(onTurn1?.data).toMatchObject({ op: "delete", approvalRequired: true, awaitingUserInput: true });
+    expect(deleted).toEqual(["note-1"]);
+
+    const onTurn2 = await notesAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "n2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-2", confirmed: true } },
+    );
+    expect(onTurn2?.success).toBe(true);
+    expect(deleted).toEqual(["note-1", "note-2"]);
+
+    const onTurn3 = await notesAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "n3", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-2", confirmed: true } },
+    );
+    expect(onTurn3?.success).toBe(false);
+    expect(deleted).toEqual(["note-1", "note-2"]);
+  });
+});

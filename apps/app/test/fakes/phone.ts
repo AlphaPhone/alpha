@@ -202,13 +202,13 @@ export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abor
   });
 }
 
-/** The phone's mail lease as eliza's sign-in keeps it: whether it holds one, how the owner answers the browser sign-in for one, how many of those sign-ins the phone started, and how many mail or calendar requests it held back for want of the lease. */
-export interface MailLeaseScene { held: boolean; answer: "SignsIn" | "Cancels"; asked: number; heldBack: number }
+/** The phone's mail lease as eliza's sign-in keeps it: whether it holds one, how the owner answers the browser sign-in for one, how many of those sign-ins the phone started, and how many mail or calendar requests it held back for want of the lease; and whether it holds the account session from signing in again, held unless `session` is `false`. */
+export interface MailLeaseScene { held: boolean; answer: "SignsIn" | "Cancels"; asked: number; heldBack: number; session?: boolean }
 
-/** Whether eliza's cloud client lists `method` and the path of `target` as a mail or calendar route (`Mail`), which the phone sends only with its device lease. */
-function mailRoute(method: string, target: string): boolean {
+/** Whether eliza's cloud client lists `method` and the path of `target` under `auth`: `Mail`, sent only with the device lease, or `Session`, only with the account session. */
+function listedAs(auth: "Mail" | "Session", method: string, target: string): boolean {
   const pieces = new URL(target, "http://cloud.phone").pathname.slice(1).split("/");
-  return deviceRoutes.some((route) => route.auth === "Mail" && route.method.toUpperCase() === method && route.path.length === pieces.length
+  return deviceRoutes.some((route) => route.auth === auth && route.method.toUpperCase() === method && route.path.length === pieces.length
     && route.path.every((piece, at) => piece.tag === "Param" || piece.text === pieces[at]));
 }
 
@@ -216,14 +216,16 @@ function mailRoute(method: string, target: string): boolean {
  * `ElizaCloudPlugin.java`, the `ElizaCloud` plugin: `request` sends one listed route under the credential it alone
  * holds, the device lease on a mail or calendar route, Google's connect among them, and the device key on other routes. It answers the status, the
  * headers a page may read and the body in base64; what it will not send it rejects with one of eliza's `CloudFailure`
- * codes, `mail-lease-upgrade-required` for a mail or calendar route on a phone signed in without a lease.
+ * codes, `mail-lease-upgrade-required` for a mail or calendar route on a phone signed in without a lease, and
+ * `reauth-required` for a session route on a phone without the account session.
  */
 export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: MailLeaseScene, credential: () => string, opened?: (url: string) => void, billing?: () => boolean): Faked {
   return plugin<ElizaCloudPlugin>(() => ({
     async request({ method, target, headers, body, expectedCredentialId, expectedSessionCredentialId }: NativeCloudRequest) {
       if (!target.startsWith("/api/")) throw rejection("not-listed");
       if (!signedIn()) throw rejection("sign-in-required");
-      const mail = mailRoute(method, target);
+      const mail = listedAs("Mail", method, target);
+      if (lease.session === false && listedAs("Session", method, target)) throw rejection("reauth-required");
       if (expectedCredentialId !== undefined && (expectedCredentialId !== credential() || mail)) throw rejection("sign-in-required");
       if (expectedSessionCredentialId !== undefined && (expectedSessionCredentialId !== credential() || !billing?.())) {
         return { status: 428, body: "" };

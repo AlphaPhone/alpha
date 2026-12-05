@@ -4,8 +4,13 @@ How Alpha reaches a phone inside its own image: the launcher staged into an
 AOSP product, the Cuttlefish x86_64 phone for validation or the Pixel 10a
 (stallion) for the hardware; what the image grants the launcher; the image
 carried to a Pixel by cable, with a way back; and the licences of what
-ships. How a release is built, signed and published, and the OS image's own
-update channel, are [Release](../../release/); this area is what Alpha's
+ships. Every image gives the launcher, at first boot, every permission, role
+and access it uses, so that a fresh phone asks for nothing; the owner decided
+this on 2026-12-03. The owner can take back each runtime permission, role and
+access in Android's Settings, but not the three privileged permissions or
+the power-save exemption, which only another image changes. How a release
+is built, signed and published, and the OS image's own update channel, are
+[Release](../../release/); this area is what Alpha's
 `pnpm aosp` (`apps/app/scripts/aosp.ts`) checks on top of eliza's image
 tools (eliza's `spec/os/image/` and `spec/os/update/`), with Alpha's product
 files in `apps/app/aosp/`. A staged product, a signed release and the record
@@ -34,21 +39,20 @@ Pixel build and signing guests use the same reviewed platform patches.
 type Target = Cuttlefish | Pixel10a
 type Mode = Development | Production
 type Patch = Chip | Ops | Assist | ProtectedPower | SoongMemory | SensePolicy
-type Stage = { target: Target, mode: Mode, descriptorReviewed: bool, productComplete: bool, ownerTelephony: bool, listener: bool, qualified: bool, speechPinned: bool, patches: List[Patch], branding: bool }
-type StageProblem = NoReviewedDescriptor | ProductIncomplete | OwnerTelephonyOutsideDevelopment | OwnerTelephonyOnAListenerImage | ListenerImageOffThePixel
+type Stage = { target: Target, mode: Mode, descriptorReviewed: bool, productComplete: bool, listener: bool, qualified: bool, speechPinned: bool, patches: List[Patch], branding: bool }
+type StageProblem = NoReviewedDescriptor | ProductIncomplete | ListenerImageOffThePixel
   | ListenerImageIncomplete | SensePolicyWithoutAListenerImage | PowerAndAssistTogether | BrandingOutsideAPixelProduction
 
 pure def listenerImage(s: Stage): bool = s.qualified or (s.mode == Production and s.listener)
 pure def problemIf(found: bool, problem: StageProblem): Set[StageProblem] = if (found) Set(problem) else Set()
 
-pure val developmentStage: Stage = { target: Cuttlefish, mode: Development, descriptorReviewed: false, productComplete: false, ownerTelephony: false, listener: false, qualified: false, speechPinned: false, patches: List(), branding: false }
-pure val listenerStage: Stage = { target: Pixel10a, mode: Production, descriptorReviewed: true, productComplete: true, ownerTelephony: false, listener: true, qualified: true, speechPinned: true,
+pure val developmentStage: Stage = { target: Cuttlefish, mode: Development, descriptorReviewed: false, productComplete: false, listener: false, qualified: false, speechPinned: false, patches: List(), branding: false }
+pure val listenerStage: Stage = { target: Pixel10a, mode: Production, descriptorReviewed: true, productComplete: true, listener: true, qualified: true, speechPinned: true,
   patches: List(Chip, Ops, ProtectedPower, SensePolicy), branding: false }
-pure val sValues = Set(developmentStage, { ...developmentStage, ownerTelephony: true }, { ...developmentStage, target: Pixel10a, ownerTelephony: true },
+pure val sValues = Set(developmentStage, { ...developmentStage, target: Pixel10a },
   { ...developmentStage, mode: Production }, { ...developmentStage, mode: Production, descriptorReviewed: true, productComplete: true },
-  { ...developmentStage, mode: Production, descriptorReviewed: true, productComplete: true, ownerTelephony: true },
   listenerStage, { ...listenerStage, mode: Development }, { ...listenerStage, target: Cuttlefish }, { ...listenerStage, patches: List(Chip, Ops, SensePolicy) },
-  { ...listenerStage, ownerTelephony: true }, { ...listenerStage, patches: List(Chip, Ops, ProtectedPower, SensePolicy, Assist) },
+  { ...listenerStage, patches: List(Chip, Ops, ProtectedPower, SensePolicy, Assist) },
   { ...listenerStage, speechPinned: false }, { ...developmentStage, patches: List(SensePolicy) }, { ...listenerStage, qualified: false, branding: true },
   { ...developmentStage, branding: true }, { ...developmentStage, target: Pixel10a, patches: List(SoongMemory, Assist) })
 ```
@@ -63,18 +67,6 @@ pure def reviewedStage(s: Stage): bool = s.mode == Production or listenerImage(s
 pure def reviewProblems(s: Stage): Set[StageProblem] =
   problemIf(reviewedStage(s) and not(s.descriptorReviewed), NoReviewedDescriptor)
     .union(problemIf(reviewedStage(s) and not(s.productComplete), ProductIncomplete))
-```
-
-### Owner telephony is for a development stage of either target, and never for a listener image
-
-Owner telephony is an image the owner builds with their own key that still
-keeps Alpha's phone and messages; a production stage and a listener image
-already carry image telephony.
-
-```quint
-pure def ownerTelephonyProblems(s: Stage): Set[StageProblem] =
-  problemIf(s.ownerTelephony and s.mode != Development, OwnerTelephonyOutsideDevelopment)
-    .union(problemIf(s.ownerTelephony and listenerImage(s), OwnerTelephonyOnAListenerImage))
 ```
 
 ### A listener image is a Pixel 10a stage with the listener, its qualification record and the chip, ops, protected power and Sense policy patches
@@ -115,12 +107,12 @@ The stage is refused before any APK, descriptor or source is read.
 
 ```quint
 pure def stageProblems(s: Stage): Set[StageProblem] =
-  reviewProblems(s).union(ownerTelephonyProblems(s)).union(listenerProblems(s)).union(patchProblems(s)).union(brandingProblems(s))
+  reviewProblems(s).union(listenerProblems(s)).union(patchProblems(s)).union(brandingProblems(s))
 
 pure def stageAdmitted(s: Stage): bool = stageProblems(s).size() == 0
 
 pure def lawAnAdmittedProductionStageWasReviewed(s: Stage): bool =
-  (stageAdmitted(s) and s.mode == Production) implies (s.descriptorReviewed and s.productComplete and not(s.ownerTelephony))
+  (stageAdmitted(s) and s.mode == Production) implies (s.descriptorReviewed and s.productComplete)
 
 pure def lawAnAdmittedListenerImageIsAQualifiedPixel(s: Stage): bool =
   (stageAdmitted(s) and listenerImage(s)) implies (s.target == Pixel10a and s.qualified and s.speechPinned and carriesListenerPatches(s))
@@ -129,68 +121,84 @@ pure def lawAnAdmittedListenerImageIsAQualifiedPixel(s: Stage): bool =
 ## Story: Keep the phone and messages on Alpha's phone
 
 > As the owner, I want my Alpha phone, a development one I built myself
-> too, to keep Alpha able to take my calls and texts across an image update,
-> without the image choosing for me.
+> too, to start with Alpha as its phone and messages app, and to keep Alpha
+> able to take my calls and texts across an image update, without an update
+> taking back a choice I made.
 
-### Image telephony is staged for a production stage, a listener image and an owner telephony stage, and for no other
+### Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption
 
-Image telephony is the overlay that tells Alpha it runs on its own image,
-which it needs before it offers Phone, Contacts and Messages, the role
-overrides that enable its call and message handlers at package scan, so
-that Android still finds Alpha eligible for the dialer and SMS roles after
-an image update, and Android's default dialer and SMS app named as Alpha.
-Android gives a default only to a role that no app holds, so a freshly
-flashed phone starts with Alpha as its phone and messages app, and an
-update never moves a role from the app that holds it. A development stage
-without owner telephony is a launcher only.
+Every stage of either target writes them, a development stage too, so the
+owner's own build starts as the image they will ship. Home is a
+preferred-activity entry; the assistant, dialer, SMS and Autofill are
+Android's own defaults, the assistant held through Alpha's voice
+interaction service; notification and Do Not Disturb access are Android's
+defaults for them; and the power-save exemption, which also exempts the
+launcher's exact alarms, is a sysconfig entry. That entry puts Alpha on
+Android's system allow-list, which Settings shows as not changeable, as it
+already shows the battery use of the default dialer and SMS app, so the
+exemption lasts until another image. The role overrides enable
+Alpha's call and message handlers at package scan, so Android still finds
+Alpha eligible for the dialer and SMS roles after an image update, and the
+image feature tells Alpha it runs on its own image. Android gives a role
+default only to a role that no app holds, so a freshly flashed phone starts
+with Alpha in every one, and an update never moves a role from the app the
+owner gave it to. Holding the assistant role also lets the launcher draw
+over other apps. The accessibility service has no image default: Alpha
+switches it on itself once, during the phone's first boot, and never on a
+later boot, so neither cleared storage nor an image update turns it back on
+after the owner turned it off.
 
 ```quint
-pure def imageTelephony(s: Stage): bool = s.mode == Production or listenerImage(s) or s.ownerTelephony
+type Access = HomeHeld | AssistantHeld | DialerHeld | SmsHeld | AutofillHeld | ListenerAccessHeld | DndAccessHeld | PowerSaveHeld | ImageFeatureHeld
 
-pure def lawALauncherOnlyDevelopmentStageKeepsNoRoles(s: Stage): bool =
-  (s.mode == Development and not(s.ownerTelephony) and not(listenerImage(s))) implies not(imageTelephony(s))
-```
-
-### Home and Autofill defaults are staged only for a production stage or a listener image, so an owner's development phone keeps the owner's choices
-
-```quint
-pure def provisionsHome(s: Stage): bool = s.mode == Production or listenerImage(s)
-
-pure def lawADevelopmentPhoneKeepsItsOwnersDefaults(s: Stage): bool =
-  (s.mode == Development and not(listenerImage(s))) implies not(provisionsHome(s))
+pure val launcherAccess: List[Access] = List(HomeHeld, AssistantHeld, DialerHeld, SmsHeld, AutofillHeld, ListenerAccessHeld, DndAccessHeld, PowerSaveHeld, ImageFeatureHeld)
 ```
 
 ## Story: Let a handed-over phone update its launcher on its own
 
 > As the owner of a phone handed to me, I want Alpha to install its own
-> updates without first asking me to allow unknown apps, and Settings to
-> show my phone's IMEI and SIM serial, and no other privileged power for
-> the launcher.
+> updates without first asking me to allow unknown apps, Settings to show
+> my phone's IMEI and SIM serial, and Alpha's accessibility service on from
+> the start, and no other privileged power for the launcher.
 
-### On an image the launcher holds exactly two privileged permissions, its phone's own identifiers and the install of its own updates, or none
+### On an image the launcher holds exactly three privileged permissions: its phone's own identifiers, the install of its own updates and the secure settings it switches on for itself
 
 Android grants a privileged permission only to a system app the image
 allow-lists, and grants it to an update only when the image's own launcher
-holds it; so the image decides, not an update.
+holds it; so the image decides, not an update. The launcher is always a
+privileged app on the product partition. With the secure settings Alpha
+switches on its own accessibility service once, during the phone's first
+boot. The owner cannot revoke a privileged permission; only another image
+changes them.
 
 ```quint
-pure val alphaPrivileged: List[str] = List("android.permission.READ_PRIVILEGED_PHONE_STATE", "android.permission.INSTALL_SELF_UPDATES")
+pure val alphaPrivileged: List[str] = List("android.permission.READ_PRIVILEGED_PHONE_STATE", "android.permission.INSTALL_SELF_UPDATES", "android.permission.WRITE_SECURE_SETTINGS")
 
-pure def privilegedAdmitted(named: List[str]): bool = named == List() or named == alphaPrivileged
+pure def privilegedAdmitted(named: List[str]): bool = named == alphaPrivileged
 
-pure val namedValues = Set(List(), alphaPrivileged, List("android.permission.READ_PRIVILEGED_PHONE_STATE"),
-  List("android.permission.INSTALL_SELF_UPDATES", "android.permission.READ_PRIVILEGED_PHONE_STATE"), alphaPrivileged.concat(List("android.permission.INSTALL_PACKAGES")))
+pure val namedValues = Set(List(), alphaPrivileged, List("android.permission.READ_PRIVILEGED_PHONE_STATE", "android.permission.INSTALL_SELF_UPDATES"),
+  List("android.permission.INSTALL_SELF_UPDATES", "android.permission.READ_PRIVILEGED_PHONE_STATE", "android.permission.WRITE_SECURE_SETTINGS"), alphaPrivileged.concat(List("android.permission.INSTALL_PACKAGES")))
 
 pure def lawNoOtherPrivilegeIsAdmitted(named: List[str]): bool =
-  privilegedAdmitted(named) implies named.every(p => alphaPrivileged.includes(p))
+  privilegedAdmitted(named) implies (named.length() > 0 and named.every(p => alphaPrivileged.includes(p)))
 ```
 
-### The first-boot grants are exactly the startup walkthrough's, Contacts and phone state, each revocable, and never messages, calls or call history
+## Story: Start a fresh phone with nothing to allow
+
+> As the owner, I want Alpha on a freshly flashed phone of our own image to
+> already hold every permission and access it uses, so that its first start
+> asks me for nothing, while I can still take back in Android's Settings
+> each one a person can.
+
+### The launcher holds at first boot every runtime permission it asks for, each revocable
 
 A fresh phone whose launcher is the system shows no Android permission
-dialog for them; the owner can still revoke each in Android's Settings.
-Messages and calls come with the SMS and dialer roles, and call history
-stays behind the owner's own control in Alpha.
+dialog: the walkthrough's accesses, Contacts and phone state, messages,
+calls and call history are granted before the owner first unlocks it, and
+the owner can still revoke each in Android's Settings. Android applies a
+first-boot grant only to a permission the image's own launcher asks for,
+so the list is exactly what the launcher asks for, and eliza's stager takes
+at most 32, each named once.
 
 ```quint
 pure val firstBootGrants: List[str] = List(
@@ -199,14 +207,97 @@ pure val firstBootGrants: List[str] = List(
   "android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR",
   "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
   "android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS",
-  "android.permission.READ_PHONE_STATE", "android.permission.READ_PHONE_NUMBERS")
-pure val neverGranted: List[str] = List("android.permission.SEND_SMS", "android.permission.READ_SMS", "android.permission.CALL_PHONE", "android.permission.READ_CALL_LOG")
+  "android.permission.READ_PHONE_STATE", "android.permission.READ_PHONE_NUMBERS",
+  "android.permission.READ_SMS", "android.permission.SEND_SMS", "android.permission.RECEIVE_SMS", "android.permission.RECEIVE_MMS", "android.permission.RECEIVE_WAP_PUSH",
+  "android.permission.CALL_PHONE", "android.permission.READ_CALL_LOG")
 
 pure def grantsAdmitted(named: List[str]): bool = named == firstBootGrants
 
-pure val grantValues = Set("android.permission.CAMERA", "android.permission.READ_SMS", "android.permission.CALL_PHONE", "android.permission.READ_CALL_LOG")
+pure def lawTheFirstBootGrantsFitAndroidsLimit(named: List[str]): bool =
+  grantsAdmitted(named) implies named.length() <= 32
+```
 
-pure def lawNoMessageCallOrHistoryIsGrantedAtFirstBoot(grant: str): bool = neverGranted.includes(grant) implies not(firstBootGrants.includes(grant))
+### Every access the startup walkthrough offers is one the image grants
+
+Each is a first-boot grant, but all-files access, which Android grants a
+preinstalled app that asks for it. The phone's own location setting and
+notifications are on by Android's defaults; the image grants Alpha's
+permission to use each. A walkthrough step added without a grant fails this
+rule.
+
+```quint
+import steps as Steps from "../startup/steps"
+
+type Mechanism = FirstBootGrant({ permission: str }) | PreinstalledGrant({ permission: str }) | NoMechanism
+
+pure val allFilesAccess = "android.permission.MANAGE_EXTERNAL_STORAGE"
+
+pure def walkthroughMechanism(key: Steps::Key): Mechanism =
+  if (key == Steps::Notifications) FirstBootGrant({ permission: "android.permission.POST_NOTIFICATIONS" })
+  else if (key == Steps::Microphone) FirstBootGrant({ permission: "android.permission.RECORD_AUDIO" })
+  else if (key == Steps::Camera) FirstBootGrant({ permission: "android.permission.CAMERA" })
+  else if (key == Steps::Location) FirstBootGrant({ permission: "android.permission.ACCESS_FINE_LOCATION" })
+  else if (key == Steps::Calendar) FirstBootGrant({ permission: "android.permission.READ_CALENDAR" })
+  else if (key == Steps::Photos) FirstBootGrant({ permission: "android.permission.READ_MEDIA_IMAGES" })
+  else if (key == Steps::Files) PreinstalledGrant({ permission: allFilesAccess })
+  else NoMechanism
+
+pure def granted(m: Mechanism): bool = match m {
+  | FirstBootGrant(g) => firstBootGrants.includes(g.permission)
+  | PreinstalledGrant(p) => p.permission == allFilesAccess
+  | NoMechanism => false
+}
+
+pure def lawEveryWalkthroughAccessIsGranted(key: Steps::Key): bool = Steps::everyKey.contains(key) implies granted(walkthroughMechanism(key))
+```
+
+### Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant
+
+`pnpm aosp stage` and `pnpm aosp suite stage` write the launcher and its
+policy through the same steps, and check the result with eliza's launcher
+check (eliza's `spec/os/image/provisioning.md`, "Story: Check that my
+launcher holds everything it asks for"). It classes each permission the
+launcher asks for by the protection Android's own manifest gives it, in the
+source the image is built from, and holds it only when it is a privileged
+product app with a way to hold each one and every access it is told to
+require. Alpha requires every access above and names installing other apps
+the owner's choice. Beyond that check the allow-list is exactly Alpha's
+three privileged permissions and the grants exactly the first-boot grants.
+A refusal names every problem.
+
+```quint
+type StagedLauncher = { held: bool, allowList: List[str], grants: List[str] }
+type LauncherProblem = HoldingRefused | AllowListNotAlphas | GrantsNotAlphas
+
+pure def launcherProblemIf(found: bool, problem: LauncherProblem): List[LauncherProblem] = if (found) List(problem) else List()
+
+pure def launcherProblems(l: StagedLauncher): List[LauncherProblem] =
+  launcherProblemIf(not(l.held), HoldingRefused)
+    .concat(launcherProblemIf(not(privilegedAdmitted(l.allowList)), AllowListNotAlphas))
+    .concat(launcherProblemIf(not(grantsAdmitted(l.grants)), GrantsNotAlphas))
+
+pure val heldLauncher: StagedLauncher = { held: true, allowList: alphaPrivileged, grants: firstBootGrants }
+
+pure val lValues = Set(heldLauncher, { ...heldLauncher, held: false }, { ...heldLauncher, allowList: List() },
+  { ...heldLauncher, grants: firstBootGrants.select(p => p != "android.permission.CALL_PHONE") })
+
+pure def lawAnAdmittedLauncherHoldsAlphasPolicy(l: StagedLauncher): bool =
+  launcherProblems(l).length() == 0 implies (l.held and l.allowList == alphaPrivileged and l.grants == firstBootGrants)
+```
+
+### The owner keeps the choice of installing other apps
+
+Alpha installs its own updates without asking, so the image never grants
+the permission to install other apps; Android asks the owner for it only
+when the owner installs one.
+
+```quint
+pure val ownersChoices: List[str] = List("android.permission.REQUEST_INSTALL_PACKAGES")
+
+pure val permissionValues = Set("android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.CAMERA", "android.permission.SYSTEM_ALERT_WINDOW")
+
+pure def lawTheOwnersChoicesAreNeverGranted(permission: str): bool =
+  ownersChoices.includes(permission) implies not(firstBootGrants.includes(permission))
 ```
 
 ## Story: Update an Alpha Pixel by cable, and get back

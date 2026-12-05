@@ -1,11 +1,13 @@
 // spec/app/update/page.md, "Story: Open Alpha while an update is pending"; spec/app/update/page.md, "Story: Save my work before Alpha updates"; spec/app/update/page.md, "Story: Carry on after the update"
 import { LauncherActivations, LauncherClock, LauncherPageMachine, followLauncherPage, launcherActivations } from "@elizaos/os-bridges"
+import { MixedScheduler, Scheduler } from "effect/Scheduler"
 import * as Page from "../../gen/app__update__page.effect.vibe"
 import type { Effect as Out, Engaged, Event } from "../../gen/app__update__page.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import * as Updates from "../../gen/app__update.effect.vibe"
 import { Agent, Device, LauncherUpdates } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, run, started, together, Time } from "../runtime/index.vibe"
+import { type Job, answer, contained, reacting, receipted, run, started, together, Time, Whole } from "../runtime/index.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import { Engagements } from "./activity.vibe"
@@ -23,49 +25,57 @@ effect function flushed(activation: number): Event!!(Updates.Machine | Engagemen
 }
 
 // spec/app/update/page.md, "A page answers each activation at most once"
-effect function answered(activation: number, ready: boolean): void!!(LauncherUpdates | LauncherActivations) {
+effect function answered(activation: number, ready: boolean, filed: () => unknown): void!!(LauncherUpdates | LauncherActivations) {
   const ids = Option.getOrUndefined(try (try LauncherActivations).ids(activation))
-  if (ids !== undefined) try ignore((try LauncherUpdates).answer(ids, ready))
+  if (ids !== undefined && Exit.isSuccess(try exit((try LauncherUpdates).answer(ids, ready)))) filed()
 }
 
 // spec/app/update/page.md, "Continue update is sent once per tap, never while the last one is still going"
-effect function continued(activation: number): Event!!(LauncherUpdates | LauncherActivations) {
+effect function continued(activation: number, filed: () => unknown): Event!!(LauncherUpdates | LauncherActivations) {
   const ids = Option.getOrUndefined(try (try LauncherActivations).ids(activation))
-  if (ids !== undefined) try ignore((try LauncherUpdates).continueInstall(ids))
+  if (ids !== undefined && Exit.isSuccess(try exit((try LauncherUpdates).continueInstall(ids)))) filed()
   return { type: "continued" }
 }
 
 // spec/app/update/page.md, "A page reconnects only after a cancelled update it was ready for"
 /** The resident agent, paused for the update Android cancelled, asked for again: eliza's client starts it where it stopped. */
-effect function reconnected(): void!!Agent {
+effect function reconnected(filed: () => unknown): void!!Agent {
   const agent = try Agent
-  try ignore(tryPromise(() => agent.runtime.request("/api/health")))
+  if (Exit.isSuccess(try exit(tryPromise(() => agent.runtime.request("/api/health"))))) filed()
 }
 
 // spec/app/update/page.md, "The refusal is explained only for a manual update this page itself refused"
-effect function told(): void!!(Page.Machine | Toasts.Machine | Said) {
+/** Say why the update was refused, where the page has a reason to give: whether it said one. */
+effect function told(): boolean!!(Page.Machine | Toasts.Machine | Said) {
   const text = Page.noticeText(try (try Page.Machine).get())
-  if (text !== "") try say(text, true)
+  if (text === "") return false
+  try say(text, true)
+  return true
 }
 
-function carry(fx: Out): Job<Event, LauncherUpdates | LauncherActivations | Updates.Machine | Engagements | Agent | Page.Machine | Toasts.Machine | Said, []> {
+function carry(fx: Out, proof: Accepted<"app__update__page", Event>): Job<Event, LauncherUpdates | LauncherActivations | Updates.Machine | Engagements | Agent | Page.Machine | Toasts.Machine | Said, []> {
+  const filed = () => fileReceipt("app__update__page", fx.tag, proof)
   return match (fx) {
-    when { tag: "Answer", let activation, let ready }: run(`answer ${activation}`, answered(activation, ready));
-    when { tag: "Flush", let activation }: answer("flush", flushed(activation), { type: "flushed", activation, saved: false, engaged: Page.calm });
-    when { tag: "Continue", let activation }: answer("continue", continued(activation), { type: "continued" });
-    when { tag: "Reconnect", let activation }: run(`reconnect ${activation}`, reconnected());
-    when { tag: "Toast" }: run("toast", told());
+    when { tag: "Answer", let activation, let ready }: run(`answer ${activation}`, answered(activation, ready, filed));
+    when { tag: "Flush", let activation }: answer("flush", receipted(flushed(activation), (said) => said.type === "flushed" && said.saved, filed), { type: "flushed", activation, saved: false, engaged: Page.calm });
+    when { tag: "Continue", let activation }: answer("continue", continued(activation, filed), { type: "continued" });
+    when { tag: "Reconnect", let activation }: run(`reconnect ${activation}`, reconnected(filed));
+    when { tag: "Toast" }: run("toast", effect { if (try told()) filed() });
   }
 }
 
-const machine = reacting(Page, { carry })
+const pageScheduler = new MixedScheduler("sync")
+const machine = Layer.updateService(reacting(Page, { carry }), Whole, (whole) => ({
+  ...whole,
+  context: Effect.map(whole.context, (services) => Context.add(services, Scheduler, pageScheduler)),
+}))
 
 // spec/app/update/page.md, "While an update is pending or the page holds, Android's activation is read again every second"
 const followed = started(effect {
   const page = try Page.Machine
   const time = try Time
   const front = Stream.filter((try Device).visible, (shown) => shown)
-  provide LauncherPageMachine = page, LauncherClock = time { try followLauncherPage(front) }
+  provide LauncherPageMachine = page, LauncherClock = time, Scheduler = pageScheduler { try followLauncherPage(front) }
 }, "following Android's activation of an update")
 
 // spec/app/update/page.md, "A mounted page's navigation is frozen exactly while an update is pending"; spec/app/shell/layers.md, "Something holds the phone until it lets go, and each holder holds it once"

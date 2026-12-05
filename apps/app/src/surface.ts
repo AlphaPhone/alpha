@@ -107,7 +107,7 @@ export function allowsPlace(surface: AlphaSurface, place: string): boolean {
     case "launcher":
       return true;
     case "overlay":
-      return place === "assistant" || place === "assistant/calendar" || place === "overlay" || place === "notice";
+      return place === "assistant" || place.startsWith("assistant/") || place === "overlay" || place === "notice";
     case "app":
       if (place === `view:${surface.view}` || place === "overlay" || place === "notice") return true;
       if (place === "phone/stage") return COMMS_VIEWS.has(surface.view);

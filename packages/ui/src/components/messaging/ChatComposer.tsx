@@ -1,6 +1,7 @@
 import { type ComponentProps, type Ref, useId, useRef } from "react";
-import { ArrowUp, CornerUpLeft, MessageSquare, Mic, Pencil, X } from "lucide-react";
+import { ArrowUp, CornerUpLeft, MessageSquare, Mic, Pencil, Plus, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
+import { pageMark } from "../../lib/pageMark.ts";
 import { Avatar } from "../Avatar.tsx";
 import { Button } from "../Button.tsx";
 import { Checkbox } from "../Checkbox.tsx";
@@ -84,13 +85,24 @@ export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChan
   sendLabel?: string;
   /** Sends the current message; offered only when sending is allowed. */
   onSend?: () => void;
+  /** Opens an attachment picker inside the single composer bar; shown only when provided. */
+  onAttach?: () => void;
+  /** Accessible label for the attachment button; defaults to `"Attach"`. */
+  attachLabel?: string;
   /** Starts voice dictation when the field is empty. */
   onTalk?: () => void;
   /** Called when the text field takes focus. */
   onFocusField?: () => void;
   /** Ref forwarded to the underlying `Textarea`. */
   fieldRef?: Ref<HTMLTextAreaElement>;
+  /**
+   * Renders as the single unified floating dock pill (matching Alpha's Messages bar) and hides the resting Ask Alpha
+   * pill underneath while keeping open Ask Alpha sheets visible.
+   */
+  unified?: boolean;
 };
+
+const coversDock = pageMark("alpha-covers-dock");
 
 /**
  * Unified single-bar messaging composer with target swap (Alpha mark / chat avatar), optional reply or edit
@@ -116,9 +128,12 @@ export function ChatComposer({
   sending = false,
   sendLabel = "Send",
   onSend,
+  onAttach,
+  attachLabel = "Attach",
   onTalk,
   onFocusField,
   fieldRef,
+  unified = false,
   className,
   ...props
 }: ChatComposerProps) {
@@ -128,7 +143,18 @@ export function ChatComposer({
   const fieldLabel = label ?? placeholder ?? (target === "alpha" ? "Ask Alpha" : "Message");
   const swapLabel = targetSwapLabel ?? (target === "alpha" ? `Back to ${targetAvatar?.name ?? "chat"}` : "Ask Alpha");
   return (
-    <div className={cn("flex flex-col gap-2 border-t border-border bg-background px-3 py-2", className)} {...props}>
+    <div
+      ref={unified ? coversDock : undefined}
+      data-alpha-unified-composer={unified ? "" : undefined}
+      className={cn(
+        "flex shrink-0 flex-col gap-2 bg-background",
+        unified
+          ? "mx-auto w-full max-w-(--breakpoint-md) px-[3.9%] pt-1.5 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-covered]:pb-2 in-data-[alpha-native-keyboard=true]:pb-2 in-data-[alpha-surface=app]:pb-2"
+          : "border-t border-border/60 px-3 py-2",
+        className,
+      )}
+      {...props}
+    >
       {stagedDraft ? (
         <div role="region" aria-label="Alpha draft review" data-screen-withheld="" className="flex flex-col gap-2 rounded-tile border border-dashed border-primary bg-card p-3 text-card-foreground">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-primary">
@@ -150,11 +176,11 @@ export function ChatComposer({
         </div>
       ) : null}
       {context ? (
-        <div className={cn("flex min-h-11 items-center gap-2 rounded-lg bg-secondary pl-3 text-sm text-secondary-foreground", !onCancelContext && "pr-3")}>
+        <div className={cn("flex min-h-11 items-center gap-2 rounded-xl bg-secondary pl-3 text-sm text-secondary-foreground", !onCancelContext && "pr-3")}>
           {context.kind === "reply" ? (
-            <CornerUpLeft aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <CornerUpLeft aria-hidden className="size-4 shrink-0 text-primary" />
           ) : (
-            <Pencil aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <Pencil aria-hidden className="size-4 shrink-0 text-primary" />
           )}
           <div className="flex min-w-0 flex-1 flex-col py-1">
             <span className="truncate text-xs font-semibold text-foreground">
@@ -181,11 +207,23 @@ export function ChatComposer({
           <Label htmlFor={broadcastId} className="text-sm font-normal text-muted-foreground">{broadcastLabel}</Label>
         </div>
       ) : null}
-      <div className="flex items-end gap-1.5">
+      <div
+        className={cn(
+          "flex items-end gap-1 rounded-dock bg-secondary py-1.5 pr-2",
+          onSwapTarget ? "pl-2.25" : "pl-3.5",
+          unified ? "min-h-[clamp(3.75rem,16vw,4.25rem)] items-center shadow-dock dark:shadow-dock-dark" : "items-end",
+        )}
+      >
         {onSwapTarget ? (
           target === "chat" ? (
-            <Button size="icon" aria-label={swapLabel} disabled={disabled} className="bg-alpha text-alpha-foreground hover:bg-alpha/90" onClick={onSwapTarget}>
-              <Mark aria-hidden />
+            <Button
+              size="icon"
+              aria-label={swapLabel}
+              disabled={disabled}
+              className="size-11 shrink-0 overflow-hidden rounded-full bg-alpha text-alpha-foreground hover:bg-alpha/90"
+              onClick={onSwapTarget}
+            >
+              <Mark aria-hidden className="size-[118%]" />
             </Button>
           ) : (
             <button
@@ -204,6 +242,18 @@ export function ChatComposer({
               )}
             </button>
           )
+        ) : null}
+        {onAttach ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={attachLabel}
+            disabled={disabled || sending}
+            className="size-10 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+            onClick={onAttach}
+          >
+            <Plus aria-hidden />
+          </Button>
         ) : null}
         <Textarea
           ref={fieldRef}
@@ -229,18 +279,33 @@ export function ChatComposer({
             if (!event.repeat && !disabled && !sending && written) onSend?.();
           }}
           onFocus={onFocusField}
-          className="max-h-40 min-w-0 flex-1 rounded-tile border-0 bg-secondary px-3.5 py-2.5"
+          className="max-h-36 min-h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.5 pr-1 pl-2 text-body leading-field shadow-none focus-visible:outline-none"
         />
         {written || sending ? (
-          <Button size="icon" aria-label={sendLabel} data-screen-withheld="" loading={sending} disabled={disabled || !onSend} onClick={onSend}>
+          <Button
+            size="icon"
+            aria-label={sendLabel}
+            data-screen-withheld=""
+            loading={sending}
+            disabled={disabled || !onSend}
+            className="size-11 shrink-0 rounded-full"
+            onClick={onSend}
+          >
             <ArrowUp aria-hidden />
           </Button>
         ) : onTalk ? (
-          <Button variant="secondary" size="icon" aria-label="Talk" disabled={disabled} onClick={onTalk}>
+          <Button variant="ghost" size="icon" aria-label="Talk" disabled={disabled} className="size-11 shrink-0 rounded-full" onClick={onTalk}>
             <Mic aria-hidden />
           </Button>
         ) : (
-          <Button size="icon" aria-label={sendLabel} data-screen-withheld="" disabled>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={sendLabel}
+            data-screen-withheld=""
+            disabled
+            className="size-11 shrink-0 rounded-full text-muted-foreground/50"
+          >
             <ArrowUp aria-hidden />
           </Button>
         )}

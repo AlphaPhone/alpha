@@ -1,5 +1,6 @@
 // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
 import type { SlackConversationView } from "@elizaos/plugin-slack-client";
+import type { MessageBodyPart, MessageMention } from "@repo/ui";
 
 const QUICK_REACTION_CODES: ReadonlyMap<string, string> = new Map(Object.entries({
   "👍": "+1",
@@ -274,6 +275,155 @@ export function slackTextParts(text: string): readonly SlackTextPart[] {
   }
   if (cursor < text.length) parts.push({ kind: "text", text: text.slice(cursor) });
   return parts;
+}
+
+const SLACK_CODE_FENCE = /```(?:\n)?([\s\S]*?)```/gu;
+const SLACK_INLINE_CODE = /`([^`\n]+)`/gu;
+const SLACK_INLINE_STYLE = /(^|[\s([{'"-])(\*|_|~)(?=\S)(.+?)(?<=\S)\2(?=$|[\s.,!?;:)\]}'"-])/gu;
+const SLACK_QUOTE_PREFIX = /^(?:&gt;|>)[ \t]?(.*)$/u;
+const SLACK_URL_OR_TOKEN = /<[^<>]+>|https?:\/\/[^\s<>|]+/gu;
+
+function pushMergedPart(out: MessageBodyPart[], next: MessageBodyPart): void {
+  if (typeof next === "string") {
+    if (next === "") return;
+    const last = out.at(-1);
+    if (typeof last === "string") {
+      out[out.length - 1] = last + next;
+      return;
+    }
+  }
+  out.push(next);
+}
+
+function parsePlainMrkdwnText(text: string): readonly MessageBodyPart[] {
+  const parts: MessageBodyPart[] = [];
+  let cursor = 0;
+  for (const hit of text.matchAll(SLACK_INLINE_STYLE)) {
+    const index = hit.index;
+    const lead = hit[1] ?? "";
+    const marker = hit[2];
+    const inner = hit[3];
+    if (index === undefined || marker === undefined || inner === undefined) continue;
+    const matchStart = index + lead.length;
+    if (matchStart > cursor) pushMergedPart(parts, text.slice(cursor, matchStart));
+    const kind = marker === "*" ? "bold" : marker === "_" ? "italic" : "strike";
+    pushMergedPart(parts, { kind, children: parsePlainMrkdwnText(inner) });
+    cursor = index + hit[0].length;
+  }
+  if (cursor < text.length) pushMergedPart(parts, text.slice(cursor));
+  return parts;
+}
+
+function parseInlineWithoutCode(
+  chunk: string,
+  resolveMention: (member: string, label: string | undefined) => MessageMention,
+): readonly MessageBodyPart[] {
+  const out: MessageBodyPart[] = [];
+  let cursor = 0;
+  for (const hit of chunk.matchAll(SLACK_URL_OR_TOKEN)) {
+    const index = hit.index;
+    const raw = hit[0];
+    if (index === undefined) continue;
+    if (index > cursor) {
+      const before = decodeSlackEntities(chunk.slice(cursor, index));
+      for (const part of parsePlainMrkdwnText(before)) pushMergedPart(out, part);
+    }
+    if (raw.startsWith("<") && raw.endsWith(">")) {
+      const token = raw.slice(1, -1);
+      const mentionMatch = /^@([UW][A-Z0-9]+)(?:\|([^<>]*))?$/u.exec(token);
+      if (mentionMatch !== null && mentionMatch[1] !== undefined) {
+        const label = mentionMatch[2] === undefined || mentionMatch[2] === "" ? undefined : decodeSlackEntities(mentionMatch[2]);
+        pushMergedPart(out, resolveMention(mentionMatch[1], label));
+      } else {
+        pushMergedPart(out, decodeSlackEntities(formatSlackToken(token, labelOrMember)));
+      }
+    } else {
+      pushMergedPart(out, decodeSlackEntities(raw));
+    }
+    cursor = index + raw.length;
+  }
+  if (cursor < chunk.length) {
+    const rest = decodeSlackEntities(chunk.slice(cursor));
+    for (const part of parsePlainMrkdwnText(rest)) pushMergedPart(out, part);
+  }
+  return out;
+}
+
+function parseMrkdwnLine(
+  line: string,
+  resolveMention: (member: string, label: string | undefined) => MessageMention,
+): readonly MessageBodyPart[] {
+  const out: MessageBodyPart[] = [];
+  let cursor = 0;
+  for (const hit of line.matchAll(SLACK_INLINE_CODE)) {
+    const index = hit.index;
+    const code = hit[1];
+    if (index === undefined || code === undefined) continue;
+    if (index > cursor) {
+      for (const part of parseInlineWithoutCode(line.slice(cursor, index), resolveMention)) pushMergedPart(out, part);
+    }
+    pushMergedPart(out, { kind: "code", text: decodeSlackEntities(code) });
+    cursor = index + hit[0].length;
+  }
+  if (cursor < line.length) {
+    for (const part of parseInlineWithoutCode(line.slice(cursor), resolveMention)) pushMergedPart(out, part);
+  }
+  return out;
+}
+
+function parseMrkdwnSegment(
+  segment: string,
+  resolveMention: (member: string, label: string | undefined) => MessageMention,
+): readonly MessageBodyPart[] {
+  const out: MessageBodyPart[] = [];
+  const lines = segment.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const quoteMatch = SLACK_QUOTE_PREFIX.exec(line);
+    if (quoteMatch !== null) {
+      pushMergedPart(out, { kind: "quote", children: parseMrkdwnLine(quoteMatch[1] ?? "", resolveMention) });
+    } else {
+      const parsed = parseMrkdwnLine(line, resolveMention);
+      for (const part of parsed) pushMergedPart(out, part);
+      const nextIsQuote = index + 1 < lines.length && SLACK_QUOTE_PREFIX.test(lines[index + 1] ?? "");
+      if (index + 1 < lines.length && !nextIsQuote) pushMergedPart(out, "\n");
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses Slack mrkdwn (`*bold*`, `_italic_`, `~strike~`, `` `code` ``, fenced code blocks, `&gt; quotes`, mentions and
+ * Slack link tokens) into safe pure-React `MessageBodyPart` nodes without HTML injection. Returns a plain string when
+ * no formatting or mention nodes are present so unchanged timeline rows keep referential equality.
+ */
+export function slackMrkdwnParts(
+  text: string,
+  resolveMention: (member: string, label: string | undefined) => MessageMention,
+): string | readonly MessageBodyPart[] {
+  if (text === "") return "";
+  const out: MessageBodyPart[] = [];
+  let cursor = 0;
+  for (const hit of text.matchAll(SLACK_CODE_FENCE)) {
+    const index = hit.index;
+    const code = hit[1];
+    if (index === undefined || code === undefined) continue;
+    if (index > cursor) {
+      const before = text.slice(cursor, index).replace(/\n$/u, "");
+      if (before !== "") {
+        for (const part of parseMrkdwnSegment(before, resolveMention)) pushMergedPart(out, part);
+      }
+    }
+    pushMergedPart(out, { kind: "codeblock", text: decodeSlackEntities(code.replace(/\n$/u, "")) });
+    cursor = index + hit[0].length;
+    if (text[cursor] === "\n") cursor += 1;
+  }
+  if (cursor < text.length) {
+    for (const part of parseMrkdwnSegment(text.slice(cursor), resolveMention)) pushMergedPart(out, part);
+  }
+  if (out.length === 0) return "";
+  if (out.length === 1 && typeof out[0] === "string") return out[0];
+  return out;
 }
 
 function formatMpdmSlug(value: string): string {

@@ -13,14 +13,40 @@ module native {
   export const ready = "alphaUpdateReady"
   export const settled = "alphaUpdateSettled"
 
-  /** The single Capacitor proxy registered for Alpha's updater. @throws {never} */
-  export function updater(): LauncherUpdatePlugin { return plugin<LauncherUpdatePlugin>(name) }
+  type Visit = { readonly launcherDocument: string }
+  type Answer = Parameters<LauncherUpdatePlugin["activateUpdate"]>[0]
+  type PagePlugin = LauncherUpdatePlugin & {
+    updateState(options: Visit): ReturnType<LauncherUpdatePlugin["updateState"]>
+    activateUpdate(options: Answer & Visit): ReturnType<LauncherUpdatePlugin["activateUpdate"]>
+  }
+
+  /** The packaged document that owns the in-flight Capacitor response callbacks. @throws {never} */
+  export function updater(): LauncherUpdatePlugin {
+    const phone = plugin<PagePlugin>(name)
+    if (typeof window === "undefined") return phone
+    const page: Window & { alphaLauncherUpdateDocument?: string } = window
+    const launcherDocument = page.alphaLauncherUpdateDocument ?? crypto.randomUUID()
+    if (!page.alphaLauncherUpdateDocument) Object.defineProperty(page, "alphaLauncherUpdateDocument", { value: launcherDocument })
+    const visit = { launcherDocument }
+    return {
+      snapshot: () => phone.snapshot(),
+      checkForUpdate: () => phone.checkForUpdate(),
+      installUpdate: (options) => phone.installUpdate(options),
+      updateState: () => phone.updateState(visit),
+      activateUpdate: (options) => phone.activateUpdate({ ...options, ...visit }),
+      continueUpdate: (options) => phone.continueUpdate(options),
+      openUpdatePermissionSettings: () => phone.openUpdatePermissionSettings(),
+      addListener: (event, heard) => phone.addListener(event, heard),
+    }
+  }
 
   /** Capacitor reports native listener errors on the callback and returns a callback ID only after dispatch. @throws {never} */
   export function listen(wake: () => void, refused: (event: string) => void): () => void {
     const bridge = (globalThis as { Capacitor?: Partial<Pick<CapacitorInstance, "nativeCallback">> }).Capacitor
     let observer: { wake: () => void; refused: (event: string) => void } | undefined = { wake, refused }
     const handles = new Map<string, string>()
+    const changed = () => observer?.wake()
+    window.addEventListener("alpha-launcher-update-changed", changed)
     for (const eventName of [ready, settled]) {
       try {
         const callbackId = bridge?.nativeCallback?.(name, "addListener", { eventName }, (_, error) => {
@@ -39,6 +65,7 @@ module native {
     }
     return () => {
       observer = undefined
+      window.removeEventListener("alpha-launcher-update-changed", changed)
       for (const [eventName, callbackId] of handles) {
         try { bridge?.nativeCallback?.(name, "removeListener", { eventName, callbackId }) } catch { continue }
       }

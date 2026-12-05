@@ -26,11 +26,30 @@ export const stateOf = (root: string) => path.join(os.homedir(), ".cache/alpha/q
 
 const mtime = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
-/** What the services are started on: eliza's cloud build, the harness that starts them, and the model they talk to. A run that finds another restarts them. */
-function builtFrom(root: string): string {
-  const harness = path.join(root, "packages/eliza-harness/src");
-  const sources = fs.readdirSync(harness, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts")).map((name) => mtime(path.join(harness, name)));
-  return [mtime(path.join(fs.realpathSync(path.join(root, ".eliza")), "packages/cloud-worker/dist/src/main.js")), Math.max(0, ...sources), process.env.ALPHA_DEV_MODEL ?? ""].join("|");
+function maxMtimeIn(dir: string, predicate: (rel: string) => boolean): number {
+  if (!fs.existsSync(dir)) return 0;
+  const times = fs
+    .readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((name) => predicate(name.split(path.sep).join("/")))
+    .map((name) => mtime(path.join(dir, name)));
+  return Math.max(0, ...times);
+}
+
+export function builtFrom(root: string): string {
+  const elizaLink = path.join(root, ".eliza");
+  const cloudWorker = fs.existsSync(elizaLink)
+    ? mtime(path.join(fs.realpathSync(elizaLink), "packages/cloud-worker/dist/src/main.js"))
+    : 0;
+  const harness = maxMtimeIn(
+    path.join(root, "packages/eliza-harness/src"),
+    (rel) => rel.endsWith(".ts") || rel.endsWith(".vibe"),
+  );
+  const emulate = maxMtimeIn(
+    path.join(root, "vibestack/emulate"),
+    (rel) => rel.endsWith(".ts") && !rel.startsWith("test/"),
+  );
+  const redact = mtime(path.join(root, "vibestack/redact.ts"));
+  return [cloudWorker, harness, emulate, redact, process.env.ALPHA_DEV_MODEL ?? ""].join("|");
 }
 
 function read(file: string): RunningServices | undefined {

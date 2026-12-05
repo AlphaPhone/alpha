@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.controlbridge" />
+        <package android:name="app.grapheneos.gmscompat" />
+        <package android:name="ai.alphacompute.playinstaller" />
+        <package android:name="com.google.android.gsf" />
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.android.vending" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+</manifest>

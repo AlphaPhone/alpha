@@ -11,8 +11,9 @@ import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
+import { Agent } from "../src/platform/index.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, later, open, press, typeInto, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -131,5 +132,31 @@ describe("Ask Alpha read again from history (spec/app/assistant/reply.md, \"Stor
     await readAgain(alpha, runtime);
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays": the first Stop came before any text settled, so its stored provisional text and the notice stay out; the second came after its text settled, and eliza stored that settled text as aborted, so it stays.
     await drawn(() => vi.waitFor(() => expect(stored()).toEqual(["Tell me a long story", "Shorter please", "Once upon a time there was a cat.Reply stopped"])));
+  });
+
+  it("retries transient launch-owner probes when the resident agent reports running so Ask Alpha still becomes ready", async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha } = await open(world, mounts);
+    const runtime = assistant.runtime(alpha);
+    await until(alpha, runtime, Conversation, (s) => s.ready);
+    await until(alpha, runtime, Composer, (s) => s.slot === "Open");
+
+    await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop()));
+    await until(alpha, runtime, Conversation, (s) => !s.ready);
+
+    world.notes.authMeFailures = 2;
+    await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
+    await drawn(() => vi.waitFor(() => expect(world.notes.authMeFailures).toBeLessThan(2)));
+    expect((await runtime.runPromise(Effect.flatMap(Conversation, (c) => c.get()))).ready).toBe(false);
+    for (let step = 0; step < 6; step += 1) {
+      const state = await runtime.runPromise(Effect.flatMap(Conversation, (c) => c.get()));
+      if (state.ready) break;
+      await later(alpha, 500);
+    }
+    await until(alpha, runtime, Conversation, (s) => s.ready);
+    expect(world.notes.authMeFailures).toBe(0);
+    await send(alpha, runtime, "Still there?");
+    await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
+    expect(world.ask.said).toContain("Still there?");
   });
 });

@@ -425,6 +425,21 @@ pure def sometimesTheOwnerIsAsked(s: Resident): bool = ownerIsAsked(s) and s.tri
 pure def sometimesFoundDead(s: Resident): bool = s.phase == Down and s.why == FoundDead and seen(true, s) == SeenRecovering and s.tries == 0
 ```
 
+### A down agent that failed or could not start joins immediately when the phone reports it running
+
+When the phone starts the agent itself (for example after a new sign-in arrives), Alpha takes it as up without waiting for a retry timer or asking the owner.
+
+```quint
+pure def canJoinRunning(s: Resident): bool =
+  s.phase == Down and not(held(s)) and (s.why == StartFailed or s.why == FoundDead or s.why == CannotStart)
+
+pure def joinRunning(s: Resident): Resident =
+  { ...s, phase: Up, why: NotYet, tries: 0 }
+
+pure def stepJoiningARunningAgentStartsNothing(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
+  via == "joinRunning" implies (before.phase == Down and after.phase == Up and after.tries == 0 and out.length() == 0)
+```
+
 ### A failed start is shown recovering while it waits for its first retry
 
 ```quint
@@ -473,8 +488,11 @@ pure def sometimesWaitingForAReview(s: Resident): bool = s.phase == Review and s
 hold and wait for `Held` before they store, replace or remove anything;
 the update area waits for it before it installs. An agent that is not
 running is held at once; one whose stop was not confirmed keeps the
-holder waiting. Holding keeps the reason a down agent had, so letting go
-never starts one that waited for the owner.
+holder waiting. Holding keeps `Cancelled` and `LeftRunning` (and an
+update hold keeps any failure), so letting go never overrides a cancelled
+start; a sign-in or key change clears a prior failure (`StartFailed`,
+`FoundDead` or `CannotStart`) to `ForChange` so letting go starts the
+agent on the new sign-in or key.
 
 ```quint
 pure def holds(s: Resident, by: Changer): bool =
@@ -483,11 +501,16 @@ pure def holds(s: Resident, by: Changer): bool =
 pure def marked(on: bool, by: Changer, s: Resident): Resident =
   if (by == SignInChange) { ...s, forSignIn: on } else if (by == KeyChange) { ...s, forKey: on } else { ...s, forUpdate: on }
 
+pure def clearsFailureForChange(s: Resident, by: Changer): bool =
+  (by == SignInChange or by == KeyChange) and s.phase == Down
+    and (s.why == StartFailed or s.why == FoundDead or s.why == CannotStart)
+
 pure def canHold(s: Resident, by: Changer): bool = not(s.erasing) and not(holds(s, by))
 
 pure def hold(s: Resident, by: Changer): Moved =
   val h = marked(true, by, s)
   if (s.phase == Starting or s.phase == Up) stopping(ForChange, h)
+  else if (clearsFailureForChange(s, by)) { state: { ...h, why: ForChange, tries: 0 }, out: List(Held({ by: by })) }
   else if (s.phase == Down or s.phase == Review) { state: h, out: List(Held({ by: by })) }
   else { state: h, out: List() }
 

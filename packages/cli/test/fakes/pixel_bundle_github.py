@@ -13,6 +13,11 @@ state = json.loads(state_file.read_text())
 args = sys.argv[1:]
 route = next((arg.removeprefix("repos/AlphaPhone/alpha/") for arg in args if arg.startswith("repos/AlphaPhone/alpha/")), "")
 release_id = re.fullmatch(r"releases/(\d+)(?:/assets\?.*)?", route)
+step = re.fullmatch(r"actions/jobs/([0-9]+)/steps/([0-9]+)/logs", route)
+if step and args[:3] == ["api", "-H", "X-GitHub-Api-Version: 2026-03-10"]:
+    sys.stdout.buffer.write((storage / f"job-{step[1]}-step-{step[2]}.log").read_bytes())
+    sys.exit(0)
+
 
 
 def output(value):

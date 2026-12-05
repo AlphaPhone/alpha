@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "service": "anthropic",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ANTHROPIC_BASE_URL",
+      "docsUrl": "https://docs.anthropic.com/en/api/messages",
+      "files": [
+        "packages/eliza-harness/src/providers/anthropic-provider.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "f57335e903d8eb417bbdefa557368a7db629eb5a2f7cd924d7426a9b74fcd13a",
+      "notes": "Stateful loopback Anthropic Messages API emulator built on vibestack/emulate (/v1/messages JSON + SSE streaming, tool_use, /v1/messages/count_tokens, /v1/models, x-vibestack-namespace isolation, FaultArmory 429/529, /__control/script). Pending live Anthropic parity capture."
+    },
+    {
+      "service": "cartesia",
+      "kind": "voice",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "CARTESIA_BASE_URL",
+      "docsUrl": "https://docs.cartesia.ai/api-reference",
+      "files": [
+        "packages/eliza-harness/src/providers/cartesia-voice.ts"
+      ],
+      "status": "verified",
+      "contractHash": "acbb5f4b608d64b55536b20320db423041f6398fb8e005c81d23f64c445d695c",
+      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "verifiedEndpoints": [
+        "GET /voices",
+        "POST /tts/bytes"
+      ],
+      "capturesDir": "emulators/captures/cartesia",
+      "notes": "Stateful HTTP + RFC 6455 WebSocket emulator built on vibestack/emulate (/voices, /tts/bytes, /tts/timestamps, /stt, /tts/websocket, /stt/turns/websocket). Verified against live Cartesia captures via verifyEmulatorParity."
+    },
+    {
+      "service": "cerebras",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "CEREBRAS_BASE_URL",
+      "docsUrl": "https://inference-docs.cerebras.ai/api-reference/chat-completions",
+      "files": [
+        "packages/eliza-harness/src/providers/provider-routes.ts"
+      ],
+      "status": "verified",
+      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
+      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "verifiedEndpoints": [
+        "GET /v1/models",
+        "POST /v1/chat/completions"
+      ],
+      "capturesDir": "emulators/captures/cerebras",
+      "notes": "OpenAI-compatible scripted/forwarded inference provider (/v1/models, /v1/chat/completions) in eliza-harness. Verified against committed live Cerebras captures via verifyEmulatorParity."
+    },
+    {
+      "service": "cloudflare",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "CLOUDFLARE_API_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/api/",
+      "files": [
+        "apps/cloud/test/fakes/cloudflare.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "23c5bcf3bd015e94eace82d02975a22d9b206f5e6a98ae89b485870455de5dd0",
+      "notes": "Loopback Cloudflare API v4 fake for Worker/Hyperdrive/DNS tests. Unverified against live Cloudflare API to keep local verification strictly read-only and isolated from production zones."
+    },
+    {
+      "service": "github",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GITHUB_API_BASE_URL",
+      "docsUrl": "https://docs.github.com/en/rest/releases/releases",
+      "files": [
+        "packages/cli/test/fakes/pixel_bundle_github.py"
+      ],
+      "status": "unverified",
+      "contractHash": "0dd32734795290b4d7094288eb87fc0ea3a3d64624a77c12eda49945d409770c",
+      "notes": "Loopback GitHub Releases and OTA manifest fake for pixel-bundle and OTA release workflows. Unverified against live GitHub API."
+    },
+    {
+      "service": "google",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GOOGLE_API_BASE_URL",
+      "docsUrl": "https://developers.google.com/gmail/api/reference/rest",
+      "files": [
+        "packages/eliza-harness/src/providers/google-gmail.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "eebd9ee47ff96103cd9798e890261df962624ef1bcc478649cde6dd39944747a",
+      "notes": "Stateful multi-account Google OAuth2 PKCE, Gmail (read, drafts, send), Calendar v3 (calendarList, events CRUD, freeBusy), and FaultArmory emulator. Unverified against live Google APIs because no live user OAuth refresh token is provisioned locally."
+    },
+    {
+      "service": "google-maps",
+      "kind": "maps",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GOOGLE_MAPS_BASE_URL",
+      "docsUrl": "https://developers.google.com/maps/documentation/places/web-service/overview",
+      "files": [
+        "packages/eliza-harness/src/providers/google-maps.ts",
+        "apps/app/test/fakes/maps.ts"
+      ],
+      "status": "verified",
+      "contractHash": "59b23870df80323b46b35e01bda0e24645ff5b6c32808997c6bdae4debdc86ee",
+      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "verifiedEndpoints": [
+        "GET /maps/api/geocode/json",
+        "POST /v1/places:searchText"
+      ],
+      "capturesDir": "emulators/captures/google-maps",
+      "notes": "Deterministic Google Maps Platform emulator (Places text/nearby/details with fieldmask support, Geocoding, Routes, 256x256 PNG Map Tiles) plus browser map fake. Verified against committed live Google Maps captures via verifyEmulatorParity."
+    },
+    {
+      "service": "huggingface",
+      "kind": "http",
+      "provider": "local-model",
+      "baseUrlEnv": "HUGGINGFACE_BASE_URL",
+      "docsUrl": "https://huggingface.co/docs/hub/en/models-downloading",
+      "files": [
+        "apps/agent/src/plugins/local-llm.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "1d3f97754b4e4033dad5f6c4d97b35a139b0c0b08a9ecbb83cd811314f5bff3c",
+      "notes": "Hugging Face Hub GGUF model artifact download URLs referenced by the local-llm plugin. Unverified live to avoid multi-GB model downloads during offline tests."
+    },
+    {
+      "service": "openai",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "OPENAI_BASE_URL",
+      "docsUrl": "https://platform.openai.com/docs/api-reference/chat",
+      "files": [
+        "packages/eliza-harness/src/providers/provider-routes.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
+      "notes": "BYOK OpenAI-compatible chat completions preset covered structurally by the local OpenAI-compatible provider routes. Unverified against live OpenAI API."
+    },
+    {
+      "service": "openfreemap",
+      "kind": "maps",
+      "provider": "canned-fixture",
+      "baseUrlEnv": "OPENFREEMAP_BASE_URL",
+      "docsUrl": "https://openfreemap.org/quick_start/",
+      "files": [
+        "apps/app/test/fakes/maps.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "ae73ea3f956ac7062e70e8c6f3a54889c8bc4fd252bf427ea0857b839edb4e29",
+      "notes": "OpenFreeMap MapLibre style endpoint (https://tiles.openfreemap.org/styles/bright) stubbed in offline app tests via apps/app/test/fakes/maps.ts. Unverified against live OpenFreeMap tiles."
+    },
+    {
+      "service": "openrouter",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "OPENROUTER_BASE_URL",
+      "docsUrl": "https://openrouter.ai/docs/api-reference/chat-completion",
+      "files": [
+        "packages/eliza-harness/src/providers/provider-routes.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
+      "notes": "BYOK OpenRouter OpenAI-compatible chat completions preset covered structurally by the local OpenAI-compatible provider routes. Unverified against live OpenRouter API."
+    },
+    {
+      "service": "slack",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ALPHA_SLACK_URL",
+      "docsUrl": "https://api.slack.com/web",
+      "files": [
+        "packages/eliza-harness/src/providers/slack-provider.ts",
+        "packages/eliza-harness/src/providers/shared.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "65442a24681962bc402cf36e192eecff5b6f0c8c469c55ee0b00c20f7b125a64",
+      "notes": "Stateful Slack user-account HTTP+SSE emulator with V2 external file uploads built on vibestack/emulate. Unverified against live Slack API because no live xoxp- user token is provisioned locally."
+    },
+    {
+      "service": "stripe",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "STRIPE_API_BASE_URL",
+      "docsUrl": "https://docs.stripe.com/api",
+      "files": [
+        "packages/eliza-harness/src/providers/provider-routes.ts"
+      ],
+      "status": "verified",
+      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
+      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "verifiedEndpoints": [
+        "GET /v1/products",
+        "GET /v1/prices"
+      ],
+      "capturesDir": "emulators/captures/stripe",
+      "notes": "Read-only Stripe billing catalog emulator (/v1/products, /v1/prices, /v1/products/:id, /v1/prices/:id) verified against committed live Stripe test-mode captures via verifyEmulatorParity."
+    }
+  ],
+  "ignoreHosts": [
+    "alphacompute.ai",
+    "app.mercury.com",
+    "client.schwab.com",
+    "connect.secure.wellsfargo.com",
+    "global.americanexpress.com",
+    "maps.apple.com",
+    "myaccounts.capitalone.com",
+    "online.citi.com",
+    "openmaptiles.org",
+    "openstreetmap.org",
+    "secure.bankofamerica.com",
+    "secure.chase.com",
+    "vibestack.fun"
+  ],
+  "ignoreDirs": [
+    "packages/eliza-harness/src"
+  ]
+}

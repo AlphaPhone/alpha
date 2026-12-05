@@ -2,9 +2,27 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
-import { type RunningProvider, scratch, startSlackProvider } from "../src/index.ts";
+import {
+  type CapturedExchange,
+  assertNoSecrets,
+  createVoiceTranscriptMap,
+  verifyEmulatorParity,
+} from "vibestack/emulate";
+import {
+  DEFAULT_CARTESIA_VOICE_ID,
+  type GmailSeed,
+  type RunningCartesiaVoiceProvider,
+  type RunningProvider,
+  type SlackFile,
+  type SlackMessage,
+  scratch,
+  startCartesiaVoiceProvider,
+  startGoogleProvider,
+  startSlackProvider,
+} from "../src/index.ts";
 import { googleGmailFake, qaGmail } from "../src/providers/google-gmail.ts";
 import { googleMapsFake, qaHere, qaMaps } from "../src/providers/google-maps.ts";
+import { paymentKey, startProvider } from "../src/providers/provider-routes.ts";
 
 interface SseEvent {
   readonly id?: string;
@@ -478,6 +496,162 @@ describe("Slack user-account HTTP+SSE provider", () => {
     );
     expect(yesterdaySearch.json.messages.matches.map((item) => item.text)).not.toContain("Today direct ping from Maya");
   });
+
+  it("supports Stage 2 V2 external file uploads into channels, threads, history, SSE, and binary downloads", async () => {
+    const alphaAuth = { authorization: "Bearer xoxp-alpha-team-owner-initial" };
+    const designAuth = { authorization: "Bearer xoxp-design-guild-owner-initial" };
+    const sse = await openSse(`${slack.origin}/alpha/slack/events`, alphaAuth);
+
+    try {
+      const badArgs = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.getUploadURLExternal`,
+        { filename: "", length: 0 },
+        alphaAuth,
+      );
+      expect(badArgs.json).toEqual({ ok: false, error: "invalid_arguments" });
+
+      const noteBytes = Buffer.from("quarterly launch report bytes");
+      const getUrlRes = await fetch(`${slack.origin}/api/files.getUploadURLExternal`, {
+        method: "POST",
+        headers: { ...alphaAuth, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ filename: "launch-report.txt", length: String(noteBytes.byteLength) }).toString(),
+      });
+      const uploadMeta = (await getUrlRes.json()) as { ok: boolean; upload_url: string; file_id: string };
+      expect(uploadMeta.ok).toBe(true);
+      expect(uploadMeta.file_id).toMatch(/^F01/);
+      expect(uploadMeta.upload_url).toBe(`${slack.origin}/__upload/${uploadMeta.file_id}`);
+
+      const premature = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        { files: [{ id: uploadMeta.file_id }], channel_id: "C01GENERAL" },
+        alphaAuth,
+      );
+      expect(premature.json).toEqual({ ok: false, error: "file_not_uploaded" });
+
+      const emptyUpload = await fetch(uploadMeta.upload_url, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: Buffer.alloc(0),
+      });
+      expect(emptyUpload.status).toBe(400);
+
+      const uploadRes = await fetch(uploadMeta.upload_url, {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: noteBytes,
+      });
+      expect(uploadRes.status).toBe(200);
+      expect(await uploadRes.text()).toBe(`OK - ${noteBytes.byteLength}`);
+
+      const crossWorkspaceComplete = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        { files: [{ id: uploadMeta.file_id }], channel_id: "C11CRITIQUE" },
+        designAuth,
+      );
+      expect(crossWorkspaceComplete.json).toEqual({ ok: false, error: "file_not_found" });
+
+      const completeFormRes = await fetch(`${slack.origin}/api/files.completeUploadExternal`, {
+        method: "POST",
+        headers: { ...alphaAuth, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          files: JSON.stringify([{ id: uploadMeta.file_id, title: "Launch Report" }]),
+          channel_id: "C01GENERAL",
+          initial_comment: "Attached the report.",
+        }).toString(),
+      });
+      const completed = (await completeFormRes.json()) as { ok: boolean; files: SlackFile[] };
+      expect(completed.ok).toBe(true);
+      expect(completed.files).toHaveLength(1);
+      expect(completed.files[0]).toMatchObject({
+        id: uploadMeta.file_id,
+        name: "launch-report.txt",
+        title: "Launch Report",
+        mimetype: "text/plain",
+        filetype: "txt",
+        size: noteBytes.byteLength,
+        channels: ["C01GENERAL"],
+      });
+
+      const dupComplete = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        { files: [{ id: uploadMeta.file_id }], channel_id: "C01GENERAL" },
+        alphaAuth,
+      );
+      expect(dupComplete.json).toEqual({ ok: false, error: "file_already_completed" });
+
+      const event = await sse.nextEvent();
+      const envelope = event.data as { event: { type: string; text: string; files?: SlackFile[] } };
+      expect(envelope.event.type).toBe("message");
+      expect(envelope.event.text).toBe("Attached the report.");
+      expect(envelope.event.files?.[0]?.id).toBe(uploadMeta.file_id);
+
+      const history = await postJson<{ ok: boolean; messages: SlackMessage[] }>(
+        `${slack.origin}/api/conversations.history`,
+        { channel: "C01GENERAL", limit: 5 },
+        alphaAuth,
+      );
+      expect(history.json.ok).toBe(true);
+      expect(history.json.messages[0]?.files?.[0]?.id).toBe(uploadMeta.file_id);
+
+      const downloadOk = await fetch(completed.files[0].url_private, { headers: alphaAuth });
+      expect(downloadOk.status).toBe(200);
+      expect(downloadOk.headers.get("content-type")).toBe("text/plain");
+      expect(Buffer.from(await downloadOk.arrayBuffer()).equals(noteBytes)).toBe(true);
+
+      const downloadDenied = await fetch(completed.files[0].url_private, { headers: designAuth });
+      expect(downloadDenied.status).toBe(404);
+
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+      const threadMeta = await postJson<{ ok: boolean; upload_url: string; file_id: string }>(
+        `${slack.origin}/api/files.getUploadURLExternal`,
+        { filename: "diagram.png", length: pngBytes.byteLength },
+        alphaAuth,
+      );
+      expect(threadMeta.json.ok).toBe(true);
+
+      const boundary = "alphaBoundary42";
+      const multipartBody = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="diagram.png"\r\nContent-Type: image/png\r\n\r\n`, "utf8"),
+        pngBytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`, "utf8"),
+      ]);
+      const threadUpload = await fetch(threadMeta.json.upload_url, {
+        method: "POST",
+        headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+        body: multipartBody,
+      });
+      expect(threadUpload.status).toBe(200);
+
+      const threadComplete = await postJson<{ ok: boolean; files: SlackFile[] }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        {
+          files: [{ id: threadMeta.json.file_id, title: "Latency Diagram" }],
+          channel_id: "C01GENERAL",
+          thread_ts: "1730000100.000100",
+          initial_comment: "Added diagram in thread.",
+        },
+        alphaAuth,
+      );
+      expect(threadComplete.json.ok).toBe(true);
+      expect(threadComplete.json.files[0]).toMatchObject({ mimetype: "image/png", filetype: "png", size: pngBytes.byteLength });
+
+      const replies = await postJson<{ ok: boolean; messages: SlackMessage[] }>(
+        `${slack.origin}/api/conversations.replies`,
+        { channel: "C01GENERAL", ts: "1730000100.000100" },
+        alphaAuth,
+      );
+      expect(replies.json.ok).toBe(true);
+      const lastReply = replies.json.messages[replies.json.messages.length - 1];
+      expect(lastReply?.text).toBe("Added diagram in thread.");
+      expect(lastReply?.files?.[0]?.id).toBe(threadMeta.json.file_id);
+
+      const pngDownload = await fetch(threadComplete.json.files[0].url_private, { headers: alphaAuth });
+      expect(pngDownload.status).toBe(200);
+      expect(Buffer.from(await pngDownload.arrayBuffer()).equals(pngBytes)).toBe(true);
+    } finally {
+      sse.close();
+    }
+  });
 });
 
 describe("Provider persistence", () => {
@@ -525,6 +699,14 @@ describe("Google Maps QA fake", () => {
     expect(partial?.status).toBe(200);
     const partialParsed = JSON.parse(Buffer.from(partial!.body).toString("utf8")) as { places: { id: string }[] };
     expect(partialParsed.places.map((one) => one.id)).toContain("qa-farragut-coffee");
+
+    const tile = fake("GET", new URL("https://local.test/tile.googleapis.com/v1/2dtiles/14/4685/6266?session=qa-tile-session&key=qa-maps-key"), {}, "");
+    expect(tile?.status).toBe(200);
+    expect(tile?.type).toBe("image/png");
+    const pngBytes = Buffer.from(tile!.body);
+    expect(pngBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    expect(pngBytes.readUInt32BE(16)).toBe(256);
+    expect(pngBytes.readUInt32BE(20)).toBe(256);
   });
 });
 
@@ -600,5 +782,735 @@ describe("Google OAuth + Gmail QA fake", () => {
       client_secret: secret,
     }).toString());
     expect(refreshedRes?.status).toBe(200);
+  });
+
+  it("isolates multi-account Gmail mailboxes, drafts, and sends over HTTP", async () => {
+    await withMultiGoogle(async ({ origin, personalAuth, workAuth }) => {
+      const personalInfo = (await (await fetch(`${origin}/oauth2/v2/userinfo`, { headers: personalAuth })).json()) as { id: string; email: string };
+      const workInfo = (await (await fetch(`${origin}/oauth2/v2/userinfo`, { headers: workAuth })).json()) as { id: string; email: string };
+      expect(personalInfo).toMatchObject({ id: "sub-personal", email: "personal@alpha.test" });
+      expect(workInfo).toMatchObject({ id: "sub-work", email: "work@alpha.test" });
+
+      const workMsgs = (await (await fetch(`${origin}/gmail/v1/users/me/messages`, { headers: workAuth })).json()) as { messages: { id: string }[] };
+      expect(workMsgs.messages.map((m) => m.id)).toEqual(["work-msg-1"]);
+      expect((await fetch(`${origin}/gmail/v1/users/me/messages/qa-msg-contract`, { headers: workAuth })).status).toBe(404);
+      expect((await fetch(`${origin}/gmail/v1/users/me/messages/work-msg-1`, { headers: personalAuth })).status).toBe(404);
+
+      const rawDraft = Buffer.from(
+        "To: lena@ruiz.example\r\nSubject: Signed contract\r\nMessage-ID: <draft-1@alpha.test>\r\n\r\nAttached is the signed PDF.",
+        "utf8",
+      ).toString("base64url");
+      const createdDraft = await postJson<{ id: string; message: { id: string } }>(
+        `${origin}/gmail/v1/users/me/drafts`,
+        { message: { raw: rawDraft } },
+        personalAuth,
+      );
+      expect(createdDraft.status).toBe(200);
+
+      const personalDrafts = (await (await fetch(`${origin}/gmail/v1/users/me/drafts`, { headers: personalAuth })).json()) as { drafts: { id: string }[] };
+      const workDrafts = (await (await fetch(`${origin}/gmail/v1/users/me/drafts`, { headers: workAuth })).json()) as { drafts: { id: string }[] };
+      expect(personalDrafts.drafts.map((d) => d.id)).toEqual([createdDraft.json.id]);
+      expect(workDrafts.drafts).toEqual([]);
+
+      const rawDraftRead = (await (await fetch(`${origin}/gmail/v1/users/me/drafts/${createdDraft.json.id}?format=raw`, { headers: personalAuth })).json()) as {
+        id: string;
+        message: { raw: string };
+      };
+      expect(rawDraftRead.message.raw).toBe(rawDraft);
+
+      const sentDraft = await postJson<{ id: string; labelIds: string[] }>(
+        `${origin}/gmail/v1/users/me/drafts/send`,
+        { id: createdDraft.json.id },
+        personalAuth,
+      );
+      expect(sentDraft.status).toBe(200);
+      expect(sentDraft.json.labelIds).toEqual(["SENT"]);
+      expect((await fetch(`${origin}/gmail/v1/users/me/drafts/${createdDraft.json.id}`, { headers: personalAuth })).status).toBe(404);
+
+      const directMime = Buffer.from("To: team@work.example\r\nSubject: Ship note\r\n\r\nRelease is live.", "utf8").toString("base64url");
+      const directSent = await postJson<{ id: string; labelIds: string[] }>(
+        `${origin}/gmail/v1/users/me/messages/send`,
+        { raw: directMime },
+        workAuth,
+      );
+      expect(directSent.status).toBe(200);
+      const workSentList = (await (await fetch(`${origin}/gmail/v1/users/me/messages?q=in:sent`, { headers: workAuth })).json()) as { messages: { id: string }[] };
+      expect(workSentList.messages.map((m) => m.id)).toEqual([directSent.json.id]);
+      const personalSentList = (await (await fetch(`${origin}/gmail/v1/users/me/messages?q=in:sent`, { headers: personalAuth })).json()) as { messages: { id: string }[] };
+      expect(personalSentList.messages.map((m) => m.id)).toEqual([sentDraft.json.id]);
+    });
+  });
+
+  it("supports stateful Google Calendar v3 CRUD, freeBusy, ETag checks, and FaultArmory 401/429 injection", async () => {
+    await withMultiGoogle(async ({ origin, secret, workTokens, personalAuth, workAuth }) => {
+      const workCalList = (await (await fetch(`${origin}/calendar/v3/users/me/calendarList`, { headers: workAuth })).json()) as { items: { id: string }[] };
+      expect(workCalList.items.map((c) => c.id)).toEqual(["work@alpha.test", "team-oncall@work.example"]);
+
+      const insertedEvent = await postJson<{ id: string; etag: string; summary: string }>(
+        `${origin}/calendar/v3/calendars/primary/events`,
+        {
+          id: "work-evt-deploy",
+          summary: "Deploy Window",
+          location: "War Room",
+          start: { dateTime: "2026-12-04T20:00:00.000Z" },
+          end: { dateTime: "2026-12-04T21:00:00.000Z" },
+        },
+        workAuth,
+      );
+      expect(insertedEvent.status).toBe(200);
+      expect(insertedEvent.json.id).toBe("work-evt-deploy");
+      expect(insertedEvent.json.etag).toBe('"1"');
+
+      const dupEvent = await postJson(
+        `${origin}/calendar/v3/calendars/primary/events`,
+        {
+          id: "work-evt-deploy",
+          summary: "Duplicate",
+          start: { dateTime: "2026-12-04T20:00:00.000Z" },
+          end: { dateTime: "2026-12-04T21:00:00.000Z" },
+        },
+        workAuth,
+      );
+      expect(dupEvent.status).toBe(409);
+
+      const personalEvents = (await (await fetch(`${origin}/calendar/v3/calendars/primary/events`, { headers: personalAuth })).json()) as { items: { id: string }[] };
+      expect(personalEvents.items.some((ev) => ev.id === "work-evt-deploy")).toBe(false);
+
+      const stalePatch = await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, {
+        method: "PATCH",
+        headers: { ...workAuth, "content-type": "application/json", "if-match": '"999"' },
+        body: JSON.stringify({ summary: "Stale Update" }),
+      });
+      expect(stalePatch.status).toBe(412);
+
+      const patchedRes = await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, {
+        method: "PATCH",
+        headers: { ...workAuth, "content-type": "application/json", "if-match": insertedEvent.json.etag },
+        body: JSON.stringify({ summary: "Deploy Window Updated" }),
+      });
+      expect(patchedRes.status).toBe(200);
+      const patched = (await patchedRes.json()) as { summary: string; etag: string };
+      expect(patched.summary).toBe("Deploy Window Updated");
+      expect(patched.etag).toBe('"2"');
+
+      const freeBusy = await postJson<{
+        calendars: Record<string, { busy: { start: string; end: string }[]; errors?: { reason: string }[] }>;
+      }>(
+        `${origin}/calendar/v3/freeBusy`,
+        {
+          timeMin: "2026-12-04T17:00:00.000Z",
+          timeMax: "2026-12-04T22:00:00.000Z",
+          items: [{ id: "primary" }, { id: "missing@work.example" }],
+        },
+        workAuth,
+      );
+      expect(freeBusy.status).toBe(200);
+      expect(freeBusy.json.calendars["primary"]?.busy).toEqual([
+        { start: "2026-12-04T18:00:00.000Z", end: "2026-12-04T19:00:00.000Z" },
+        { start: "2026-12-04T20:00:00.000Z", end: "2026-12-04T21:00:00.000Z" },
+      ]);
+      expect(freeBusy.json.calendars["missing@work.example"]?.errors?.[0]?.reason).toBe("notFound");
+
+      const deleted = await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, {
+        method: "DELETE",
+        headers: { ...workAuth, "if-match": patched.etag },
+      });
+      expect(deleted.status).toBe(204);
+      expect((await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, { headers: workAuth })).status).toBe(404);
+      const withDeleted = (await (await fetch(`${origin}/calendar/v3/calendars/primary/events?showDeleted=true`, { headers: workAuth })).json()) as {
+        items: { id: string; status: string }[];
+      };
+      expect(withDeleted.items.find((ev) => ev.id === "work-evt-deploy")?.status).toBe("cancelled");
+
+      await postJson(`${origin}/__control/fault`, {
+        method: "GET",
+        path: "/calendar/v3/calendars/primary/events",
+        status: 429,
+        retryAfter: 3,
+        remaining: 1,
+      });
+      const rateLimited = await fetch(`${origin}/calendar/v3/calendars/primary/events`, { headers: workAuth });
+      expect(rateLimited.status).toBe(429);
+      expect(rateLimited.headers.get("retry-after")).toBe("3");
+      const recovered = await fetch(`${origin}/calendar/v3/calendars/primary/events`, { headers: workAuth });
+      expect(recovered.status).toBe(200);
+
+      await postJson(`${origin}/__control/fault`, {
+        method: "POST",
+        path: "/token",
+        status: 401,
+        remaining: 1,
+      });
+      const expiredRefresh = await fetch(`${origin}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: workTokens.refresh_token,
+          client_id: "qa-google-client",
+          client_secret: secret,
+        }).toString(),
+      });
+      expect(expiredRefresh.status).toBe(401);
+      expect((await expiredRefresh.json()) as { error: string }).toMatchObject({ error: "invalid_grant" });
+
+      const revoked = await postJson<{ ok: boolean; revoked: number }>(
+        `${origin}/__control/revoke`,
+        { email: "work@alpha.test" },
+      );
+      expect(revoked.json.ok).toBe(true);
+      expect(revoked.json.revoked).toBeGreaterThanOrEqual(2);
+      expect((await fetch(`${origin}/gmail/v1/users/me/profile`, { headers: workAuth })).status).toBe(401);
+      expect((await fetch(`${origin}/gmail/v1/users/me/profile`, { headers: personalAuth })).status).toBe(200);
+    });
+  });
+});
+
+interface MultiGoogleFixture {
+  readonly origin: string;
+  readonly secret: string;
+  readonly personalTokens: { readonly access_token: string; readonly refresh_token: string };
+  readonly workTokens: { readonly access_token: string; readonly refresh_token: string };
+  readonly personalAuth: Readonly<Record<string, string>>;
+  readonly workAuth: Readonly<Record<string, string>>;
+}
+
+async function withMultiGoogle(run: (fixture: MultiGoogleFixture) => Promise<void>): Promise<void> {
+  const now = Date.parse("2026-12-04T15:00:00.000Z");
+  const secret = "qa-multi-google-secret";
+  const google = await startGoogleProvider({ seed: buildMultiGoogleSeed(now), clientSecret: secret });
+  try {
+    const personalTokens = await completeGoogleOAuth(google.origin, secret, "personal@alpha.test", false);
+    const workTokens = await completeGoogleOAuth(google.origin, secret, "work@alpha.test", true);
+    await run({
+      origin: google.origin,
+      secret,
+      personalTokens,
+      workTokens,
+      personalAuth: { authorization: `Bearer ${personalTokens.access_token}` },
+      workAuth: { authorization: `Bearer ${workTokens.access_token}` },
+    });
+  } finally {
+    await google.stop();
+  }
+}
+
+function buildMultiGoogleSeed(now: number): GmailSeed {
+  return {
+    ...qaGmail(now, "personal@alpha.test"),
+    subject: "sub-personal",
+    name: "Personal Owner",
+    accounts: {
+      "work@alpha.test": {
+        email: "work@alpha.test",
+        subject: "sub-work",
+        name: "Work Owner",
+        messages: [
+          {
+            id: "work-msg-1",
+            threadId: "work-thread-1",
+            from: "VP Eng <vp@work.example>",
+            to: ["work@alpha.test"],
+            subject: "Q4 Architecture Review",
+            snippet: "Please review the Q4 roadmap before Thursday.",
+            bodyText: "Please review the Q4 roadmap before Thursday.",
+            labels: ["INBOX", "UNREAD"],
+            receivedAt: now - 60_000,
+          },
+        ],
+        calendars: [
+          {
+            id: "work@alpha.test",
+            summary: "Work Primary",
+            timeZone: "America/Los_Angeles",
+            primary: true,
+            accessRole: "owner",
+          },
+          {
+            id: "team-oncall@work.example",
+            summary: "Team Oncall",
+            timeZone: "UTC",
+            accessRole: "reader",
+          },
+        ],
+        events: [
+          {
+            id: "work-evt-1",
+            calendarId: "work@alpha.test",
+            summary: "Q4 Planning",
+            start: { dateTime: "2026-12-04T18:00:00.000Z" },
+            end: { dateTime: "2026-12-04T19:00:00.000Z" },
+          },
+        ],
+      },
+    },
+  };
+}
+
+async function completeGoogleOAuth(origin: string, secret: string, email: string, viaLoginHint: boolean) {
+  const verifier = `pkce-verifier-${email.replace(/[^a-z0-9]/gi, "")}-0123456789`;
+  const challenge = createHash("sha256").update(verifier, "ascii").digest("base64url");
+  const params = new URLSearchParams({
+    client_id: "qa-google-client",
+    redirect_uri: "http://127.0.0.1/oauth/google/callback",
+    response_type: "code",
+    state: `st-${email}`,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar",
+    access_type: "offline",
+    ...(viaLoginHint ? { login_hint: email } : {}),
+  });
+  const authz = await fetch(`${origin}/accounts?${params}`, {
+    redirect: "manual",
+    headers: viaLoginHint ? {} : { "x-qa-google-email": email },
+  });
+  expect(authz.status).toBe(302);
+  const code = new URL(authz.headers.get("location")!).searchParams.get("code")!;
+  const tokenRes = await fetch(`${origin}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: "qa-google-client",
+      client_secret: secret,
+      redirect_uri: "http://127.0.0.1/oauth/google/callback",
+      code_verifier: verifier,
+    }).toString(),
+  });
+  expect(tokenRes.status).toBe(200);
+  return (await tokenRes.json()) as { access_token: string; refresh_token: string };
+}
+
+describe("Cartesia stateful HTTP+WebSocket voice emulator", () => {
+  let cartesia: RunningCartesiaVoiceProvider;
+
+  beforeAll(async () => {
+    cartesia = await startCartesiaVoiceProvider({
+      defaultTranscripts: ["Check my calendar for tomorrow."],
+    });
+  });
+
+  afterAll(async () => {
+    await cartesia.stop();
+  });
+
+  beforeEach(async () => {
+    const reset = await postJson<{ ok: boolean }>(`${cartesia.origin}/__control/reset`);
+    expect(reset.json.ok).toBe(true);
+  });
+
+  it("serves voices, deterministic RIFF/WAVE TTS bytes, NDJSON timestamps, STT, auth rejection, and fault injection", async () => {
+    const auth = { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" };
+
+    const denied = await fetch(`${cartesia.origin}/voices`);
+    expect(denied.status).toBe(401);
+
+    const voicesRes = await fetch(`${cartesia.origin}/voices`, { headers: auth });
+    expect(voicesRes.status).toBe(200);
+    const voices = (await voicesRes.json()) as { data: { id: string; name: string }[]; has_more: boolean; next_page: string };
+    expect(voices.has_more).toBe(false);
+    expect(voices.data.some((voice) => voice.id === DEFAULT_CARTESIA_VOICE_ID)).toBe(true);
+
+    const ttsRes = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Hello Alpha",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+        output_format: { container: "wav", encoding: "pcm_s16le", sample_rate: 44100 },
+      }),
+    });
+    expect(ttsRes.status).toBe(200);
+    expect(ttsRes.headers.get("content-type")).toBe("audio/wav");
+    const wav = Buffer.from(await ttsRes.arrayBuffer());
+    expect(wav.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(wav.subarray(8, 12).toString("ascii")).toBe("WAVE");
+    expect(wav.byteLength).toBeGreaterThan(44);
+
+    const timedRes = await fetch(`${cartesia.origin}/tts/timestamps`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Hi",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+      }),
+    });
+    expect(timedRes.status).toBe(200);
+    const lines = (await timedRes.text()).trim().split("\n");
+    expect(lines.length).toBe(1);
+    const frame = JSON.parse(lines[0]) as {
+      audio_base64: string;
+      alignment: { characters: string[]; character_start_times_seconds: number[]; character_end_times_seconds: number[] };
+    };
+    expect(Buffer.from(frame.audio_base64, "base64").subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(frame.alignment.characters).toEqual(["H", "i"]);
+
+    await postJson(`${cartesia.origin}/__control/transcript`, { transcript: "Set an alarm for seven AM." });
+    const sttRes = await fetch(`${cartesia.origin}/stt`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "audio/wav" },
+      body: wav,
+    });
+    expect(sttRes.status).toBe(200);
+    const stt = (await sttRes.json()) as { text: string; duration: number; words: { word: string }[] };
+    expect(stt.text).toBe("Set an alarm for seven AM.");
+    expect(stt.duration).toBeGreaterThan(0);
+    expect(stt.words.length).toBeGreaterThanOrEqual(5);
+
+    await postJson(`${cartesia.origin}/__control/fault`, {
+      method: "POST",
+      path: "/tts/bytes",
+      status: 429,
+      retryAfter: 2,
+      remaining: 1,
+    });
+    const throttled = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ transcript: "retry me" }),
+    });
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("retry-after")).toBe("2");
+
+    const stateRes = await fetch(`${cartesia.origin}/__control/state`);
+    const snapshot = (await stateRes.json()) as { ok: boolean; state: { syntheses: unknown[]; transcriptions: unknown[] } };
+    expect(snapshot.ok).toBe(true);
+    expect(snapshot.state.syntheses.length).toBe(2);
+    expect(snapshot.state.transcriptions.length).toBe(1);
+  });
+
+  it("streams deterministic PCM chunks over /tts/websocket and turn events over /stt/turns/websocket", async () => {
+    const ttsEvents: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/tts/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("tts websocket error")));
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({
+          model_id: "sonic-3.5",
+          transcript: "Good morning",
+          voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+          context_id: "ctx-1",
+          continue: true,
+          flush: true,
+        }));
+        ws.send(JSON.stringify({
+          model_id: "sonic-3.5",
+          transcript: "",
+          voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+          context_id: "ctx-1",
+          continue: false,
+          flush: false,
+        }));
+      });
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        ttsEvents.push(parsed);
+        if (parsed.type === "done") {
+          ws.close(1000);
+          resolve();
+        }
+      });
+    });
+
+    expect(ttsEvents.map((event) => event.type)).toEqual(["chunk", "flush_done", "done"]);
+    const pcm = Buffer.from(String(ttsEvents[0].data), "base64");
+    expect(pcm.byteLength).toBeGreaterThan(0);
+    expect(pcm.byteLength % 2).toBe(0);
+
+    await postJson(`${cartesia.origin}/__control/transcript`, { transcript: "Turn off the lights." });
+    const sttEvents: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/stt/turns/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("stt websocket error")));
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        sttEvents.push(parsed);
+        if (parsed.type === "connected") {
+          ws.send(new Uint8Array(640).fill(7));
+          ws.send(new Uint8Array(640).fill(9));
+          ws.send(JSON.stringify({ type: "finalize" }));
+        } else if (parsed.type === "turn.end") {
+          ws.send(JSON.stringify({ type: "close" }));
+        }
+      });
+      ws.addEventListener("close", (event) => {
+        expect(event.code).toBe(1000);
+        resolve();
+      });
+    });
+
+    expect(sttEvents.map((event) => event.type)).toEqual(["connected", "turn.start", "turn.update", "turn.end"]);
+    expect(sttEvents[3].transcript).toBe("Turn off the lights.");
+    const stateAfterStt = (await (await fetch(`${cartesia.origin}/__control/state`)).json()) as {
+      state: { transcriptions: { bytes: number; transcript: string }[] };
+    };
+    expect(stateAfterStt.state.transcriptions).toHaveLength(1);
+    expect(stateAfterStt.state.transcriptions[0]).toMatchObject({ bytes: 1280, transcript: "Turn off the lights." });
+  });
+
+  it("preserves binary POST /stt hashes, honors TTS sample_rate and raw format, ignores cancelled contexts, and enforces WS faults and reset teardown", async () => {
+    const auth = { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" };
+    const voiceMap = createVoiceTranscriptMap(["Check my calendar for tomorrow."]);
+    const registeredWav = voiceMap.synthesize("Check my calendar for tomorrow.");
+    const sttRes = await fetch(`${cartesia.origin}/stt`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "audio/wav" },
+      body: new Uint8Array(registeredWav),
+    });
+    expect(sttRes.status).toBe(200);
+    const sttBody = (await sttRes.json()) as { text: string; bytes?: number };
+    expect(sttBody.text).toBe("Check my calendar for tomorrow.");
+
+    const wav24Res = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Sample rate check",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+        output_format: { container: "wav", encoding: "pcm_s16le", sample_rate: 24_000 },
+      }),
+    });
+    expect(wav24Res.status).toBe(200);
+    const wav24 = Buffer.from(await wav24Res.arrayBuffer());
+    expect(wav24.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(wav24.readUInt32LE(24)).toBe(24_000);
+
+    const rawRes = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Raw PCM check",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+        output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: 16_000 },
+      }),
+    });
+    expect(rawRes.status).toBe(200);
+    expect(rawRes.headers.get("content-type")).toBe("application/octet-stream");
+    const rawPcm = Buffer.from(await rawRes.arrayBuffer());
+    expect(rawPcm.subarray(0, 4).toString("ascii")).not.toBe("RIFF");
+    expect(rawPcm.byteLength).toBeGreaterThan(0);
+    expect(rawPcm.byteLength % 2).toBe(0);
+
+    const cancelEvents: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/tts/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("tts cancel websocket error")));
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({ context_id: "ctx-cancel", cancel: true }));
+        ws.send(JSON.stringify({
+          context_id: "ctx-cancel",
+          transcript: "Must not synthesize",
+          output_format: { container: "raw", sample_rate: 24_000 },
+          flush: true,
+          continue: false,
+        }));
+        ws.send(JSON.stringify({
+          context_id: "ctx-live",
+          transcript: "Keep going",
+          output_format: { container: "raw", sample_rate: 24_000 },
+          continue: false,
+        }));
+      });
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        cancelEvents.push(parsed);
+        if (parsed.context_id === "ctx-live" && parsed.type === "done") {
+          ws.close(1000);
+          resolve();
+        }
+      });
+    });
+    expect(cancelEvents.filter((event) => event.context_id === "ctx-cancel")).toEqual([
+      { type: "done", context_id: "ctx-cancel" },
+    ]);
+    const liveChunk = cancelEvents.find((event) => event.context_id === "ctx-live" && event.type === "chunk");
+    expect(Buffer.from(String(liveChunk?.data), "base64").byteLength).toBe(Math.round((24_000 * 120) / 1000) * 2);
+
+    await postJson(`${cartesia.origin}/__control/fault`, {
+      method: "GET",
+      path: "/tts/websocket",
+      status: 503,
+      remaining: 1,
+    });
+    const armedList = (await (await fetch(`${cartesia.origin}/__control/fault`)).json()) as { armed: unknown[] };
+    expect(armedList.armed).toHaveLength(1);
+    const upgradeFailed = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/tts/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("open", () => {
+        ws.close();
+        resolve(false);
+      });
+      ws.addEventListener("error", () => resolve(true));
+    });
+    expect(upgradeFailed).toBe(true);
+    const wsReqLog = (await (await fetch(`${cartesia.origin}/__control/requests?path=/tts/websocket`)).json()) as {
+      requests: { method: string; path: string }[];
+    };
+    expect(wsReqLog.requests.some((entry) => entry.method === "GET" && entry.path === "/tts/websocket")).toBe(true);
+    const clearedFaults = (await (await fetch(`${cartesia.origin}/__control/fault`, { method: "DELETE" })).json()) as {
+      ok: boolean;
+      cleared: boolean;
+    };
+    expect(clearedFaults).toMatchObject({ ok: true, cleared: true });
+
+    const resetClosedCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/stt/turns/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("stt reset websocket error")));
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        if (parsed.type === "connected") {
+          void postJson(`${cartesia.origin}/__control/reset`);
+        }
+      });
+      ws.addEventListener("close", (event) => resolve(event.code));
+    });
+    expect(resetClosedCode).toBe(1000);
+  });
+
+  it("matches all 8 committed redacted captures via verifyEmulatorParity and enforces zero secrets across emulators/captures", async () => {
+    const repoRoot = path.resolve(import.meta.dirname, "../../..");
+    const loadCapture = (rel: string): CapturedExchange =>
+      JSON.parse(fs.readFileSync(path.join(repoRoot, "emulators/captures", rel), "utf8")) as CapturedExchange;
+
+    const providerKey = "cerebras-parity-key";
+    const mapsKey = "maps-parity-key";
+    const provider = await startProvider(providerKey, undefined, googleMapsFake(qaMaps, mapsKey), undefined);
+    try {
+      const checks: readonly {
+        readonly name: string;
+        readonly result: Awaited<ReturnType<typeof verifyEmulatorParity>>;
+      }[] = [
+        {
+          name: "cartesia/voices.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cartesia/voices.json"),
+            emulatorOrigin: cartesia.origin,
+            path: "/voices?limit=1",
+            headers: { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" },
+          }),
+        },
+        {
+          name: "cartesia/tts-bytes.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cartesia/tts-bytes.json"),
+            emulatorOrigin: cartesia.origin,
+            path: "/tts/bytes",
+            headers: { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" },
+          }),
+        },
+        {
+          name: "cerebras/models.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cerebras/models.json"),
+            emulatorOrigin: provider.origin,
+            path: "/v1/models",
+            headers: { authorization: `Bearer ${providerKey}` },
+          }),
+        },
+        {
+          name: "cerebras/chat-completions.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cerebras/chat-completions.json"),
+            emulatorOrigin: provider.origin,
+            path: "/v1/chat/completions",
+            headers: { authorization: `Bearer ${providerKey}` },
+            diffOptions: {
+              ignoreKeys: [
+                "reasoning",
+                "system_fingerprint",
+                "time_info",
+                "completion_tokens_details",
+                "prompt_tokens_details",
+              ],
+            },
+          }),
+        },
+        {
+          name: "google-maps/geocode.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("google-maps/geocode.json"),
+            emulatorOrigin: provider.origin,
+            path: `/maps/maps.googleapis.com/maps/api/geocode/json?latlng=38.9072,-77.0369&key=${mapsKey}`,
+          }),
+        },
+        {
+          name: "google-maps/places-search-text.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("google-maps/places-search-text.json"),
+            emulatorOrigin: provider.origin,
+            path: "/maps/places.googleapis.com/v1/places:searchText",
+            headers: {
+              "x-goog-api-key": mapsKey,
+              "x-goog-fieldmask": "places.id,places.displayName,places.formattedAddress,places.location",
+            },
+          }),
+        },
+        {
+          name: "stripe/products-list.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("stripe/products-list.json"),
+            emulatorOrigin: provider.origin,
+            path: "/stripe/v1/products?limit=1",
+            headers: { authorization: `Bearer ${paymentKey}` },
+          }),
+        },
+        {
+          name: "stripe/prices-list.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("stripe/prices-list.json"),
+            emulatorOrigin: provider.origin,
+            path: "/stripe/v1/prices?limit=1",
+            headers: { authorization: `Bearer ${paymentKey}` },
+          }),
+        },
+      ];
+
+      for (const check of checks) {
+        expect(check.result.issues, check.name).toEqual([]);
+        expect(check.result.ok, check.name).toBe(true);
+      }
+
+      expect((await fetch(`${provider.origin}/operator/model`)).status).toBe(405);
+      expect((await fetch(`${provider.origin}/operator/asked`, { method: "POST" })).status).toBe(405);
+      expect((await fetch(`${provider.origin}/stripe/v1/products`, { method: "POST" })).status).toBe(405);
+      expect((await fetch(`${provider.origin}/v1/models`, { method: "POST" })).status).toBe(405);
+      expect((await fetch(`${provider.origin}/v1/chat/completions`)).status).toBe(405);
+    } finally {
+      await provider.stop();
+    }
+
+    const boundedProvider = await startProvider(providerKey, undefined, undefined, undefined, 64);
+    try {
+      const tooLarge = await fetch(`${boundedProvider.origin}/v1/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${providerKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "alpha-chat", messages: [{ role: "user", content: "x".repeat(200) }] }),
+      });
+      expect(tooLarge.status).toBe(413);
+      const badJson = await fetch(`${boundedProvider.origin}/v1/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${providerKey}`, "content-type": "application/json" },
+        body: "{not-json",
+      });
+      expect(badJson.status).toBe(400);
+    } finally {
+      await boundedProvider.stop();
+    }
+
+    const capturesRoot = path.join(repoRoot, "emulators/captures");
+    const captureFiles = fs
+      .readdirSync(capturesRoot, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+      .map((entry) => path.join(entry.parentPath, entry.name));
+    expect(captureFiles.length).toBeGreaterThanOrEqual(8);
+    for (const file of captureFiles) {
+      assertNoSecrets(JSON.parse(fs.readFileSync(file, "utf8")) as unknown, file);
+    }
   });
 });

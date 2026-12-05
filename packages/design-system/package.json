@@ -4,9 +4,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    ".": "./themes/index.ts",
     "./tokens.json": "./tokens.json",
     "./tokens.css": "./generated/tokens.css",
     "./theme.css": "./generated/theme.css",
+    "./themes.css": "./themes/packs.css",
     "./fonts.css": "./fonts.css"
   },
   "scripts": {

@@ -400,4 +400,265 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await later(alpha, 50);
     expect(desk.media.get().size).toBe(0);
   });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+  it("opens clickable Telegram chat and group sender profiles, loads group sender PFPs, shows a quiet channel mute footer, and provides 1-tap New chat", async () => {
+    const samplePhoto = {
+      mime: "image/jpeg" as const,
+      base64: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAWEAADAAAAAAAAAAAAAAAAAAAAFWL/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/EABURAQEAAAAAAAAAAAAAAAAAAAAT/9oADAMBAAIRAxEAPwClTSE0lymkJpKK4Sb/2Q==",
+    };
+    const world = signedInWorld(1_700_000_600_000);
+    world.telegram.chats = [
+      chat("user:2", "Alex", { username: "alex_dev", photoVersion: "201", lastMessage: message(1, "user:2", "Ping", { out: true }) }),
+      chat("chat:20", "Launch Group", { kind: "GroupChat", lastMessage: message(10, "chat:20", "Ready!", { from: "user:2", fromName: "Alex" }) }),
+      chat("channel:9", "Alpha News", { kind: "BroadcastChannel", canPost: false, lastMessage: message(30, "channel:9", "Release live") }),
+    ];
+    world.telegram.messages.set("user:2", [message(1, "user:2", "Ping", { out: true })]);
+    world.telegram.messages.set("chat:20", [
+      message(10, "chat:20", "Ready!", { from: "user:2", fromName: "Alex" }),
+    ]);
+    world.telegram.messages.set("channel:9", [message(30, "channel:9", "Release live", { fromName: "Alpha News" })]);
+    world.telegram.photos.set("user:2@201", samplePhoto);
+
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Launch Group"));
+
+    expect(shownText()).toContain("You: Ping");
+    expect(shownText()).toContain("Alex: Ready!");
+
+    await press("New chat");
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
+    await pressOnTop("Close new chat");
+
+    await press(/^Alpha News/);
+    await vi.waitFor(() => expect(shownText()).toContain("Release live"));
+    expect(shownText()).not.toContain("Read-only channel");
+    expect(document.querySelector("[data-alpha-channel-footer]")).not.toBeNull();
+    await press("Mute");
+    await vi.waitFor(() => expect(world.telegram.chats.find((one) => one.chat === "channel:9")?.muteUntil ?? 0).toBeGreaterThan(0));
+    await press("Unmute");
+    await vi.waitFor(() => expect(world.telegram.chats.find((one) => one.chat === "channel:9")?.muteUntil).toBe(0));
+    await press("Back to chats");
+
+    await press(/^Launch Group/);
+    await vi.waitFor(() => expect(shownText()).toContain("Ready!"));
+    await vi.waitFor(() => expect(world.telegram.photoReads).toContain("user:2@201"));
+
+    await press("Open Launch Group profile");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    expect(shownText()).toContain("Group");
+    await pressOnTop("Close profile");
+
+    await drawn(() => document.querySelector<HTMLElement>('[data-message-id="10"] [data-alpha-bubble="incoming"]')?.click());
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Copy")).toBe(true));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Reply")?.click());
+    await vi.waitFor(() => expect(shownText()).toContain("Replying to Alex"));
+    await press("Cancel reply");
+
+    await choose("Chat options", "Search in chat");
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[aria-label="Search in chat"]')).not.toBeNull());
+    await fill("Search in chat", "Ready");
+    await later(alpha, 350);
+    await vi.waitFor(() => expect(world.telegram.searched).toContain("ready"));
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Chat search results"]')?.textContent).toContain("Ready!"));
+    await press("Close chat search");
+
+    await press("Open Alex profile");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    expect(shownText()).toContain("@alex_dev");
+    expect(button("Copy @alex_dev")).toBeDefined();
+    await pressOnTop("Message");
+    await vi.waitFor(() => expect(shownText()).toContain("Ping"));
+    expect(document.querySelector("h1")?.textContent).toBe("Alex");
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+  it("supports Stage 2 peer profiles with paginated members, own profile editing, forwarding, pinning, and media uploads with real sender metadata", async () => {
+    const sampleJpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAWEAADAAAAAAAAAAAAAAAAAAAAFWL/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/EABURAQEAAAAAAAAAAAAAAAAAAAAT/9oADAMBAAIRAxEAPwClTSE0lymkJpKK4Sb/2Q==";
+    const jpegBytes = Uint8Array.from(atob(sampleJpeg), (char) => char.charCodeAt(0));
+    const oggBytes = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00]);
+    const samplePhoto = { mime: "image/jpeg" as const, base64: sampleJpeg };
+
+    const world = signedInWorld(1_700_000_700_000);
+    world.telegram.me = { id: 7, firstName: "Nubs", lastName: "Carson", username: "nubs", photoVersion: "700" };
+    world.telegram.meAbout = "Building Alpha Phone";
+    world.telegram.status = { ...world.telegram.status, user: world.telegram.me };
+    world.telegram.chats = [
+      chat("user:7", "Nubs Carson", { pinned: true, lastMessage: message(1, "user:7", "Saved note", { out: true }) }),
+      chat("user:2", "Alex Rivera", { username: "alex_dev", photoVersion: "201", lastMessage: message(2, "user:2", "Hey there") }),
+      chat("chat:20", "Launch Crew", { kind: "GroupChat", lastMessage: message(10, "chat:20", "Deploy window at 4pm", { from: "user:4", fromName: "Maya Lin", fromUsername: "maya_lin", fromPhotoVersion: "401" }) }),
+      chat("chat:21", "Quiet Room", { kind: "Supergroup", lastMessage: message(20, "chat:21", "Updates only") }),
+    ];
+    world.telegram.messages.set("user:2", [message(2, "user:2", "Hey there")]);
+    world.telegram.messages.set("user:5", [message(50, "user:5", "DM with Priya")]);
+    world.telegram.messages.set("chat:20", [
+      message(11, "chat:20", "Confirmed on Pixel 10a", { out: true }),
+      message(10, "chat:20", "Deploy window at 4pm", { from: "user:4", fromName: "Maya Lin", fromUsername: "maya_lin", fromPhotoVersion: "401" }),
+    ]);
+    world.telegram.messages.set("chat:21", [message(20, "chat:21", "Updates only")]);
+    world.telegram.photos.set("user:7@700", samplePhoto);
+    world.telegram.photos.set("user:4@401", samplePhoto);
+    world.telegram.photos.set("user:5@501", samplePhoto);
+
+    const groupMembers: Array<{ id: string; name: string; username: string; photoVersion?: string; role: "creator" | "admin" | "member" }> = Array.from({ length: 52 }, (_, index) => ({
+      id: `user:${100 + index}`,
+      name: index === 0 ? "Priya Shah" : `Member ${index + 1}`,
+      username: index === 0 ? "priya_s" : `member_${index + 1}`,
+      ...(index === 0 ? { photoVersion: "501" } : {}),
+      role: index === 0 ? "creator" : index === 1 ? "admin" : "member",
+    }));
+    groupMembers[0] = { id: "user:5", name: "Priya Shah", username: "priya_s", photoVersion: "501", role: "creator" };
+    world.telegram.profiles.set("chat:20", {
+      chat: "chat:20",
+      kind: "GroupChat",
+      title: "Launch Crew",
+      about: "Core release coordination for Alpha OS",
+      memberCount: 52,
+      canViewMembers: true,
+      members: groupMembers,
+    });
+    world.telegram.profiles.set("chat:21", {
+      chat: "chat:21",
+      kind: "Supergroup",
+      title: "Quiet Room",
+      about: "Announcements only",
+      memberCount: 120,
+      canViewMembers: false,
+    });
+    world.telegram.profiles.set("user:4", {
+      chat: "user:4",
+      kind: "DirectMessage",
+      title: "Maya Lin",
+      username: "maya_lin",
+      phone: "+1 555 019 2000",
+      about: "Hardware QA lead",
+      photoVersion: "401",
+      commonChatsCount: 3,
+    });
+
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Launch Crew"));
+
+    await press("Edit profile");
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-me-profile]")).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>("#telegram-me-about")?.value).toBe("Building Alpha Phone"));
+    await fill("First name", "Nubs");
+    await fill("Last name", "Alpha");
+    await fill("Bio", "Shipping Telegram Stage 2");
+    await pressOnTop("Remove photo");
+    await pressOnTop("Save profile");
+    await vi.waitFor(() => expect(world.telegram.meProfileUpdates.length).toBe(1));
+    expect(world.telegram.meProfileUpdates[0]).toEqual({
+      lastName: "Alpha",
+      about: "Shipping Telegram Stage 2",
+      clearPhoto: true,
+    });
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-me-profile]")).toBeNull());
+
+    await press(/^Launch Crew/);
+    await vi.waitFor(() => expect(shownText()).toContain("Deploy window at 4pm"));
+    await vi.waitFor(() => expect(world.telegram.photoReads).toContain("user:4@401"));
+
+    await press("Open Maya Lin profile");
+    await vi.waitFor(() => expect(shownText()).toContain("Hardware QA lead"));
+    expect(shownText()).toContain("@maya_lin");
+    expect(shownText()).toContain("+1 555 019 2000");
+    expect(shownText()).toContain("3 groups in common");
+    await pressOnTop("Close profile");
+
+    await press("Open Launch Crew profile");
+    await vi.waitFor(() => expect(shownText()).toContain("Core release coordination for Alpha OS"));
+    expect(shownText()).toContain("Priya Shah");
+    expect(shownText()).toContain("Owner");
+    expect(shownText()).toContain("Load more members");
+    await pressOnTop("Load more members");
+    await vi.waitFor(() => expect(shownText()).toContain("Member 52"));
+
+    await drawn(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((one) => /Priya Shah/.test(one.textContent ?? ""))?.click());
+    await vi.waitFor(() => expect(shownText()).toContain("DM with Priya"));
+    await press("Back to chats");
+
+    await press(/^Quiet Room/);
+    await vi.waitFor(() => expect(shownText()).toContain("Updates only"));
+    await press("Open Quiet Room profile");
+    await vi.waitFor(() => expect(shownText()).toContain("Member list isn't visible for this chat."));
+    await pressOnTop("Close profile");
+    await press("Back to chats");
+
+    await press(/^Launch Crew/);
+    await vi.waitFor(() => expect(shownText()).toContain("Deploy window at 4pm"));
+    await drawn(() => document.querySelector<HTMLElement>('[data-message-id="10"] [data-alpha-bubble="incoming"]')?.click());
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Pin")).toBe(true));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Pin")?.click());
+    await vi.waitFor(() => expect(world.telegram.pins).toEqual([{ chat: "chat:20", message: 10, unpin: false }]));
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-pinned-banner]")).not.toBeNull());
+    await drawn(() => document.querySelector<HTMLButtonElement>("[data-alpha-telegram-pinned-banner] button")?.click());
+    await vi.waitFor(() => expect(document.querySelector('[data-message-id="10"]')?.getAttribute("data-highlighted")).toBe("true"));
+    await press("Unpin message");
+    await vi.waitFor(() => expect(world.telegram.pins.at(-1)).toEqual({ chat: "chat:20", message: 10, unpin: true }));
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-pinned-banner]")).toBeNull());
+
+    await drawn(() => document.querySelector<HTMLElement>('[data-message-id="10"] [data-alpha-bubble="incoming"]')?.click());
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Forward")).toBe(true));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Forward")?.click());
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-forward-sheet]")).not.toBeNull());
+    await fill("Search chats to forward to", "Alex");
+    await drawn(() => document.querySelector<HTMLButtonElement>('[data-alpha-telegram-forward-sheet] [role="checkbox"]')?.click());
+    await drawn(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((one) => /Alex Rivera/.test(one.textContent ?? ""))?.click());
+    await vi.waitFor(() => expect(world.telegram.forwarded).toEqual([
+      { fromChat: "chat:20", toChat: "user:2", messages: [10], dropAuthor: true },
+    ]));
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-forward-sheet]")).toBeNull());
+
+    await drawn(() => document.querySelector<HTMLElement>('[data-message-id="10"] [data-alpha-bubble="incoming"]')?.click());
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Reply")?.click());
+    await vi.waitFor(() => expect(shownText()).toContain("Replying to Maya Lin"));
+
+    await press("Attach media");
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());
+    expect(shownText()).toContain("Replying to Maya Lin");
+
+    const photoInput = document.querySelector<HTMLInputElement>('input[aria-label="Choose photo"]')!;
+    const oversized = new File([new Uint8Array(telegramMediaMaxBytes + 1)], "huge.jpg", { type: "image/jpeg" });
+    Object.defineProperty(photoInput, "files", { configurable: true, value: [oversized] });
+    await drawn(() => photoInput.dispatchEvent(new Event("change", { bubbles: true })));
+    await vi.waitFor(() => expect(shownText()).toContain("Attachments must be 4 MB or smaller."));
+
+    const validPhoto = new File([jpegBytes], "board.jpg", { type: "image/jpeg" });
+    Object.defineProperty(photoInput, "files", { configurable: true, value: [validPhoto] });
+    await drawn(() => photoInput.dispatchEvent(new Event("change", { bubbles: true })));
+    await vi.waitFor(() => expect(shownText()).toContain("board.jpg"));
+    await fill("Caption", "Updated layout shot");
+    await pressOnTop("Send photo");
+    await vi.waitFor(() => expect(world.telegram.sentMedia.length).toBe(1));
+    expect(world.telegram.sentMedia[0]).toMatchObject({
+      chat: "chat:20",
+      kind: "photo",
+      mime: "image/jpeg",
+      fileName: "board.jpg",
+      caption: "Updated layout shot",
+      replyTo: 10,
+    });
+    await vi.waitFor(() => expect(shownText()).toContain("Updated layout shot"));
+
+    await press("Attach media");
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());
+    await pressOnTop("Voice note");
+    await vi.waitFor(() => expect(shownText()).toContain("Choose an audio file instead."));
+    const voiceInput = document.querySelector<HTMLInputElement>('input[aria-label="Choose voice note file"]')!;
+    const voiceFile = new File([oggBytes], "status.ogg", { type: "audio/ogg" });
+    Object.defineProperty(voiceInput, "files", { configurable: true, value: [voiceFile] });
+    await drawn(() => voiceInput.dispatchEvent(new Event("change", { bubbles: true })));
+    await vi.waitFor(() => expect(shownText()).toContain("status.ogg"));
+    await pressOnTop("Send voice note");
+    await vi.waitFor(() => expect(world.telegram.sentMedia.length).toBe(2));
+    expect(world.telegram.sentMedia[1]).toMatchObject({
+      chat: "chat:20",
+      kind: "voice",
+      mime: "audio/ogg",
+      fileName: "status.ogg",
+    });
+  });
 });

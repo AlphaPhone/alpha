@@ -1,21 +1,23 @@
 import type { DeviceNavigationOperation } from "@elizaos/plugin-maps-client";
-import { AppHeader, Skeleton } from "@repo/ui";
 import { Context, Effect, Layer, Stream } from "effect";
-import { type ComponentType, type ReactElement, Suspense, useSyncExternalStore } from "react";
-import { captureReviewedDraft, MediaHandoff, stageAttachment, stageBrowserPage, stageTranscript } from "./assistant/attachments.vibe";
-import { readPage, stopPage } from "./assistant/read-aloud.vibe";
+import { type ReactElement, Suspense } from "react";
+import { MediaHandoff } from "./assistant/handoff.vibe";
 import { executeMedia } from "./assistant/media-executors.ts";
 import { FileContext } from "./assistant/file-context.vibe";
 import { MapsContext } from "./assistant/maps-context.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import type { View } from "../gen/app__shell.ts";
 import { Machine as Layers, pageInert } from "../gen/app__shell__layers.effect.vibe";
-import { MediaExecutors } from "./assistant/media-review.vibe";
+import { ready } from "../gen/app__shell.react.ts";
+import { Machine as Page } from "../gen/app__update__page.effect.vibe";
+import { dialogShown, editorsMounted } from "../gen/app__update__page.ts";
+import { MediaExecutors } from "./assistant/executors.vibe";
 import { type Mount, type Place, mounts as every } from "./areas.ts";
+import { createAsked } from "./calendar/asked.ts";
 import { CalendarReviews } from "./calendar/reviews.vibe";
 import { AccountSections } from "./account/sections.vibe";
 import { FilesPlaces } from "./files/places.vibe";
-import { PhotosTabs } from "./photos/tabs.vibe";
+import { PhotosTabs } from "./photos/places.vibe";
 import { ScanExports } from "./files/scanEntry.vibe";
 import { InboxCardEntry } from "./home/cards.vibe";
 import { homeFrame } from "./home/firstFrame.ts";
@@ -25,34 +27,33 @@ import { Device } from "./platform/device.vibe";
 import type { Platform } from "./platform/platform.vibe";
 import { usesSheetCommerce } from "./account/account.vibe";
 import { resident } from "./resident.vibe";
-import type { Alpha, Area } from "./runtime/area.tsx";
+import { type Alpha, type Area, Later, type Opened, type Opening } from "./runtime/area.tsx";
 import { Contained } from "./runtime/contained.tsx";
 import { rooted } from "./runtime/root.vibe";
 import { untimed } from "./runtime/index.vibe";
-import { AppBack } from "./shell/AppBack.tsx";
 import { screenStopped } from "./startup/recovery.vibe";
 import { accessCover, startupAccessLifecycle } from "./startup/settingsAccess.vibe";
 import { startupSignIn, StartupSignIn } from "./startup/signIn.vibe";
 import * as Access from "../gen/app__startup__access.effect.vibe";
 import { back, taking } from "./shell/shell.vibe";
-import { viewHasHeader, views } from "./shell/views.tsx";
+import { ViewLoading } from "./shell/ViewLoading.tsx";
 import { currentSurface } from "./surface.ts";
 import * as From from "./runtime/senders.auth.vibe";
 
-function ViewLoading({ alpha, place }: { alpha: Alpha; place: `view:${View}` }) {
-  const view = place.slice("view:".length) as View;
-  const label = views[view]?.label ?? view;
-  return (
-    <div role="status" aria-label={`Loading ${label}`} className="flex min-h-0 flex-1 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
-      {viewHasHeader(view) && <AppHeader title={label} leading={<AppBack alpha={alpha} />} className="shrink-0" />}
-      <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-3 px-4 py-4">
-        <Skeleton className="h-12 w-full rounded-xl" />
-        <Skeleton className="h-12 w-4/5 rounded-xl" />
-        <Skeleton className="h-12 w-3/5 rounded-xl" />
-      </div>
-    </div>
-  );
+/** Alpha as `boot` opened it, with what a hot update hands over from it to the Alpha that replaces it. */
+export interface Booted extends Alpha {
+  /** The screens opened so far, each by its place and its order there. */
+  readonly opened: () => ReadonlySet<string>;
+  /**
+   * Done once the shell holds its first state, the page has decided whether it mounts its editors, Home's runtime is
+   * built and each screen the replaced Alpha had opened is opened: the first draw of this Alpha is then the one the page
+   * it replaces showed, with nothing in it gone back to empty.
+   */
+  readonly ready: () => Promise<void>;
 }
+
+/** The page has decided whether it mounts its editors: mounted, or holding for an update. */
+const decided = Effect.flatMap(Page, (page) => Stream.runHead(Stream.filter(page.changes, (state) => editorsMounted(state) || dialogShown(state))));
 
 /** How long an idle moment may wait before a screen's chunk is fetched anyway, in milliseconds. */
 const idleWait = 2000;
@@ -60,34 +61,34 @@ const idleWait = 2000;
 /**
  * The screen of `mount`, opened the first time it is drawn (on commit via external store subscription, never during render),
  * and shown once the runtime opening it made is built, so its machines have started and it never draws a state they have
- * not reached (an unread month, an owner not known yet); at once on every later draw. A runtime that fails to build shows
- * the screen too, whose machines then say so. One whose chunk cannot be loaded, or that cannot be opened, throws to its
- * Contained; a chunk that failed is fetched again on the next draw. Unlike React's lazy, no Suspense reveal throttle
- * holds a screen that is ready.
+ * not reached (an unread month, an owner not known yet); at once on every later draw, and on the first draw once `open`
+ * has opened it, as a hot update does. A runtime that fails to build shows the screen too, whose machines then say so.
+ * One whose chunk cannot be loaded, or that cannot be opened, throws to its Contained; a chunk that failed is fetched
+ * again on the next draw. Unlike React's lazy, no Suspense reveal throttle holds a screen that is ready.
  */
 function openedScreen(
   mount: Mount,
   fetched: ReadonlyMap<Mount, Area>,
   fetch: (mount: Mount) => Promise<Area>,
-  openWith: (loaded: Area, at: Place) => { Screen?: ComponentType; broken?: { cause: unknown }; built: Promise<void> },
-): ComponentType {
-  let Opened: ComponentType | undefined;
+  openWith: (loaded: Area, at: Place) => { screen?: ReactElement; broken?: { cause: unknown }; built: Promise<void> },
+): Opening {
+  let screen: ReactElement | undefined;
   let broken: { cause: unknown } | undefined;
   let built: Promise<void> | undefined;
-  let ready = false;
-  type ShownState = { readonly Screen?: ComponentType; readonly failed?: { cause: unknown } };
-  let snapshot: ShownState = {};
+  let done = false;
+  let snapshot: Opened = {};
   const listeners = new Set<() => void>();
-  const setSnapshot = (next: ShownState) => {
+  const setSnapshot = (next: Opened) => {
     snapshot = next;
     for (const listener of listeners) listener();
   };
+  const settled = (): Opened => (broken ? { failed: broken } : { screen });
   const open = (loaded: Area): Promise<void> => {
     if (built) return built;
     const opened = openWith(loaded, mount.at);
-    Opened = opened.Screen;
+    screen = opened.screen;
     broken = opened.broken;
-    built = opened.built.then(() => { ready = true; }, () => { ready = true; });
+    built = opened.built.then(() => { done = true; }, () => { done = true; });
     return built;
   };
   let inFlight = false;
@@ -95,14 +96,14 @@ function openedScreen(
     listeners.add(listener);
     if (broken) {
       if (snapshot.failed !== broken) setSnapshot({ failed: broken });
-    } else if (ready && Opened) {
-      if (snapshot.Screen !== Opened) setSnapshot({ Screen: Opened });
+    } else if (done && screen) {
+      if (snapshot.screen !== screen) setSnapshot({ screen });
     } else if (!inFlight) {
       inFlight = true;
       const reveal = (loaded: Area) => {
         void open(loaded).then(() => {
           inFlight = false;
-          setSnapshot(broken ? { failed: broken } : { Screen: Opened });
+          setSnapshot(settled());
         });
       };
       const loaded = fetched.get(mount);
@@ -117,11 +118,17 @@ function openedScreen(
       if (listeners.size === 0 && snapshot.failed && !broken) snapshot = {};
     };
   };
-  const getSnapshot = () => snapshot;
-  return function Later() {
-    const shown = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-    if (shown.failed) throw shown.failed.cause;
-    return shown.Screen ? <shown.Screen /> : null;
+  return {
+    subscribe,
+    shown: () => {
+      if (done && snapshot.screen === undefined && snapshot.failed === undefined) snapshot = settled();
+      return snapshot;
+    },
+    open: () => {
+      const loaded = fetched.get(mount);
+      return loaded ? open(loaded) : fetch(mount).then(open);
+    },
+    opened: () => built !== undefined,
   };
 }
 
@@ -133,7 +140,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("media-handoff", suggestion, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageAttachment }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageAttachment(file, current, suggestion));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
@@ -142,7 +149,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("transcript-handoff", `Summarize "${transcript.title}"`, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageTranscript }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageTranscript(transcript));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
@@ -151,20 +158,20 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("browser-page-handoff", undefined, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageBrowserPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageBrowserPage(page));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
     reviewedDraft: () => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { captureReviewedDraft }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(captureReviewedDraft());
     }).pipe(Effect.catchCause(() => Effect.succeed(undefined))),
     offerPageSpeech: (speech) => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { readPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/read-aloud.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(readPage(speech));
     }).pipe(Effect.catchCause(() => Effect.succeed(false))),
     stopPageSpeech: (item, source) => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { stopPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/read-aloud.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(stopPage(item, source));
     }).pipe(Effect.ignoreCause),
   });
@@ -297,6 +304,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
     }).pipe(Effect.orElseSucceed(() => undefined)),
   });
   const calendarReviews = Layer.succeed(CalendarReviews, {
+    asked: createAsked(),
     relist: () => Effect.tryPromise(async () => {
       const [{ default: calendar }, { relistRequests }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
       await calendar.runtime(getAlpha()).runPromise(relistRequests);
@@ -305,6 +313,14 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       const [{ default: calendar }, { syncCalendarNow }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/calendar.vibe")]);
       await calendar.runtime(getAlpha()).runPromise(syncCalendarNow());
     }).pipe(Effect.orElseSucceed(() => undefined)),
+    pending: (requestId) => Effect.tryPromise(async () => {
+      const [{ default: calendar }, { pendingCalendarReview }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
+      return await calendar.runtime(getAlpha()).runPromise(pendingCalendarReview(requestId));
+    }).pipe(Effect.orElseSucceed(() => undefined)),
+    decide: (requestId, approve) => Effect.tryPromise(async () => {
+      const [{ default: calendar }, { decideCalendarReview }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
+      return await calendar.runtime(getAlpha()).runPromise(decideCalendarReview(requestId, approve));
+    }).pipe(Effect.orElseSucceed(() => ({ settled: false as const, note: "Could not reach Calendar right now." }))),
   });
   return Layer.mergeAll(media, executors, fileContext, mapsContext, downloads, filesPlaces, photosTabs, accountSections, agentPages, inboxLinks, inboxCard, scans, calendarReviews);
 }
@@ -316,9 +332,10 @@ function crossAreaLayers(getAlpha: () => Alpha) {
  * an app's first open waits only for its machines to start, not for its code, closer to v119, whose one bundle held
  * every view (45f6bed30 apps/app/src/main.tsx). A heavy chunk is left to the press on its tile or its first draw, so
  * reading it never stalls what the owner is doing. An area that asks to be warmed has its machines started as soon as
- * the idle sweep has read its chunk, so its first opening finds what they read ahead.
+ * the idle sweep has read its chunk, so its first opening finds what they read ahead. `previous` is the Alpha this one
+ * replaces in a hot update: the screens it opened are opened again, and Home, drawn already, is not waited for again.
  */
-export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] = every, requireNativeSignIn = false): Alpha {
+export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] = every, requireNativeSignIn = false, previous?: Booted): Booted {
   /** Late-bound StartupSignIn forwarded to the resident layer while the root is being built. */
   let builtSignIn: Context.Service.Shape<typeof StartupSignIn> | undefined;
   const signedIn = () => {
@@ -348,7 +365,10 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
   const placed = new Map<Place, ReactElement[]>();
   /** The runtimes `over` makes while a screen is being opened. */
   let making: Array<{ context: () => Promise<unknown> }> | undefined;
-  const alpha: Alpha = {
+  const firsts: Promise<void>[] = [];
+  const openings = new Map<string, Opening>();
+  let readied: Promise<void> | undefined;
+  const alpha: Booted = {
     runtime: root.runtime,
     over: (layer) => {
       const made = root.over(layer);
@@ -363,6 +383,13 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
       quiet();
       return root.dispose();
     },
+    opened: () => new Set([...openings].filter(([, opening]) => opening.opened()).map(([key]) => key)),
+    ready: () => (readied ??= Promise.all([
+      ready(root.runtime),
+      root.runtime.runPromise(decided),
+      ...firsts,
+      ...[...(previous?.opened() ?? [])].flatMap((key) => openings.get(key)?.open() ?? []),
+    ]).then(() => undefined, () => undefined)),
   };
   if (requireNativeSignIn) alpha.taking("startup/sign-in", () => root.runtime.runPromise(StartupSignIn.use((signIn) => Effect.gen(function* () {
     if (yield* signIn.active()) {
@@ -427,7 +454,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     }));
     idle = () => { fiber.interruptUnsafe(); };
   };
-  const unserve = homeFrame.serve(prefetch);
+  const unserve = homeFrame.serve(prefetch, previous !== undefined);
   const unwatch = homeFrame.subscribe(() => { if (homeFrame.snapshot()) prefetch(); });
   if (homeFrame.snapshot()) prefetch();
   function quiet() {
@@ -438,12 +465,12 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     unwatch();
   }
   const openWith = (loaded: Area, at: Place) => {
-    let Screen: ComponentType | undefined;
+    let screen: ReactElement | undefined;
     let broken: { cause: unknown } | undefined;
     let built: Promise<void>;
     making = [];
     try {
-      Screen = loaded.open(alpha, at);
+      screen = loaded.open(alpha, at);
     } catch (cause) {
       broken = { cause };
     } finally {
@@ -451,15 +478,29 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
       making = undefined;
       built = Promise.all(made.map((runtime) => runtime.context())).then(() => undefined, () => undefined);
     }
-    return { Screen, broken, built };
+    return { screen, broken, built };
+  };
+  /** The screen drawn first, opened at once: one that cannot be opened stops Alpha from booting. */
+  const openFirst = (first: Area, at: Place) => {
+    const { screen, broken, built } = openWith(first, at);
+    if (broken) throw broken.cause;
+    firsts.push(built);
+    return screen;
+  };
+  /** The screen at `key`, opened the first time it is drawn, or before that by a hot update that replaced an Alpha where it was open. */
+  const openLater = (mount: Mount, key: string) => {
+    const opening = openedScreen(mount, fetched, fetch, openWith);
+    openings.set(key, opening);
+    return opening;
   };
   for (const mount of mounts) {
-    const Screen = mount.first?.open(alpha, mount.at) ?? openedScreen(mount, fetched, fetch, openWith);
+    const key = `${mount.at} ${placed.get(mount.at)?.length ?? 0}`;
+    const screen = mount.first ? openFirst(mount.first, mount.at) : <Later opening={openLater(mount, key)} />;
     const isView = mount.at.startsWith("view:");
     const fallback = isView ? <ViewLoading alpha={alpha} place={mount.at as `view:${View}`} /> : null;
     const drawn = (
-      <Contained key={`${mount.at} ${placed.get(mount.at)?.length ?? 0}`} place={mount.at} told={isView} onStopped={stopped}>
-        <Suspense fallback={fallback}><Screen /></Suspense>
+      <Contained key={key} place={mount.at} told={isView} onStopped={stopped}>
+        <Suspense fallback={fallback}>{screen}</Suspense>
       </Contained>
     );
     placed.set(mount.at, [...(placed.get(mount.at) ?? []), drawn]);

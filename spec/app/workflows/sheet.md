@@ -21,6 +21,8 @@ reads them.
 
 ### Sheet holds the owner, the history read with the runs shown and whether more remain, the run open with its output, the speech, and the workflow's version
 
+The run open is named by the id [Runs](./runs.md) gives a run.
+
 ```quint
 import read as R from "../../kit/read"
 import attempt as A from "../../kit/attempt"
@@ -29,13 +31,13 @@ import runs as U from "./runs"
 type Output = NoOutput | Text | Truncated | Empty
 type Effect =
   | ReadRuns({ ticket: int, owner: int, after: int })
-  | ReadOutput({ ticket: int, runId: int })
-  | Speak({ id: int, runId: int })
+  | ReadOutput({ ticket: int, runId: U::RunId })
+  | Speak({ id: int, runId: U::RunId })
   | Silence({ id: int })
-  | AskAlpha({ runId: int })
+  | AskAlpha({ runId: U::RunId })
 type Sheet = {
   owner: int, history: R::Read, shown: int, more: bool, removed: bool,
-  runId: int, status: U::Status, version: int, newest: int,
+  runId: U::RunId, status: U::Status, version: int, newest: int,
   output: R::Read, text: Output, speech: A::Attempt,
 }
 type Moved = { state: Sheet, out: List[Effect] }
@@ -117,10 +119,10 @@ pure def sometimesARemovedWorkflowKeepsItsHistory(s: Sheet): bool = s.removed an
 ### Opening a run reads its output, and notes the workflow's newest version
 
 ```quint
-pure def canOpenRun(s: Sheet, runId: int, status: U::Status, version: int, newest: int): bool =
+pure def canOpenRun(s: Sheet, runId: U::RunId, status: U::Status, version: int, newest: int): bool =
   runId >= 1 and status != U::NoRun and version >= 1 and newest >= version and s.owner >= 1
 
-pure def openRun(s: Sheet, runId: int, status: U::Status, version: int, newest: int): Moved =
+pure def openRun(s: Sheet, runId: U::RunId, status: U::Status, version: int, newest: int): Moved =
   val asked = R::ask(s.output)
   val silenced = if (s.speech.outcome == A::Sent) List(Silence({ id: s.speech.id })) else List()
   { state: { ...s, runId: runId, status: status, version: version, newest: newest, output: asked, text: NoOutput,

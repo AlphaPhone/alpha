@@ -58,7 +58,10 @@ jobs:
       contents: read
       actions: read
     if: github.event_name == 'push' || inputs.operation == 'build' || inputs.operation == ''
+    environment: turbo-cache-read
     env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_CACHE: ${{ secrets.TURBO_TOKEN != '' && 'local:rw,remote:r' || 'local:rw' }}
       ALPHA_APP_UPDATE_CANDIDATE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
       ELIZAOS_VERSION_CODE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_version_code || github.run_number }}
       ANDROID_NDK: /usr/local/lib/android/sdk/ndk/28.2.13676358
@@ -79,6 +82,13 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+          cache-cleanup: on-success
+          gradle-home-cache-excludes: |
+            caches/transforms-3
+            caches/transforms-4
+            caches/*/transforms
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -86,7 +96,14 @@ jobs:
       - name: Install pinned Android native toolchain
         timeout-minutes: 20
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          missing=()
+          [[ -r "$ANDROID_HOME/platforms/android-36/android.jar" ]] || missing+=('platforms;android-36')
+          [[ -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]] || missing+=('build-tools;36.0.0')
+          [[ -d "$ANDROID_HOME/ndk/28.2.13676358" ]] || missing+=('ndk;28.2.13676358')
+          [[ -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]] || missing+=('cmake;3.22.1')
+          if (( ${#missing[@]} )); then
+            sdkmanager "${missing[@]}"
+          fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
       - name: Provision build capacity on the disposable hosted runner
@@ -96,39 +113,83 @@ jobs:
             if [ -e "$unused" ]; then sudo rm -rf -- "$unused"; fi
           done
           df -h "$GITHUB_WORKSPACE"
-      - name: Install speech model converter dependencies
-        run: |
-          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
-          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
       - uses: ./.github/actions/setup
         with:
           job: resident-android
           verification: "false"
+          eliza: "true"
       - name: Verify zero Bun and signer record
         run: |
           pnpm no-bun
           python3 scripts/ci/app_update_producer.py signer-record apps/app/aosp/signing/release-signer.json
       - name: Prove offline pnpm workspace graph from restored store
+        env:
+          VIBESTACK_SKIP_PREPARE: "1"
         run: pnpm install --frozen-lockfile --offline
       - name: Prepare pinned Eliza checkout and verify Android inputs
         run: |
           pnpm eliza
           pnpm --filter @repo/app android inputs
+      - name: Compute pinned native voice cache key
+        id: voice-key
+        run: |
+          eliza_pin=$(node -p 'require("./eliza.lock.json").commit')
+          engine_pin=$(node -p 'require("./.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
+          script_hash=$(sha256sum apps/app/scripts/android.ts .eliza/packages/os/android/local-inference/engine.lock.json .eliza/packages/os/android/local-inference/scripts/build-native.ts 2>/dev/null | sha256sum | cut -d' ' -f1)
+          echo "key=android-voice-v1-${RUNNER_OS}-${RUNNER_ARCH}-${eliza_pin:0:12}-${engine_pin:0:12}-${script_hash:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Restore cached native voice libraries and models
+        id: restore-voice
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            apps/app/android/.cache/voice
+            apps/app/android/.cache/voice-engine
+            apps/app/android/.cache/voice-models
+          key: ${{ steps.voice-key.outputs.key }}
+      - name: Restore speech model converter Python wheels
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pip
+          key: android-pip-torch-v1-${{ runner.os }}-${{ runner.arch }}-py312-torch280
+      - name: Install speech model converter dependencies
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
+          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
       - name: Build and verify the resident launcher candidate APKs
         env:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           ELIZA_DEV_ALLOW_TEST_MOCKS: ""
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
         run: pnpm --filter @repo/app android build --release
+      - name: Save cached native voice libraries and models
+        if: >-
+          steps.restore-voice.outputs.cache-hit != 'true' &&
+          steps.voice-key.outputs.key != '' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            apps/app/android/.cache/voice
+            apps/app/android/.cache/voice-engine
+            apps/app/android/.cache/voice-models
+          key: ${{ steps.voice-key.outputs.key }}
       - name: Prepare verified Robolectric Android 35 framework jar
         run: bash scripts/ci/prepare-robolectric-android.sh "${HOME}/.m2/repository"
       - name: Run Alpha native JVM unit tests
         timeout-minutes: 15
         working-directory: apps/app/android
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
         run: |
           eliza_pin=$(node -p 'require(process.env.GITHUB_WORKSPACE + "/eliza.lock.json").commit')
           engine_pin=$(node -p 'require(process.env.GITHUB_WORKSPACE + "/.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
-          ./gradlew --no-daemon \
+          ./gradlew --no-daemon --build-cache \
             "-PelizaInferenceEngineDir=$PWD/.cache/voice-engine/$engine_pin" \
             "-PelizaParadeeNativeDir=$PWD/.cache/voice/$eliza_pin" \
             -PelizaSpeechBridgeCapacitor=true :app:testLauncherDebugUnitTest

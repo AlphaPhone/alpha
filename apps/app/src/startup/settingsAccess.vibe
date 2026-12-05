@@ -1,6 +1,7 @@
 // spec/app/startup/access.md, "Story: Look at access again"; spec/app/settings/index.md, "Story: Reach what another area owns"
 import type * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Access from "../../gen/app__startup__access.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import type { Actor } from "../../gen/app__startup__actor.ts"
 import type * as Steps from "../../gen/app__startup__steps.effect.vibe"
 import { Machine as Settings } from "../../gen/app__settings.effect.vibe"
@@ -13,7 +14,7 @@ import { say } from "../notices/index.vibe"
 import { Cloud } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
+import { type Job, affirmed, answer, contained, due, reacting, receipted, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { accessVersion, legacyAccessAsked, legacyAccessSteps, savedAccess } from "./accessProgress.vibe"
 import { StartupSignIn } from "./signIn.vibe"
 import { From } from "../runtime/index.vibe"
@@ -93,16 +94,21 @@ effect function check(key: Steps.Key, ticket: number, work: "Check" | "OpenSetti
     : { type: "answered", ticket, key, grant: grant.value.grant, on: grant.value.on, requestable: grant.value.requestable && !asked }
 }
 
-function carry(result: Access.Effect): Job<Access.Event, AccessWorld, SentBy<Actor>> {
+function carry(result: Access.Effect, proof: Accepted<"app__startup__access", Access.Event>): Job<Access.Event, AccessWorld, SentBy<Actor>> {
+  const filed = () => fileReceipt("app__startup__access", result.tag, proof)
+  const answered = (said: Access.Event) => said.type === "answered"
   return match (result) {
-    when { tag: "AccessStarted" }: run("access started", effect { try (try AccessStart).markReady() }, alpha);
-    when { tag: "Check", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "Check"), { type: "failed", ticket, key } as const, alpha);
-    when { tag: "OpenSettings", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "OpenSettings"), { type: "failed", ticket, key } as const, alpha);
-    when { tag: "Ask", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "Ask"), { type: "failed", ticket, key } as const, alpha);
-    when { tag: "Save", let ticket }: answer("save access", savedAccess(ticket), { type: "saved", ticket, ok: false, now: untimed }, alpha);
+    when { tag: "AccessStarted" }: run("access started", effect {
+      try (try AccessStart).markReady()
+      filed()
+    }, alpha);
+    when { tag: "Check", let key, let ticket }: answer(`access ${key}`, receipted(check(key, ticket, "Check"), answered, filed), { type: "failed", ticket, key } as const, alpha);
+    when { tag: "OpenSettings", let key, let ticket }: answer(`access ${key}`, receipted(check(key, ticket, "OpenSettings"), answered, filed), { type: "failed", ticket, key } as const, alpha);
+    when { tag: "Ask", let key, let ticket }: answer(`access ${key}`, receipted(check(key, ticket, "Ask"), answered, filed), { type: "failed", ticket, key } as const, alpha);
+    when { tag: "Save", let ticket }: answer("save access", receipted(savedAccess(ticket), affirmed, filed), { type: "saved", ticket, ok: false, now: untimed }, alpha);
     when { tag: "GoHome" }: run("access home", effect {
       const covered = try accessCover()
-      try ignore((try Shell).send({ type: "goHome" }, (where) => !covered(where)))
+      if (Exit.isSuccess(try exit((try Shell).send({ type: "goHome" }, (where) => !covered(where))))) filed()
     }, alpha);
   }
 }
@@ -171,11 +177,11 @@ effect function checkStale(current: () => boolean = () => true): void!!Access.Ma
 export const openReview = effect {
   const shell = try Shell
   const settings = try Settings
-  const covered = try accessCover()
+  const device = try Device
   const route = (try shell.get()).route
   const here = () => {
     const where = Effect.runSync(shell.get())
-    return where.route === route && showing(where, "Settings") && !covered(where) && Effect.runSync(settings.get()).page === "Privacy"
+    return where.route === route && showing(where, "Settings") && Effect.runSync(device.showing()) && Effect.runSync(settings.get()).page === "Privacy"
   }
   if (!here()) return
   try (try AccessStart).ready()
@@ -212,7 +218,7 @@ const revisiting = started(effect {
   })
 }, "settings access review lifecycle")
 
-// spec/app/startup/access.md, "An access the image granted ahead passes by itself, as continued, unless Android's prompt or a request is waiting"
+// spec/app/startup/access.md, "An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting"
 const progressing = started(effect {
   try (try AccessStart).ready()
   const access = try Access.Machine
@@ -220,7 +226,7 @@ const progressing = started(effect {
   try Stream.runForEach(access.changes, effect (state) => {
     if (!covered() && Access.canPass(state)) try ignore(access.send({ type: "pass", now: untimed }, alpha, () => !covered()))
   })
-}, "passing the accesses the image granted ahead")
+}, "passing the accesses Android already allows")
 
 export const reviewBack = effect {
   const access = try Access.Machine
@@ -230,11 +236,12 @@ export const reviewBack = effect {
 
 // spec/app/startup/access.md, "Alpha starts, or starts again, with the choices last saved and every asking Android showed, and reads every access again"
 /** Begin this run's walkthrough for `phone` and `pregrants`, then check every offered access. */
-export effect function beginWalkthrough(phone: boolean, pregrants: boolean): void!!Access.Machine {
+export effect function beginWalkthrough(phone: boolean, pregrants: boolean): boolean!!Access.Machine {
   const access = try Access.Machine
-  if (!Access.canBegin(try access.get())) return
-  try ignore(access.send({ type: "begin", phone, pregrants, now: untimed }, alpha))
+  if (!Access.canBegin(try access.get())) return false
+  const begun = Exit.isSuccess(try exit(access.send({ type: "begin", phone, pregrants, now: untimed }, alpha)))
   try checkStale()
+  return begun
 }
 
 /** One Access machine for startup and the owner's Settings review. */

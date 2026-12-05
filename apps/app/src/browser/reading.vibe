@@ -6,7 +6,8 @@ import { Machine as Tabs } from "../../gen/app__browser.effect.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import type { BrowserPageOffer } from "../assistant/talk.vibe"
-import { MediaHandoff, type ReviewedDraft } from "../assistant/attachments.vibe"
+import type { ReviewedDraft } from "../assistant/attachments.vibe"
+import { MediaHandoff } from "../assistant/handoff.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { nativeBrowserPage, TabHost } from "../platform/index.vibe"
@@ -17,6 +18,65 @@ import { type NativePageSpeech, VoiceBridge } from "../platform/index.vibe"
 import { type Job, answer, contained, reacting, run, started, stop, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { idOf, pageOf, Pages, presentForAction } from "./browser.vibe"
+
+export type NativeReadingOverlay =
+  | {
+      readonly kind: "review"
+      readonly requestId: string
+      readonly question: boolean
+      readonly source: string
+      readonly voiceOrigin?: string
+      readonly text: string
+      readonly truncated: boolean
+    }
+  | {
+      readonly kind: "speaking"
+      readonly requestId: string
+      readonly onDevice: boolean
+    }
+
+export type ReadingOverlayEvent =
+  | { readonly active: false; readonly requestId?: string }
+  | { readonly active: true; readonly overlay: NativeReadingOverlay }
+
+function nonEmptyField(record: Record<string, unknown>, key: string): string | undefined {
+  const raw = record[key]
+  return typeof raw === "string" && raw.trim() !== "" ? raw : undefined
+}
+
+/** Decode a native `AlphaBrowser` `readingOverlay` event bound to `expectedSession`. */
+export function decodeReadingOverlay(raw: unknown, expectedSession: string): ReadingOverlayEvent | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined
+  const record = raw as Record<string, unknown>
+  if (nonEmptyField(record, "session") !== expectedSession) return undefined
+  const requestId = nonEmptyField(record, "requestId")
+  if (record.active === false) {
+    return { active: false, ...(requestId === undefined ? {} : { requestId }) }
+  }
+  if (record.active !== true || requestId === undefined) return undefined
+  if (record.kind === "speaking") {
+    return { active: true, overlay: { kind: "speaking", requestId, onDevice: record.onDevice === true } }
+  }
+  if (record.kind === "review") {
+    const source = nonEmptyField(record, "source")
+    const text = nonEmptyField(record, "text")
+    if (source === undefined || text === undefined) return undefined
+    const voiceOrigin = nonEmptyField(record, "voiceOrigin")
+    return {
+      active: true,
+      overlay: {
+        kind: "review",
+        requestId,
+        question: record.question === true,
+        source,
+        ...(voiceOrigin === undefined ? {} : { voiceOrigin }),
+        text,
+        truncated: record.truncated === true,
+      },
+    }
+  }
+  return undefined
+}
 
 type Page = BrowserPageBinding | FrameRequest
 type BoundPage = {
@@ -41,6 +101,12 @@ export service PageReading {
     readonly subscribe: (listener: () => void) => () => void
     readonly check: () => Promise<ReadingSupport>
   }
+  readonly overlay: {
+    readonly snapshot: () => NativeReadingOverlay | undefined
+    readonly subscribe: (listener: () => void) => () => void
+    readonly apply: (event: ReadingOverlayEvent) => void
+    readonly respond: (approved: boolean) => void
+  }
 }
 
 type Surface = Tabs | Pages | Shell | TabHost | Device
@@ -48,9 +114,16 @@ type Inputs = Surface | Reader.Machine | PageReading | MediaHandoff | Agent | Vo
 
 const proposed = "Summarize this excerpt."
 const pageReading = Layer.effect(PageReading, effect {
-  const plugin = Option.getOrUndefined((try TabHost).plugin)
+  const host = try TabHost
+  const plugin = Option.getOrUndefined(host.plugin)
+  const session = host.session.session
   return try sync(() => {
     const listeners = new Set<() => void>()
+    const overlayListeners = new Set<() => void>()
+    let currentOverlay: NativeReadingOverlay | undefined
+    const notifyOverlay = () => {
+      for (const listener of overlayListeners) listener()
+    }
     const probe = createReadingSupport(() => plugin?.readingSupport() ?? Promise.resolve(undefined), () => {
       for (const listener of listeners) listener()
     })
@@ -63,6 +136,36 @@ const pageReading = Layer.effect(PageReading, effect {
           return () => { listeners.delete(listener) }
         },
         check: () => probe.check(),
+      },
+      overlay: {
+        snapshot: () => currentOverlay,
+        subscribe(listener: () => void) {
+          overlayListeners.add(listener)
+          return () => { overlayListeners.delete(listener) }
+        },
+        apply(event: ReadingOverlayEvent) {
+          if (!event.active) {
+            if (currentOverlay === undefined) return
+            if (event.requestId !== undefined && currentOverlay.requestId !== event.requestId) return
+            currentOverlay = undefined
+            notifyOverlay()
+            return
+          }
+          currentOverlay = event.overlay
+          notifyOverlay()
+        },
+        respond(approved: boolean) {
+          const active = currentOverlay
+          if (active === undefined) return
+          currentOverlay = undefined
+          notifyOverlay()
+          if (plugin === undefined) return
+          if (plugin.respondReading !== undefined) {
+            void plugin.respondReading({ session, requestId: active.requestId, approved }).catch(() => undefined)
+          } else if (!approved) {
+            void plugin.cancelReading({ session }).catch(() => undefined)
+          }
+        },
       },
     }
   })
@@ -423,7 +526,17 @@ export effect function askAboutPage(tab: number): boolean!!(Inputs | Toasts | Sa
   })
 }
 
+const overlayEvents = started(effect {
+  const host = try TabHost
+  const { overlay } = try PageReading
+  try Stream.runForEach(host.told, effect (said) => {
+    if (said.kind !== "readingOverlay") return
+    const decoded = decodeReadingOverlay(said.raw, host.session.session)
+    if (decoded !== undefined) try sync(() => overlay.apply(decoded))
+  })
+}, "bridging native Browser reading overlays")
+
 /** Owns the single reviewed excerpt and its accepted text. */
-export const reading = Layer.provideMerge(together(reacting(Reader, { carry }), retired, phoneApproval, supportInView), pageReading)
+export const reading = Layer.provideMerge(together(reacting(Reader, { carry }), retired, phoneApproval, supportInView, overlayEvents), pageReading)
 
 export { SENSITIVE_READING_MESSAGE }

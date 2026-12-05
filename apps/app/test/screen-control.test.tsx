@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun } from "@elizaos/agent";
-import { BrowserReview } from "@repo/ui";
+import { BrowserReview, Tabs, TabsContent } from "@repo/ui";
 import { ManagedRuntime } from "effect";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Conversation from "../gen/app__assistant.effect.vibe";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { underAct } from "./alpha.tsx";
 
 underAct();
@@ -107,6 +108,26 @@ describe("screen-dom and screen-control security hardening", () => {
       const choice = chooseScreenControl(choices, label, false);
       expect(choice.kind === "one" && choice.control.element).toBe(dialog.querySelectorAll("button")[index]);
     }
+
+    document.body.innerHTML = "";
+    const phone = createRoot(mountPage(""));
+    act(() => {
+      phone.render(
+        <Tabs value="Recents">
+          <PhoneTabs title="Phone" contacts voicemail unheard={false} />
+          <TabsContent value="Recents"><p>No recent calls</p></TabsContent>
+          <TabsContent value="Keypad" data-screen-withheld=""><button type="button">7</button></TabsContent>
+          <TabsContent value="Voicemail" data-screen-withheld=""><button type="button">Voicemail from Ana Torres</button></TabsContent>
+        </Tabs>,
+      );
+    });
+    const phoneSeen = seeScreen(document);
+    expect(phoneSeen?.controls.map(({ control }) => `${control.role}:${control.label}`)).toEqual(["tab:Recents", "tab:Keypad", "tab:Voicemail", "tab:Contacts"]);
+    expect(phoneSeen?.text).not.toContain("Ana Torres");
+    const keypadTab = phoneSeen?.controls.find(({ control }) => control.label === "Keypad")?.element;
+    if (!(keypadTab instanceof HTMLElement)) throw new Error("expected the Keypad tab");
+    expect(isScreenTargetProtected(keypadTab)).toBe(false);
+    act(() => { phone.unmount(); });
   });
 
   it('classifies destructive and outward controls including BrowserReview confirm actions so unreviewed runs are blocked (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', () => {

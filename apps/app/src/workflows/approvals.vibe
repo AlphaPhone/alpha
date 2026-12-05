@@ -20,7 +20,7 @@ import { WorkflowsApi } from "./api.vibe"
 import { HistoryWordsPort, type RunVisibility, workflowsVisible } from "./history.vibe"
 import { Rows } from "./list.vibe"
 import { stopWorkflowStepSpeech } from "./presentation.vibe"
-import type { MediaHandoff } from "../assistant/attachments.vibe"
+import type { MediaHandoff } from "../assistant/handoff.vibe"
 import { type ApprovalPresentation, WorkflowTaps, approvalNoticesAvailable, approvalPresentation, currentTap, offerApprovalNotice, sameApprovalTap, settleWorkflowTap, withdrawApprovalNotice } from "./native-approval.vibe"
 
 interface Pending {

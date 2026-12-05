@@ -68,6 +68,7 @@ export const project = ({ root, tests = TESTS, plugins = [], generated = true }:
     const browser = wantsBrowserProject(process.argv) && fs.globSync(BROWSER, { cwd: root }).length > 0;
     const selected = mode === "nightly" ? "nightly" : "normal", receipt = testReceipt(root, selected);
     let fingerprint: string | undefined, complete = false;
+    let activeShard: { readonly index: number; readonly count: number } | undefined;
     let vitestCtx: { filenamePattern?: readonly string[] } | undefined;
     const scheduled = new Set<string>();
     const underSpecCheck = (() => {
@@ -85,9 +86,14 @@ export const project = ({ root, tests = TESTS, plugins = [], generated = true }:
         const config = ctx.config as typeof ctx.config & { _cliFilters?: readonly string[]; standalone?: boolean };
         vitestCtx = ctx as typeof ctx & { filenamePattern?: readonly string[] };
         if ((mode !== "test" && mode !== "nightly") || config.project.some((name) => name !== "node" && name !== "!browser")) return;
-        fs.rmSync(receipt, { force: true });
+        activeShard = config.shard && Number.isInteger(config.shard.index) && Number.isInteger(config.shard.count) && config.shard.index >= 1 && config.shard.count >= 1
+          ? { index: config.shard.index, count: config.shard.count } : undefined;
+        const targetReceipt = activeShard
+          ? path.join(root, ".cache", `test-result-${selected}-shard-${activeShard.index}-of-${activeShard.count}.json`)
+          : receipt;
+        fs.rmSync(targetReceipt, { force: true });
         if (underSpecCheck || config.allowOnly || config.watch || config.standalone || config.filters?.length || config._cliFilters?.length || vitestCtx.filenamePattern?.length
-          || config.testNamePattern || config.related?.length || config.changed || config.shard || config.cliExclude?.length || config.tagsFilter?.length) return;
+          || config.testNamePattern || config.related?.length || config.changed || config.cliExclude?.length || config.tagsFilter?.length) return;
         fingerprint = withCheckMemo(() => testInputs(root, selected));
       },
       onTestRunStart(specifications) {
@@ -100,6 +106,11 @@ export const project = ({ root, tests = TESTS, plugins = [], generated = true }:
         if (!complete || reason !== "passed" || errors.length || modules.length !== scheduled.size
           || modules.some((module) => !module.ok() || !scheduled.has(module.moduleId))
           || fingerprint !== withCheckMemo(() => testInputs(root, selected))) return;
+        if (activeShard) {
+          const shardReceipt = path.join(root, ".cache", `test-result-${selected}-shard-${activeShard.index}-of-${activeShard.count}.json`);
+          writeWhole(shardReceipt, JSON.stringify({ fingerprint, shard: activeShard.index, count: activeShard.count }));
+          return;
+        }
         writeWhole(receipt, JSON.stringify({ fingerprint }));
       },
     };

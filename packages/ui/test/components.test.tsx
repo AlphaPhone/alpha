@@ -60,6 +60,7 @@ vi.mock("maplibre-gl", () => {
   };
 });
 
+import { AssistantChatActions, MessageAttachmentsMenu } from "../src/components/assistant/AssistantChatActions.tsx";
 import { AssistantDeviceReceipt } from "../src/components/assistant/AssistantDeviceReceipt.tsx";
 import { AssistantGrabber, type AssistantRelease } from "../src/components/assistant/AssistantGrabber.tsx";
 import { AssistantMessage } from "../src/components/assistant/AssistantMessage.tsx";
@@ -70,11 +71,17 @@ import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar
 import { CalendarChip, CalendarDayChips, CalendarFormPage } from "../src/components/calendar/CalendarForm.tsx";
 import { aboveDockFootPadding, dockReserve } from "../src/lib/styles.ts";
 import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
+import { InboxAccountList } from "../src/components/inbox/InboxAccountList.tsx";
 import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
+import { Avatar } from "../src/components/Avatar.tsx";
+import { AttachMediaSheet } from "../src/components/messaging/AttachMediaSheet.tsx";
 import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
+import { ChatTimeline } from "../src/components/messaging/ChatTimeline.tsx";
+import { ConversationRow } from "../src/components/messaging/ConversationRow.tsx";
+import { formatDateDivider, formatListTime } from "../src/components/messaging/formatTime.ts";
 import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
@@ -460,6 +467,49 @@ describe("UI component contracts", () => {
     expect(container.querySelector("[role=menu]")).toBeNull();
   });
 
+  // spec/app/assistant/reply.md, "Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text"
+  it("renders Alpha Markdown safely without HTML injection, holds back unclosed streaming marks, and keeps owner messages literal", () => {
+    const opened: string[] = [];
+    const reply = [
+      "The photo shows a **red circle** and *soft* light using `alpha status`.",
+      "",
+      "- **Check Alpha Phone** at https://example.com/status",
+      "- Read [Example Domain](https://example.com/) or [blocked](javascript:alert(1))",
+      "",
+      "Keep 2 * 3 = 6 and **unclosed and <script>alert(1)</script> literal.",
+    ].join("\n");
+    const container = render(
+      <>
+        <AssistantMessage author="alpha" text={reply} onOpenLink={(href) => { opened.push(href); }} />
+        <AssistantMessage author="alpha" text="Checking **Examp" streaming />
+        <AssistantMessage author="owner" text="Keep **owner** text literal" />
+      </>,
+    );
+    const [alphaReply, streamingReply, ownerReply] = [...container.querySelectorAll("article")];
+    expect([...(alphaReply?.querySelectorAll("strong") ?? [])].map((el) => el.textContent)).toEqual(["red circle", "Check Alpha Phone"]);
+    expect([
+      alphaReply?.querySelector("em")?.textContent,
+      alphaReply?.querySelector("code")?.textContent,
+      alphaReply?.querySelectorAll("ul > li").length,
+      alphaReply?.querySelector("script"),
+      [...(alphaReply?.querySelectorAll("a") ?? [])].map((el) => [el.getAttribute("href"), el.textContent]),
+    ]).toEqual([
+      "soft",
+      "alpha status",
+      2,
+      null,
+      [["https://example.com/status", "https://example.com/status"], ["https://example.com/", "Example Domain"]],
+    ]);
+    expect(alphaReply?.textContent).toContain("2 * 3 = 6 and **unclosed and <script>alert(1)</script> literal.");
+    expect(alphaReply?.textContent).not.toContain("**red circle**");
+
+    act(() => { alphaReply?.querySelectorAll("a")[1]?.click(); });
+    expect(opened).toEqual(["https://example.com/"]);
+
+    expect(streamingReply?.textContent).toBe("Checking Examp");
+    expect([ownerReply?.querySelector("strong"), ownerReply?.textContent]).toEqual([null, "Keep **owner** text literal"]);
+  });
+
   // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
   it("applies clamped asymmetric bottom padding to fitBounds when fitting map points above a bottom sheet", () => {
     mapState.containerHeight = 915;
@@ -678,6 +728,57 @@ describe("UI component contracts", () => {
     expect(onCompose).toHaveBeenCalledTimes(1);
   });
 
+  // spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers"
+  it("highlights the active Google account chip and renders the multi-account chooser inside main without duplicating top account chips", () => {
+    const onChooseAccount = vi.fn();
+    const onAddAccount = vi.fn();
+    const accounts = [
+      { id: "1", email: "personal@alpha.test", grant: { read: true, send: true, modify: true } },
+      { id: "2", email: "work@alpha.test", grant: { read: true, send: true, modify: true } },
+    ];
+
+    const chooserHost = render(
+      <InboxListScreen
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        accounts={accounts}
+        onChooseAccount={onChooseAccount}
+        onAddAccount={onAddAccount}
+        chooser={<InboxAccountList surface="card" accounts={accounts} onChoose={onChooseAccount} onAddAccount={onAddAccount} />}
+      />,
+    );
+    expect(chooserHost.querySelector('[role="group"][aria-label="Mail actions"]')).toBeNull();
+    const main = chooserHost.querySelector("main");
+    expect(main).not.toBeNull();
+    expect(main?.textContent).toContain("personal@alpha.test");
+    expect(main?.textContent).toContain("Add another Google account");
+    const workRow = [...(main?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((el) => el.textContent?.includes("work@alpha.test"));
+    expect(workRow).toBeDefined();
+    act(() => { workRow?.click(); });
+    expect(onChooseAccount).toHaveBeenCalledWith("2");
+
+    const activeHost = render(
+      <InboxListScreen
+        account="work@alpha.test"
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        accounts={accounts}
+        onChooseAccount={onChooseAccount}
+        onAddAccount={onAddAccount}
+      />,
+    );
+    const personalChip = activeHost.querySelector<HTMLButtonElement>('button[aria-label="personal@alpha.test"]');
+    const workChip = activeHost.querySelector<HTMLButtonElement>('button[aria-label="work@alpha.test"]');
+    expect(personalChip?.getAttribute("aria-pressed")).toBe("false");
+    expect(workChip?.getAttribute("aria-pressed")).toBe("true");
+    expect(workChip?.className).toContain("aria-pressed:bg-foreground");
+    expect(workChip?.className).toContain("aria-pressed:text-background");
+  });
+
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
   it("uses ChevronLeft for the AuthStepFrame back button", () => {
     const onBack = vi.fn();
@@ -688,5 +789,209 @@ describe("UI component contracts", () => {
     expect(back?.querySelector("svg")?.classList.contains("lucide-arrow-left")).toBe(false);
     act(() => { back?.click(); });
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("strips parenthetical suffixes and leading symbols in Avatar initials while preserving single-symbol fallbacks and rounded shape", () => {
+    const container = render(
+      <>
+        <Avatar name="nubs (you)" />
+        <Avatar name="Ana Lima (Admin)" shape="rounded" />
+        <Avatar name="#general" />
+        <Avatar name="#" />
+      </>,
+    );
+    const avatars = [...container.querySelectorAll<HTMLElement>('[role="img"]')];
+    expect(avatars.map((el) => el.textContent)).toEqual(["N", "AL", "G", "#"]);
+    expect(avatars[1]?.className).toContain("rounded-md");
+  });
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("formats smart list timestamps and date divider pills across today, yesterday, week, year, and prior years", () => {
+    const now = new Date(2026, 11, 3, 14, 30, 0).getTime();
+    const today = new Date(2026, 11, 3, 9, 15, 0).getTime();
+    const yesterday = new Date(2026, 11, 2, 18, 0, 0).getTime();
+    const olderThisYear = new Date(2026, 9, 5, 11, 0, 0).getTime();
+    const lastYear = new Date(2025, 10, 14, 11, 0, 0).getTime();
+
+    expect(formatDateDivider(today, now)).toBe("Today");
+    expect(formatDateDivider(yesterday, now)).toBe("Yesterday");
+    expect(formatDateDivider(olderThisYear, now)).toContain("Oct");
+    expect(formatDateDivider(lastYear, now)).toContain("2025");
+
+    expect(formatListTime(today, now)).toMatch(/\d{1,2}:\d{2}/);
+    expect(formatListTime(yesterday, now)).not.toMatch(/\d{1,2}:\d{2}/);
+    expect(formatListTime(olderThisYear, now)).toContain("Oct");
+    expect(formatListTime(lastYear, now)).toContain("25");
+  });
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("renders compact channel rows without visual double hash, date divider pills, zero avatar gutter when showAvatar is false, and unified ChatComposer dock mark", () => {
+    const onReact = vi.fn();
+    const onReply = vi.fn();
+    const onCopy = vi.fn();
+    const onForward = vi.fn();
+    const onPin = vi.fn();
+    const onAttach = vi.fn();
+    const rowHost = render(<ConversationRow title="#design" kind="channel-public" density="compact" unreadCount={2} />);
+    const rowBtn = rowHost.querySelector("button")!;
+    expect(rowBtn.querySelector(".sr-only")?.textContent).toBe("#design");
+    expect(rowBtn.querySelector(".sr-only")?.nextElementSibling?.textContent).toBe("design");
+    expect(rowBtn.className).toContain("min-h-12");
+
+    const timelineHost = render(
+      <ChatTimeline
+        layout="bubble"
+        actionPresentation="sheet"
+        replyLabel="Reply in thread"
+        messages={[
+          {
+            id: 1,
+            sender: "Alex",
+            own: false,
+            showAvatar: false,
+            showSender: false,
+            dateLabel: "Yesterday",
+            time: "18:00",
+            body: "Old message",
+            edited: false,
+            pinned: true,
+            reactions: [{ emoji: "👍", count: 1, reacted: false }],
+            canReply: true,
+            canCopy: true,
+            canForward: true,
+            canPin: true,
+            canReact: true,
+            canEdit: false,
+            canRemove: false,
+          },
+          {
+            id: 2,
+            sender: "You",
+            own: true,
+            dateLabel: "Today",
+            time: "09:15",
+            status: "sent",
+            body: "Fresh reply",
+            edited: false,
+            reactions: [],
+            canReply: true,
+            canCopy: true,
+            canForward: true,
+            canPin: true,
+            canReact: true,
+            canEdit: true,
+            canRemove: true,
+          },
+        ]}
+        onReply={onReply}
+        onCopy={onCopy}
+        onForward={onForward}
+        onPin={onPin}
+        onReact={onReact}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const separators = [...timelineHost.querySelectorAll('[role="separator"]')];
+    expect(separators.map((el) => el.textContent)).toEqual(["Yesterday", "Today"]);
+    const firstArticle = timelineHost.querySelector('[data-message-id="1"]')!;
+    expect(firstArticle.querySelector('[role="img"][aria-label="Alex"]')).toBeNull();
+    expect(firstArticle.querySelector('[role="img"][aria-label="Pinned"]')).not.toBeNull();
+    expect(firstArticle.querySelector('button[aria-label="Add reaction"]')).not.toBeNull();
+    act(() => { firstArticle.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]')!.click(); });
+    const menuItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(menuItems.some((el) => el.textContent === "Reply in thread")).toBe(true);
+    expect(menuItems.some((el) => el.textContent === "Forward")).toBe(true);
+    expect(menuItems.some((el) => el.textContent === "Unpin")).toBe(true);
+    const copyItem = menuItems.find((el) => el.textContent === "Copy");
+    expect(copyItem).toBeDefined();
+    act(() => { copyItem!.click(); });
+    expect(onCopy).toHaveBeenCalledWith(1);
+    act(() => { firstArticle.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]')!.click(); });
+    const forwardItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Forward");
+    act(() => { forwardItem!.click(); });
+    expect(onForward).toHaveBeenCalledWith(1);
+    act(() => { firstArticle.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]')!.click(); });
+    const unpinItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Unpin");
+    act(() => { unpinItem!.click(); });
+    expect(onPin).toHaveBeenCalledWith(1, true);
+    const ownBubble = timelineHost.querySelector('[data-message-id="2"] [data-alpha-bubble="own"]')!;
+    expect(ownBubble.className).toContain("bg-primary");
+    expect(ownBubble.className).toContain("text-primary-foreground");
+
+    const composerHost = render(
+      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onAttach} attachLabel="Attach media" />,
+    );
+    expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
+    const attachBtn = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]');
+    expect(attachBtn).not.toBeNull();
+    act(() => { attachBtn!.click(); });
+    expect(onAttach).toHaveBeenCalledTimes(1);
+    render(<div />);
+    expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(false);
+  });
+
+  // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
+  it("renders unified bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
+    const onAttach = vi.fn();
+    const onSearch = vi.fn();
+    const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
+    const askTrigger = askHost.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]')!;
+    act(() => {
+      askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).not.toBeNull();
+    const askItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
+    act(() => { askItems[0].click(); });
+    expect(onAttach).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+
+    const onCamera = vi.fn();
+    const onFiles = vi.fn();
+    const msgHost = render(<MessageAttachmentsMenu media={{ camera: onCamera, files: onFiles }} />);
+    const msgTrigger = msgHost.querySelector<HTMLButtonElement>('button[aria-label="Message attachments"]')!;
+    act(() => { msgTrigger.click(); });
+    expect(document.querySelector('[data-alpha-attach-sheet="messages"]')).not.toBeNull();
+    const msgItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(msgItems.map((el) => el.textContent)).toEqual(["Add media", "Camera"]);
+    act(() => { msgItems[0].click(); });
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    const emptyMsgHost = render(<MessageAttachmentsMenu />);
+    expect(emptyMsgHost.querySelector('button[aria-label="Message attachments"]')).toBeNull();
+
+    const onComposerAttach = vi.fn();
+    const composerHost = render(
+      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onComposerAttach} attachLabel="Attach media" />,
+    );
+    const attachButton = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]')!;
+    expect(attachButton).not.toBeNull();
+    act(() => { attachButton.click(); });
+    expect(onComposerAttach).toHaveBeenCalledTimes(1);
+
+    const onSubmit = vi.fn();
+    render(
+      <AttachMediaSheet
+        open
+        onOpenChange={noop}
+        title="Send to #design"
+        tiles={[]}
+        staged={{
+          fileName: "spec.pdf",
+          detail: "2.1 MB · application/pdf",
+          icon: <Bell aria-hidden />,
+          caption: "Draft",
+          onCaptionChange: noop,
+          onClear: noop,
+          submitLabel: "Send file",
+          onSubmit,
+        }}
+      />,
+    );
+    const submitBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Send file");
+    expect(submitBtn).toBeDefined();
+    act(() => { submitBtn!.click(); });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });

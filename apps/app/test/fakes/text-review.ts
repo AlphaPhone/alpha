@@ -8,7 +8,11 @@ const key = "a".repeat(64);
 const attemptId = "device-attempt-1";
 
 type Sms = Extract<DeviceOperation, { type: "sms_send" }>;
-type ReviewOperation = Extract<DeviceOperation, { type: "sms_send" | "sms_compose" | "sms_reply_selected" | "sms_latest_sender" | "messages_read_selected" | "messages_read_recent" | "calls_read_recent" | "voicemail_read_selected" | "voicemail_delete_selected" | "files_filter" | "files_open" | "files_move" | "files_share" | "files_trash" | "files_folder_create" | "browser_navigate" | "browser_search" | "browser_tab_new" | "browser_tab_switch" | "browser_tab_close" | "browser_tabs_show" | "browser_find" | "browser_history" | "photos_share" | "photos_album_create" | "camera_capture_photo" | "calendar_availability" | "calendar_read_day" | "calendar_edit_local" | "create_note" | "post_notification" | "speak_text" | "screen_press" | "screen_fill" | "system_volume" | "system_appearance" | "system_text_size" }>;
+type ReviewOperation = Extract<DeviceOperation, { type: "contact_create" | "sms_send" | "sms_compose" | "sms_reply_selected" | "sms_latest_sender" | "messages_read_selected" | "messages_read_recent" | "calls_read_recent" | "voicemail_read_selected" | "voicemail_delete_selected" | "files_filter" | "files_open" | "files_move" | "files_share" | "files_trash" | "files_folder_create" | "browser_navigate" | "browser_search" | "browser_tab_new" | "browser_tab_switch" | "browser_tab_close" | "browser_tabs_show" | "browser_find" | "browser_history" | "photos_share" | "photos_album_create" | "camera_capture_photo" | "calendar_availability" | "calendar_read_day" | "calendar_edit_local" | "create_note" | "post_notification" | "speak_text" | "screen_press" | "screen_fill" | "system_volume" | "system_appearance" | "system_text_size"
+  | "notes_move" | "notes_folder_create" | "notes_restore"
+  | "phone_keypad" | "phone_dial" | "phone_call"
+  | "calendar_create_local" | "calendar_read_next" | "calendar_create" | "calendar_read_selected" | "calendar_update" | "calendar_delete" | "calendar_named" | "read_calendar_range"
+  | "photos_filter" | "photos_open" | "photo_library_search" | "photo_library_inspect" | "photo_library_select" | "photo_library_review" }>;
 interface ReadOrigin { readonly version: 1; readonly requestId: string; readonly conversationId: string; readonly inReplyTo: string }
 
 type Confirmation = Pick<Sms, "recipients" | "body" | "subscriptionId"> & { operationId: string; confirm(): void };
@@ -37,7 +41,7 @@ export function textReview(agentId: string, id: string, operation: ReviewOperati
     decisionGate: undefined as Promise<void> | undefined,
     claims: [] as string[],
     receipts: [] as unknown[],
-    /** Further pending proposals the resident lists after this one, each run as the first one is. */
+    /** Further pending proposals the resident lists after this one, each decided, claimed and answered as this one is. */
     others: [] as { id: string; digest: string; state: string; expiresAt: string; payload: { installationId: string; enrollmentId: string; operation: ReviewOperation | DeviceOperation; requestMessageId?: string } }[],
   };
 }
@@ -73,7 +77,11 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
   const { agentId, proposal } = review;
   const operation = proposal.payload.operation;
   const files = ["files.browser.v1", "files.shown-target.v1"];
+  const notes = ["notes.organize.v1"];
+  const calendar = ["calendar.local-event.v1", "calendar.create.v1", "calendar.next-read.v1", "calendar.named-read.v1", "device.named-target.v1"];
+  const photos = ["photos.library.v1", "photos.view.v1"];
   const baseCapabilities = {
+    contact_create: ["contacts.draft.v1"],
     sms_send: ["sms.send.v1"],
     sms_compose: ["sms.compose.v1", "sms.compose.v2"],
     sms_reply_selected: ["sms.compose.v1"],
@@ -83,6 +91,9 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
     calls_read_recent: ["calls.recent-read.v1"],
     voicemail_read_selected: ["voicemail.read.v1"],
     voicemail_delete_selected: ["voicemail.delete.v1"],
+    phone_keypad: ["phone.keypad.v1"],
+    phone_dial: ["phone.dial.v1"],
+    phone_call: ["phone.call.v1"],
     files_filter: files,
     files_open: files,
     files_move: files,
@@ -111,6 +122,23 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
     system_volume: ["system.controls.v1"],
     system_appearance: ["system.controls.v1"],
     system_text_size: ["system.controls.v1"],
+    notes_move: notes,
+    notes_folder_create: notes,
+    notes_restore: notes,
+    calendar_create_local: calendar,
+    calendar_read_next: calendar,
+    calendar_create: calendar,
+    calendar_read_selected: calendar,
+    calendar_update: calendar,
+    calendar_delete: calendar,
+    calendar_named: calendar,
+    read_calendar_range: calendar,
+    photos_filter: photos,
+    photos_open: photos,
+    photo_library_search: photos,
+    photo_library_inspect: photos,
+    photo_library_select: photos,
+    photo_library_review: photos,
   }[operation.type];
   const capabilities = [...new Set([...baseCapabilities, ...review.extraCapabilities])];
   const prefix = "/api/client-devices/";
@@ -137,17 +165,14 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
       const listed = (): Response => {
         if (review.workflow !== undefined && !review.workflow.offered()) return Response.json({ proposals: [] });
         const payload = { ...proposal.payload, ...(review.workflow === undefined ? {} : { workflow: review.workflow.binding }) };
-        const listing = (one: typeof proposal | TextReviewScene["others"][number]) => ({
-          ...one,
-          execution: ["executing", "reconciliation_required", "done"].includes(one.state) ? { attemptId } : undefined,
-          ...(review.readOrigin === undefined ? {} : { readReplyOrigin: review.readOrigin }),
-        });
-        return Response.json({ proposals: [{ ...listing(proposal), payload }, ...review.others.map(listing)] });
+        const execution = ["executing", "reconciliation_required", "done"].includes(proposal.state) ? { attemptId } : undefined;
+        const others = review.others.map((one) => ["executing", "reconciliation_required", "done"].includes(one.state) ? { ...one, execution: { attemptId } } : one);
+        return Response.json({ proposals: [{ ...proposal, payload, execution, ...(review.readOrigin === undefined ? {} : { readReplyOrigin: review.readOrigin }) }, ...others] });
       };
       return review.proposalsGate === undefined ? listed() : review.proposalsGate.then(listed);
     }
-    const target = [review.proposal, ...review.others].find(({ id }) => resource.startsWith(`proposals/${id}/`));
-    if (request.method !== "POST" || target === undefined) return reject(404);
+    const target = request.method === "POST" ? [proposal, ...review.others].find((one) => resource.startsWith(`proposals/${one.id}/`)) : undefined;
+    if (target === undefined) return reject(404);
     const step = resource.split("/").at(-1);
     return readJsonBody(request).then(async (body) => {
       if (body.digest !== target.digest) return reject(409);
@@ -171,16 +196,17 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
         review.receipts.push(body.receipt);
         target.state = typeof body.receipt === "object" && body.receipt !== null && "outcome" in body.receipt && body.receipt.outcome === "unknown"
           ? "reconciliation_required" : "done";
-        review.workflow?.answered?.();
+        if (target === proposal) review.workflow?.answered?.();
         return Response.json({ digest: target.digest, proposal: target });
       }
+      if (target !== proposal) return reject(409);
       const origin = review.readOrigin;
-      if (step === "read-completion" && target.state === "done" && origin !== undefined && body.version === origin.version
-        && body.proposalId === target.id && body.attemptId === attemptId && body.requestId === origin.requestId
+      if (step === "read-completion" && proposal.state === "done" && origin !== undefined && body.version === origin.version
+        && body.proposalId === proposal.id && body.attemptId === attemptId && body.requestId === origin.requestId
         && body.conversationId === origin.conversationId && body.inReplyTo === origin.inReplyTo
-        && review.journal.get(target.id)?.acknowledged === true) {
+        && review.journal.get(proposal.id)?.acknowledged === true) {
         review.completions.push(body);
-        return Response.json({ reply: { ...origin, messageId: `${target.id}-answer`, text: "The reviewed read answered the original request." } });
+        return Response.json({ reply: { ...origin, messageId: `${proposal.id}-answer`, text: "The reviewed read answered the original request." } });
       }
       return reject(409);
     });

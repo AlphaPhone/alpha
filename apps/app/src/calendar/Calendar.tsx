@@ -9,9 +9,9 @@ import {
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import {
-  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
+  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
-import { type ReactNode, memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
 import { useMachine as useView } from "../../gen/app__calendar.react.ts";
 import { type Canvas, daysFor } from "../../gen/app__shell__keyboard.ts";
@@ -21,7 +21,7 @@ import { useMachine as useChanges } from "../../gen/app__calendar__agent.react.t
 import * as Editor from "../../gen/app__calendar__editor.ts";
 import * as Link from "../../gen/app__calendar__link.ts";
 import { useMachine as useLink } from "../../gen/app__calendar__link.react.ts";
-import { setUp } from "./link.vibe";
+import { LinkCache, chooseAndLink, setUp } from "./link.vibe";
 import { isIOS } from "../platform/index.vibe";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -140,6 +140,14 @@ function useShown(runtime: CalendarProps["runtime"]): ShownStore {
   const store = useMemo(() => runtime.runSync(Shown), [runtime]);
   useStore(store);
   return store;
+}
+
+/** Subscribe to the runtime-scoped `LinkCache` UI snapshot. */
+function useLinkCache(runtime: CalendarProps["runtime"]) {
+  const cache = useMemo(() => runtime.runSync(LinkCache), [runtime]);
+  const subscribe = useCallback((listener: () => void) => cache.subscribe(listener), [cache]);
+  const snapshot = useCallback(() => cache.snapshot(), [cache]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /** Subscribe to the runtime-scoped `Requests` shelf. */
@@ -425,6 +433,9 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           {month ? null : view.can({ type: "goToday" }) ? <CalendarHeaderAction aria-label="Today" onClick={send({ type: "goToday" })}><CalendarDays aria-hidden /></CalendarHeaderAction> : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
             <CalendarHeaderAction aria-label="Search events" onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
+          ) : null}
+          {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
+            <CalendarHeaderAction aria-label="Calendars" onClick={() => { if (s.overlay !== "CalendarsSheet") void view.send({ type: "openCalendars" }); }}><Layers aria-hidden /></CalendarHeaderAction>
           ) : null}
           {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
         </CalendarHeader>
@@ -720,13 +731,69 @@ function CalendarSwitches({ runtime }: CalendarProps) {
   const shown = useShown(runtime);
   const s = view.state;
   if (!s) return null;
-  return [...new Map([...shown.all("Google"), ...(allows(s.access) ? shown.all("Phone") : [])].map((row) => [row.calendar, row])).values()].map((row) => (
-    <Label key={row.calendar} className="flex items-center justify-between">
-      {row.source === "Google" ? calendarName(shown.listedName(row.calendarId)) : `Phone calendar ${row.calendarId}`}
-      <Switch checked={rowShown(row.calendar, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: row.calendar })}
-        onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: row.calendar })} />
-    </Label>
-  ));
+  const googleRows = shown.all("Google");
+  const primaryRow = googleRows.find((row) => row.calendar === 0);
+  const listed = shown.listedCalendars();
+  const googleGroups = new Map<string, Array<{ readonly calendar: number; readonly label: string }>>();
+  const seenGoogle = new Set<number>();
+  const addGoogleCalendar = (calendar: number, label: string, email: string) => {
+    if (calendar === 0 || seenGoogle.has(calendar)) return;
+    seenGoogle.add(calendar);
+    const groupKey = email.trim() || "Google";
+    const group = googleGroups.get(groupKey) ?? [];
+    group.push({ calendar, label });
+    googleGroups.set(groupKey, group);
+  };
+  for (const entry of listed) {
+    if (entry.provider === "eliza" || entry.grantId === "resident") continue;
+    const email = entry.accountEmail?.trim() ?? "";
+    const hasIdentity = entry.provider === "google" || (entry.grantId !== undefined && entry.grantId !== "") || email !== "";
+    if (!hasIdentity) continue;
+    const number = shown.calendarNumberFor("Google", entry.calendarId, entry.grantId, email || undefined, entry.provider);
+    if (number !== 0) addGoogleCalendar(number, entry.summary?.trim() || entry.calendarId, email);
+  }
+  for (const row of googleRows) {
+    if (row.calendar === 0) continue;
+    addGoogleCalendar(row.calendar, row.calendarSummary?.trim() || shown.listedSummary(row.calendarId) || row.calendarId, row.accountEmail ?? "");
+  }
+  const hasElizaListed = listed.some((entry) => entry.provider === "eliza" || entry.grantId === "resident");
+  const primaryCalendarId = primaryRow?.calendarId ?? listed.find((entry) => entry.provider === "eliza" || entry.grantId === "resident")?.calendarId ?? "";
+  const phoneRows = allows(s.access) ? [...new Map(shown.all("Phone").map((row) => [row.calendar, row])).values()] : [];
+  return (
+    <>
+      {primaryRow !== undefined || hasElizaListed ? (
+        <ListGroup key={0}>
+          <Label className="flex items-center justify-between px-4 py-2">
+            {calendarName(shown.listedName(primaryCalendarId))}
+            <Switch checked={rowShown(0, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: 0 })}
+              onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: 0 })} />
+          </Label>
+        </ListGroup>
+      ) : null}
+      {[...googleGroups.entries()].map(([email, items]) => (
+        <ListGroup key={`google:${email}`} heading={email}>
+          {items.map((item) => (
+            <Label key={item.calendar} className="flex items-center justify-between px-4 py-2">
+              {item.label}
+              <Switch checked={rowShown(item.calendar, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: item.calendar })}
+                onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: item.calendar })} />
+            </Label>
+          ))}
+        </ListGroup>
+      ))}
+      {phoneRows.length > 0 ? (
+        <ListGroup key="phone">
+          {phoneRows.map((row) => (
+            <Label key={row.calendar} className="flex items-center justify-between px-4 py-2">
+              {`Phone calendar ${row.calendarId}`}
+              <Switch checked={rowShown(row.calendar, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: row.calendar })}
+                onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: row.calendar })} />
+            </Label>
+          ))}
+        </ListGroup>
+      ) : null}
+    </>
+  );
 }
 
 // spec/app/calendar/index.md, "Story: Let Calendar read my phone's calendar"
@@ -783,7 +850,7 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
   ].filter((text) => text !== null).map((text) => <div key={text} className="mt-3 text-sm leading-plain text-muted-foreground">{text}</div>);
   return (
     <CalendarEventPage className={launcherTop} inert={inert} title={row.title || "Untitled event"} onBack={close} when={interval(row)} day={dayName(civilDay(row.begin), today)}
-      source={row.source === "Phone" ? "Phone calendar" : calendarName(shown.listedName(row.calendarId))} repeat={row.repeat} dot={stripe(row)} notes={row.notes}
+      source={row.source === "Phone" ? "Phone calendar" : calendarName(shown.calendarLabel(row.calendarId, row.grantId, row.accountEmail, row.calendarSummary))} repeat={row.repeat} dot={stripe(row)} notes={row.notes}
       actions={menu ? (
         <CalendarEventMenu items={[
           ...(editing ? [{ label: "Edit", name: "Edit event", onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
@@ -1510,11 +1577,17 @@ const endings: Readonly<Record<Link.Outcome, string>> = {
 function GoogleRow({ runtime }: CalendarProps) {
   const link = useLink(runtime);
   const view = useView(runtime);
+  const cache = useLinkCache(runtime);
   const l = link.state;
   if (!l || !view.state || l.owner === 0) return null;
   const running = l.phase !== "Idle" && l.phase !== "Done";
   const row = Link.rowOf(l);
   const label = running ? "Checking…" : rowWords[row];
+  const writableEmails = new Set(cache.accounts.filter((account) => account.write && account.email !== "").map((account) => account.email));
+  const pickable = l.said === "ChoosePrimary" && link.can({ type: "start" })
+    ? cache.candidates.filter((candidate) => candidate.accountEmail !== null && writableEmails.has(candidate.accountEmail.toLowerCase()))
+    : [];
+  const connectedEmails = cache.accounts.map((account) => account.email).filter((email) => email !== "");
   return (
     <ListGroup heading="Google Calendar">
       <ListRow
@@ -1522,6 +1595,28 @@ function GoogleRow({ runtime }: CalendarProps) {
         title={label}
         detail={said[l.said] || (l.ending === "NoOutcome" ? undefined : endings[l.ending])}
       />
+      {connectedEmails.length > 1 ? (
+        <p className="px-4 text-sm text-muted-foreground">{`Connected accounts: ${connectedEmails.join(", ")}`}</p>
+      ) : null}
+      {pickable.length > 0 ? (
+        <div role="group" aria-label="Choose Google calendar to sync" className="flex flex-col gap-1.5 px-3 py-2">
+          {pickable.map((candidate) => {
+            const email = candidate.accountEmail ?? "";
+            const title = candidate.summary?.trim() || candidate.providerCalendarId;
+            const key = `${candidate.connectorAccountId}:${candidate.grantId ?? ""}:${candidate.providerCalendarId}`;
+            const destination = {
+              connectorAccountId: candidate.connectorAccountId,
+              providerCalendarId: candidate.providerCalendarId,
+              ...(candidate.grantId ? { grantId: candidate.grantId } : {}),
+            };
+            return (
+              <Button key={key} size="sm" variant="outline" onClick={() => void runtime.runPromise(chooseAndLink(destination))}>
+                {email !== "" && !title.toLowerCase().includes(email.toLowerCase()) ? `Link ${title} (${email})` : `Link ${title}`}
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2 p-2">
         {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp())}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
         {link.can({ type: "cancel" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}

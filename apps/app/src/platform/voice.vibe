@@ -1,23 +1,23 @@
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
 import { parseVoiceTranscriptEnvelope } from "@elizaos/agent"
 import { type CloudStreamPort, type CloudStreamingSpeech, createCloudStreamingSpeech, type CredentialId, type EnvironmentName } from "@elizaos/os-bridges"
+import { type Heard, heardOf, makesATurn } from "../../gen/app__voice.effect.vibe"
+import type { Fault } from "../../gen/app__voice__route.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
 import { pageMicrophone, pageSpeechBase, pageSpeechRelay } from "./pageSpeech.ts"
 import { readInProcessSharedPreference } from "./sharedStore.vibe"
-import { SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
+import { FINAL_LAG_MS, type Sentence, SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
 import { TurnGap } from "./turnGap.ts"
 
 export type VoiceGrant = "granted" | "denied" | "prompt" | "unknown"
 
-export type VoiceFault = "Brief" | "AccountRefused" | "RateLimited" | "SignInNeeded" | "NotTheNetwork"
-
 export type VoiceEvent =
   | { readonly kind: "speechStart"; readonly session: number }
   | { readonly kind: "speechEnd"; readonly session: number; readonly text: string }
-  | { readonly kind: "bargeIn"; readonly session: number; readonly echo: boolean }
-  | { readonly kind: "ended"; readonly session: number; readonly reason: string; readonly fault?: VoiceFault; readonly waitMs?: number; readonly cause?: unknown }
+  | { readonly kind: "bargeIn"; readonly session: number; readonly heard: Heard }
+  | { readonly kind: "ended"; readonly session: number; readonly reason: string; readonly fault?: Fault; readonly waitMs?: number; readonly cause?: unknown }
   | { readonly kind: "recordingStopped"; readonly ticket: number; readonly recorded: boolean }
 
 export type ReadingEvent = { readonly kind: "ready" | "ended"; readonly ok: boolean }
@@ -38,17 +38,26 @@ export type CloudSignIn =
   | { readonly kind: "signedOut" }
   | { readonly kind: "unknown" }
 
+/** A segment of speech the voice detector or the relay opened, until its final arrives: when it began, and whether Alpha's voice was near or sounding then. */
+interface HeardSegment {
+  readonly startedAt: number
+  readonly nearAlpha: boolean
+  duringAlpha: boolean
+}
+
 interface LiveCapture {
   readonly session: number
   readonly captureId: string
   readonly preview: VoicePreview | undefined
   stopPreview: (() => void) | undefined
-  phase: "Opening" | "Listening" | "Cancelling" | "Retired"
+  phase: "Opening" | "Listening" | "Draining" | "Cancelling" | "Retired"
   requested: boolean
   openingStop: Promise<{ captureId: string; serverClosed: boolean }> | undefined
   echoCancelled: boolean
-  heardOverAlpha: boolean
-  nearAlpha: boolean
+  /** The segments the voice detector opened whose finals have not arrived, oldest first: a final belongs to the oldest, words so far to the newest. */
+  readonly segments: HeardSegment[]
+  /** The recognizer's turn whose words have interrupted Alpha: what it hears of that segment is the owner's. */
+  claimed: string | undefined
 }
 
 interface DictationClip extends RecordedClip {
@@ -66,6 +75,17 @@ const recordingStop = Schema.Union([
   Schema.Struct({ recordingId: Schema.NonEmptyString, status: Schema.Literal("failed") }),
 ])
 type RecordingStop = typeof recordingStop.Type
+
+const recognitionTurn = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))
+const recognitionText = Schema.String.check(Schema.isMaxLength(65_536))
+/** What the phone's recognizer heard of a segment: the words so far over a playing reply, or the segment's final words. */
+const heardText = Schema.Union([
+  Schema.Struct({ soFar: Schema.Struct({ turnId: recognitionTurn, text: recognitionText, heardMs: Schema.Number }) }),
+  Schema.Struct({ final: Schema.Struct({ turnId: Schema.optionalKey(recognitionTurn), text: recognitionText }) }),
+])
+
+/** How long a segment must sound over a playing reply before the phone asks its recognizer what has been heard so far: nine voice windows. */
+const BARGE_IN_MS = 288
 
 module capacitor {
   import { registerPlugin } from "@capacitor/core"
@@ -86,7 +106,7 @@ module capacitor {
     holdSpeechEngine(options: Record<string, never>): Promise<{ held?: boolean }>
     releaseSpeechEngineHold(options: Record<string, never>): Promise<unknown>
     liveCaptureStatus(options: Record<string, never>): Promise<{ available?: boolean; nativeTransport?: boolean }>
-    startLiveCapture(options: { captureId: string; nativeAsr: boolean; echoCancel: boolean; bargeIn: boolean; reopen: boolean }): Promise<{ captureId: string; nativeAsr: boolean; echoCancelled: boolean }>
+    startLiveCapture(options: { captureId: string; nativeAsr: boolean; echoCancel: boolean; bargeIn: boolean; bargeInMs: number; reopen: boolean }): Promise<{ captureId: string; nativeAsr: boolean; echoCancelled: boolean }>
     stopLiveCapture(options: { captureId: string; discard: boolean }): Promise<{ captureId: string; serverClosed: boolean }>
     synthesizeLocal(options: { requestId: string; text: string; append?: boolean; replace?: boolean }): Promise<{ playbackId?: string; appended?: boolean }>
     synthesizeLocalBrowserReading(options: NativePageSpeech & { readonly requestId: string; readonly replace: false }): Promise<{ playbackId?: string; execution?: string }>
@@ -221,7 +241,8 @@ export service VoiceBridge {
   holdEngine(): boolean!!
   releaseEngineHold(): void!!
   openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed!Agent
-  closeMic(session: number): void!VoiceBridgeFailed
+  /** Shut the microphone; `keep` keeps the words the relay still holds for the turn, and otherwise they are dropped. */
+  closeMic(session: number, keep: boolean): void!VoiceBridgeFailed
   awaitSpeechOutputWarmup(session: number): void!!
   playSentence(session: number, turn: number, text: string, append: boolean): ((() => void!!) | undefined)!VoiceBridgeFailed
   /** Speak a turn's acknowledgment in place of anything playing, running `started` at its first audible playback (never at synthesis); settles once it has played, failed or was hushed. */
@@ -321,7 +342,7 @@ function asString(value: unknown): string {
 }
 
 /** Classify a speech bridge error into a route fault and optional wait in milliseconds. */
-export function classifyVoiceFault(cause: unknown, network: boolean): { readonly fault: VoiceFault; readonly waitMs: number } {
+export function classifyVoiceFault(cause: unknown, network: boolean): { readonly fault: Fault; readonly waitMs: number } {
   const inner = cause instanceof VoiceBridgeFailed ? cause.cause : cause
   const record = asRecord(inner)
   const status = typeof record?.status === "number" ? record.status : undefined
@@ -353,9 +374,10 @@ export function classifyVoiceFault(cause: unknown, network: boolean): { readonly
   return { fault: "Brief", waitMs: 0 }
 }
 
-function captureEvent(raw: unknown, capture: LiveCapture | undefined): { data: Record<string, unknown>; live: LiveCapture } | undefined {
+function captureEvent(raw: unknown, capture: LiveCapture | undefined, allowDraining = false): { data: Record<string, unknown>; live: LiveCapture } | undefined {
   const data = asRecord(raw)
-  if (capture === undefined || capture.phase !== "Listening" || data === undefined || data.captureId !== capture.captureId) return undefined
+  const active = capture !== undefined && (capture.phase === "Listening" || (allowDraining && capture.phase === "Draining"))
+  if (!active || data === undefined || data.captureId !== capture.captureId) return undefined
   return { data, live: capture }
 }
 
@@ -376,7 +398,6 @@ effect function hearNativePreview(capture: LiveCapture, current: () => boolean, 
     const words = parseVoiceTranscriptEnvelope({ type: "event", event }, capture.captureId)
     if (words === undefined) return
     if (words.kind === "speechStart") {
-      capture.nearAlpha = reference.near(nowMs())
       if (turn?.id !== words.turnId) {
         preview.clear()
         turn = { id: words.turnId, sequence: 0, open: true }
@@ -391,7 +412,14 @@ effect function hearNativePreview(capture: LiveCapture, current: () => boolean, 
       return
     }
     if (capture.phase !== "Listening" || words.seq <= turn.sequence) return
-    if (capture.nearAlpha && reference.echoes(words.text)) return
+    const open = capture.segments.at(-1)
+    const overAlpha = (open?.nearAlpha ?? false) || reference.near(nowMs())
+    const shown = reference.hearing(words.text, {
+      overAlpha, duringAlpha: (open?.duringAlpha ?? false) || reference.speaking, claimed: capture.claimed === words.turnId, partial: true,
+      startedAt: open?.startedAt ?? nowMs(),
+    })
+    const heard = heardOf(shown)
+    if (!makesATurn(heard)) return
     turn.sequence = words.seq
     preview.show(words.text)
   }))
@@ -425,10 +453,10 @@ function makeNativeEvents(
       })
       if (registered(LOCAL_PLUGIN)) {
         const plugin = localPlugin()
-        const register = (name: string, map: (data: Record<string, unknown>, live: LiveCapture) => ReadonlyArray<VoiceEvent>) =>
+        const register = (name: string, map: (data: Record<string, unknown>, live: LiveCapture) => ReadonlyArray<VoiceEvent>, allowDraining = false) =>
           Effect.orElseSucceed(
             tryPromise(() => plugin.addListener(name, (raw) => {
-              const event = captureEvent(raw, currentCapture())
+              const event = captureEvent(raw, currentCapture(), allowDraining)
               if (event !== undefined) for (const item of map(event.data, event.live)) forward(item)
             })),
             () => undefined,
@@ -440,7 +468,10 @@ function makeNativeEvents(
           })), () => undefined),
           register("liveCaptureFrames", (data, live) => {
             if (Array.isArray(data.vad) && data.vad.some((edge) => asRecord(edge)?.type === "speech-start")) {
-              live.nearAlpha = reference.near(nowMs())
+              const startedAt = nowMs()
+              const segment: HeardSegment = { startedAt, nearAlpha: reference.near(startedAt), duringAlpha: reference.speaking }
+              live.segments.push(segment)
+              if (!segment.nearAlpha) return [{ kind: "speechStart", session: live.session }]
             }
             return []
           }),
@@ -451,22 +482,32 @@ function makeNativeEvents(
               retireNativePreview(live)
               return [{ kind: "ended", session, reason: failure, fault: "NotTheNetwork", waitMs: 0 }]
             }
-            const text = asString(asRecord(data.final)?.text).trim()
-            // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
-            const nearAlpha = live.heardOverAlpha || live.nearAlpha || reference.nearFinal(nowMs())
-            live.heardOverAlpha = false
-            live.nearAlpha = false
-            if (text === "" || (nearAlpha && reference.echoes(text))) {
+            const decoded = Schema.decodeUnknownOption(heardText)(data)
+            if (Option.isNone(decoded)) return []
+            // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+            const soFar = "soFar" in decoded.value
+            const heard = "soFar" in decoded.value ? decoded.value.soFar : decoded.value.final
+            const owners = heard.turnId !== undefined && live.claimed === heard.turnId
+            const segment = soFar ? live.segments.at(-1) : live.segments.shift()
+            if (soFar && segment !== undefined) segment.duringAlpha = true
+            const startedAt = segment?.startedAt ?? nowMs() - ("soFar" in decoded.value ? decoded.value.soFar.heardMs : FINAL_LAG_MS)
+            const text = (owners && !soFar ? reference.ownerPart(heard.text, startedAt) : heard.text).trim()
+            const overAlpha = soFar || (segment?.nearAlpha ?? false) || reference.nearFinal(nowMs())
+            const kind = heardOf(reference.hearing(text, { overAlpha, duringAlpha: (segment?.duringAlpha ?? soFar) || reference.speaking, claimed: owners, partial: soFar, startedAt }))
+            const interrupting: VoiceEvent = { kind: "bargeIn", session, heard: kind }
+            if (soFar) {
+              if (kind === "Words") live.claimed = heard.turnId
+              return [interrupting]
+            }
+            live.claimed = undefined
+            if (!makesATurn(kind)) {
               live.preview?.clear()
-              return []
+              const empty: VoiceEvent = { kind: "speechEnd", session, text: "" }
+              return kind === "Filler" ? [interrupting, empty] : [empty]
             }
             retireNativePreview(live)
-            return [{ kind: "speechStart", session }, { kind: "speechEnd", session, text }]
-          }),
-          register("liveCaptureBargeIn", (_data, live) => {
-            live.heardOverAlpha = true
-            return [{ kind: "bargeIn", session: live.session, echo: !live.echoCancelled }]
-          }),
+            return [interrupting, { kind: "speechStart", session }, { kind: "speechEnd", session, text }]
+          }, true),
           register("liveCaptureEnded", (data, live) => {
             retireNativePreview(live)
             const reason = asString(data.error) || "ended"
@@ -867,8 +908,16 @@ interface CloudVoiceSession {
   duplex: boolean
   /** Whether the utterance being heard began while Alpha spoke or a moment after, so its words are compared with Alpha's. */
   nearAlpha: boolean
-  /** Whether the owner's words of the utterance being heard have been told: its start, and over Alpha an interruption. */
+  /** Whether the utterance being heard began while Alpha's voice was sounding. */
+  duringAlpha: boolean
+  /** When the relay heard the utterance being heard begin. */
+  startedAt: number | undefined
+  /** Whether the start of the owner's speech in the utterance being heard has been told. */
   told: boolean
+  /** Whether the owner's words have interrupted Alpha in the utterance being heard, which makes what it holds theirs. */
+  claimed: boolean
+  /** Whether the relay ended with a failure: it can neither hear nor speak again, so Alpha's reply is said on the phone and the session's next microphone opens a new relay. */
+  failed: boolean
 }
 
 interface CloudMicPreview {
@@ -891,11 +940,15 @@ function cloudTurnSpeech(reference: SpokenReference) {
   effect function speak(stream: CloudStreamingSpeech, text: string, started: () => void): void!VoiceBridgeFailed {
     const abort = makeAbort()
     aborts.add(abort)
-    reference.saying(text)
+    const sentence = reference.saying(text)
+    const sounding = () => {
+      reference.sounding(sentence, nowMs())
+      started()
+    }
     try ensuring(
       onInterrupt(
         tryPromise({
-          try: () => stream.speak(text, abort.signal, started),
+          try: () => stream.speak(text, abort.signal, sounding),
           catch: (cause) => new VoiceBridgeFailed({ method: "speakCloudSpeech", cause }),
         }),
         () => sync(() => { abort.abort() }),
@@ -978,7 +1031,7 @@ function cloudMicController(config: CloudMicConfig) {
     preview?: VoicePreview,
   ): boolean!VoiceBridgeFailed {
     const existing = config.getSpeech()
-    const owner: CloudVoiceSession = existing?.session === session ? existing : {
+    const owner: CloudVoiceSession = existing?.session === session && !existing.failed ? existing : {
       session,
       abort: makeAbort(),
       capture: undefined,
@@ -986,14 +1039,19 @@ function cloudMicController(config: CloudMicConfig) {
       gap: undefined,
       duplex: false,
       nearAlpha: false,
+      duringAlpha: false,
+      startedAt: undefined,
       told: true,
+      claimed: false,
+      failed: false,
       stream: createCloudStreamingSpeech({
         environment: CLOUD_ENVIRONMENT,
         credentialId,
         assertCurrent: makeSessionGuard(config.currentSession, session),
         onInterim: (text) => {
-          if (config.currentSession() !== session || echoOfAlpha(owner, text, true)) return
-          tellOwnerWords(owner)
+          if (config.currentSession() !== session) return
+          const heard = tellOwnerWords(owner, text, true)
+          if (!makesATurn(heard)) return
           const current = config.getPreview()
           if (current?.session !== session) return
           current.outlet?.show(owner.gap?.joined(text) ?? text)
@@ -1001,7 +1059,7 @@ function cloudMicController(config: CloudMicConfig) {
       }, countedRelay(relay, () => owner)),
     }
     if (config.currentSession() !== session) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
-    if (existing !== undefined && existing.session !== session && existing.relayStarts > 0) {
+    if (existing !== undefined && existing !== owner && existing.relayStarts > 0) {
       abortCloudSession(existing)
       try ignore(tryPromise(() => existing.stream.stop()))
     }
@@ -1009,41 +1067,43 @@ function cloudMicController(config: CloudMicConfig) {
     clearPreview(session)
     const previewOwner: CloudMicPreview = { session, outlet: preview }
     config.setPreview(previewOwner)
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the relay's final waits out the long gap on Alpha's own clock, and speech before it ends joins the same turn (v119 45f6bed30 voice-adapter.ts:987). Unmute within the gap keeps its words and timer for the reopened capture, as v119 kept the utterance across the capture Unmute opened (voice-assistant-session.ts:612-622 and 722-735).
-    const kept = owner.gap?.waiting === true ? owner.gap : undefined
-    if (kept === undefined) owner.gap?.cancel()
+    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the relay's final waits out the long gap on Alpha's own clock, and speech before it ends joins the same turn (v119 45f6bed30 voice-adapter.ts:987).
+    owner.gap?.cancel()
     const context = try Effect.context<never>()
     const clock = {
       set: (run: () => void, ms: number): unknown => runFork(Effect.provideContext(Effect.andThen(sleep(ms), sync(run)), context)),
       clear: (fiber: unknown): void => { runFork(Fiber.interrupt(fiber as Fiber.Fiber<void>)) },
     }
-    const gap: TurnGap = kept ?? new TurnGap((text) => {
+    const gap: TurnGap = new TurnGap((text) => {
       const shown = config.getPreview()
       if (shown?.session === session) shown.outlet?.clear()
       if (config.currentSession() === session && owner.gap === gap) config.publish({ kind: "speechEnd", session, text })
     }, clock)
     owner.gap = gap
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": Mute pressed again while the microphone Unmute reopened is still opening keeps the words held on the gap, as v119's Mute kept the utterance whether or not its capture had opened (voice-assistant-session.ts:593-622).
-    const unopened = (): void => { if (gap !== kept || !gap.waiting) gap.cancel() }
     const capture = onInterrupt(
       tryPromise({
         try: () => owner.stream.listen({
           signal: owner.abort.signal,
           onSpeechStart: () => {
             gap.speechStarted()
-            owner.nearAlpha = config.reference.near(nowMs())
+            owner.startedAt = nowMs()
+            owner.nearAlpha = config.reference.near(owner.startedAt)
+            owner.duringAlpha = config.reference.speaking
             owner.told = false
-            if (!owner.nearAlpha) tellOwnerWords(owner)
+            owner.claimed = false
+            if (!owner.nearAlpha) tellSpeech(owner)
           },
           onSpeechEnd: () => undefined,
           onSegment: (text) => {
-            if (text !== null && echoOfAlpha(owner, text)) {
+            const said = text !== null && owner.claimed ? config.reference.ownerPart(text, owner.startedAt ?? nowMs() - FINAL_LAG_MS) : text
+            const heard = said === null ? "NoWords" : tellOwnerWords(owner, said, false)
+            if (heard === "Echo") {
               gap.segment(null)
               owner.nearAlpha = config.reference.near(nowMs())
+              owner.duringAlpha = config.reference.speaking
               return
             }
-            if (text !== null && text.trim() !== "") tellOwnerWords(owner)
-            gap.segment(text)
+            gap.segment(makesATurn(heard) ? said : null)
             if (config.getPreview() !== previewOwner) return
             if (gap.held === "") preview?.clear()
             else preview?.show(gap.held)
@@ -1052,6 +1112,8 @@ function cloudMicController(config: CloudMicConfig) {
             // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": a capture that ends within the gap sends nothing, as v119's captureEnded did (voice-assistant-session.ts:786-797).
             gap.cancel()
             if (config.getPreview() === previewOwner) clearPreview(session)
+            // spec/app/voice/index.md, "A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes": a relay that failed can neither hear nor speak again.
+            owner.failed = cause !== undefined
             if (cause === undefined) {
               config.publish({ kind: "ended", session, reason: "ended" })
             } else if (config.checkCallInterrupt && interruptedByCall(cause)) {
@@ -1066,7 +1128,7 @@ function cloudMicController(config: CloudMicConfig) {
         catch: (cause) => new VoiceBridgeFailed({ method: "startCloudSpeech", cause }),
       }),
       () => sync(() => {
-        unopened()
+        gap.cancel()
         owner.abort.abort()
       }),
     ) catch effect (failure) => {
@@ -1087,13 +1149,27 @@ function cloudMicController(config: CloudMicConfig) {
     owner.duplex = capture.fullDuplex
     return capture.fullDuplex
   }
-  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo.
-  const echoOfAlpha = (owner: CloudVoiceSession, text: string, partial = false): boolean => owner.nearAlpha && config.reference.echoes(text, partial)
-  const tellOwnerWords = (owner: CloudVoiceSession): void => {
+  const tellSpeech = (owner: CloudVoiceSession): void => {
     if (owner.told || config.currentSession() !== owner.session) return
     owner.told = true
     config.publish({ kind: "speechStart", session: owner.session })
-    if (owner.nearAlpha || config.reference.speaking) config.publish({ kind: "bargeIn", session: owner.session, echo: !owner.duplex })
+  }
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo, until the owner's words have interrupted it.
+  const tellOwnerWords = (owner: CloudVoiceSession, text: string, partial: boolean): Heard => {
+    const overAlpha = owner.nearAlpha || config.reference.near(nowMs())
+    const duringAlpha = owner.duringAlpha || config.reference.speaking
+    const heard = heardOf(config.reference.hearing(text, {
+      overAlpha,
+      duringAlpha,
+      claimed: owner.claimed,
+      partial,
+      startedAt: owner.startedAt ?? nowMs() - (partial ? 0 : FINAL_LAG_MS),
+    }))
+    if (config.currentSession() !== owner.session) return heard
+    if (heard === "Words") owner.claimed = owner.claimed || overAlpha
+    if (heard === "Words" || heard === "Filler") config.publish({ kind: "bargeIn", session: owner.session, heard })
+    if (heard === "Words") tellSpeech(owner)
+    return heard
   }
   return { clearPreview, listen }
 }
@@ -1116,11 +1192,6 @@ function claimedPlayback(requests: Set<string>): Array<string | undefined> {
   return tracked.length === 0 ? [undefined] : tracked
 }
 
-/** Stop local TTS playback for every tracked request, or globally when none are tracked. */
-effect function stopLocalPlayback(requests: Set<string>): boolean!! {
-  return (try stopPlaybackOf(claimedPlayback(requests))).length === 0
-}
-
 /** Per-session sentence and acknowledgment playback with turn-scoped interruption. */
 effect function phonePlayback(
   readActiveSession: () => number,
@@ -1132,6 +1203,8 @@ effect function phonePlayback(
   let latestLocalRequest: string | undefined
   const speech = cloudTurnSpeech(reference)
   const localPlaybackRequests = new Set<string>()
+  const openingRequests = new Map<string, string>()
+  const queuedSentences = new Map<string, Sentence>()
   const localPlaybacks = new Map<string, Deferred.Deferred<void>>()
   const playbackSettlers = new Map<string, Set<() => void>>()
 
@@ -1142,6 +1215,7 @@ effect function phonePlayback(
   }
 
   function finishLocalPlayback(playbackId: string): void {
+    openingRequests.delete(playbackId)
     settlePlayback(playbackId)
     const done = localPlaybacks.get(playbackId)
     if (done === undefined) return
@@ -1150,6 +1224,7 @@ effect function phonePlayback(
   }
 
   function finishLocalPlaybacksExcept(keep?: string): void {
+    for (const id of [...openingRequests.keys()]) if (id !== keep) openingRequests.delete(id)
     for (const id of [...playbackSettlers.keys()]) if (id !== keep) settlePlayback(id)
     for (const [id, done] of [...localPlaybacks.entries()]) {
       if (id === keep) continue
@@ -1165,8 +1240,13 @@ effect function phonePlayback(
         const playbackId = asString(asRecord(data)?.playbackId)
         if (playbackId !== "") finishLocalPlayback(playbackId)
       })), () => undefined)
+    const segmentStarted = Effect.orElseSucceed(tryPromise(() => plugin.addListener("playbackSegmentStarted", (data) => {
+      const record = asRecord(data)
+      const sentence = queuedSentences.get(asString(record?.requestId))
+      if (sentence !== undefined) reference.sounding(sentence, typeof record?.atMs === "number" ? record.atMs : nowMs())
+    })), () => undefined)
     uninterruptible {
-      const handles = try Effect.all([watch("playbackEnded"), watch("playbackFailed"), watch("playbackStopped")], { concurrency: "unbounded" })
+      const handles = try Effect.all([watch("playbackEnded"), watch("playbackFailed"), watch("playbackStopped"), segmentStarted], { concurrency: "unbounded" })
       try addFinalizer(() => effect {
         finishLocalPlaybacksExcept()
         for (const handle of handles) if (handle !== undefined) try ignore(tryPromise(() => handle.remove()))
@@ -1195,12 +1275,14 @@ effect function phonePlayback(
     speech.track(turn)
     if (try speakCloud(session, text, () => undefined)) return undefined
     const requestId = try localRequest()
-    reference.saying(text)
+    const sentence = reference.saying(text)
+    queuedSentences.set(requestId, sentence)
     let settled = false
     const settleRef = () => {
       if (settled) return
       settled = true
       localPlaybackRequests.delete(requestId)
+      queuedSentences.delete(requestId)
       reference.said(nowMs())
     }
     const prepared = onInterrupt(
@@ -1229,6 +1311,7 @@ effect function phonePlayback(
       return () => Effect.ensuring(Effect.asVoid(Effect.timeoutOption(Deferred.await(existing), boundMs)), sync(settleRef))
     }
     if (!append) finishLocalPlaybacksExcept(playbackId)
+    openingRequests.set(playbackId, requestId)
     let done = localPlaybacks.get(playbackId)
     const created = done === undefined
     if (done === undefined) {
@@ -1249,11 +1332,9 @@ effect function phonePlayback(
       settleRef()
       throw failure
     }
+    reference.sounding(sentence, nowMs())
     const completion = done
-    return () => Effect.ensuring(effect {
-      const finished = try Effect.timeoutOption(Deferred.await(completion), boundMs)
-      if (Option.isNone(finished) && created) finishLocalPlayback(playbackId)
-    }, sync(settleRef))
+    return () => Effect.ensuring(Effect.asVoid(Effect.timeoutOption(Deferred.await(completion), boundMs)), sync(settleRef))
   }
 
   // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": audible is the first playback the speaker reports.
@@ -1264,9 +1345,13 @@ effect function phonePlayback(
     try speech.withCue((stop) => effect {
       if (try speakCloud(session, text, started)) return
       const requestId = try localRequest()
-      reference.saying(text)
+      const sentence = reference.saying(text)
+      const sounding = () => {
+        reference.sounding(sentence, nowMs())
+        started()
+      }
       try ensuring(
-        playLocalCue(text, requestId, () => readActiveSession() === session && latestLocalRequest === requestId, started, stop),
+        playLocalCue(text, requestId, () => readActiveSession() === session && latestLocalRequest === requestId, sounding, stop),
         sync(() => {
           localPlaybackRequests.delete(requestId)
           reference.said(nowMs())
@@ -1275,11 +1360,20 @@ effect function phonePlayback(
     })
   }
 
+  /** Every request of what Alpha is saying, the ones that opened its playbacks first: a stop that names one of those ends each playback whole, sentences queued behind it included. */
+  function claimedSpeech(): Array<string | undefined> {
+    const opening = [...openingRequests.values()]
+    openingRequests.clear()
+    const rest = claimedPlayback(localPlaybackRequests).filter((one) => one === undefined || !opening.includes(one))
+    return opening.length === 0 ? rest : [...opening, ...rest.filter((one) => one !== undefined)]
+  }
+
   effect function hush(turn: number): void!! {
     if (!(try speech.hush(turn))) return
     latestLocalRequest = undefined
+    const speaking = claimedSpeech()
     finishLocalPlaybacksExcept()
-    try stopLocalPlayback(localPlaybackRequests)
+    try ignore(stopPlaybackOf(speaking))
   }
 
   /**
@@ -1302,8 +1396,8 @@ effect function phonePlayback(
         }
         try speech.hush(0)
         latestLocalRequest = undefined
+        left = claimedSpeech()
         finishLocalPlaybacksExcept()
-        left = claimedPlayback(localPlaybackRequests)
       } else if (left.includes(undefined) && reading()) {
         return false
       }
@@ -1371,29 +1465,34 @@ function phoneNativeCapture(
 
   effect function stopCapture(capture: LiveCapture, discard: boolean): void!VoiceBridgeFailed {
     const opening = capture.phase === "Opening" || capture.phase === "Cancelling"
-    capture.phase = opening ? "Cancelling" : "Retired"
+    const draining = !opening && !discard
+    capture.phase = opening ? "Cancelling" : draining ? "Draining" : "Retired"
     retireNativePreview(capture)
-    if (capture.requested) {
-      let observed = capture.openingStop
-      const request = tryPromise({
-        try: () => {
-          if (!opening) return localPlugin().stopLiveCapture({ captureId: capture.captureId, discard })
-          const attempt = capture.openingStop ??= localPlugin().stopLiveCapture({ captureId: capture.captureId, discard: true })
-          observed = attempt
-          return attempt
-        },
-        catch: (cause) => new VoiceBridgeFailed({ method: "stopLiveCapture", cause }),
-      })
-      const stopped = request catch effect (failure) => {
-        if (opening && capture.openingStop === observed) capture.openingStop = undefined
-        throw failure
+    try ensuring(effect {
+      if (capture.requested) {
+        let observed = capture.openingStop
+        const request = tryPromise({
+          try: () => {
+            if (!opening) return localPlugin().stopLiveCapture({ captureId: capture.captureId, discard })
+            const attempt = capture.openingStop ??= localPlugin().stopLiveCapture({ captureId: capture.captureId, discard: true })
+            observed = attempt
+            return attempt
+          },
+          catch: (cause) => new VoiceBridgeFailed({ method: "stopLiveCapture", cause }),
+        })
+        const stopped = request catch effect (failure) => {
+          if (opening && capture.openingStop === observed) capture.openingStop = undefined
+          throw failure
+        }
+        if (stopped.captureId !== capture.captureId || !(stopped.serverClosed === true || (discard && (try microphoneReleased(capture.captureId))))) {
+          if (opening && capture.openingStop === observed) capture.openingStop = undefined
+          throw new VoiceBridgeFailed({ method: "stopLiveCapture", cause: "not-closed" })
+        }
       }
-      if (stopped.captureId !== capture.captureId || !(stopped.serverClosed === true || (discard && (try microphoneReleased(capture.captureId))))) {
-        if (opening && capture.openingStop === observed) capture.openingStop = undefined
-        throw new VoiceBridgeFailed({ method: "stopLiveCapture", cause: "not-closed" })
-      }
-    }
-    if (nativeCapture === capture) nativeCapture = undefined
+      if (nativeCapture === capture) nativeCapture = undefined
+    }, sync(() => {
+      if (capture.phase === "Draining") capture.phase = "Retired"
+    }))
   }
 
   effect function openLocal(session: number, reopen: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed!Agent {
@@ -1409,7 +1508,7 @@ function phoneNativeCapture(
     if (nativeCapture !== undefined) retireNativePreview(nativeCapture)
     const capture: LiveCapture = {
       session, captureId: fresh(), preview, stopPreview: undefined, phase: "Opening",
-      requested: false, openingStop: undefined, echoCancelled: false, heardOverAlpha: false, nearAlpha: false,
+      requested: false, openingStop: undefined, echoCancelled: false, segments: [], claimed: undefined,
     }
     nativeCapture = capture
     const start = effect {
@@ -1421,7 +1520,7 @@ function phoneNativeCapture(
       return try tryPromise({
         try: () => {
           const requested = localPlugin().startLiveCapture({
-            captureId: capture.captureId, nativeAsr: true, echoCancel: true, bargeIn: true, reopen,
+            captureId: capture.captureId, nativeAsr: true, echoCancel: true, bargeIn: true, bargeInMs: BARGE_IN_MS, reopen,
           })
           capture.requested = true
           return requested
@@ -1454,16 +1553,17 @@ function phoneNativeCapture(
   function retire(): void {
     if (nativeCapture === undefined) return
     if (nativeCapture.phase === "Opening") nativeCapture.phase = "Cancelling"
-    else if (nativeCapture.phase === "Listening") nativeCapture.phase = "Retired"
+    else if (nativeCapture.phase === "Listening" || nativeCapture.phase === "Draining") nativeCapture.phase = "Retired"
     retireNativePreview(nativeCapture)
   }
 
   return { current: () => nativeCapture, openLocal, stop, retire }
 }
 
-function dropEmptyGap(owner: CloudVoiceSession): void {
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": words Mute finds waiting on the gap, or still being spoken, are still sent when the gap after them ends, as v119's setMuted finalized the speech, closed the capture and then still sent it (voice-assistant-session.ts:593-611).
-  if (owner.gap !== undefined && !owner.gap.waiting) {
+function closeGap(owner: CloudVoiceSession, keep: boolean): void {
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": words Stop finds waiting on the gap, or still being spoken, are still sent when the gap after them ends, and Mute drops them.
+  if (keep) owner.gap?.close()
+  else if (owner.gap !== undefined) {
     owner.gap.cancel()
     owner.gap = undefined
   }
@@ -1532,7 +1632,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const reference = new SpokenReference()
   const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput, reference)
   const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
-  const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session ? cloudSpeech.stream : undefined), reading, reference)
+  const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session && !cloudSpeech.failed ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
 
@@ -1581,17 +1681,17 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     const reopen = activeSession === session
     activeSession = session
     if (network && registered(CLOUD_STREAM_PLUGIN) && !(try localVoiceModeActive())) {
-      const credentialId = cloudSpeech?.session === session ? PAGE_CREDENTIAL : (cloudKey ?? (try signedInKey(signInAccounts())))
+      const credentialId = cloudSpeech?.session === session && !cloudSpeech.failed ? PAGE_CREDENTIAL : (cloudKey ?? (try signedInKey(signInAccounts())))
       return try cloudMic.listen(session, credentialId, relayPlugin(), preview)
     }
     return try nativeCap.openLocal(session, reopen, preview)
   }
 
-  effect function closeMic(session: number): void!VoiceBridgeFailed {
+  effect function closeMic(session: number, keep: boolean): void!VoiceBridgeFailed {
     clearCloudPreview(session)
     const owner = cloudSpeech
     if (owner?.session === session) {
-      dropEmptyGap(owner)
+      closeGap(owner, keep)
       if (owner.capture !== undefined) {
         const capture = owner.capture
         owner.capture = undefined
@@ -1599,7 +1699,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
         return
       }
     }
-    try nativeCap.stop(session, false)
+    try nativeCap.stop(session, !keep)
   }
 
   const awaitSpeechOutputWarmup = (session: number) => awaitWarmup(() => activeSession === session && cloudSpeech === undefined)
@@ -1707,11 +1807,11 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     return try browserMic.listen(session, PAGE_CREDENTIAL, relay, preview)
   }
 
-  effect function closeMic(session: number): void!VoiceBridgeFailed {
+  effect function closeMic(session: number, keep: boolean): void!VoiceBridgeFailed {
     clearCloudPreview(session)
     const owner = cloudSpeech
     if (owner?.session !== session) return
-    dropEmptyGap(owner)
+    closeGap(owner, keep)
     if (owner.capture === undefined) return
     const capture = owner.capture
     owner.capture = undefined

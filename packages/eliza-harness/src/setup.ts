@@ -45,8 +45,9 @@ export default async function setup(project: TestProject) {
     (shards[index] ??= []).push(name);
   }
   const clouds = new Map<number, Promise<Cloud>>();
-  const agents: Agent[] = [];
+  const agents = new Map<string, Agent>();
   const owners = new Map<string, Promise<Owned>>();
+  const releases = new Set<Promise<void>>();
   async function owned(name: string): Promise<Owned> {
     const shard = shardOf.get(name);
     if (shard === undefined) throw new Error(`no owner ${name}: an owner is named after its journey's file, test/${name}.eliza.test.tsx`);
@@ -64,12 +65,30 @@ export default async function setup(project: TestProject) {
     if (key === undefined) throw new Error(`no owner ${name}: an owner is named after its journey's file, test/${name}.eliza.test.tsx`);
     const character = characterOf(email(name));
     const agent = await startAgent(path.join(state, name), running, key, character, false);
-    agents.push(agent);
+    agents.set(name, agent);
     return { agent: { origin: agent.origin, token: agent.token }, cloud: { local: running.local, provider: running.provider }, key, system: character.system, granted };
   }
+  async function release(name: string) {
+    const asked = owners.get(name);
+    owners.delete(name);
+    await asked?.catch(() => undefined);
+    const agent = agents.get(name);
+    agents.delete(name);
+    await agent?.stop();
+  }
   const server = http.createServer((request, response) => {
-    const name = new URL(request.url ?? "/", "http://setup").searchParams.get("owner") ?? "";
+    const url = new URL(request.url ?? "/", "http://setup");
+    const name = url.searchParams.get("owner") ?? "";
     if (!/^[a-z][a-z0-9-]*$/.test(name)) return void response.writeHead(400).end();
+    if (url.searchParams.has("held")) {
+      response.writeHead(200).flushHeaders();
+      response.once("close", () => {
+        const released = release(name);
+        releases.add(released);
+        void released.finally(() => releases.delete(released));
+      });
+      return;
+    }
     let asked = owners.get(name);
     if (!asked) {
       const pending = owned(name).catch((cause: unknown) => {
@@ -84,8 +103,8 @@ export default async function setup(project: TestProject) {
   project.provide("eliza", `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   return async () => {
     server.close();
-    await Promise.allSettled([...owners.values()]);
-    for (const agent of agents) await agent.stop();
+    await Promise.allSettled([...owners.values(), ...releases]);
+    for (const agent of agents.values()) await agent.stop();
     for (const started of clouds.values()) await (await started.catch(() => undefined))?.stop();
     fs.rmSync(state, { recursive: true, force: true });
   };

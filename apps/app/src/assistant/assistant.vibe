@@ -34,7 +34,7 @@ import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barAp
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
 import { accountLayerId, accountSectionNow, accountSections, accountTabOf } from "./account-context.ts"
-import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
+import { directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
 import { type AgendaSource, type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
@@ -50,7 +50,7 @@ import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
-import { Location } from "../platform/index.vibe"
+import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
 import type { VoiceBridge } from "../platform/index.vibe"
 import { Refused, ask, outcomeOf } from "../platform/index.vibe"
@@ -67,6 +67,12 @@ import { FileContext, documentObservation } from "./file-context.vibe"
 import { inboxDraftOnScreen, screenShown, screenVisit, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
+import {
+  applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasSlackSendDraft,
+  hasTelegramSendProposal, parsePendingReviewDecisions, type PendingReviewSnapshot,
+} from "./pending-reviews.vibe"
+import { SlackDesk } from "../slack/desk.vibe"
+import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
@@ -380,7 +386,9 @@ function observed(
     ...(carriesEmail && email !== undefined ? { reviewedEmail: email } : {}),
     ...(carriesTranscript ? { useSelectedVoiceNoteTranscript: true } : {}),
   }, { optionalFields: told })
-  return sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
+  const askBeforeActing = Prefs.asksBeforeActing(prefs, "WebAction")
+  const withMessaging = sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
+  return askBeforeActing ? { ...withMessaging, askBeforeActing: true } : withMessaging
 }
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
@@ -474,7 +482,7 @@ function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
-  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
+  readonly metadata: (TurnContext & { readonly askBeforeActing?: boolean; readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
@@ -628,7 +636,7 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
       if (!readAfterSwitch) return false
       const sameChat = effect {
         const now = try chats.get()
-        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try verified)
+        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try selected)
       }
       fork.detached Effect.interruptible(Effect.provideContext(sayVoiceSwitch(session, turn, answer, sameChat, retired), audio))
       return true
@@ -651,10 +659,7 @@ effect function sayVoiceSwitch(session: number, turn: number, text: string, same
     return (try sameChat) && (try device.showing()) && quiet(try voice.get())
   }
   if (!(try sameChat) || !(try device.showing())) return
-  if (Voice.canSentence(try voice.get(), session, turn)) {
-    try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
-  }
-  const ended = Stream.runHead(Stream.filter(voice.changes, (state) => !sameTurn(state) || Voice.quiet(state)))
+  const ended = Stream.runHead(Stream.filter(voice.changes, (state) => !sameTurn(state) || state.phase === "Failed" || quiet(state)))
   const stopped = Effect.raceFirst(ended, Effect.as(Stream.runHead(retired), Option.none<Voice.Voice>()))
   const result = try Effect.timeoutOption(stopped, "5 seconds")
   if (Option.isNone(result) || Option.isNone(result.value) || !quiet(result.value.value)) return
@@ -723,13 +728,23 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
   const ranReminders = actionResults.some((result) => result.action === "REMINDERS_MANAGE" || result.action === "OWNER_REMINDERS" || /reminder/i.test(result.action))
   const ranNotes = actionResults.some((result) => result.action.startsWith("NOTES_") && result.action !== "NOTES_LIST" && result.action !== "NOTES_GET")
   const ranWorkflows = mutatedWorkflows(actionResults)
-  const filed = calendarAsks.file(reply.conversation, reply.message, actionResults)
-  const ranCalendar = directCalendarChanged(actionResults)
-  if (!ranClock && !ranReminders && !ranNotes && !ranWorkflows && !filed && !ranCalendar) return
+  const ranTelegramSend = hasTelegramSendProposal(actionResults)
+  const ranSlackSend = hasSlackSendDraft(actionResults)
   const ctx = try Effect.context<never>()
   const reviews = Context.getOption(ctx, CalendarReviews)
+  const filed = Option.isSome(reviews) && reviews.value.asked.file(reply.conversation, reply.message, actionResults)
+  const ranCalendar = directCalendarChanged(actionResults)
+  if (!ranClock && !ranReminders && !ranNotes && !ranWorkflows && !filed && !ranCalendar && !ranTelegramSend && !ranSlackSend) return
   if (filed && Option.isSome(reviews)) try reviews.value.relist()
   if (ranCalendar && Option.isSome(reviews)) try reviews.value.syncNow()
+  if (ranTelegramSend) {
+    const telegram = Context.getOption(ctx, TelegramDesk)
+    if (Option.isSome(telegram)) try telegram.value.look()
+  }
+  if (ranSlackSend) {
+    const slack = Context.getOption(ctx, SlackDesk)
+    if (Option.isSome(slack)) try slack.value.reload()
+  }
   if (ranClock) {
     const alarms = Context.getOption(ctx, Alarms.Machine)
     const timers = Context.getOption(ctx, Timers.Machine)
@@ -812,6 +827,7 @@ effect function settleReplied(input: {
   readonly transcript: ReturnType<Board["snapshot"]>["transcript"]
   readonly result: Extract<TurnResult, { kind: "Replied" }>
   readonly untold: readonly string[]
+  readonly pendingBeforeTurn: PendingReviewSnapshot
 }): void!!(Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Conversation.Machine | Talk | MediaReview | NoteStore | Time) {
   const { board } = try Talk
   const { streamed } = try Turns
@@ -819,7 +835,7 @@ effect function settleReplied(input: {
   const conversation = try Conversation.Machine
   const views = try Views
   const review = try MediaReview
-  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, visit, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold } = input
+  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, visit, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn } = input
   const prepared = told ? preparedIn(result.reply.actionResults, views.clientId) : undefined
   const page = told ? pageIn(result.reply.actionResults, views.clientId) : undefined
   let continueFiles: Effect.Effect<void> | undefined
@@ -836,6 +852,11 @@ effect function settleReplied(input: {
   if (board.draftSeat === seat) board.change({ recordingSummary })
   if (result.reply.failureKind === undefined) {
     try recordEmailDraft(board, seat, chosen, conversationId, result.reply.messageId, emailDraftIn(result.reply.actionResults, result.reply.userMessageId))
+    const chatDecisions = streamed(result.clientMessageId) ? parsePendingReviewDecisions(result.reply.actionResults) : []
+    if (chatDecisions.length > 0 && board.draftSeat === seat && (try history.get()).chosen === chosen
+      && (try conversation.get()).context.revision === context.revision && !context.sensitive) {
+      try applyPendingReviewDecisions(chatDecisions, pendingBeforeTurn, board, "Chat")
+    }
   }
   fork.detached syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId })
   if (enrolled !== undefined && result.reply.userMessageId !== undefined) {
@@ -956,6 +977,24 @@ function sameStagedTranscript(
     currentComposer.hold === composer.hold && sameBinding(currentComposer.binding, composer.binding) &&
     !current.context.sensitive && current.context.selected && selected?.kind === "canonical-note" &&
     selected.id === transcript.offered.record.id && selected.revision === transcript.offered.record.revision
+}
+
+effect function prepareTurnReviews(
+  board: Board,
+  conversation: number,
+  conversationId: string,
+  revision: number,
+  sensitive: boolean,
+  effectiveTold: boolean,
+): PendingReviewSnapshot!! {
+  board.change({
+    media: board.snapshot().media.filter((card) =>
+      card.decision === "Deciding" || (card.conversation === conversation && card.revision === revision && card.operation.type === "browser_navigate")),
+    mediaNotes: standing(board.snapshot().mediaNotes),
+  })
+  return !effectiveTold || sensitive
+    ? emptyPendingReviews
+    : try capturePendingReviews({ board, conversation, conversationId, revision, sensitive })
 }
 
 effect function endRefused(queue: Queue.Queue<Conversation.Event, Cause.Done>, ticket: number, declineReply: boolean, offer = true): void!!Reply.Machine {
@@ -1122,11 +1161,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         if (fullText !== "") preview(fullText, false)
       },
     }
-    board.change({
-      media: board.snapshot().media.filter((card) =>
-        card.decision === "Deciding" || (card.conversation === chats.chosen && card.revision === context.revision && card.operation.type === "browser_navigate")),
-      mediaNotes: standing(board.snapshot().mediaNotes),
-    })
+    const pendingBeforeTurn = try prepareTurnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
     const views = try Views
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
@@ -1140,7 +1175,12 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const store = try KeyValueStore.KeyValueStore
     const mark = { revision: currentComposer.draft.base, length: board.outgoing.length }
     const sent = effect (direct: boolean) => {
-      const metadata = { ...screen, ...(effectiveTold ? delivery(views.clientId, try views.shown(), direct ? "direct-files-v1" : undefined) : {}), ...(quoted === undefined ? {} : { replyToMessageId: quoted.id }) }
+      const metadata = {
+        ...screen,
+        ...(effectiveTold ? delivery(views.clientId, try views.shown(), direct ? "direct-files-v1" : undefined) : {}),
+        ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
+        ...(quoted === undefined ? {} : { replyToMessageId: quoted.id }),
+      }
       const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
       const stopWaiting = marked === undefined ? undefined : (try Turns).beforePost(text, (id) => Effect.runPromise(keepSendKey(store, marked, { ...mark, id })))
       const posting = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(headers === undefined ? {} : { headers }) }))
@@ -1200,7 +1240,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     if (result?.kind === "Replied" && finishing) {
       try settleReplied({
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit: screenVisit(screen?.screen, request === undefined ? text : ""), asked,
-        directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold,
+        directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
       board.messageNumber(result.reply.userMessageId)
@@ -1531,10 +1571,10 @@ effect function readFix(ticket: number): void!!(Locator.Machine | Location | Tim
 
 // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
 /** The phone's network position, the same answer Maps reads, kept on the board only if the locator accepts its ticket and it still stands. */
-effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Time | Talk) {
+effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | NetworkLocation | Time | Talk) {
   const locator = try Locator.Machine
   const { board } = try Talk
-  const found = try (try Location).rough()
+  const found = try roughPosition()
   const now = try (try Time).now()
   const taken = Option.isSome(found) ? Math.min(now, Math.trunc(found.value.taken)) : now
   if (Option.isNone(found) || taken < 0 || now - taken > Locator.networkUnchangedMs) {
@@ -1546,7 +1586,7 @@ effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Ti
   if (!accepted || (try locator.get()).networkAt < 0) board.forgetNetwork()
 }
 
-function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | Time | Talk, []> {
+function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | NetworkLocation | Time | Talk, []> {
   return match (fx) {
     when { tag: "ReadFix", let ticket }: run("fix", readFix(ticket));
     when { tag: "LookUp", let ticket }: run("lookup", lookedAt(ticket));
@@ -2063,16 +2103,30 @@ const reached = started(effect {
   const attachments = try Attachments.Machine
   const search = try Search.Machine
   const mail = try MailQuestions
+  const time = try Time
   let ownerNumber = (try composer.get()).binding.owner
+  const authorityRetryDelaysMs = [250, 750, 2000] as const
+  const waitForAuthority = effect {
+    for (const delayMs of authorityRetryDelaysMs) {
+      try time.until((try time.now()) + delayMs)
+      const latest = life.status() catch () => undefined
+      if (latest?.available !== true || latest.state !== "running") return undefined
+      const retry = try attachmentAuthority()
+      if (retry !== undefined) return { current: latest, next: retry }
+    }
+    return undefined
+  }
   const reported = Stream.catch(life.changes, () => Stream.empty)
   const seen = Stream.merge(Stream.as(refresh, undefined), reported)
-  const status = Stream.switchMap(seen, (said) => Stream.fromEffect(said === undefined ? effect {
-    return life.status() catch () => undefined
-  } : succeed(said)))
+  const status = Stream.switchMap(seen, (said) => Stream.unwrap(effect {
+    const current = said === undefined ? (life.status() catch () => undefined) : said
+    const immediate = current?.available === true && current.state === "running" ? try attachmentAuthority() : undefined
+    const first = Stream.succeed({ current, next: immediate })
+    if (immediate !== undefined || current?.available !== true || current.state !== "running") return first
+    return Stream.concat(first, Stream.filter(Stream.fromEffect(waitForAuthority), (found): found is NonNullable<typeof found> => found !== undefined))
+  }))
   const reach = (ready: boolean) => contained(conversation.send({ type: "reach", ready }, (state) => Conversation.enabled(state, { type: "reach", ready })), "telling Ask Alpha whether the agent is ready")
-  try Stream.runForEach(status, effect (current) => {
-    const running = current?.available === true && current.state === "running"
-    const next = running ? try attachmentAuthority() : undefined
+  try Stream.runForEach(status, effect ({ next }) => {
     const before = board.draftSeat?.authority
     const same = before !== undefined && next !== undefined && Attachments.sameArchiveAuthority(before, next)
     if (!same && (before !== undefined || next !== undefined || (try composer.get()).binding.owner !== 0)) {

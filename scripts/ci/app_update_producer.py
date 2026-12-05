@@ -32,6 +32,8 @@ HOSTED_DISPATCH = "github-dispatch"
 MAX_ARCHIVE_BYTES = 1_500_000_000
 LEGACY_APK_MEMBER_BYTES = 400_000_000
 PRIVATE_APK_BUCKET = "alpha-aosp-lab-20261024-private-apks"
+RELEASE_DELIVERY_ARTIFACT = r"release-delivery-([1-9]\d*)-([1-9]\d*)"
+RELEASE_LEDGER_ARTIFACT = "release-ledger"
 PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
 PIXEL_INPUTS = ("eliza.lock.json", "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json",
                 "apps/app/aosp/pixel10a-enrollment.json", "apps/app/aosp/pilot-system-update-enrollment.json",
@@ -184,10 +186,20 @@ def copy_verified(source, size, expected_digest, failure, destination=None):
     require(remaining == 0 and digest.hexdigest() == expected_digest, failure)
 
 
+RUN_ATTEMPT = re.compile(rf"repos/{re.escape(REPOSITORY)}/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*")
+completed_attempts = {}
+
+
 def gh_json(endpoint):
+    """Read one GitHub API document; a completed run attempt never changes, so one command reads it once."""
+    if endpoint in completed_attempts:
+        return completed_attempts[endpoint]
     result = subprocess.run(["gh", "api", endpoint], check=True, capture_output=True, timeout=60)
     require(len(result.stdout) <= 1024**2, "GitHub producer metadata exceeds bound")
-    return json.loads(result.stdout)
+    document = json.loads(result.stdout)
+    if RUN_ATTEMPT.fullmatch(endpoint) and document.get("status") == "completed":
+        completed_attempts[endpoint] = document
+    return document
 
 
 def verify_github_candidate(plan, api, artifact=None):
@@ -434,6 +446,48 @@ def automatic_run(stage, source, runs):
 def automatic_runs(ci):
     query = urlencode({"event": "workflow_dispatch", "branch": "main", "created": ">=" + ci["created_at"]})
     return github_rows("actions/workflows/release.yml/runs?" + query, "workflow_runs")
+
+
+def queue_pixel(publication):
+    require(positive_id(publication), "Invalid launcher publication run")
+    release = gh_json(f"repos/{REPOSITORY}/actions/runs/{publication}")
+    require(release["id"] == int(publication) and release["event"] == "workflow_dispatch"
+            and release["path"] == ".github/workflows/release.yml" and release["head_branch"] == "main"
+            and all(release[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
+            "Expected a protected main launcher publication")
+    jobs = github_rows(f"actions/runs/{publication}/jobs?filter=all", "jobs")
+    attempts = [j["run_attempt"] for j in jobs if j["name"] in ("publish", "reconcile") and j["conclusion"] == "success"]
+    require(attempts and all(type(a) is int and a > 0 for a in attempts), "Launcher publication is not recorded")
+    attempt = str(max(attempts))
+    title = f"Pixel 10a release for launcher publication {publication}.{attempt}"
+    workflow = "actions/workflows/release-pixel.yml"
+    query = urlencode({"event": "workflow_dispatch", "branch": "main", "created": ">=" + release["created_at"]})
+    existing = [r for r in github_rows(f"{workflow}/runs?{query}", "workflow_runs") if r["display_title"] == title]
+    if existing:
+        run_id = max(r["id"] for r in existing)
+    else:
+        payload = {"ref": "main", "inputs": {"purpose": "release", "publish_run": publication, "publish_attempt": attempt}}
+        result = subprocess.check_output(["gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
+                                          f"repos/{REPOSITORY}/{workflow}/dispatches", "--input", "-"],
+                                         input=json.dumps(payload).encode(), timeout=90)
+        run_id = decode(result)["workflow_run_id"]
+    require(type(run_id) is int and run_id > 0, "GitHub returned no Pixel workflow identity")
+    endpoint = f"actions/runs/{run_id}"
+    print(f"Waiting for Pixel admission: https://github.com/{REPOSITORY}/{endpoint}", flush=True)
+    while True:
+        run = gh_json(f"repos/{REPOSITORY}/{endpoint}")
+        require(run["id"] == run_id and run["display_title"] == title and run["event"] == "workflow_dispatch"
+                and run["path"] == ".github/workflows/release-pixel.yml" and run["head_branch"] == "main"
+                and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
+                "Pixel workflow does not match the queued launcher")
+        jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs")
+        admitted = [j for j in jobs if j["name"] == "admit" and j["conclusion"] == "success"]
+        require(len(admitted) <= 1, "Ambiguous Pixel admission")
+        if admitted:
+            print(f"Pixel workflow {run_id} admitted this launcher")
+            return
+        require(run["status"] != "completed", "Pixel workflow ended before admitting the launcher")
+        time.sleep(15)
 
 
 def dispatch_stage(stage, source, inputs):
@@ -715,16 +769,16 @@ def release_job(run, name, conclusion):
     return found[0]
 
 
-def published_artifact_record(job, action):
+def published_artifact_record(job, action, name, *, ref=r"[\w.-]+", upload_digest=False):
     pattern = {
-        "download": r"- release-delivery-([1-9]\d*)-([1-9]\d*) "
+        "download": rf"- {name} "
                     r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)",
-        "upload": r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)",
+        "upload": rf"Artifact {name}\.zip successfully finalized\. Artifact ID ([1-9]\d*)",
     }[action]
     records = []
     for step in job["steps"]:
         if (step["status"] != "completed" or step["conclusion"] != "success" or
-                not re.fullmatch(rf"Run actions/{action}-artifact@[\w.-]+", step["name"])):
+                not re.fullmatch(rf"Run actions/{action}-artifact@{ref}", step["name"])):
             continue
         number = step["number"]
         require(type(number) is int and number > 0, "Invalid artifact step number")
@@ -732,20 +786,50 @@ def published_artifact_record(job, action):
         log = subprocess.run(["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", endpoint],
                              check=True, capture_output=True, timeout=90).stdout
         step_records = []
-        downloaded = []
+        digests = []
+        digest_label = "uploaded artifact zip" if action == "upload" else "downloaded artifact"
         for line in log.decode("utf-8-sig").splitlines():
             match = re.fullmatch(r"[0-9T:.Z-]+ " + pattern, line)
             if match:
                 step_records.append(match.groups())
-            digest = re.fullmatch(r"[0-9T:.Z-]+ SHA256 digest of downloaded artifact is ([0-9a-f]{64})", line)
+            digest = re.fullmatch(rf"[0-9T:.Z-]+ SHA256 digest of {digest_label} is ([0-9a-f]{{64}})", line)
             if digest:
-                downloaded.append("sha256:" + digest[1])
+                digests.append("sha256:" + digest[1])
         if action == "download" and step_records:
-            require(len(step_records) == 1 and downloaded == [step_records[0][3]],
+            require(len(step_records) == 1 and digests == [step_records[0][-1]],
                     "Consumed delivery digest differs from its selection in the same step")
+        if upload_digest and step_records:
+            require(len(step_records) == len(digests) == 1, "Expected one uploaded artifact and its digest in the same step")
+            step_records = [(*step_records[0], digests[0])]
         records.extend(step_records)
     require(len(records) == 1, f"Expected one original {action}-artifact record in the completed step logs")
     return records[0]
+
+
+def pixel_receipt_artifact(directory, kind, attempt):
+    require(kind in ("delivery", "build", "sign") and positive_id(attempt), "Invalid Pixel receipt selection")
+    job = decode((directory / "sign-job.json").read_bytes())
+    pages = decode((directory / "artifacts.json").read_bytes())
+    name = f"pixel-{kind}-{attempt}"
+    candidates = [item for page in pages for item in page["artifacts"] if item["name"] == name]
+    if len(candidates) > 1:
+        upload = kind == "sign"
+        action = "upload" if upload else "download"
+        ref = "330a01c490aca151604b8cf639adc76d48f6c5d4" if upload else "634f93cb2916e3fdff6788551b99b062d0335ce0"
+        artifact_id, digest = published_artifact_record(job, action, re.escape(name), ref=ref, upload_digest=upload)
+        candidates = [item for item in candidates if item["id"] == int(artifact_id) and item["digest"] == digest]
+    require(len(candidates) == 1, f"Cannot identify the exact {name} from the successful signing job")
+    item, = candidates
+    subject = item["workflow_run"]
+    require(item["expired"] is False and type(item["id"]) is int and item["id"] > 0 and
+            0 < item["size_in_bytes"] < 1048576 and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]) and
+            subject["id"] == job["run_id"] and subject["head_sha"] == job["head_sha"] and
+            subject["repository_id"] == subject["head_repository_id"] == REPOSITORY_ID and subject["head_branch"] == "main",
+            f"Invalid or expired {name} from the admitted Pixel workflow")
+    created = item["created_at"]
+    require(job["started_at"] <= created <= job["completed_at"] if kind == "sign" else created <= job["started_at"],
+            f"{name} was not available to the successful signing job")
+    return item
 
 
 def release_artifact(run, artifact_id, name, members, expected_digest=None):
@@ -788,8 +872,8 @@ def publication_inputs(run_id, attempt, directory):
     statuses = gh_json(f"repos/{REPOSITORY}/deployments/{deployment}/statuses?per_page=100")
     released = [s["state"] for s in reversed(statuses) if s["log_url"] == job_url]
     require("in_progress" in released, "The release environment never ran this publication attempt")
-    delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download")
-    ledger_id, = published_artifact_record(job, "upload")
+    delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download", RELEASE_DELIVERY_ARTIFACT)
+    ledger_id, = published_artifact_record(job, "upload", RELEASE_LEDGER_ARTIFACT)
     delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch", "failure" if delivery_id == run_id else "success")
     release_job(delivery, "deliver", "success")
     release_ancestor(delivery["head_sha"], original["head_sha"])
@@ -821,6 +905,9 @@ def publication_inputs(run_id, attempt, directory):
 
 
 def launcher_command(argv):
+    if argv == ["launcher-queue-pixel"]:
+        queue_pixel(os.environ["GITHUB_RUN_ID"])
+        return
     if argv[0] == "launcher-versioned-release" and len(argv) == 2:
         print(json.dumps(versioned_release(argv[1])))
         return
@@ -859,6 +946,9 @@ def launcher_command(argv):
         return
     if argv[0] in ("launcher-pixel-source", "launcher-pixel-signing-source") and len(argv) == 5:
         print(json.dumps(pixel_product(decode(Path(argv[1]).read_bytes()), *argv[2:], signer=argv[0] == "launcher-pixel-signing-source")))
+        return
+    if argv[0] == "launcher-pixel-receipt-artifact" and len(argv) == 4:
+        print(json.dumps(pixel_receipt_artifact(Path(argv[1]), argv[2], argv[3])))
         return
     if argv[0] == "launcher-delivery-source" and len(argv) == 2:
         print(delivery_source(decode(Path(argv[1]).read_bytes())))

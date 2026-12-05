@@ -2,8 +2,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, EmptyState, Input, Label, cn, focusRing } from "@repo/ui";
 import type { GraphEdge, GraphNode, SimResult, SpecModelGraph } from "../graph.ts";
-import { clip, itemsOf, ruleKey } from "../markdown.ts";
-import { S, addRuleFromGraph, postSim, reveal, type Working } from "./studio.ts";
+import { itemsOf, ruleKey } from "../markdown.ts";
+import { S, addRuleFromGraph, clip, postSim, reveal, type Working } from "./studio.ts";
 import { CollapsibleSection, Icon, IconButton, InspectorToggle, Markdown, Quint, Tooltip } from "./text.tsx";
 
 interface GraphOverlays {

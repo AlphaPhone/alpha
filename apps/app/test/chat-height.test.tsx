@@ -7,7 +7,7 @@ import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Dock } from "../gen/app__assistant__dock.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
-import { Machine as Shell, type View } from "../gen/app__shell.effect.vibe";
+import { type Detent, Machine as Shell, type View } from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
@@ -76,7 +76,7 @@ async function sendFromCurrentHeight(
 async function setShell(
   alpha: Awaited<ReturnType<typeof open>>["alpha"],
   view: View | undefined,
-  detent: "Bar" | "Typing" | "Sheet" | "Full",
+  detent: Detent,
 ) {
   await drawn(() => alpha.runtime.runPromise(Effect.ignore(Effect.flatMap(Shell, (m) => m.send({ type: "goHome" })))));
   await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0 && s.assistant === "Bar");

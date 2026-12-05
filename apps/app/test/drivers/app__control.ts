@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Driver, Options } from "../../gen/app__control.conformance.ts";
 import type {
-  ControlEffect, ControlOp, ControlState, ControlTier, ExecutionOutcome, ScreenProtection, TargetKind,
+  ControlEffect, ControlOp, ControlState, ControlTier, ExecutionOutcome, LeaseStatus, ScreenProtection, TargetKind,
 } from "../../gen/app__control.ts";
 
 interface CoordinatorSnapshot {
@@ -20,7 +20,7 @@ interface CoordinatorSnapshot {
     readonly maxOps: number;
     readonly usedOps: number;
     readonly expiresAtMs: number;
-    readonly status: "LeaseInactive" | "LeaseActive" | "LeaseRevoked";
+    readonly status: LeaseStatus;
   };
   readonly pending: {
     readonly opId: number;

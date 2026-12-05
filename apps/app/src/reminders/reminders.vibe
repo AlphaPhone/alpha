@@ -3,6 +3,7 @@ import type { ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderL
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Reminders from "../../gen/app__reminders.effect.vibe"
 import type { DeleteMode, Effect as Out, Event } from "../../gen/app__reminders.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import * as Alerts from "../../gen/app__reminders__alerts.effect.vibe"
 import * as Editor from "../../gen/app__reminders__editor.effect.vibe"
 import * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
@@ -281,8 +282,12 @@ effect function syncMachineFromSnapshot(
 /** A typed read of the owner’s current resident reminders without changing the Reminders screen. */
 export const readReminders = () => ask(Agent, HttpClientRequest.get("/api/alpha/reminders"), SnapshotSchema)
 
+/** What `send` returned for the event whose `out` asked for an item: the proof its receipt is filed from. */
+type Proof = Accepted<"app__reminders", Event>
+
 effect function fetchSnapshot(
   ticket: number,
+  proof: Proof,
 ): Event!!(Agent | KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | RemindersNowShelf | Time | Reminders.Machine | PhoneReminders | RemindersLedger) {
   const now = try (try Time).now()
   const store = (try RemindersShelf).store
@@ -292,6 +297,7 @@ effect function fetchSnapshot(
     const normalized = normalizeSnapshot(raw)
     try syncMachineFromSnapshot(normalized, now)
     store.setSyncError(null)
+    fileReceipt("app__reminders", "SyncFetch", proof)
     return { type: "synced", ticket, ok: true }
   } catch () => {
     store.setSyncError("Offline")
@@ -326,6 +332,7 @@ function buildWriteRequest(req: Exclude<PendingRequest, { readonly kind: "clearC
 
 effect function flushWrite(
   attemptId: number,
+  filed: () => unknown,
 ): Event!!(Agent | Attempts | KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | Reminders.Machine | Time | Toasts.Machine | Said | PhoneReminders | RemindersLedger) {
   const ledger = try RemindersLedger
   const pending = ledger.pendingWrites.get(attemptId)
@@ -343,9 +350,11 @@ effect function flushWrite(
       if (!outcome.confirmed) allConfirmed = false
       if (!outcome.known) allKnown = false
     }
+    if (allConfirmed) filed()
     return try concluded(attemptId, { confirmed: allConfirmed, known: allKnown })
   }
   const outcome = try attemptedWith(Agent, (key) => buildWriteRequest(pending, key), attemptId)
+  if (outcome.confirmed) filed()
   if (outcome.confirmed && (pending.kind === "createItem" || pending.kind === "updateItem" || pending.kind === "completeItem")) {
     const decoded = Schema.decodeUnknownOption(ItemReplySchema)(outcome.body)
     const item = Option.isSome(decoded) ? decoded.value.item : undefined
@@ -366,6 +375,7 @@ effect function flushWrite(
 effect function commitDeleteWrite(
   attemptId: number,
   itemSpecId: number,
+  proof: Proof,
 ): Event!!(Agent | Attempts | KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | Reminders.Machine | Time | Toasts.Machine | Said | PhoneReminders | RemindersLedger) {
   const ledger = try RemindersLedger
   const store = (try RemindersShelf).store
@@ -385,23 +395,26 @@ effect function commitDeleteWrite(
     const state = try (try Reminders.Machine).get()
     try showChange(attemptId, now, (store) => store.replace(next, null, state.nextListId, state.nextItemId))
     const outcome = try attempted(Agent, HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(held.itemId)}`), attemptId)
+    if (outcome.confirmed) fileReceipt("app__reminders", "CommitDelete", proof)
     return try concluded(attemptId, outcome)
   }
   try Deferred.await(ledger.hydrated)
   const found = store.findItemBySpecId(itemSpecId)
   if (found === undefined) return { type: "writeAnswered", attemptId, confirmed: false, known: true }
   const outcome = try attempted(Agent, HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(found.id)}`), attemptId)
+  if (outcome.confirmed) fileReceipt("app__reminders", "CommitDelete", proof)
   return try concluded(attemptId, outcome)
 }
 
 function carry(
   fx: Out,
+  proof: Proof,
 ): Job<Event, Agent | Attempts | KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | RemindersNowShelf | RemindersLedger | Time | Reminders.Machine | Toasts.Machine | Said | PhoneReminders, []> {
   return match (fx) {
-    when { tag: "SyncFetch", let ticket }: answer("sync", fetchSnapshot(ticket), { type: "synced", ticket, ok: false });
-    when { tag: "WriteItem", let attemptId }: answer(`write:${attemptId}`, flushWrite(attemptId), { type: "writeAnswered", attemptId, confirmed: false, known: false });
-    when { tag: "WriteList", let attemptId }: answer(`write:${attemptId}`, flushWrite(attemptId), { type: "writeAnswered", attemptId, confirmed: false, known: false });
-    when { tag: "CommitDelete", let attemptId, let itemId }: answer(`delete:${attemptId}`, commitDeleteWrite(attemptId, itemId), { type: "writeAnswered", attemptId, confirmed: false, known: false });
+    when { tag: "SyncFetch", let ticket }: answer("sync", fetchSnapshot(ticket, proof), { type: "synced", ticket, ok: false });
+    when { tag: "WriteItem", let attemptId }: answer(`write:${attemptId}`, flushWrite(attemptId, () => fileReceipt("app__reminders", "WriteItem", proof)), { type: "writeAnswered", attemptId, confirmed: false, known: false });
+    when { tag: "WriteList", let attemptId }: answer(`write:${attemptId}`, flushWrite(attemptId, () => fileReceipt("app__reminders", "WriteList", proof)), { type: "writeAnswered", attemptId, confirmed: false, known: false });
+    when { tag: "CommitDelete", let attemptId, let itemId }: answer(`delete:${attemptId}`, commitDeleteWrite(attemptId, itemId, proof), { type: "writeAnswered", attemptId, confirmed: false, known: false });
     when { tag: "WakeUndo" }: stop("wake");
   }
 }

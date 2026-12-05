@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { list, record, text, texts } from "./device-data.ts";
 import { type QaCase, loadMatrix } from "./matrix.ts";
+import { type SpecStoryCoverage, specStoryCoverageLines, summarizeSpecStories } from "./stories.ts";
 
 /** One line of the owner's QA list: what they say, or, for a line that is no prompt, the beginnings of the case ids that stand for it. */
 export interface QaLine {
@@ -43,6 +44,7 @@ export interface Coverage {
   readonly unlisted: readonly string[];
   readonly problems: readonly string[];
   readonly reports: { readonly local: number; readonly device: number };
+  readonly specStories?: SpecStoryCoverage;
 }
 
 const plain = (words: string) => words.toLowerCase().replace(/[‘’']/gu, "").replace(/[^a-z0-9]+/gu, " ").trim();
@@ -71,7 +73,26 @@ export function serves(line: QaLine, one: QaCase): boolean {
   return line.line.split(" / ").map(plain).includes(plain(one.prompt));
 }
 
-const reportFiles = (directory: string) => (fs.existsSync(directory) ? fs.readdirSync(directory).map((name) => path.join(directory, name, "report.json")).filter((file) => fs.existsSync(file)) : []);
+function isSamePath(left: string, right: string): boolean {
+  const resolvedLeft = path.resolve(left);
+  const resolvedRight = path.resolve(right);
+  if (resolvedLeft === resolvedRight) return true;
+  try {
+    return fs.realpathSync(resolvedLeft) === fs.realpathSync(resolvedRight);
+  } catch {
+    return false;
+  }
+}
+
+const reportFiles = (directory: string, prefix?: string) => (
+  fs.existsSync(directory)
+    ? fs
+        .readdirSync(directory)
+        .filter((name) => prefix === undefined || name.startsWith(prefix))
+        .map((name) => path.join(directory, name, "report.json"))
+        .filter((file) => fs.existsSync(file))
+    : []
+);
 
 /** The report files of the local lever's runs, of every worktree's state under `~/.cache/alpha/qa`. */
 export function localReports(): string[] {
@@ -81,7 +102,14 @@ export function localReports(): string[] {
 
 /** The report files of `qa device` in each of `places`: a directory that holds one, or the directories just under it that do. */
 export function deviceReports(places: readonly string[]): string[] {
-  return places.flatMap((place) => (fs.existsSync(path.join(place, "report.json")) ? [path.join(place, "report.json")] : reportFiles(place)))
+  const tmpRoot = os.tmpdir();
+  return places
+    .flatMap((place) => {
+      const direct = path.join(place, "report.json");
+      if (fs.existsSync(direct)) return [direct];
+      const prefix = isSamePath(place, tmpRoot) ? "alpha-qa-device-" : undefined;
+      return reportFiles(place, prefix);
+    })
     .filter((file) => {
       try {
         return typeof record(JSON.parse(fs.readFileSync(file, "utf8"))).serial === "string";
@@ -115,7 +143,7 @@ function latest(files: readonly string[], device: boolean, problems: string[]): 
 }
 
 /** Map each line of `qaList` to the cases of the matrix in `matrixDir` that serve it, with each case's latest result in `local` and `device` reports. */
-export function coverage(qaList: readonly QaLine[], matrixDir: string, local: readonly string[], device: readonly string[]): Coverage {
+export function coverage(qaList: readonly QaLine[], matrixDir: string, local: readonly string[], device: readonly string[], rootDir?: string): Coverage {
   const matrix = loadMatrix(matrixDir);
   const problems = [...matrix.problems];
   const ranLocally = latest(local, false, problems);
@@ -126,12 +154,14 @@ export function coverage(qaList: readonly QaLine[], matrixDir: string, local: re
     return { id, ...(here === undefined ? {} : { local: here }), ...(there === undefined ? {} : { device: there }) };
   };
   const lines = qaList.map((line) => ({ section: line.section, line: line.line, cases: matrix.cases.filter((one) => serves(line, one)).map((one) => seen(one.id)) }));
+  const specStories = rootDir === undefined ? undefined : summarizeSpecStories(rootDir);
   return {
     lines,
     uncovered: lines.filter((line) => line.cases.length === 0).map((line) => `${line.section}: ${line.line}`),
     unlisted: matrix.cases.filter((one) => !qaList.some((line) => serves(line, one))).map((one) => one.id),
     problems,
     reports: { local: local.length, device: device.length },
+    ...(specStories === undefined ? {} : { specStories }),
   };
 }
 
@@ -167,6 +197,7 @@ export function coverageLines(found: Coverage): string[] {
     `${String(found.lines.length)} lines: ${String(lines.filter((line) => line.cases.every((one) => one.local?.status === "pass")).length)} pass every case locally, ${String(lines.filter((line) => line.cases.every((one) => one.device?.status === "pass")).length)} on the device; ${String(found.uncovered.length)} have no case`,
     `${String(all.length)} cases: ${String(all.filter((one) => one.local === undefined).length)} never run locally, ${String(all.filter((one) => one.device === undefined).length)} never on the device; from ${String(found.reports.local)} local and ${String(found.reports.device)} device reports`,
     ...(found.unlisted.length === 0 ? [] : [`cases serving no line: ${found.unlisted.join(", ")}`]),
+    ...(found.specStories === undefined || found.specStories.total === 0 ? [] : specStoryCoverageLines(found.specStories)),
     ...found.problems.map((problem) => `problem: ${problem}`),
   );
   return out;

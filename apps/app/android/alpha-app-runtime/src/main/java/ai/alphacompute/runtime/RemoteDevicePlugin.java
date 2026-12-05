@@ -426,7 +426,6 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
     @PluginMethod public void settingsFacts(PluginCall call) {
         JSObject out = new JSObject();
         out.put("androidRelease", Build.VERSION.RELEASE);
-        out.put("startupPermissionDefaults", false);
         try {
             int boot = Settings.Global.getInt(getContext().getContentResolver(), Settings.Global.BOOT_COUNT, -1);
             if (boot >= 0) out.put("bootCount", boot);

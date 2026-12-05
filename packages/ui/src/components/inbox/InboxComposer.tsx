@@ -146,7 +146,7 @@ export function InboxComposer({
             />
             {contactsStatus ? <p role="status" className="py-2 text-sm text-muted-foreground">{contactsStatus}</p> : null}
             {suggestions.length > 0 ? (
-              <div role="group" aria-label={contactsOpen ? "Contact addresses" : "Suggested recipients"} className="flex max-h-82.5 flex-col overflow-y-auto border-b border-border py-1.5">
+              <div role="group" data-recipient-choices="" aria-label={contactsOpen ? "Contact addresses" : "Suggested recipients"} className="flex max-h-82.5 flex-col overflow-y-auto border-b border-border py-1.5">
                 {suggestions.map(({ name, email, onChoose }) => (
                   <button key={email} type="button" onClick={onChoose ?? (() => to.onAdd(email))} className={cn(focusRing, "flex items-center gap-3 rounded-md px-1 py-1.75 text-left active:bg-accent")}>
                     <span aria-hidden className="flex size-9.5 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-bold whitespace-nowrap text-secondary-foreground">{Array.from(name.trim())[0]?.toUpperCase()}</span>

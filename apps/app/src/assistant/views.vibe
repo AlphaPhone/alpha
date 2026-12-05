@@ -16,7 +16,7 @@ import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask,
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
 import { AccountSections, accountSections } from "../account/sections.vibe"
 import { FilesPlaces, filesPlaces } from "../files/places.vibe"
-import { PhotosTabs, photosTabs } from "../photos/tabs.vibe"
+import { PhotosTabs, photosTabs } from "../photos/places.vibe"
 import { checkFromAgent, updatesViewId } from "../update/agent.vibe"
 import { agentNewReminder, agentReminderLists } from "../reminders/agent.vibe"
 import { contained, started, together } from "../runtime/index.vibe"

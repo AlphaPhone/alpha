@@ -1,0 +1,162 @@
+name: Pixel release compute
+on:
+  workflow_call:
+    inputs:
+      source:
+        required: true
+        type: string
+      era:
+        required: true
+        type: string
+      attempt:
+        required: true
+        type: string
+      purpose:
+        required: true
+        type: string
+      os_ci_run:
+        type: string
+      os_ci_attempt:
+        type: string
+
+permissions: {}
+
+env:
+  VM: .github/actions/pixel-vm/transport.sh
+  PIXEL_PURPOSE: ${{ inputs.purpose }}
+
+jobs:
+  host:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/pixel-host.yml
+    with:
+      source: ${{ inputs.source }}
+
+  build:
+    needs: host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    environment: pixel-build
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PIXEL_ROLE: build
+      PIXEL_SOURCE: ${{ inputs.source }}
+      PIXEL_ATTEMPT: ${{ inputs.attempt }}
+    outputs:
+      ready: ${{ steps.wait.outputs.ready }}
+      image_id: ${{ steps.image.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pixel-delivery-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/delivery
+      - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
+      - run: bash "$VM" create
+      - id: image
+        run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
+      - run: bash "$VM" connect
+      - run: bash "$VM" prepare "$RUNNER_TEMP/delivery/private-storage-receipt.json"
+      - run: bash "$VM" build
+      - id: wait
+        run: bash "$VM" wait 15000
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: steps.wait.outputs.ready == 'true'
+        with:
+          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/build-receipt.json
+          if-no-files-found: error
+      - if: always() && (steps.wait.outputs.ready != 'false' || failure() || cancelled())
+        run: if test -f "$RUNNER_TEMP/pixel-build/created"; then bash "$VM" delete; fi
+
+  finish-build:
+    needs: [host, build]
+    if: needs.build.outputs.ready == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    environment: pixel-build
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PIXEL_ROLE: build
+      PIXEL_ATTEMPT: ${{ inputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
+      - run: bash "$VM" connect
+      - id: wait
+        run: bash "$VM" wait 19200
+      - run: test "$READY" = true
+        env:
+          READY: ${{ steps.wait.outputs.ready }}
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/build-receipt.json
+          if-no-files-found: error
+      - if: always()
+        run: bash "$VM" delete
+
+  sign:
+    needs: [host, build, finish-build]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      (needs.build.outputs.ready == 'true' || needs.finish-build.result == 'success') }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@27238fff2bc15c00fc140349ca2dba1e4d3d5df3
+    with:
+      source: ${{ inputs.source }}
+      purpose: ${{ inputs.purpose }}
+      attempt: ${{ inputs.attempt }}
+      build_image_id: ${{ needs.build.outputs.image_id }}
+      host_image_id: ${{ needs.host.outputs.image_id }}
+      os_ci_run: ${{ inputs.os_ci_run }}
+      os_ci_attempt: ${{ inputs.os_ci_attempt }}
+
+  release-downloads:
+    needs: sign
+    if: ${{ !cancelled() && needs.sign.result == 'success' && inputs.purpose != 'qualification' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    env:
+      RECEIPT_ATTEMPT: ${{ inputs.attempt }}
+      SIGN_ATTEMPT: ${{ needs.sign.outputs.attempt }}
+      LAUNCHER_ERA: ${{ inputs.era }}
+      SIGNED_OBJECT: ${{ needs.sign.outputs.ota_object }}
+      GENERATION: ${{ needs.sign.outputs.ota_generation }}
+      SHA256: ${{ needs.sign.outputs.ota_sha256 }}
+    steps:
+      - name: Queue the verified OS publication and versioned downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command=(gh workflow run release-os-ota-publish.yml --repo "$GITHUB_REPOSITORY" --ref main)
+          if [[ "$LAUNCHER_ERA" == legacy ]]; then
+            command+=(-f signed_ota_object="$SIGNED_OBJECT" -f signed_ota_generation="$GENERATION"
+              -f signed_ota_sha256="$SHA256" -f asset_name="alpha-os-$GITHUB_RUN_ID-$RECEIPT_ATTEMPT.zip"
+              -f workflow_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)")
+          else
+            command+=(-f pixel_run="$GITHUB_RUN_ID" -f pixel_attempt="$RECEIPT_ATTEMPT" -f sign_attempt="$SIGN_ATTEMPT")
+          fi
+          "${command[@]}"

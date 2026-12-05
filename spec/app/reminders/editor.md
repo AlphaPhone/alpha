@@ -15,23 +15,28 @@ valid and dirty, and recovers an unsaved draft after a restart.
 
 ### The editor holds whether it is open, which reminder it edits, which of its pages shows, its draft state, validity flags, list, date, time and repeat
 
-Item id 0 is a new reminder; any positive id is an existing reminder. The
-editor shows its form, or one of the pages of choices it opens from the form:
-repeat, alert, list or priority.
+Item id 0 is a new reminder; any positive id is an existing reminder. A
+reminder and a list are each named by an id of their own, never taken for
+the other. The editor shows its form, or one of the pages of choices it
+opens from the form: repeat, alert, list or priority.
 
 ```quint
 import draft as D from "../../kit/draft"
+
+type ItemId = int
+
+type ListId = int
 
 type EditorPage = FormPage | RepeatPage | AlertPage | ListPage | PriorityPage
 
 type Editor = {
   open: bool,
-  itemId: int,
+  itemId: ItemId,
   page: EditorPage,
   draft: D::Draft,
   titleValid: bool,
   notesValid: bool,
-  listId: int,
+  listId: ListId,
   hasDueDate: bool,
   dueDay: int,
   hasDueTime: bool,
@@ -40,7 +45,7 @@ type Editor = {
   savedCount: int,
 }
 
-pure val defaultListId = 1
+pure val defaultListId: ListId = 1
 
 pure val initial: Editor = {
   open: false,
@@ -87,9 +92,9 @@ whether the blank form shows. When Reminders opens in its own app from the
 Ask Alpha overlay, that app confirms the handoff only when the form opens.
 
 ```quint
-pure def canOpenNew(e: Editor, listId: int): bool = not(e.open) and listId >= 1
+pure def canOpenNew(e: Editor, listId: ListId): bool = not(e.open) and listId >= 1
 
-pure def openNew(e: Editor, listId: int): Editor = {
+pure def openNew(e: Editor, listId: ListId): Editor = {
   ...initial,
   open: true,
   itemId: 0,
@@ -99,7 +104,7 @@ pure def openNew(e: Editor, listId: int): Editor = {
 }
 
 pure def canOpenExisting(
-  e: Editor, itemId: int, base: int, listId: int,
+  e: Editor, itemId: ItemId, base: int, listId: ListId,
   hasDueDate: bool, dueDay: int, hasDueTime: bool, dueMinute: int, hasRepeat: bool
 ): bool =
   not(e.open) and itemId > 0 and base >= 1 and listId >= 1
@@ -108,7 +113,7 @@ pure def canOpenExisting(
     and (hasDueTime implies (dueMinute >= 0 and dueMinute < 1440))
 
 pure def openExisting(
-  e: Editor, itemId: int, base: int, listId: int,
+  e: Editor, itemId: ItemId, base: int, listId: ListId,
   hasDueDate: bool, dueDay: int, hasDueTime: bool, dueMinute: int, hasRepeat: bool
 ): Editor = {
   open: true,
@@ -163,9 +168,9 @@ pure def canEditDetails(e: Editor): bool = e.open
 pure def editDetails(e: Editor): Editor =
   { ...e, draft: D::edit(e.draft) }
 
-pure def canSetList(e: Editor, listId: int): bool = e.open and listId >= 1 and listId != e.listId
+pure def canSetList(e: Editor, listId: ListId): bool = e.open and listId >= 1 and listId != e.listId
 
-pure def setList(e: Editor, listId: int): Editor =
+pure def setList(e: Editor, listId: ListId): Editor =
   { ...e, listId: listId, draft: D::edit(e.draft) }
 
 pure def canToggleDueDate(e: Editor, on: bool): bool = e.open and on != e.hasDueDate

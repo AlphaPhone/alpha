@@ -107,7 +107,13 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail"] as const;
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet"] as const;
+
+/** The `fixture` clause that asks for the agent's own wallet, which the lever makes in `seed` as a `wallet` setup does. */
+const walletShown = /^Wallet showing a balance and an address$/i;
+
+/** The clauses of a case's `fixture`, as `;` parts it. */
+const clausesOf = (fixture: string) => fixture.split(";").map((one) => one.trim()).filter((one) => one !== "");
 
 /**
  * Seed what a case's `setup` asks for, on the fake phone and in the agent's own stores, before the page opens:
@@ -117,9 +123,11 @@ export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "
  * (`title`, `at`, `day`), `camera` (the fields of the fake camera to set), `browser` (`"wikipedia-google"` for the
  * Browser conversation), `photoAlbum` (an album containing the first fixture photo) and `phoneStatus` (`battery` with `percent`
  * and `charging`, `volumes` with `stream` and `current`). A time is `"HH:MM"` today, on the
- * relative day or upcoming `MM-DD` named by `day`, or a number of minutes ago. It answers what it could not seed.
+ * relative day or upcoming `MM-DD` named by `day`, or a number of minutes ago. `wallet`, or a `fixture` clause
+ * "Wallet showing a balance and an address", makes the agent's wallet as Wallet's Make wallet does (`POST /api/wallet`),
+ * which keeps one already made. It answers what it could not seed.
  */
-export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<Record<string, unknown>>): Promise<string[]> {
+export async function seed(world: Scene, agentSays: AgentSays, { fixture, setup }: { readonly fixture: string; readonly setup: Readonly<Record<string, unknown>> }): Promise<string[]> {
   const now = Date.now();
   const unmet = Object.keys(setup).filter((key) => !(setupKeys as readonly string[]).includes(key)).map((key) => `setup.${key} is not a key the lever seeds`);
   const numberOf = (entry: Record<string, unknown>) => words(entry.number) || world.telephony.people.find((one) => one.displayName === words(entry.name))?.phoneNumbers[0]?.number || "";
@@ -188,6 +196,13 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
     await agentSays("/api/alpha/reminders/items", { title: words(entry.title), ...(entry.at === undefined ? {} : { dueDate: isoDay(due), dueMinute: at.getHours() * 60 + at.getMinutes() }) })
       .catch((cause: unknown) => { unmet.push(`the reminder ${JSON.stringify(entry)} was refused: ${String(cause)}`); });
   }
+  if (setup.wallet !== undefined && typeof setup.wallet !== "boolean") unmet.push("setup.wallet must be a boolean");
+  if (setup.wallet === true || clausesOf(fixture).some((clause) => walletShown.test(clause))) {
+    await agentSays("/api/wallet", {}).then(
+      (made) => { if (record(made).custody !== "ready") unmet.push(`the agent's wallet was made with custody ${JSON.stringify(record(made).custody)}, not ready`); },
+      (cause: unknown) => { unmet.push(`making the agent's wallet was refused: ${String(cause)}`); },
+    );
+  }
   return unmet;
 }
 
@@ -206,21 +221,22 @@ const met = [
   /^the nearest Starbucks is found and a route to it answers$/i, /^Browser has one empty tab$/i,
   /^a back lens with a flash and a front lens$/i, /^camera granted, photo mode, back lens$/i, /^a library with photos and at least one album$/i, /^at least one album$/i,
   /^Photos last left on the Library tab$/i, /^internal storage holds a Download folder \(lease\.pdf, beach\.jpg\) and a Documents folder \(notes\.txt\)$/i,
-  /^an SD card holds song\.mp3$/i, /^the Files Trash is empty$/i, /^Files is at its top\b/i, /^Home with its app tiles$/i, /^no dialog open$/i,
+  /^an SD card holds song\.mp3$/i, /^the Files Trash is empty$/i, /^Files is at its top\b/i, /^Home with its app tiles\b/i, /^Home not being edited$/i, /^no dialog open$/i,
   /^Clock (with no alarm ringing|on its World tab)$/i, /^Settings (on its top page|open on its first page|admits its account section)$/i,
-  /^Wallet showing a balance and an address$/i, /^the appearance (and text size )?the fake phone starts with/i,
+  /^the appearance (and text size )?the fake phone starts with/i,
 ];
 
 /**
  * What of a case's `fixture`, clause by clause, the lever did not set up: every clause but those the seeded phone
- * already meets, those a case it follows left behind, and the time of day it asks for, which is checked against the
- * real clock. `skip` says the local run cannot meet a required clock or billing condition.
+ * already meets, the wallet `seed` makes (answering itself where it could not), those a case it follows left behind,
+ * and the time of day it asks for, which is checked against the real clock. `skip` says the local run cannot meet a
+ * required clock or billing condition.
  */
 export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Record<string, unknown>>): { readonly unmet: string[]; readonly skip?: string } {
   const unmet: string[] = [];
   let skip: string | undefined;
   const seeded = Object.keys(setup).length > 0;
-  for (const clause of fixture.split(";").map((one) => one.trim()).filter((one) => one !== "")) {
+  for (const clause of clausesOf(fixture)) {
     if (/^the owner's account on the free plan with zero credit balance$/i.test(clause)) {
       return { unmet, skip: "the local QA account holds credits for inference, while this case requires a free plan with zero credits" };
     }
@@ -232,7 +248,7 @@ export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Recor
       if (past !== (timed[1]?.toLowerCase() === "after")) skip = `its fixture needs "${clause}", and the clock here reads ${now.toTimeString().slice(0, 5)}`;
       continue;
     }
-    if (!seeded && !follows && !met.some((known) => known.test(clause))) unmet.push(clause);
+    if (!seeded && !follows && !walletShown.test(clause) && !met.some((known) => known.test(clause))) unmet.push(clause);
   }
   return { unmet, ...(skip === undefined ? {} : { skip }) };
 }

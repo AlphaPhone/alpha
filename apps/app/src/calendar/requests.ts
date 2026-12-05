@@ -3,6 +3,7 @@ import { deviceTimeZone, knownTimeZone } from "@elizaos/plugin-calendar-client";
 import { Option, Schema } from "effect";
 import type { Change, Reply, RequestState, Result } from "../../gen/app__calendar__agent.ts";
 import { cardComplete, targetVerified } from "../../gen/app__calendar__agent.ts";
+import { Schemas } from "../../gen/app__calendar__agent.effect.vibe";
 import { createShelf } from "../runtime/store.ts";
 import type { Row } from "./shown.ts";
 import { localDate } from "./time.ts";
@@ -65,8 +66,8 @@ export const RequestSchema = Schema.Struct({
   id: Schema.String,
   revision: Schema.String,
   changes: Schema.Number,
-  change: Schema.Literals(["Create", "Update", "Delete", "Respond"]),
-  reply: Schema.Literals(["NoReply", "Going", "Maybe", "NotGoing"]),
+  change: Schemas.Change,
+  reply: Schemas.Reply,
   fields: Schema.optionalKey(RequestFieldsSchema),
   occurrences: Schema.Literals(["instance", "this_and_following", "series", ""]),
   eventId: Schema.String,
@@ -76,7 +77,7 @@ export const RequestSchema = Schema.Struct({
   notify: Schema.Boolean,
   known: Schema.Boolean,
   expiresAt: Schema.String,
-  state: Schema.optionalKey(Schema.Literals(["RequestPending", "RequestExpired", "RequestRetryable", "RequestRejected", "RequestDone", "RequestFailed"])),
+  state: Schema.optionalKey(Schemas.RequestState),
 });
 
 const decodeStored = Schema.decodeUnknownOption(Schema.fromJsonString(RequestSchema));

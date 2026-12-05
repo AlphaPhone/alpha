@@ -421,7 +421,7 @@ it('Check a saved copy the earlier Alpha left pending instead of forgetting it (
   await vi.waitFor(() => expect([world.photos.editLookups, world.photos.saves, localStorage.getItem(previous)]).toEqual([["alpha-test-photo-edit"], [], null]));
 });
 
-it('Shows and executes Ask Alpha review cards for selected-photo share and album creation (spec/app/photos/agent.md, "Story: Let Alpha read my library")', async () => {
+it('Shows and executes Ask Alpha review cards for selected-photo share and album creation, while the viewer\'s own Cancel edit closes its editor under Ask Alpha\'s sheet (spec/app/photos/agent.md, "Story: Let Alpha read my library"; spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
   const world = { ...scene(), phone: true, image: true };
   world.photos.access = { scope: "full", images: "full", videos: "full" };
   const review = textReview(world.notes.owner, "photos-share-selected", { type: "photos_share", selected: true });
@@ -438,6 +438,11 @@ it('Shows and executes Ask Alpha review cards for selected-photo share and album
   await until(alpha, askRuntime, Conversation, (c) => c.ready);
   await press("Open conversation");
   await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+  await press("Edit photo");
+  await until(alpha, runtime, Viewer, (state) => state.editing);
+  await press("Cancel edit");
+  await until(alpha, runtime, Viewer, (state) => !state.editing && state.open > 0);
+  expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).assistant).toBe("Sheet");
   world.ask.nextReplyChunks = ["Ready to share this photo."];
   world.ask.nextActions = () => [
     { action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } },

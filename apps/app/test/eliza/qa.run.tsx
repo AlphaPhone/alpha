@@ -7,6 +7,7 @@ import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
+import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
@@ -14,6 +15,7 @@ import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/ass
 import { Talk } from "../../src/assistant/talk.vibe";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
+import inbox from "../../src/inbox/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
 import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
 import type { Scene } from "../fakes/scene.ts";
@@ -91,7 +93,7 @@ function screen() {
 /** The fake phone as a record: what its plugins hold and what they were asked to do. */
 const phoneOf = (world: Scene) => plainOf({
   telephony: world.telephony, calendar: world.calendar, camera: world.camera, files: world.files, photos: world.photos, maps: world.maps, settings: world.settings,
-  launcher: world.launcher, browser: world.browser, reminders: world.reminders, notes: { views: world.notes.views, told: world.notes.told }, voice: world.voice, platform: world.platform,
+  launcher: world.launcher, browser: world.browser, reminders: world.reminders, notes: { views: world.notes.views, told: world.notes.told, saved: world.notes.saved }, voice: world.voice, platform: world.platform,
 });
 
 const agentStores = ["/api/alpha/clock", "/api/alpha/reminders", "/api/notes/state", "/api/triggers", "/api/scheduled-tasks?ownerVisibleOnly=1", "/api/approvals"];
@@ -172,12 +174,12 @@ async function openSeededMail(subject: string) {
   }, { timeout: 25_000, interval: 200 });
 }
 
-/** Put the owner on the view `startView` names, as the shell's own event opens it, and answer what of it could not be done. */
-async function startOn(alpha: Alpha, startView: string, openMail?: string, openWords?: string): Promise<string[]> {
-  const [, view = "", detail] = /^([^(]+?)\s*(?:\((.*)\))?$/su.exec(startView.trim()) ?? [];
+/** Put the owner on the view `one` starts from, as the shell's own event opens it, with the message or row it names open; answer what of it could not be done, and fail where the row it opens never drew. */
+async function startOn(alpha: Alpha, one: Planned): Promise<string[]> {
+  const [, view = "", detail] = /^([^(]+?)\s*(?:\((.*)\))?$/su.exec(one.startView.trim()) ?? [];
   const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-  const openingMail = openMail?.trim() || undefined;
-  const openingRow = openWords?.trim() || undefined;
+  const openingMail = typeof one.setup.openMail === "string" ? one.setup.openMail.trim() || undefined : undefined;
+  const openingRow = one.open?.trim() || undefined;
   const home = view.toLowerCase() === "home" || view === "";
   const unmet = detail === undefined || openingMail !== undefined || openingRow !== undefined ? [] : [`the start view's "${detail}"`];
   if (home) {
@@ -191,16 +193,26 @@ async function startOn(alpha: Alpha, startView: string, openMail?: string, openW
       await pause(1_500);
     }
   }
+  if (one.setup.gmail === true && (openingMail ?? openingRow) !== undefined && (await shell()).trail.at(-1) === "Inbox") await mailRead(alpha);
   if (!home && openingMail !== undefined) await openSeededMail(openingMail);
-  else if (openingRow !== undefined) unmet.push(...await openRow(openingRow));
+  else if (openingRow !== undefined) await openRow(openingRow);
   return unmet;
+}
+
+/** Wait until Inbox has read the owner's Gmail, as a case that opens one of its messages needs; fail naming what Inbox holds where it never did. */
+async function mailRead(alpha: Alpha) {
+  const letters = inbox.runtime(alpha);
+  await within(30_000, "Inbox reading the owner's Gmail", until(alpha, letters, Inbox, (state) => state.signedIn && state.accounts.status === "Loaded" && state.list.status === "Loaded")).catch(async () => {
+    const held = await letters.runPromise(Effect.flatMap(Inbox, (machine) => machine.get()));
+    throw new Error(`setup not met: Inbox did not read the owner's Gmail within 30 s (signed in ${held.signedIn}, accounts ${held.accounts.status}, list ${held.list.status}, failure ${held.failure})`);
+  });
 }
 
 /** Whether the owner can reach `element`: not hidden and not inert, as the copy under the pill is, though a dialog may keep it from assistive technology. */
 const reachable = (element: Element) => element.closest("[inert], [hidden]") === null;
 
-/** Open the row of the view in front whose name holds `words`, as the owner's tap does, once the view draws it; answer what could not be done. */
-async function openRow(words: string): Promise<string[]> {
+/** Open the row of the view in front whose name holds `words`, as the owner's tap does, once the view draws it; fail where it never draws. */
+async function openRow(words: string) {
   const row = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((found) => reachable(found) && !found.disabled && named(found).includes(words));
   const found = await vi.waitFor(async () => {
     await drawn(() => undefined);
@@ -208,20 +220,27 @@ async function openRow(words: string): Promise<string[]> {
     if (one === undefined) throw new Error(`no row reads "${words}"`);
     return one;
   }, { timeout: 30_000, interval: 250 }).catch(() => undefined);
-  if (found === undefined) return [`no row of the start view read "${words}" within 30 s`];
+  if (found === undefined) throw new Error(`setup not met: no row of the start view read "${words}" within 30 s`);
   await drawn(() => found.click());
   await pause(1_500);
-  return [];
 }
 
 /** The composer's field the owner can type in. */
 const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
 
-/** Type `text` in Ask Alpha as the owner does: where it rests as the pill, press Type to open the field first. */
+/** The button named `name` in `place` that the owner can press. */
+const control = (place: string, name: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} button`)].find((found) => reachable(found) && !found.disabled && named(found) === name);
+
+/** Type `text` in Ask Alpha as the owner does: where the app's own bar stands in for it on Phone, Messages and Contacts, press Open Alpha to raise it; where it rests as the pill, press Type to open the field. */
 async function write(text: string) {
+  const dock = control("[data-alpha-comms-dock]", "Open Alpha");
+  if (composerField() === undefined && dock !== undefined) {
+    await drawn(() => dock.click());
+    await vi.waitFor(() => expect(composerField() ?? control("[data-alpha-pill]", "Type")).toBeDefined(), { timeout: 20_000 });
+  }
   if (composerField() === undefined) {
-    const type = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-pill] button")].find((found) => reachable(found) && named(found) === "Type");
-    if (type === undefined) throw new Error("neither the composer's field nor Type is shown");
+    const type = control("[data-alpha-pill]", "Type");
+    if (type === undefined) throw new Error("neither the composer's field, Type nor Open Alpha is shown");
     await drawn(() => type.click());
   }
   await vi.waitFor(() => expect(composerField()).toBeDefined(), { timeout: 20_000 });
@@ -258,8 +277,8 @@ async function browserOf({ alpha, world }: Page) {
   return { tabs: open.length, front: committed(selected), pages };
 }
 
-/** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen. */
-async function say(page: Page, one: Planned, unmet: string[]) {
+/** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen, naming the record of the step it `follows` in this conversation; answer the record's file and whether the conversation may go on. */
+async function say(page: Page, one: Planned, unmet: string[], follows: string | undefined) {
   const { alpha, chat, world, agent, heard, cloudHeard } = page;
   const startedAt = Date.now();
   const cards: SeenCard[] = [];
@@ -273,7 +292,8 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const mark = heard.length;
   const cloudMark = cloudHeard.length;
   try {
-    unmet.push(...await startOn(alpha, one.startView, typeof one.setup.openMail === "string" ? one.setup.openMail : undefined, one.open));
+    unmet.push(...await startOn(alpha, one));
+    if (world.notes.tape.state === "recording") world.notes.rollover(5_000);
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     await write(one.prompt);
@@ -359,8 +379,9 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   };
   const brief = ({ at, method, path: route, status, ms, ended, headers }: Exchange) => ({ at, method, path: route, status, ms, ended, headers });
   const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
-  record(`${one.id}.json`, {
-    id: one.id, observed,
+  const file = one.judged ? `${one.id}.json` : `${one.id}.again-${startedAt}.json`;
+  record(file, {
+    id: one.id, observed, ...(follows === undefined ? {} : { follows }),
     detail: {
       prompt: one.prompt, tools: turn?.tools ?? [], actions: turn?.actions ?? [], sent: posted === undefined ? undefined : answeredOr(posted.asked),
       sentHeaders: posted?.headers, exchanges: exchanges.map(brief), cloud: cloudHeard.slice(cloudMark).map(brief),
@@ -371,8 +392,8 @@ async function say(page: Page, one: Planned, unmet: string[]) {
       agentAfter: after.agent,
     },
   });
-  if (one.judged) finished(one.id, `${one.id}.json`);
-  return error === undefined;
+  if (one.judged) finished(one.id, file);
+  return { file, goesOn: error === undefined && observed.failureKind === undefined };
 }
 
 /** What the agent said after the phone answered a read it asked for: each read's own reply, in the order the page heard them. */
@@ -418,10 +439,12 @@ for (const cases of plan.conversations) {
       started.push(agent);
       const direct = agent;
       const activeKey = agent.key ?? services.key;
+      world.voice.userId = activeKey.accountId;
+      world.voice.organizationId = activeKey.organizationId;
       const mailForward = activeKey.mailBroker === undefined
         ? undefined
         : { origin: new URL(activeKey.mailBroker.url).origin, token: activeKey.mailBroker.token };
-      for (const one of cases) setupUnmet.push(...await seed(world, (route, body) => said(`${direct.origin}${route}`, { token: direct.token, body }), one.setup));
+      for (const one of cases) setupUnmet.push(...await seed(world, (route, body) => said(`${direct.origin}${route}`, { token: direct.token, body }), one));
       const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, activeKey.token, cloudHeard, mailForward) }), mounts);
       const chat = assistant.runtime(alpha);
       await within(90_000, "Ask Alpha becoming ready", until(alpha, chat, Conversation, (state) => state.ready));
@@ -434,16 +457,19 @@ for (const cases of plan.conversations) {
       return;
     }
     try {
+      let follows: string | undefined;
       for (const [at, one] of cases.entries()) {
         const { unmet, skip } = unmetOf(one.fixture, one.after !== undefined, one.setup);
         if (skip !== undefined) {
           unrun(cases.slice(at), skip, "skipped");
           break;
         }
-        if (!(await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])]))) {
+        const { file, goesOn } = await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])], follows);
+        if (!goesOn) {
           unrun(cases.slice(at + 1), `the conversation ended when ${one.id} could not be finished`, "error");
           break;
         }
+        follows = file;
       }
     } finally {
       await closeAll();

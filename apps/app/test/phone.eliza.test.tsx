@@ -54,12 +54,11 @@ it('Call by short name, full name and a written number from Ask Alpha (spec/app/
     await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, prompt);
     await mine.script({ kind: "text", parts: ["[answer] Review this call on your phone."] }, prompt);
     const turn = await send(prompt);
-    if (target.kind === "contact") {
-      const choice = /Shaw Walters.*415.*555-0142/;
-      await onScreen(() => expect(button(choice)?.disabled).toBe(false));
-      await press(choice);
-    }
     await onScreen(() => expect(button("Approve")?.disabled).toBe(false));
+    if (target.kind === "contact") {
+      expect(document.querySelector('[aria-label="Choose a phone number"]')).toBeNull();
+      expect(document.body.textContent).toContain("Shaw Walters");
+    }
     expect(world.telephony.placed).toEqual(placed);
     await press("Approve");
     placed.push(number);

@@ -6,20 +6,18 @@ import {
   Agent,
   IosClockStore,
   IosConversationStore,
-  IosElizaAgentHost,
   IosNotesStore,
   IosRemindersStore,
   hydrateFromNativeStore,
-  iosAgentFor,
   isDomainRefreshEvent,
-  isModelIdentityQuestion,
-  parsePlannerToolCallsFromText,
   type ElizaDirectLlmConfig,
   type ElizaLocalLlmPlugin,
   type ElizaNativeCalendarPlugin,
   type ElizaNativeNotificationsPlugin,
   type IosAgentLiveEvent,
 } from "../src/platform/index.vibe";
+import { iosAgentFor } from "../src/platform/iosAgent.vibe";
+import { IosElizaAgentHost, isModelIdentityQuestion, parsePlannerToolCallsFromText } from "../src/platform/iosAgentRuntime.ts";
 import { directKeyBridge, type DirectStreamRequest, doneEvent, fakeNativeStore, foundationAnswer, foundationText, type FoundationToolRequest, freshIosStores, nativeListeners, sseEvents, type StreamDone, streamedTokens, toolCallingFoundation } from "./fakes/ios.ts";
 
 interface ScriptedLocalStep {

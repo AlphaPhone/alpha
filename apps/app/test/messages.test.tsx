@@ -249,8 +249,13 @@ describe("Messages on an Alpha image", () => {
     // spec/app/messages/composer.md, "Typing changes the draft and makes it the owner's; emptying it leaves no draft"
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.thread > 0 && s.recipients === 1);
 
+    const attachTrigger = button("Message attachments")!;
+    await drawn(() => attachTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect([...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((one) => one.textContent)).toEqual(["Add media", "Camera"]);
+    await press("Close message attachments");
+
     // spec/app/messages/composer.md, "Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is"; spec/app/messages/composer.md, "Undo takes Alpha's draft away"
-    await composeAction("Let Alpha suggest a reply");
+    await alpha.runtime.runPromise(Composer.use((machine) => machine.send({ type: "suggest" })));
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.slot.author === "AlphaWrote" && s.suggestion.status === "Loaded");
     expect([world.telephony.asked, (document.querySelector("textarea[aria-label='Text Maya']") as HTMLTextAreaElement).value, world.telephony.sent]).toEqual([
       [{ participant: "+14155550100", messages: [{ direction: "in", date: 1_700_000_050_000, body: "See you at five" }], truncated: false }], "Five works, see you there", [],
@@ -862,7 +867,7 @@ describe("Messages on an Alpha image", () => {
     expect(world.telephony.sent.map(({ operationId }) => operationId)).toEqual([call.operationId]);
   });
 
-  it("From Home, asks the owner to review the exact text the agent just proposed (spec/app/contacts/agent.md, \"Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call\"; spec/app/contacts/agent.md, \"A text's review is two rows, and a tap anywhere on its first row approves the text while a tap on its second declines it\")", async () => {
+  it("From Home, asks the owner to review the exact text the agent just proposed (spec/app/contacts/agent.md, \"Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call\"; spec/app/contacts/agent.md, \"A text's review shows the recipient and body with separate Send and Decline controls\")", async () => {
     const world = image();
     const sms = { type: "sms_send", recipients: ["+14155550100"], body: "Meet at the front door", subscriptionId: 1 } as const;
     const review = textReview(world.notes.owner, "reviewed-text", sms);
@@ -888,10 +893,10 @@ describe("Messages on an Alpha image", () => {
     await vi.waitFor(() => expect(button("Send this text")).toBeDefined());
     expect(document.body.textContent).toContain(`To: ${displayNumber(sms.recipients[0])}`);
     expect(document.body.textContent).toContain(sms.body);
-    // spec/app/contacts/agent.md, "A text's review is two rows, and a tap anywhere on its first row approves the text while a tap on its second declines it"
-    const sendRow = button("Send this text")?.parentElement?.textContent ?? "";
-    expect([sendRow.startsWith(`Review SMSTo: ${displayNumber(sms.recipients[0])}${sms.body}`), sendRow.endsWith("Send")]).toEqual([true, true]);
-    expect(button("Decline Keep things as they are.")?.parentElement?.textContent).toBe("Keep things as they are.Decline");
+    // spec/app/contacts/agent.md, "A text's review shows the recipient and body with separate Send and Decline controls"
+    const card = button("Send this text")?.closest("[data-alpha-sms-review]")?.textContent ?? "";
+    expect([card.startsWith(`Review SMSTo: ${displayNumber(sms.recipients[0])}${sms.body}`), card.includes("SIM 1"), card.includes("Keep things as they are.")]).toEqual([true, false, false]);
+    expect(button("Decline")?.parentElement?.textContent).toBe("DeclineSend");
     expect([review.decisions, review.confirmations, world.telephony.sent]).toEqual([[], [], []]);
     await press("Send this text");
     try {
@@ -1010,6 +1015,7 @@ describe("Messages on an Alpha image", () => {
     await choose("Personal line");
     expect(await ask()).toEqual({ kind: "sms-subscription", id: String(second.id), revision: opaqueRevision });
     await vi.waitFor(() => expect(button("Send this text")).toBeDefined());
+    expect(button("Send this text")?.closest("[data-alpha-sms-review]")?.textContent).toContain("SIM 2 · Personal line");
 
     world.telephony.subscriptions = [first, { ...second, carrierName: "Replacement carrier" }];
     await press("Send this text");
@@ -1038,15 +1044,10 @@ describe("Messages on an Alpha image", () => {
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await ready(runtime, Conversation, "The named proposal is ready", (state) => review.pendingReads === 1 && state.turn.reply === "Complete");
-    const choice = await vi.waitFor(() => {
-      const found = document.querySelector<HTMLButtonElement>('[aria-label="Choose a phone number"] button');
-      expect(found?.textContent).toContain("Maya Chen");
-      return found!;
-    });
-    expect(button(action)).toBeUndefined();
-    expect(review.decisions).toEqual([]);
-    await drawn(() => choice.click());
+    expect(document.querySelector('[aria-label="Choose a phone number"]')).toBeNull();
     await vi.waitFor(() => expect(button(action)).toBeDefined());
+    expect(document.body.textContent).toContain("Maya Chen");
+    expect(document.body.textContent).toContain(displayNumber("+14155550100"));
     expect(review.decisions).toEqual([]);
     await press(action);
     if (mode !== "draft") {
@@ -1109,19 +1110,46 @@ describe("Messages on an Alpha image", () => {
     expect([review.decisions, review.claims, review.confirmations, world.telephony.sent]).toEqual([[], [], [], []]);
   });
 
-  it.each([["a contact's first name", "Maya", true], ["a name no contact has", "Bob", false]] as const)('Reviews a text to %s on its card and sends nothing (spec/app/contacts/agent.md, "Only the phone answers the newest search, and the request goes on by what it found")', async (_label, query, known) => {
+  it.each([
+    ["a contact's first name", "Maya", "single"],
+    ["multiple matching contacts", "Maya", "multiple"],
+    ["a name no contact has", "Bob", "none"],
+  ] as const)('Reviews a text to %s on its card and sends nothing (spec/app/contacts/agent.md, "Only the phone answers the newest search, and the request goes on by what it found")', async (_label, query, outcome) => {
     const world = image();
-    const review = textReview(world.notes.owner, `text-${query}`, { type: "sms_compose", query, body: "I'm running late" });
+    if (outcome === "multiple") {
+      world.telephony.people.push({
+        id: "99", displayName: "Maya Lin", givenName: "Maya", familyName: "Lin",
+        phoneNumbers: [{ number: "+14155550188", type: "mobile" }], emailAddresses: [], revision: 1,
+      });
+    }
+    const review = textReview(world.notes.owner, `text-${query}-${outcome}`, { type: "sms_compose", query, body: "I'm running late" });
     await proposeText(world, review, `text ${query} I'm running late`, "The named proposal is read");
-    if (known) {
-      await vi.waitFor(() => expect(document.querySelector('[aria-label="Choose a phone number"] button')?.textContent).toContain("Maya Chen"));
+    if (outcome === "single") {
+      await vi.waitFor(() => expect(button("Send this text")).toBeDefined());
+      expect(document.querySelector('[aria-label="Choose a phone number"]')).toBeNull();
+      expect(document.body.textContent).toContain("Maya Chen");
+      expect(document.body.textContent).toContain(displayNumber("+14155550100"));
+      expect(document.body.textContent).not.toContain("SIM 1");
+      expect(document.body.textContent).not.toContain("Keep things as they are.");
+      expect(button("Open draft")).toBeUndefined();
+      expect(button("Decline")).toBeDefined();
+    } else if (outcome === "multiple") {
+      await vi.waitFor(() => {
+        const buttons = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Choose a phone number"] button')];
+        expect(buttons.length).toBe(2);
+        expect(buttons.some((one) => one.textContent?.includes("Maya Chen"))).toBe(true);
+        expect(buttons.some((one) => one.textContent?.includes("Maya Lin"))).toBe(true);
+      });
+      expect([button("Send this text"), button("Open draft")]).toEqual([undefined, undefined]);
+      expect(button("Decline")).toBeDefined();
     } else {
       await vi.waitFor(() => expect(document.body.textContent).toContain("No matching contact with a phone number was found."));
       expect(document.querySelector('[aria-label="Choose a phone number"]')).toBeNull();
+      expect([button("Send this text"), button("Open draft")]).toEqual([undefined, undefined]);
+      expect(button("Decline")).toBeDefined();
     }
-    expect(button("Decline")).toBeDefined();
-    expect([button("Send this text"), button("Open draft")]).toEqual([undefined, undefined]);
-    expect([review.decisions, review.claims, review.confirmations, world.telephony.sent]).toEqual([[], [], [], []]);
+    expect(world.telephony.sent).toEqual([]);
+    expect([review.decisions, review.claims, review.confirmations]).toEqual([[], [], []]);
   });
 
   it.each(["suffix", "whole number", "open thread"] as const)(`Completes the exact approved %s read in its original chat (spec/app/contacts/agent.md, "The latest text's sender is named by its number alone, and the whole number only where the agent asked for it"; spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async (scope) => {
@@ -1175,12 +1203,13 @@ describe("Messages on an Alpha image", () => {
       expect([card.includes("Read latest text sender"), card.includes(scope === "whole number"
         ? "Read the phone number of your latest incoming text." : "Share the last four digits of the newest incoming SMS sender."), card.includes("thread ID")]).toEqual([true, true, false]);
     }
-    // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it": v119's first row is the title and what it does, with a compact Approve at its end and no picture, and the reply that offered the card stays while it shows
+    // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it": compact card shows title and what it does with Decline + Approve in its footer and no icon, and the reply that offered the card stays while it shows
     const offers = () => (document.body.textContent ?? "").split("Review this read on your phone.").length - 1;
     const offered = offers();
-    const firstRow = button("Approve")?.parentElement;
-    expect([firstRow?.textContent?.includes(selected ? "Share open messages" : "Read latest text sender"), firstRow?.parentElement?.querySelectorAll("svg").length, offered > 0])
-      .toEqual([true, 0, true]);
+    const actionRow = button("Approve")?.parentElement;
+    const decisionCard = actionRow?.parentElement;
+    expect([decisionCard?.textContent?.includes(selected ? "Share open messages" : "Read latest text sender"), decisionCard?.textContent?.includes("Keep things as they are."), decisionCard?.querySelectorAll("svg").length, offered > 0])
+      .toEqual([true, false, 0, true]);
     if (!selected) {
       world.telephony.texts.push({ id: 2, thread: 12, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Keep this out of the receipt", read: false });
     }

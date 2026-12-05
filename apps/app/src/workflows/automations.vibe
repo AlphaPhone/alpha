@@ -163,7 +163,7 @@ const selectedRow = (place: Listing.Place): number => place.tag === "ListingDeta
 
 const HeldAutomationChange = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int,
-  wanted: Schema.Literals(["Create", "Edit", "Enable", "Disable", "Remove", "Fire", "Snooze", "Complete", "Dismiss", "Skip", "Reopen"]),
+  wanted: Model.Schemas.Change,
   targetKind: Schema.Literals(["Prompt", "Task"]),
   targetId: Schema.String,
   expectedRevision: Schema.optionalKey(Schema.Int),
@@ -192,10 +192,14 @@ effect function read(ticket: number, owner: number): Event!!Needs {
   const rows = try Rows
   const listing = try Listing.Machine
   const machine = try Model.Machine
+  const requested = try machine.get()
+  if (requested.owner !== owner || !Model.canAutomationsRead(requested, ticket, 0, 0)) return failed
+  const parent = try Stream.runHead(Stream.filter(listing.changes, (candidate) => candidate.owner !== owner || candidate.list.status !== "Loading"))
   const state = try machine.get()
-  const source = try listing.get()
   const scope = ownerAt() catch () => ""
-  if (source.owner !== owner || state.owner !== owner || !(try rows.sameOwner(scope, owner))) return failed
+  if (Option.isNone(parent) || parent.value.owner !== owner || state.owner !== owner || state.row !== requested.row ||
+    !Model.canAutomationsRead(state, ticket, 0, 0) || !(try rows.sameOwner(scope, owner))) return failed
+  const source = parent.value
   const selected = try rows.row(owner, state.row)
   const count = (try rows.view(owner)).rows.length
   const base: Extract<Event, { type: "automationsRead" }> = { ...failed, ok: source.list.status === "Loaded", count, complete: source.complete }
@@ -217,9 +221,12 @@ effect function read(ticket: number, owner: number): Event!!Needs {
     }
   } catch (error) => ({ event: error instanceof Refused && error.status === 404 ? base : failed })
   const confirmed = ownerAt() catch () => ""
+  const currentSource = try listing.get()
   const live = try machine.get()
   if (confirmed !== scope || live.row !== state.row || live.owner !== owner ||
+    currentSource.owner !== owner || currentSource.list.ticket !== source.list.ticket || currentSource.list.status !== source.list.status ||
     !Model.canAutomationsRead(live, ticket, count, 0)) return failed
+  if (live.refreshOwed) return found.event
   const box = try AutomationWords
   if (found.prompt !== undefined) try box.remember({ owner, row: state.row, ticket, prompt: found.prompt })
   if (found.taskFailure !== undefined) try box.rememberTaskFailure({ owner, row: state.row, ticket, reason: found.taskFailure })
@@ -282,12 +289,17 @@ function cron(when: When): string {
 effect function change(id: number, wanted: Change, when: When, minutes: number): Event!!(Needs | Attempts) {
   const machine = try Model.Machine
   const state = try machine.get()
+  const unanswered = { type: "changeUnanswered", id } as const
+  if (!Model.canChangeUnanswered(state, id)) return unanswered
   const rows = try Rows
-  const store = try KeyValueStore.KeyValueStore
-  const selected = try rows.row(state.owner, state.row)
+  const listing = try (try Listing.Machine).get()
   const scope = ownerAt() catch () => ""
   const failed: Event = { type: "changeAnswered", id, applied: false, fired: wanted === "Fire" ? "DispatchFailed" : "NotFired" }
-  if (!(try rows.sameOwner(scope, state.owner)) || (selected !== undefined && !rowOffers(selected, wanted))) return failed
+  if (listing.owner !== state.owner || !(try rows.sameOwner(scope, state.owner))) return failed
+  if (!state.change.again && (listing.list.status !== "Loaded" || !listing.complete)) return failed
+  const selected = try rows.row(state.owner, state.row)
+  if (selected !== undefined && !rowOffers(selected, wanted)) return failed
+  const store = try KeyValueStore.KeyValueStore
   const key = try (try Attempts).key(id)
   const heldKey = automationChangeKey(scope)
   const rawHeld = (store.get(heldKey) catch () => undefined)
@@ -324,7 +336,7 @@ effect function change(id: number, wanted: Change, when: When, minutes: number):
       const applied = trigger.id === original.id && trigger.revision === original.revision + 1 && trigger.enabled === original.enabled &&
         trigger.displayName === form.displayName && trigger.instructions === form.instructions &&
         trigger.timezone === form.timezone && sameTiming(trigger, timing)
-      return applied ? { ...failed, applied } : ({ type: "changeUnanswered" } as const)
+      return applied ? { ...failed, applied } : unanswered
     }
     if (selected === undefined || selected.kind === "Routine") return failed
     if (selected.kind === "Prompt") {
@@ -339,7 +351,7 @@ effect function change(id: number, wanted: Change, when: When, minutes: number):
         try persistHeld({ id, wanted, targetKind: "Prompt", targetId: selected.id, expectedRevision: reviewed.revision })
         const { trigger } = try ask(Agent, put(path, { enabled, expectedRevision: reviewed.revision }), TriggerReply)
         return trigger.id === reviewed.id && trigger.enabled === enabled && trigger.revision === reviewed.revision + 1
-          ? { ...failed, applied: true } : ({ type: "changeUnanswered" } as const)
+          ? { ...failed, applied: true } : unanswered
       }
       if (wanted === "Remove") {
         try persistHeld({ id, wanted, targetKind: "Prompt", targetId: selected.id, expectedRevision: selected.record.revision })
@@ -371,9 +383,9 @@ effect function change(id: number, wanted: Change, when: When, minutes: number):
     return { ...failed, applied: task.taskId === selected.id }
   } catch (error) => {
     const outcome = outcomeOf(error)
-    return outcome.known && !(error instanceof Garbled) ? failed : ({ type: "changeUnanswered" } as const)
+    return outcome.known && !(error instanceof Garbled) ? failed : unanswered
   }
-  if ((ownerAt() catch () => "") !== scope) return { type: "changeUnanswered" }
+  if ((ownerAt() catch () => "") !== scope) return unanswered
   if (resolved.type === "changeAnswered") try ignore(store.remove(heldKey))
   try refresh()
   return resolved
@@ -383,6 +395,7 @@ effect function checkAutomationChange(ticket: number, id: number): Event!!Needs 
   const failed: Event = { type: "changeChecked", ticket, ok: false, found: false }
   const machine = try Model.Machine
   const state = try machine.get()
+  if (state.change.attempt.id !== id || !Model.canChangeChecked(state, ticket)) return failed
   const rows = try Rows
   const store = try KeyValueStore.KeyValueStore
   const scope = ownerAt() catch () => ""
@@ -450,7 +463,7 @@ function carry(fx: Out): Job<Event, Needs, []> {
     when { tag: "ReadAutomations", let ticket, let owner }: answer("workflow automation list", read(ticket, owner), {
       type: "automationsRead", ticket, ok: false, complete: false, count: 0, issues: 0, present: false, on: false, status: "Scheduled", issue: false, kind: "PromptTask",
     });
-    when { tag: "AskAgent", let id, change: let wanted, when: let schedule, let minutes }: answer("change automation", change(id, wanted, schedule, minutes), { type: "changeUnanswered" });
+    when { tag: "AskAgent", let id, change: let wanted, when: let schedule, let minutes }: answer("change automation", change(id, wanted, schedule, minutes), { type: "changeUnanswered", id });
     when { tag: "ReadChangeRecord", let ticket, let id }: answer("automation receipt",
       checkAutomationChange(ticket, id), { type: "changeChecked", ticket, ok: false, found: false });
   }
@@ -462,7 +475,8 @@ const choosing = applying(Listing.Machine, (state) => ({ owner: state.owner, row
     const state = try machine.get()
     if (state.owner !== owner) try ignore(machine.send({ type: "ownerChanged", owner }))
     if (state.row !== row) try ignore(machine.send({ type: "focusRow", row }))
-    if (status !== "Loading" && (try machine.get()).row === row) try ignore(machine.send({ type: "readAutomations" }))
+    if (status === "Loading") try ignore(machine.send({ type: "invalidateAutomationList" }))
+    else if ((try machine.get()).row === row) try ignore(machine.send({ type: "readAutomations" }))
   })
 
 const sending = following(Model.Machine, Model.canSendChange, Model.Machine, sendChangeWhenReady)
@@ -507,6 +521,7 @@ export effect function editAutomation(owner: number, row: number): void!!(Model.
 export effect function reviewAutomation(title: string, text: string): void!!(Model.Machine | AutomationWords) {
   const machine = try Model.Machine
   const state = try machine.get()
+  if (!Model.reviewPreparationReady(state)) return
   const box = try AutomationWords
   const draft = try box.view()
   if (draft.owner !== state.owner || draft.row !== state.row || title.trim() === "" || text.trim() === "" || !Model.canSetText(state, text.trim().length)) return
@@ -540,11 +555,13 @@ const clearSettled = applying(
 
 const followForeground = started(effect {
   const device = try Device
+  const listing = try Listing.Machine
   const machine = try Model.Machine
   const resumed = Stream.filter(device.visible, (visible) => visible)
   try Stream.runForEach(resumed, () => effect {
+    const parent = try listing.get()
     const state = try machine.get()
-    if (state.owner > 0 && state.row > 0 && Model.canReadAutomations(state)) {
+    if (parent.owner === state.owner && parent.list.status !== "Loading" && state.owner > 0 && state.row > 0 && Model.canReadAutomations(state)) {
       try ignore(machine.send({ type: "readAutomations" }))
     }
   })

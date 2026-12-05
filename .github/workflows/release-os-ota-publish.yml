@@ -43,6 +43,10 @@ on:
         description: Attempt that successfully completed the protected Pixel sign job
         required: false
         type: string
+      channel_tag:
+        description: OS GitHub release channel tag (defaults to os-pilot; use a dedicated os-* tag such as os-stable for user/release-keys OTAs while os-pilot serves userdebug/test-keys pilot phones)
+        required: false
+        type: string
 
 permissions: {}
 
@@ -101,18 +105,16 @@ jobs:
             .head_repository.id == 1396333361 and .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/release-pixel.yml") |
             .head_sha | select(test("^[a-f0-9]{40}$"))')
           gh api "repos/$GITHUB_REPOSITORY/compare/$controller...$GITHUB_SHA" | jq -e --arg s "$controller" '.merge_base_commit.sha == $s'
-          job=$(gh api --paginate --slurp "$base/jobs?per_page=100" | jq -ce '
-            [.[] | .jobs[] | select((.name == "sign" or .name == "sign / sign") and .conclusion == "success")] | select(length == 1) | first')
+          job=$(gh api --paginate --slurp "$base/jobs?per_page=100" | jq -ce --arg run "$PIXEL_RUN" --arg attempt "$SIGN_ATTEMPT" --arg sha "$controller" '
+            [.[] | .jobs[] | select((.name == "sign" or .name == "sign / sign" or .name == "compute / sign / sign") and .status == "completed" and .conclusion == "success" and
+              .run_id == ($run|tonumber) and .run_attempt == ($attempt|tonumber) and .head_sha == $sha)] | select(length == 1) | first')
           receipts="$RUNNER_TEMP/pixel-bundle-receipts"
           mkdir -m 700 "$receipts"
+          printf '%s\n' "$job" > "$receipts/sign-job.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$PIXEL_RUN/artifacts?per_page=100" > "$receipts/artifacts.json"
           for binding in delivery:private-storage-receipt.json build:build-receipt.json sign:sign-receipt.json; do
             kind=${binding%%:*}; file=${binding#*:}
-            name="pixel-$kind-$PIXEL_ATTEMPT"
-            item=$(jq -ce --arg name "$name" '[.[]|.artifacts[]|select(.name == $name)]|select(length == 1)|first|select(.expired == false and .size_in_bytes > 0 and .size_in_bytes < 1048576 and (.digest|test("^sha256:[a-f0-9]{64}$")))' "$receipts/artifacts.json")
-            if [[ "$kind" == sign ]]; then
-              jq -en --argjson a "$item" --argjson j "$job" '$a.created_at >= $j.started_at and $a.created_at <= $j.completed_at'
-            fi
+            item=$(python3 scripts/ci/app_update_producer.py launcher-pixel-receipt-artifact "$receipts" "$kind" "$PIXEL_ATTEMPT")
             id=$(jq -er .id <<< "$item")
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$receipts/$kind.zip"
             echo "$(jq -er '.digest|ltrimstr("sha256:")' <<< "$item")  $receipts/$kind.zip" | sha256sum -c -
@@ -185,19 +187,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ASSET_NAME: ${{ inputs.asset_name }}
+          CHANNEL_TAG: ${{ inputs.channel_tag }}
         run: |
           set -euo pipefail
           work="$OS_PUBLISH_WORK"
-          pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --out "$work/alpha-os-update.json"
+          OS_CHANNEL_TAG=${CHANNEL_TAG:-os-pilot}
+          [[ "$OS_CHANNEL_TAG" =~ ^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$ ]] || { echo "Invalid channel_tag: $OS_CHANNEL_TAG" >&2; exit 1; }
+          pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --tag "$OS_CHANNEL_TAG" --out "$work/alpha-os-update.json"
           if [[ -f "$RUNNER_TEMP/pixel-bundle-receipts/pins.json" ]]; then
             node ../../packages/cli/src/main.ts pixel-bundle --check --json --receipts "$RUNNER_TEMP/pixel-bundle-receipts" --manifest "$work/alpha-os-update.json"
           fi
-          live=https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json
+          live="https://github.com/AlphaPhone/alpha/releases/download/$OS_CHANNEL_TAG/alpha-os-update.json"
           if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" ||
             ! cmp -s "$work/live.json" "$work/alpha-os-update.json"; then
-            pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --execute
+            pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG" --enrollment aosp/pilot-system-update-enrollment.json --execute
           fi
-          pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json"
+          pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG"
       - uses: actions/upload-artifact@v5
         if: always()
         with:

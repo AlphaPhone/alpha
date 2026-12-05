@@ -83,7 +83,12 @@ A pending review card stands under the reply that offered it when that
 reply is drawn, else under the assistant reply directly following the
 request that asked for it, else under that request itself, and falls back
 to the end of the transcript only when none of those rows is on the page.
-Later messages therefore never push an earlier review card below them.
+Later messages therefore never push an earlier review card below them. An
+email draft Alpha hands the owner stands the same way, under the reply that
+drafted it or the request that asked for it; once it is opened in Inbox or
+declined it stays with that turn and is never drawn at the end of the
+transcript. Discovered on the owner's Pixel: drafts whose reply drew no row
+stayed under every later message, "Opened in Inbox." and "Not sent." alike.
 
 ```quint
 type ReviewAnchor = OfferReply | RequestReply | RequestMessage | TranscriptFoot
@@ -96,6 +101,12 @@ pure def reviewCardAnchor(offerReplyDrawn: bool, requestDrawn: bool, requestRepl
 
 pure def lawADrawnTurnAlwaysAnchorsItsReviewCard(offerReplyDrawn: bool, requestDrawn: bool, requestReplyDrawn: bool): bool =
   (offerReplyDrawn or requestDrawn) implies reviewCardAnchor(offerReplyDrawn, requestDrawn, requestReplyDrawn) != TranscriptFoot
+
+pure def draftDrawnAtFoot(pending: bool, anchored: bool): bool = pending and not(anchored)
+
+pure def lawASettledDraftIsNeverDrawnAtTheFoot(anchored: bool): bool = not(draftDrawnAtFoot(false, anchored))
+
+pure def lawAnAnchoredDraftIsNeverDrawnAtTheFoot(pending: bool): bool = not(draftDrawnAtFoot(pending, true))
 ```
 
 ### At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card

@@ -17,6 +17,7 @@ _apalache-out/
 /.grok/skills
 /.grokbot/skills
 /.muse/skills
+/.muse/worktrees/
 /.t3/skills
 .turbo/
 .cache/
@@ -39,3 +40,5 @@ test/__traces__/
 infra/pixel-release/.terraform/
 infra/pixel-release/*.tfstate*
 infra/pixel-release/*.tfplan
+captures/
+__pycache__/

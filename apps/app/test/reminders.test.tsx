@@ -633,9 +633,12 @@ describe("Reminders full journeys", () => {
     await later(alpha, 10 * 60_000 + 1_000);
     await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId > 0);
     await press("Complete");
-    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId === 0);
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId === 0
+      && s.entries.every((entry) => entry.attempt.outcome !== "Sent")
+      && recorder.snapshot.items.some((row) => row.id === item!.id && row.completed));
     expect(storeView().snapshot.items.find((i) => i.id === item!.id)?.completed).toBe(true);
-    expect(recorder.calls.some((c) => c.method === "POST" && c.path.endsWith("/complete") && c.body.item !== undefined)).toBe(true);
+    expect(recorder.calls.filter((call) => call.method === "POST" && call.path === `/api/alpha/reminders/items/${item!.id}/complete`))
+      .toMatchObject([{ body: { item: { id: item!.id, completed: true } } }]);
 
     // spec/app/reminders/index.md, "Refreshing fetches under the next ticket, only the newest answer settles, and a change from chat refreshes once free"
     const chatItem: ReminderItemRecord = {

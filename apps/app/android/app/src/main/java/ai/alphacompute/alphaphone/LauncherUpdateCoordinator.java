@@ -373,6 +373,10 @@ final class LauncherUpdateCoordinator {
   }, () -> {});
  }
 
+ void documentChanged(BridgeClient bridge) {
+  BARRIER.documentChanged(bridge);
+ }
+
  void retireBridge(BridgeClient bridge) {
   BARRIER.retire(bridge);
   if (activeForegroundOwner == bridge) {

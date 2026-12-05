@@ -12,7 +12,6 @@ import { Machine as Shell, canRaise } from "../../gen/app__shell.effect.vibe"
 import { type NoteTranscript, type NotesSelection, transcriptCurrent } from "../notes/selection.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { contained } from "../runtime/index.vibe"
-import type { PageSpeech } from "../voice/voice.vibe"
 import { reencodeImage } from "./image-encode.ts"
 import { type ContactAttachmentScope, contactFileTargetCurrent, sameContactFileTarget } from "./contact-attachments.vibe"
 import { type Attached, type BrowserPageAttachment, type BrowserPageOffer, type ContactFileTarget, type TranscriptAttachment, Talk } from "./talk.vibe"
@@ -29,20 +28,6 @@ type ComposingSource = AttachmentSource | { readonly kind: "CapturedPhoto"; read
 export type CapturedPhotoOffer = (read: PhotoRead, current: boolean!!) => boolean!!
 
 export type ReviewedDraft = (text: string, current: Effect.Effect<boolean>) => Effect.Effect<boolean>
-
-/** The owner sends a file reviewed in another app to the existing Ask Alpha draft. */
-export service MediaHandoff {
-  attach(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!
-  offerTranscript(transcript: NoteTranscript): boolean!!
-  offerBrowserPage(page: BrowserPageOffer): boolean!!
-  reviewedDraft(): (ReviewedDraft | undefined)!!
-  offerPageSpeech(speech: PageSpeech): boolean!!
-  stopPageSpeech(item: number, source?: PageSpeech["source"]): void!!
-}
-
-export effect function attachToAlpha(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!MediaHandoff {
-  return try (try MediaHandoff).attach(source, current, suggestion)
-}
 
 module web {
   import type { Attached } from "./talk.vibe"

@@ -69,8 +69,11 @@ export interface AccountScene {
   agentConsentCalls: Array<{ readonly gmailChanges: boolean; readonly calendarEdits: boolean }>;
   agentConsentRefused: boolean;
   agentState: "running" | "starting" | "stopped" | "failed" | "unavailable";
-  agentFailure: "storage" | undefined;
+  agentFailure: "storage" | "credential" | undefined;
   agentStartFailuresLeft: number;
+  requireCredentialForAgent?: boolean;
+  agentStartCalls: number;
+  agentStopCalls: number;
   agentStopRefused: boolean;
   holdAgentStop?: Promise<void>;
   /** Holds the next answer to the phone's sign-in status read until it settles. */
@@ -212,6 +215,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     agentState: "running",
     agentFailure: undefined,
     agentStartFailuresLeft: 0,
+    agentStartCalls: 0,
+    agentStopCalls: 0,
     agentStopRefused: false,
     retainedRecords: 0,
     archivedRecords: 0,
@@ -553,26 +558,31 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       if (scene.agentState === "stopped") return { ...base, state: "stopped" };
       return { ...base, state: "unavailable" };
     };
-    const launch = async (fails: boolean) => {
+    const launch = async (fails: boolean, failure?: "storage" | "credential") => {
       await Promise.resolve();
       emit("status", currentStatus());
       await Promise.resolve();
+      scene.agentFailure = fails ? failure : undefined;
       scene.agentState = fails ? "failed" : "running";
       emit("status", currentStatus());
     };
     return {
       getStatus: () => Promise.resolve(currentStatus()),
       start: () => {
+        scene.agentStartCalls += 1;
         const answered = currentStatus();
         if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(answered);
-        const fails = scene.agentStartFailuresLeft > 0;
-        if (fails) scene.agentStartFailuresLeft -= 1;
+        const missingCredential = scene.requireCredentialForAgent === true && !scene.signedIn;
+        const fails = missingCredential || scene.agentStartFailuresLeft > 0;
+        if (!missingCredential && scene.agentStartFailuresLeft > 0) scene.agentStartFailuresLeft -= 1;
         epoch += 1;
+        scene.agentFailure = undefined;
         scene.agentState = "starting";
-        void launch(fails);
+        void launch(fails, missingCredential ? "credential" : undefined);
         return Promise.resolve(answered);
       },
       stop: () => {
+        scene.agentStopCalls += 1;
         const answered = currentStatus();
         if (scene.agentStopRefused) return Promise.resolve(answered);
         const held = scene.holdAgentStop;

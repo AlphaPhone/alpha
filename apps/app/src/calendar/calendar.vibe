@@ -82,7 +82,11 @@ function googleRow(event: FeedEvent): Read {
     name: person.displayName ?? person.email ?? "", email: person.email ?? "", organizer: person.organizer, status: person.responseStatus ?? "",
   }))
   return {
-    key: event.id, calendarId: event.calendarId, title: event.title, place: event.location, notes: event.description,
+    key: event.id, calendarId: event.calendarId, provider: event.provider,
+    ...(event.grantId === undefined ? {} : { grantId: event.grantId }),
+    ...(event.accountEmail === undefined ? {} : { accountEmail: event.accountEmail }),
+    ...(event.calendarSummary === undefined ? {} : { calendarSummary: event.calendarSummary }),
+    title: event.title, place: event.location, notes: event.description,
     begin, end, allDay: event.isAllDay, recurring, repeat: repeatText(event.recurrence ?? [], recurring),
     link: pageOffered(event.provider === "google", plainHttps(page), false) ? page : "", video: event.conferenceLink ?? "",
     people, answer, answerable: answersOffered(mode, answer, true, managed(event), recurring), managed: managed(event), series: event.recurringEventId ?? "",
@@ -173,7 +177,7 @@ effect function readEvent(ticket: number, id: number): Event!!(PhoneCalendar | A
 
 // spec/app/calendar/index.md, "The video call is joined, and the event opened in Android Calendar, only from the event shown"; spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"
 /** Hand the open event to Maps, Android Calendar, Google Calendar or its video call. */
-effect function hand(id: number, to: "Maps" | "AndroidCalendar" | "VideoCall" | "GoogleCalendar") {
+effect function hand(id: number, to: View.Handoff) {
   const row = (try Shown).find(id)
   if (row === undefined) return
   if (to === "Maps") {

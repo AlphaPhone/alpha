@@ -1496,4 +1496,65 @@ describe("Maps in a browser", () => {
     await press("Sign in");
     await until(alpha, alpha.runtime, Layers, (state) => layerListed(state, "account"));
   });
+
+  it(`Seeds a handed-over indoor search with AlphaNetworkLocation, bounds slow lookups, and accepts standing cached fixes past 30s (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/connection.md, "Story: Use my location")`, async () => {
+    const world = { ...scene(), phone: true };
+    world.maps.allowed = "granted";
+    world.maps.precision = "precise";
+    world.maps.here = undefined;
+    world.platform.network.lat = 37.329;
+    world.platform.network.lng = -121.889;
+    world.platform.network.accuracy = 45;
+    const { alpha } = await open(world, withMaps);
+    const runtime = maps.runtime(alpha);
+    act(() => { handToMaps("harbour"); });
+    await showMaps(alpha);
+    await until(alpha, runtime, Screen, (s) => s.searching && s.search.status === "Loaded" && s.results === 2);
+    const search = world.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
+    expect(search?.body).toEqual({ query: "harbour", limit: 10, near: { latitude: 37.329, longitude: -121.889 } });
+    expect([world.platform.network.asked.length, (await runtime.runPromise(Atlas)).snapshot().here]).toEqual([
+      1,
+      { at: { lat: 37_329_000, lng: -121_889_000 }, accuracy: 45, approximate: true },
+    ]);
+    await closeAll();
+
+    const slowWorld = { ...scene(), phone: true };
+    slowWorld.maps.allowed = "granted";
+    slowWorld.maps.precision = "precise";
+    slowWorld.maps.here = undefined;
+    const pending = Promise.withResolvers<void>();
+    slowWorld.platform.network.answer = pending.promise;
+    const slow = await open(slowWorld, withMaps);
+    const slowRuntime = maps.runtime(slow.alpha);
+    try {
+      act(() => { handToMaps("harbour"); });
+      await showMaps(slow.alpha);
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.searching && s.search.status === "Loading");
+      await later(slow.alpha, 1_500);
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
+      const fallbackSearch = slowWorld.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
+      expect(fallbackSearch?.body).toEqual({ query: "harbour", limit: 10 });
+    } finally {
+      pending.resolve();
+    }
+    await closeAll();
+
+    const cachedWorld = { ...scene(), phone: true };
+    cachedWorld.maps.allowed = "granted";
+    cachedWorld.maps.precision = "precise";
+    cachedWorld.maps.here = undefined;
+    const cached = await open(cachedWorld, withMaps);
+    const cachedRuntime = maps.runtime(cached.alpha);
+    const { NetworkLocation } = await import("../src/platform/networkLocation.vibe");
+    expect((await cached.alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate())))._tag).toBe("Some");
+    await later(cached.alpha, 60_000);
+    await showMaps(cached.alpha);
+    await until(cached.alpha, cachedRuntime, Screen, (s) => s.link.provider !== 0 && s.quiet);
+    await later(cached.alpha, 4_000);
+    await until(cached.alpha, cachedRuntime, Screen, (s) => !s.quiet && s.link.locator === "Nobody");
+    expect([cachedWorld.platform.network.asked.length, (await cachedRuntime.runPromise(Atlas)).snapshot().here]).toEqual([
+      1,
+      { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true },
+    ]);
+  });
 });

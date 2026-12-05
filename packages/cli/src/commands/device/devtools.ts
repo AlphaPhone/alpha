@@ -20,10 +20,10 @@ export async function alphaPid(adb: Adb): Promise<number | undefined> {
   return Number.isInteger(pid) && pid > 0 ? pid : undefined;
 }
 
-/** Connects to the socket of Alpha's own page, the one served from `https://localhost`, among the targets on the forwarded `port`. */
+/** Connects to the socket of Alpha's own page, served from `https://localhost` or, under `device serve`, a development server's `http://localhost:<port>`, among the targets on the forwarded `port`. */
 async function connect(port: number): Promise<WebSocket> {
   const targets: unknown = await (await fetch(`http://127.0.0.1:${String(port)}/json`)).json();
-  const address = list(targets).map(record).filter((target) => target.type === "page" && /^https:\/\/localhost(\/|$)/.test(text(target.url)))
+  const address = list(targets).map(record).filter((target) => target.type === "page" && /^(https:\/\/localhost|http:\/\/localhost:\d+)(\/|$)/.test(text(target.url)))
     .map((target) => text(target.webSocketDebuggerUrl)).find((url) => url !== "");
   if (address === undefined) throw new Error("Alpha's WebView lists no page of its own to inspect.");
   const socket = new WebSocket(address);
@@ -37,7 +37,7 @@ async function connect(port: number): Promise<WebSocket> {
   return socket;
 }
 
-/** Opens the DevTools socket of Alpha's own page, the one served from `https://localhost`. */
+/** Opens the DevTools socket of Alpha's own page, from the APK's `https://localhost` or a development server's `http://localhost:<port>`. */
 export async function openDevtools(adb: Adb): Promise<Devtools> {
   const pid = await alphaPid(adb);
   if (pid === undefined) throw new Error(`${ALPHA_PACKAGE} is not running on ${adb.serial}.`);

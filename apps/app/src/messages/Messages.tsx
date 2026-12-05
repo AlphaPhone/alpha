@@ -672,7 +672,6 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   };
   const [text, type] = useTyped(state?.thread !== thread || state.slot.author === "Nobody" ? "" : runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread))), write);
   const media = useMemo(() => ({ camera: () => cameraInputRef.current?.click(), files: () => picturesInputRef.current?.click() }), []);
-  const suggest = useCallback(() => void send({ type: "suggest" }), [send]);
   if (!state || !phone || addresses.length === 0) return <CommsBar runtime={runtime} />;
   if (state.thread !== thread) return <>
     {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
@@ -714,7 +713,6 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   const editable = can({ type: "typeText", empty: text.length === 0 });
   const attachment = { type: "attach", fits: true } as const;
   const canPicture = runtime.runSync(supported(state.recipients, 1)) && can(attachment);
-  const canSuggest = can({ type: "suggest" });
   const handoff = { type: "handOff", supported: sendNow.supported } as const;
   const recorder = voice.state?.recorder;
   const recording = recorder?.field === "MessagesBar" && recorder.stage !== "Closed";
@@ -728,7 +726,7 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
     </div>
   ) : (
     <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
-      <MessageAttachmentsMenu media={canPicture ? media : undefined} onSuggest={canSuggest ? suggest : undefined} />
+      <MessageAttachmentsMenu media={canPicture ? media : undefined} />
       <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
         ref={(element) => {
           fieldRef.current = element;

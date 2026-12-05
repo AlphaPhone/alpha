@@ -48,6 +48,7 @@ public final class ThinNetworkLocationPlugin extends Plugin {
     private static final String ENDPOINT = "https://api.beacondb.net/v1/geolocate";
     private static final String USER_AGENT = "AlphaPhone-NetworkLocation/1";
     private static final long FRESH_SCAN_MS = 120_000L;
+    private static final long SCAN_WAIT_MS = 1_500L;
     private static final int MAX_WIFI = 40;
     private static final int MAX_CELLS = 8;
     private static final Pattern MAC = Pattern.compile("^[0-9a-f]{2}(:[0-9a-f]{2}){5}$");
@@ -131,9 +132,14 @@ public final class ThinNetworkLocationPlugin extends Plugin {
         }
     }
 
+    private static boolean hasLocationPermission(Context context) {
+        return context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void run(PluginCall call) {
         Context context = getContext();
-        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        if (!hasLocationPermission(context)) {
             call.reject("Location permission is not granted", "permission-denied");
             return;
         }
@@ -157,7 +163,7 @@ public final class ThinNetworkLocationPlugin extends Plugin {
             call.reject("Network location was stopped", "unavailable");
             return;
         }
-        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        if (!hasLocationPermission(context)) {
             call.reject("Location permission is not granted", "permission-denied");
             return;
         }
@@ -254,12 +260,13 @@ public final class ThinNetworkLocationPlugin extends Plugin {
         long now = SystemClock.elapsedRealtime();
         boolean fresh = false;
         for (ScanResult result : results) {
-            if (now - result.timestamp / 1000L < FRESH_SCAN_MS) {
-                fresh = true;
-                break;
-            }
+            long age = now - result.timestamp / 1000L;
+            if (age < FRESH_SCAN_MS) fresh = true;
+            if (age > FRESH_SCAN_MS * 3L) continue;
+            @SuppressWarnings("deprecation") String ssid = result.SSID;
+            query.addWifi(result.BSSID, ssid, result.level, age);
         }
-        if (!fresh && (wifi.isWifiEnabled() || wifi.isScanAlwaysAvailable())) {
+        if (!fresh && !query.usable() && (wifi.isWifiEnabled() || wifi.isScanAlwaysAvailable())) {
             CountDownLatch done = new CountDownLatch(1);
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent i) { done.countDown(); }
@@ -267,7 +274,7 @@ public final class ThinNetworkLocationPlugin extends Plugin {
             context.registerReceiver(receiver, new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION), Context.RECEIVER_NOT_EXPORTED);
             try {
                 @SuppressWarnings("deprecation") boolean started = wifi.startScan();
-                if (started) done.await(5L, TimeUnit.SECONDS);
+                if (started) done.await(SCAN_WAIT_MS, TimeUnit.MILLISECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -275,12 +282,12 @@ public final class ThinNetworkLocationPlugin extends Plugin {
             }
             results = wifi.getScanResults();
             now = SystemClock.elapsedRealtime();
-        }
-        for (ScanResult result : results) {
-            long age = now - result.timestamp / 1000L;
-            if (age > FRESH_SCAN_MS * 3L) continue;
-            @SuppressWarnings("deprecation") String ssid = result.SSID;
-            query.addWifi(result.BSSID, ssid, result.level, age);
+            for (ScanResult result : results) {
+                long age = now - result.timestamp / 1000L;
+                if (age > FRESH_SCAN_MS * 3L) continue;
+                @SuppressWarnings("deprecation") String ssid = result.SSID;
+                query.addWifi(result.BSSID, ssid, result.level, age);
+            }
         }
     }
 

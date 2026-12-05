@@ -14,6 +14,10 @@ export type StartupAccessRowProps = {
   word: StartupAccessWord;
   /** The step being asked: its row says what the access is for and carries the action. */
   current?: boolean;
+  /** Whether this row is an upcoming step after the current walkthrough step. */
+  upcoming?: boolean;
+  /** Whether to draw the bottom divider beneath an inactive row. */
+  divider?: boolean;
   /** Use the Android copy where its feature carries a different rationale or permission scope. */
   native?: boolean;
   /** The one action the row offers; its button is pressable only with `onAct`. */
@@ -65,28 +69,36 @@ function labelOf(access: StartupAccess, word: StartupAccessWord, native: boolean
  * carries its one action, Allow, Settings, Check or Try again, which is then the word for where it stands.
  * @model spec/app/startup/access.md
  */
-export function StartupAccessRow({ access, word, current = false, native = false, action, busy = false, onAct, onReview }: StartupAccessRowProps) {
+export function StartupAccessRow({ access, word, current = false, upcoming = false, divider = true, native = false, action, busy = false, onAct, onReview }: StartupAccessRowProps) {
   const { title, reason, icon } = names[access];
   const { status } = words[word];
   const label = labelOf(access, word, native);
   const rationale = native && access === "Location" ? "Alpha chat, nearby places and directions" : reason;
   const checking = current && (word === "Reading" || busy);
   const reading = (!checking && !action) || status === "ok" ? (
-    <span role={current && status === "ok" ? "status" : undefined} className="shrink-0 text-right text-sm text-muted-foreground/97 dark:text-muted-foreground">
+    <span
+      role={current && status === "ok" ? "status" : undefined}
+      className={cn(
+        "shrink-0 text-right text-sm",
+        current && status === "ok"
+          ? "font-medium text-foreground"
+          : "text-muted-foreground/97 dark:text-muted-foreground",
+      )}
+    >
       {status === "busy" ? <Spinner size="sm" label={label} /> : <SettingsReading reading={{ word: "reported", value: label, status }} />}
     </span>
   ) : null;
   if (onReview && !current && !action && !checking) {
     return (
-      <li className="border-b border-border">
+      <li className={cn(divider && "border-b border-border/70")}>
         <button
           type="button"
           onClick={onReview}
-          className={cn(focusRing, "flex min-h-14.25 w-full items-center gap-3.5 rounded-sm text-left")}
+          className={cn(focusRing, "flex min-h-14.25 w-full items-center gap-3.5 rounded-sm text-left transition-colors")}
         >
-          <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary [&>svg]:size-5">{icon}</span>
+          <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-foreground [&>svg]:size-5">{icon}</span>
           <span className="min-w-0 flex-1 leading-chat wrap-anywhere">
-            <span className="block">{title}</span>
+            <span className="block text-foreground">{title}</span>
           </span>
           {reading}
           <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -95,10 +107,30 @@ export function StartupAccessRow({ access, word, current = false, native = false
     );
   }
   return (
-    <li className="flex min-h-14.25 items-center gap-3.5 border-b border-border" aria-current={current ? "step" : undefined}>
-      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary [&>svg]:size-5">{icon}</span>
+    <li
+      className={cn(
+        "flex items-center gap-3.5 transition-colors",
+        current
+          ? "relative z-10 -mx-3 my-1 min-h-15.5 rounded-action bg-alpha/8 px-3 py-2.5 ring-1 ring-alpha/25 dark:bg-alpha/12 dark:ring-alpha/35"
+          : cn("min-h-14.25", divider && "border-b border-border/70"),
+      )}
+      aria-current={current ? "step" : undefined}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-9 shrink-0 place-items-center rounded-full [&>svg]:size-5",
+          current
+            ? "bg-alpha text-alpha-foreground"
+            : upcoming
+              ? "bg-secondary/70 text-muted-foreground"
+              : "bg-secondary text-foreground",
+        )}
+      >
+        {icon}
+      </span>
       <span className="min-w-0 flex-1 leading-chat wrap-anywhere">
-        <span className={cn("block", current && "font-medium")}>{title}</span>
+        <span className={cn("block", current ? "font-semibold text-foreground" : upcoming ? "text-muted-foreground" : "text-foreground")}>{title}</span>
         {current ? <span className="block text-caption leading-chat text-muted-foreground/97 dark:text-muted-foreground">{rationale}</span> : null}
       </span>
       {reading}

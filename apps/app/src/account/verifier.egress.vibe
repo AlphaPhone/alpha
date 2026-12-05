@@ -1,0 +1,10 @@
+// spec/app/account/signIn.md, "The code leaves the page only for the phone to verify it"
+import { signInCode, type SignInAttempt, type SignInClient, type SignInReceipt } from "@elizaos/os-bridges"
+import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
+
+/** Gives the code the person typed to the phone's verifier and to nothing else: the verifier's receipt, Wrong when it is not a code the phone takes, or none when the phone did not answer within ten seconds. */
+export effect function verifyOnPhone(bridge: SignInClient, attempt: SignInAttempt, code: SignIn.SecretCode, factor: "sms" | "totp" | undefined): (SignInReceipt | "Wrong" | undefined)!! {
+  const typed = signInCode(SignIn.declassifyToVerifier(code))
+  if (Option.isNone(typed)) return "Wrong"
+  return timeout(tryPromise(() => bridge.verify({ attempt, code: typed.value, ...(factor === undefined ? {} : { factor }) })), "10 seconds") catch () => undefined
+}

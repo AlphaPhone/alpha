@@ -3,12 +3,14 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { alone, checkout, prepared } from "../src/checkout.ts";
-import { packEntryName, stagePackEntry } from "../src/pack.ts";
+import { packEntryName, packRoot, stagePackEntry } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
+import { qaState } from "../src/qa.ts";
 import { type Cloud, type RealModel, said, scratch, startCloud } from "../src/services.ts";
 
 const repository = path.join(import.meta.dirname, "../../..");
@@ -76,6 +78,54 @@ const holding = (directory: string, secret: string) => (fs.readdirSync(directory
   .filter((file) => fs.statSync(path.join(directory, file)).isFile() && fs.readFileSync(path.join(directory, file)).includes(secret));
 
 describe("the eliza harness", () => {
+  it("resolves shared checkout, pack, and QA cache paths from XDG_CACHE_HOME with clean fallback to ~/.cache", () => {
+    const keys = ["XDG_CACHE_HOME", "ALPHA_ELIZA_DIR", "ALPHA_ELIZA_PACK_DIR", "ALPHA_QA_STATE"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]])) as Record<(typeof keys)[number], string | undefined>;
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as { commit: string };
+    const shortLock = lock.commit.slice(0, 12);
+    const defaultBase = path.join(os.homedir(), ".cache");
+    const customBase = path.resolve(path.sep, "var", "cache", "alpha-depot");
+    const resolved = () => [checkout().root, packRoot(commit), qaState()];
+    const expectedUnder = (base: string) => [
+      path.join(base, "alpha", "eliza-vibestack", shortLock),
+      path.join(base, "alpha", "eliza-pack", commit.slice(0, 12)),
+      path.join(base, "alpha", "qa", "default"),
+    ];
+    try {
+      for (const key of keys) delete process.env[key];
+      expect(resolved()).toEqual(expectedUnder(defaultBase));
+
+      process.env.XDG_CACHE_HOME = `  ${customBase}  `;
+      expect(resolved()).toEqual(expectedUnder(customBase));
+
+      for (const invalid of ["", "   ", "relative/cache"]) {
+        process.env.XDG_CACHE_HOME = invalid;
+        expect(resolved()).toEqual(expectedUnder(defaultBase));
+      }
+
+      process.env.XDG_CACHE_HOME = customBase;
+      process.env.ALPHA_ELIZA_DIR = "   ";
+      process.env.ALPHA_ELIZA_PACK_DIR = "   ";
+      process.env.ALPHA_QA_STATE = "   ";
+      expect(resolved()).toEqual(expectedUnder(customBase));
+
+      const explicit = [
+        path.resolve(path.sep, "srv", "eliza"),
+        path.resolve(path.sep, "srv", "eliza-pack"),
+        path.resolve(path.sep, "srv", "qa-state"),
+      ];
+      [process.env.ALPHA_ELIZA_DIR, process.env.ALPHA_ELIZA_PACK_DIR, process.env.ALPHA_QA_STATE] = explicit;
+      expect(resolved()).toEqual(explicit);
+    } finally {
+      for (const key of keys) {
+        const value = saved[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it("finds the pinned checkout built and linked as .eliza", async () => {
     const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as { commit: string };
     const at = prepared();
@@ -117,7 +167,7 @@ describe("the eliza harness", () => {
         { authorization: `Bearer ${key}`, model: "qwen-3.8-27b", stream: true, strict: [undefined, undefined] },
         { authorization: `Bearer ${key}`, model: "qwen-3.8-27b", stream: false, strict: [true, true] },
       ]);
-      expect({ status: busy.status, wait: busy.wait }).toEqual({ status: 429, wait: "7" });
+      expect({ status: busy.status, wait: busy.wait, sent: upstream.heard.filter(({ body }) => body.messages.at(-1)?.content === "busy").length }).toEqual({ status: 429, wait: "7", sent: 2 });
       expect([200, "reset"]).toContain(cut);
       expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
       expect(JSON.parse(answers[0].text)).toMatchObject({ model: "qwen-3.8-27b", choices: [{ message: { tool_calls: [called] }, finish_reason: "tool_calls" }] });

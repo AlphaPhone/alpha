@@ -22,7 +22,10 @@ the Phone page default apps. Notifications offers Alpha's alerts, each of
 its channels and notification access.
 App permissions sends Camera, Microphone, Location and Calendar to
 Android's settings for Alpha. Photos opens photo access and Files opens
-all-files access. Notifications opens Alpha's Notifications page.
+all-files access. On Alpha's own image every one of them and notification
+access are already on, and these pages are where the owner turns one off;
+the battery exemption is on too, and Android shows it as not changeable.
+Notifications opens Alpha's Notifications page.
 Network offers Android's Internet panel and its Wi-Fi page;
 Carrier & SIM setup offers About phone, mobile networks, the SIMs, the
 access point names and default apps; the Calendar page Alpha's

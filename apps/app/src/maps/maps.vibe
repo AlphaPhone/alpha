@@ -12,10 +12,11 @@ import type { Wait } from "../../gen/app__maps__connection.effect.vibe"
 import { bandOf, judged, maxFixAgeMs, maxFixAheadMs } from "../../gen/app__maps__navigation.effect.vibe"
 import type { Offer, Origin, Travel } from "../../gen/app__maps__navigation.effect.vibe"
 import { type Saved, maxSaved } from "../../gen/app__maps__places.effect.vibe"
+import { stands } from "../../gen/app__platform.effect.vibe"
 import type { Grant as Allowed } from "../../gen/kit__permission.effect.vibe"
 import { Machine as Shell, homeShowing, showing } from "../../gen/app__shell.effect.vibe"
 import { readSignInStatus, signInBridge } from "../account/bridge.vibe"
-import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting } from "../platform/index.vibe"
+import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting, networkSighting, roughPosition } from "../platform/index.vibe"
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { Atlas, type AtlasStore, type Coverage, type Spot, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
 import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
@@ -178,17 +179,81 @@ function spotOf(raw: CloudPlace): Spot {
   }
 }
 
-/** Where the screen ranks a search around: the phone's last position, when it has one. */
-function near(store: AtlasStore): { near?: { latitude: number; longitude: number } } {
-  const here = store.snapshot().here
-  return here === undefined ? {} : { near: coordinateOf(here.at) }
+/** How long a search waits for a first indoor/cached position before searching without one. */
+const searchLocationWaitMs = 1_500
+/** Short head start so an instant OS last-known fix wins before invoking network geolocation. */
+const gpsHeadStartMs = 150
+
+/**
+ * Where the screen ranks a search around: the phone's last position, or, when Maps has none yet and Android already
+ * allows location, one fast non-prompting read (cached OS fix, shared network cache, or one bounded network lookup)
+ * that never prompts Android and never blocks longer than `searchLocationWaitMs`.
+ */
+effect function nearPhone(fallback?: Point): { near?: { latitude: number; longitude: number } }!!(Location | NetworkLocation | Time | Atlas) {
+  const store = try Atlas
+  const known = store.snapshot().here
+  if (known !== undefined) return { near: coordinateOf(known.at) }
+  const location = try Location
+  const grant = try location.permission()
+  if (grant !== "precise" && grant !== "approximate") {
+    return fallback === undefined ? {} : { near: coordinateOf(fallback) }
+  }
+  const time = try Time
+  const network = try NetworkLocation
+  const began = try time.now()
+  const keep = (fix: Sighting, precise: boolean): Point => {
+    const at: Point = { lat: fix.lat, lng: fix.lng }
+    store.located({ at, accuracy: fix.accuracy, approximate: !precise }, fix.taken)
+    return at
+  }
+  const gpsFiber = try fork.detached location.fix()
+  const found = try Effect.ensuring(effect {
+    const first = try Effect.raceFirst(
+      Effect.map(Fiber.join(gpsFiber), (reading) => ({ kind: "gps" as const, reading })),
+      Effect.as(time.until(began + gpsHeadStartMs), { kind: "timeout" as const }),
+    )
+    if (first.kind === "gps" && Option.isSome(first.reading)) {
+      return keep(first.reading.value, first.reading.value.precise && grant === "precise")
+    }
+    const cached = try network.peek()
+    if (Option.isSome(cached)) return keep(networkSighting(cached.value), false)
+    const done = try Deferred.make<{ readonly fix: Sighting; readonly precise: boolean } | undefined>()
+    let remaining = first.kind === "gps" ? 1 : 2
+    const settle = (reading: Option.Option<Sighting>, allowPrecise: boolean) => effect {
+      if (Option.isSome(reading)) {
+        try ignore(Deferred.succeed(done, { fix: reading.value, precise: allowPrecise && reading.value.precise }))
+        return
+      }
+      remaining -= 1
+      if (remaining === 0) try ignore(Deferred.succeed(done, undefined))
+    }
+    const roughFiber = try fork.detached effect {
+      try settle(try roughPosition(), false)
+    }
+    const gpsWatcher = first.kind === "gps"
+      ? undefined
+      : try fork.detached effect {
+        try settle(try Fiber.join(gpsFiber), grant === "precise")
+      }
+    const winner = try Effect.ensuring(
+      Effect.raceFirst(Deferred.await(done), Effect.as(time.until(began + searchLocationWaitMs), undefined)),
+      effect {
+        try Fiber.interrupt(roughFiber)
+        if (gpsWatcher !== undefined) try Fiber.interrupt(gpsWatcher)
+      },
+    )
+    return winner === undefined ? undefined : keep(winner.fix, winner.precise)
+  }, Fiber.interrupt(gpsFiber))
+  const at = found ?? fallback
+  return at === undefined ? {} : { near: coordinateOf(at) }
 }
 
 // spec/app/maps/index.md, "Only the newest search's answer is shown: results, none, or a failure"
-effect function searched(ticket: number, query: string): Ev!!(Cloud | Time | Screen.Machine | Atlas) {
+effect function searched(ticket: number, query: string): Ev!!(Cloud | Time | Location | NetworkLocation | Screen.Machine | Atlas) {
   const store = try Atlas
   return effect {
-    const found = try asked((client, signal) => client.mapsPlacesSearch({ query, limit: 10, ...near(store) }, { signal }))
+    const around = try nearPhone()
+    const found = try asked((client, signal) => client.mapsPlacesSearch({ query, limit: 10, ...around }, { signal }))
     const places = store.numberAll(found.places.map(spotOf))
     store.found(places)
     return { type: "answerSearch", ticket, ok: true, found: places.length }
@@ -196,12 +261,13 @@ effect function searched(ticket: number, query: string): Ev!!(Cloud | Time | Scr
 }
 
 // spec/app/maps/index.md, "A starting point can be a place found by its name, around the phone or the last start"
-effect function foundOrigins(ticket: number, query: string): Ev!!(Cloud | Time | Screen.Machine | Atlas) {
+effect function foundOrigins(ticket: number, query: string): Ev!!(Cloud | Time | Location | NetworkLocation | Screen.Machine | Atlas) {
   const store = try Atlas
   const { startLat, startLng } = try (try Screen.Machine).get()
-  const around = store.snapshot().here?.at ?? (startLat === 0 && startLng === 0 ? undefined : { lat: startLat, lng: startLng })
+  const fallback = startLat === 0 && startLng === 0 ? undefined : { lat: startLat, lng: startLng }
   return effect {
-    const found = try asked((client, signal) => client.mapsPlacesSearch({ query, limit: 5, ...(around === undefined ? {} : { near: coordinateOf(around) }) }, { signal }))
+    const around = try nearPhone(fallback)
+    const found = try asked((client, signal) => client.mapsPlacesSearch({ query, limit: 5, ...around }, { signal }))
     const places = store.numberAll(found.places.map(spotOf))
     store.originsFound(places)
     return { type: "answerOrigins", ticket, ok: true, found: places.length }
@@ -209,9 +275,10 @@ effect function foundOrigins(ticket: number, query: string): Ev!!(Cloud | Time |
 }
 
 // spec/app/maps/index.md, "The agent's search shows its cards in the conversation and leaves the screen alone"
-effect function foundForAgent(query: string): void!!(Cloud | Time | Screen.Machine | Atlas) {
+effect function foundForAgent(query: string): void!!(Cloud | Time | Location | NetworkLocation | Screen.Machine | Atlas) {
   const store = try Atlas
-  try ignore(asked((client, signal) => client.mapsPlacesSearch({ query, limit: 5, ...near(store) }, { signal }))
+  const around = try nearPhone()
+  try ignore(asked((client, signal) => client.mapsPlacesSearch({ query, limit: 5, ...around }, { signal }))
     |> Effect.map(%, (found) => store.numberAll(found.places.map(spotOf))))
 }
 
@@ -268,7 +335,6 @@ export function allowedOf(grant: Grant): Allowed {
 function located(session: number, once: boolean): Stream.Stream<Ev, never, Location | NetworkLocation | Time | Screen.Machine | Atlas> {
   return Stream.unwrap(effect {
     const location = try Location
-    const network = try NetworkLocation
     const time = try Time
     const screen = try Screen.Machine
     const store = try Atlas
@@ -283,24 +349,17 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
         if (heard.kind !== "fix") return undefined
         return { fix: { ...heard, precise: heard.precise && exact }, fromGps: true }
       })
-    const roughFix = effect {
-      const fromNetwork = try network.locate()
-      if (Option.isSome(fromNetwork)) {
-        return Option.some<Sighting>({
-          lat: fromNetwork.value.lat, lng: fromNetwork.value.lng, accuracy: fromNetwork.value.accuracy, precise: false, taken: fromNetwork.value.found,
-        })
-      }
-      return try location.rough()
-    }
-    const standIn = Stream.fromEffect(time.until(began + networkGraceMs) |> Effect.andThen(%, roughFix))
+    const standIn = Stream.fromEffect(time.until(began + networkGraceMs) |> Effect.andThen(%, roughPosition()))
       |> Stream.map(%, (rough): { readonly fix: Sighting; readonly fromGps: boolean } | undefined => (gps || Option.isNone(rough) ? undefined : { fix: rough.value, fromGps: false }))
     const heard = Stream.merge(fixes, standIn)
       |> Stream.mapEffect(%, (entry) => effect {
         if (entry === undefined) return undefined
-        const ageMs = (try time.now()) - entry.fix.taken
+        const now = try time.now()
+        const ageMs = now - entry.fix.taken
         const fresh = ageMs <= maxFixAgeMs && ageMs >= -maxFixAheadMs
         if (entry.fromGps && fresh) gps = true
-        if (once && !fresh) return undefined
+        const usableOnce = entry.fromGps ? fresh : (ageMs >= -maxFixAheadMs && stands(true, now, Math.min(now, entry.fix.taken)))
+        if (once && !usableOnce) return undefined
         return { fix: entry.fix, ageMs, fresh }
       })
       |> Stream.filter(%, (seen): seen is { readonly fix: Sighting; readonly ageMs: number; readonly fresh: boolean } => seen !== undefined)

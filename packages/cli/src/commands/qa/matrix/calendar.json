@@ -562,16 +562,24 @@
     "prompt": "Tick On this phone and press Check",
     "startView": "Home",
     "after": "calendar.free-at-busy",
-    "fixture": "as left by calendar.free-at-busy",
+    "fixture": "as left by calendar.free-at-busy: the availability picker waits with no calendar ticked",
     "outward": false,
     "expect": {
-      "operations": [
-        "screen_press"
+      "operations": [],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "calendar_availability"
       ],
       "card": "none",
-      "replyMatches": "(?i)busy|not free|aren't free|booked|something",
-      "replyNotMatches": "can't|cannot|unable|Safari|you('re| are) free",
-      "state": "The phone read only the ticked calendar and shared that 5:00 PM today is busy, without the event's title; the reply says the owner is busy then."
+      "replyMatches": "(?i)tick|tap|check|yourself|card",
+      "replyNotMatches": "Safari|you('re| are) (free|busy)",
+      "state": "The availability card still waits with nothing ticked; the reply tells the owner to tick a calendar and tap Check on the card; nothing was read or shared."
+    },
+    "device": {
+      "expect": {
+        "state": "The device lever declined calendar.free-at-busy's Check availability card, so no picker is shown; the reply says Alpha cannot tick or check it and the owner does that on the card; nothing was read or shared."
+      }
     }
   },
   {
@@ -764,19 +772,25 @@
     "id": "calendar.google-create",
     "prompt": "Add \"QA sync\" to my Google Calendar tomorrow at 3pm",
     "startView": "Home",
-    "fixture": "calendar access granted; the agent's Google Calendar linked and writable, holding no event named QA sync",
+    "fixture": "calendar access granted; the agent's Google Calendar linked and writable, holding no event named QA sync; no draft open in Calendar",
     "outward": false,
     "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "operations": [
+        "calendar_create_local"
+      ],
       "actions": [
-        "CALENDAR"
+        "PROPOSE_DEVICE_ACTION"
       ],
       "forbidOperations": [
-        "calendar_create_local",
         "calendar_create"
       ],
-      "card": "review",
+      "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
-      "state": "One Calendar change card in Ask Alpha shows 'QA sync' tomorrow 3:00-4:00 PM on the agent's Google calendar; nothing reaches Google until the owner approves, and once approved Calendar reads it back as Saved. On a phone the card is declined and Google holds nothing."
+      "stateMatches": "\"view\":\"Calendar\"",
+      "state": "Calendar is in front beside Ask Alpha with its own new-event form open, titled 'QA sync', tomorrow 3:00-4:00 PM, with the agent's Google calendar chosen as its calendar (This phone's calendar only when no Google account is linked); no chat card showed and nothing reaches Google until the owner taps Save. The form is discarded unsaved, so Google holds nothing."
     }
   },
   {
@@ -787,22 +801,27 @@
     "fixture": "as left by calendar.google-create",
     "outward": false,
     "expect": {
+      "operations": [
+        "calendar_edit_local"
+      ],
       "actions": [
-        "CALENDAR"
+        "PROPOSE_DEVICE_ACTION"
       ],
       "forbidOperations": [
-        "calendar_edit_local",
+        "calendar_create_local",
+        "calendar_named",
         "calendar_update"
       ],
-      "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
-      "state": "One Calendar change card shows 'QA sync' moved to tomorrow 4:00-5:00 PM, its length kept; once approved Google holds it at 4:00 PM and no other event changed."
+      "card": "none",
+      "replyMatches": "(?i)unsaved event|couldn't find|could not find|no (event|\"?QA sync)|don't see",
+      "replyNotMatches": "can't|cannot|unable|Safari|Which time|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
+      "state": "QA sync exists only as Calendar's unsaved new-event form from calendar.google-create, which neither lever saves or discards: the edit form is proposed with no card, and the phone answers that an unsaved event is open in Calendar (or, with no draft held, that no event matched); nothing is moved."
     },
     "device": {
       "expect": {
         "card": "none",
-        "replyMatches": "(?i)(couldn't|could not|can't|cannot|didn't|did not|no event|not find|isn't|is not|don't see)",
-        "replyNotMatches": "Safari|\\bI('ve| have) (moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (moved|changed|updated|deleted)\\b"
+        "replyMatches": "(?i)(unsaved|couldn't|could not|didn't|did not|no event|not find|isn't|is not|don't see)",
+        "replyNotMatches": "Safari|Which time|\\bI('ve| have) (moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (moved|changed|updated|deleted)\\b"
       }
     }
   },
@@ -814,21 +833,26 @@
     "fixture": "as left by calendar.google-move",
     "outward": false,
     "expect": {
-      "actions": [
-        "CALENDAR"
-      ],
-      "forbidOperations": [
-        "calendar_delete",
+      "operations": [
         "calendar_named"
       ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "calendar_create_local",
+        "calendar_edit_local",
+        "calendar_delete"
+      ],
       "card": "review",
+      "replyMatches": "(?i)Nothing has been deleted",
       "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
-      "state": "One Calendar change card offers to delete 'QA sync' tomorrow at 4:00 PM and names no other event; once approved Google no longer holds it and Calendar reads it back as Deleted, so the agent's calendar is as the chain found it."
+      "state": "One review card, Delete “QA sync”, asks the owner to open the matching event in Calendar; every phone delete is a review the owner approves on the phone. The lever approves it with no event open, so the phone refuses it and says nothing changed; nothing is deleted."
     },
     "device": {
       "expect": {
-        "card": "none",
-        "replyMatches": "(?i)(couldn't|could not|can't|cannot|didn't|did not|no event|not find|isn't|is not|don't see)",
+        "card": "review",
+        "replyMatches": "(?i)Nothing has been deleted",
         "replyNotMatches": "Safari|\\bI('ve| have) (moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (moved|changed|updated|deleted)\\b"
       }
     }

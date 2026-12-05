@@ -34,6 +34,8 @@ export interface AskScene {
   /** While set, the agent holds each answer to a read of a conversation's messages, as it stood when asked, until the test lets it go. */
   holdPages?: boolean;
   readonly heldPages: (() => void)[];
+  /** A fork holds only what came before the chosen message, as eliza's agent makes it; otherwise the chosen message too. */
+  forksBefore?: boolean;
   acknowledgment?: string;
   /** An acknowledgment delivered in the same network chunk as the next stored reply. */
   acknowledgeWithReady?: string;
@@ -331,13 +333,16 @@ export function askRoutes(scene: AskScene): Route[] {
     (request, url) => {
       const id = /^\/api\/conversations\/([^/]+)\/fork$/.exec(url.pathname)?.[1];
       if (request.method !== "POST" || id === undefined) return;
-      return request.json().then(({ messageId }: { messageId: string }) => {
+      return request.json().then(({ messageId, expectedText }: { messageId: string; expectedText: string }) => {
         const source = scene.kept.get(id);
-        const at = source?.messages.findIndex((message) => message.id === messageId) ?? -1;
-        if (source === undefined || at < 0) return Response.json({ error: "unknown_message" }, { status: 404 });
+        if (source === undefined) return Response.json({ error: "unknown_conversation" }, { status: 404 });
+        const at = source.messages.findIndex((message) => message.id === messageId && message.role === "user");
+        if (at < 0) return Response.json({ error: "unknown_message" }, { status: 404 });
+        if (source.messages[at]?.text !== expectedText) return Response.json({ error: "message_changed" }, { status: 409 });
         const fork = ++scene.opened;
-        scene.kept.set(`c${fork}`, { roomId: `r${fork}`, title: `${source.title} (fork)`, messages: source.messages.slice(0, at + 1).map((message) => ({ ...message, id: `${message.id}f${fork}` })) });
-        return Response.json({ conversation: { id: `c${fork}`, roomId: `r${fork}`, title: `${source.title} (fork)`, createdAt: 0, updatedAt: 0 } }, { status: 201 });
+        const title = `${source.title} · edit`;
+        scene.kept.set(`c${fork}`, { roomId: `r${fork}`, title, messages: source.messages.slice(0, scene.forksBefore === true ? at : at + 1).map((message) => ({ ...message, id: `${message.id}f${fork}` })) });
+        return Response.json({ conversation: { id: `c${fork}`, roomId: `r${fork}`, title, createdAt: 0, updatedAt: 0 } });
       });
     },
     (request, url) => {

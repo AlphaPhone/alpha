@@ -1,5 +1,6 @@
 // spec/app/assistant/context.md, "A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 import { messagingContextChars, messagingContextMessages } from "../../gen/app__assistant__context.effect.vibe"
+import { type Messaging, quietMessaging } from "../../gen/app__home__cards.effect.vibe"
 
 /** Messaging platform supported by Alpha's user-account clients. */
 export type MessagingPlatform = "Telegram" | "Slack"
@@ -44,34 +45,10 @@ export interface MessagingContextSnapshot {
   }
 }
 
-/** One preview row on a Home messaging card. */
-export interface MessagingCardRow {
-  readonly title: string
-  readonly detail: string
-}
-
-/** Home card summary matching `Messaging` in `spec/app/home/cards.md`. */
-export interface MessagingHomeCardSnapshot {
-  readonly connected: boolean
-  readonly unread: number
-  readonly mentions: number
-  readonly rows: ReadonlyArray<MessagingCardRow>
-  readonly current: boolean
-}
-
 /** Combined external-store state exposed by `MessagingBridge`. */
 export interface MessagingBridgeSnapshot {
-  readonly cards: Readonly<Record<MessagingPlatform, MessagingHomeCardSnapshot>>
+  readonly cards: Readonly<Record<MessagingPlatform, Messaging>>
   readonly contexts: Readonly<Record<MessagingPlatform, MessagingContextSnapshot | undefined>>
-}
-
-/** Empty disconnected Home card snapshot matching `quietMessaging` in `spec/app/home/cards.md`. */
-const quietMessagingCard: MessagingHomeCardSnapshot = {
-  connected: false,
-  unread: 0,
-  mentions: 0,
-  rows: [],
-  current: false,
 }
 
 const maxParticipants = 12
@@ -136,7 +113,7 @@ export service MessagingBridge {
   snapshot(): MessagingBridgeSnapshot
   subscribe(listener: () => void): () => void
   readonly changes: Stream.Stream<MessagingBridgeSnapshot>
-  publishHomeCard(platform: MessagingPlatform, card: MessagingHomeCardSnapshot): void
+  publishHomeCard(platform: MessagingPlatform, card: Messaging): void
   publishContext(platform: MessagingPlatform, context: MessagingContextSnapshot | undefined): void
   contextOf(platform: MessagingPlatform): MessagingContextSnapshot | undefined
 }
@@ -145,7 +122,7 @@ export service MessagingBridge {
 export function createMessagingBridge() {
   const listeners = new Set<() => void>()
   let state: MessagingBridgeSnapshot = {
-    cards: { Telegram: quietMessagingCard, Slack: quietMessagingCard },
+    cards: { Telegram: quietMessaging, Slack: quietMessaging },
     contexts: { Telegram: undefined, Slack: undefined },
   }
   const emit = (next: MessagingBridgeSnapshot) => {
@@ -165,8 +142,8 @@ export function createMessagingBridge() {
     snapshot: () => state,
     subscribe,
     changes,
-    publishHomeCard: (platform: MessagingPlatform, card: MessagingHomeCardSnapshot) => {
-      const normalized: MessagingHomeCardSnapshot = {
+    publishHomeCard: (platform: MessagingPlatform, card: Messaging) => {
+      const normalized: Messaging = {
         connected: card.connected,
         unread: Math.max(0, card.unread),
         mentions: Math.max(0, card.mentions),

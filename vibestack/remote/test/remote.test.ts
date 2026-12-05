@@ -433,11 +433,14 @@ describe("run links", () => {
     const send = (frame: ToBox | Link, n?: number) => { if (child.stdin.writable) child.stdin.write(encode(frame, n)); };
     const hello = (seen: number) => send({ t: "hello", seen, client });
     const frames = () => lines.filter((line): line is Numbered<FromBox> => "frame" in line);
+    let acknowledging = acknowledge;
     // Like the client: acknowledge what arrived, often enough to keep the lease.
-    const ping = setInterval(() => { if (acknowledge && lines.some(isAck)) send({ t: "ack", n: frames().at(-1)?.n ?? 0 }); }, 200);
+    const ping = setInterval(() => { if (acknowledging && lines.some(isAck)) send({ t: "ack", n: frames().at(-1)?.n ?? 0 }); }, 200);
+    /** From now on the link acknowledges nothing, as a client that dies before it takes what comes next. */
+    const fallSilent = () => { acknowledging = false; };
     const closed = new Promise<void>((resolve) => child.on("close", () => { clearInterval(ping); resolve(); }));
     const find = <T extends FromBox["t"]>(t: T) => frames().find((line) => line.frame.t === t);
-    return { child, client, lines, send, hello, frames, find, closed };
+    return { child, client, lines, send, hello, frames, find, closed, fallSilent };
   }
 
   /** A first link that starts `request` as `runId` and, like the client, acknowledges the run. */
@@ -822,9 +825,10 @@ describe("run links", () => {
     const first = await startRun(home, "img-1", request);
     await until(() => (fs.existsSync(path.join(worktree, ".spec-cache", entry)) ? true : undefined), "the check to write its result");
     expect(seal("k")).toEqual({ facts: null, busy: 1 });
+    // Its client never collects it: the result waits on the saved box, and would in a copy.
+    first.fallSilent();
     fs.writeFileSync(path.join(worktree, "go"), "");
     const exit = await until(() => first.find("exit"), "the exit frame");
-    // Its client never collects it: the result waits on the saved box, and would in a copy.
     first.child.kill("SIGKILL");
     await until(() => (owned(home, "img-1") ? undefined : true), "the check's owner to leave");
     const second = await finish(home, "img-2", { ...request, key: "k2", worktree: path.join(home, "wt2"), argv: ["sh", "-c", `test -f .spec-cache/${entry}`] });
@@ -1047,16 +1051,15 @@ describe("run links", () => {
   }, 300_000);
 
   it("runs only the setup steps a worktree has not run, then provision when its commands, a lockfile or a provision input changed, and start once per boot; says once per boot that provision was up to date, after a stop that dropped the box's ~/.cache too; and names the list that failed", async () => {
-    const { home, request, advance, worktree } = boxFor("true", [], { "a.txt": "a\n", "pnpm-lock.yaml": "v1\n", "src/a.ts": "1\n", "tools/vibestack/doctor.ts": "dafny 4.11\n" });
+    const { home, request, advance, worktree } = boxFor("true", [], { "a.txt": "a\n", "pnpm-lock.yaml": "v1\n", "src/a.ts": "1\n", "tools/vibestack/src/doctor.ts": "dafny 4.11\n" });
     const log = path.join(home, "log");
     const says = (word: string) => `echo ${word} >> ${log}`;
     const install = `echo "A $(cat pnpm-lock.yaml)" >> ${log}; ! grep -q bad pnpm-lock.yaml`;
     const needs = (setup: string[], provision: string[], start = [says("S")]): Requirements => ({ ...request.needs, setupInputs: ["pnpm-lock.yaml", "src/**"], setup, provision, start });
     const ran: string[] = [];
     let state = request.state;
-    let env: NodeJS.ProcessEnv = {};
     const next = async (id: string, setup: string[], provision: string, expected: string[], start?: string[]) => {
-      const done = await finish(home, id, { ...request, state, needs: needs(setup, provision.includes(" ") ? [provision] : [says(provision)], start) }, env);
+      const done = await finish(home, id, { ...request, state, needs: needs(setup, provision.includes(" ") ? [provision] : [says(provision)], start) });
       ran.push(...expected);
       expect({ id, log: lines(log) }).toEqual({ id, log: ran });
       return done;
@@ -1068,7 +1071,7 @@ describe("run links", () => {
     await next("setup-3", [install, says("B")], "P2", ["A v1", "B"]);
     state = advance({ "pnpm-lock.yaml": "v2\n" });
     await next("setup-4", [install, says("B")], "P2", ["A v2", "B", "P2"]);
-    state = advance({ "tools/vibestack/doctor.ts": "dafny 4.12\n" });
+    state = advance({ "tools/vibestack/src/doctor.ts": "dafny 4.12\n" });
     expect((await next("setup-5", [install, says("B")], "P2", ["P2"])).phases).toEqual([`provision: ${says("P2")}`]);
     anotherBoot();
     expect((await next("setup-6", [install, says("B")], "P2", ["S"])).phases).toEqual(["provision: up to date", `start: ${says("S")}`]);
@@ -1103,11 +1106,10 @@ describe("run links", () => {
     expect((await next("setup-17", [install, says("B"), tools], dafny, ["S"])).phases).toEqual(["provision: up to date", `start: ${says("S")}`]);
 
     // A step that only installs packages runs again when what it installs changes, not on every edit of a setup input.
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-pnpm-"));
-    dirs.push(bin);
+    const bin = path.join(home, ".vibestack", `node-${request.needs.node}`, "bin");
     write(bin, "pnpm", `#!/bin/sh\necho "I $*" >> ${log}\n`);
     fs.chmodSync(path.join(bin, "pnpm"), 0o755);
-    env = { PATH: `${bin}:${process.env.PATH}` };
+    fs.symlinkSync(process.execPath, path.join(bin, "node"));
     const pnpmInstall = "pnpm --dir . install --frozen-lockfile";
     await next("setup-18", [pnpmInstall, says("B")], dafny, ["I --dir . install --frozen-lockfile", "B"]);
     state = advance({ "src/a.ts": "3\n" });
@@ -1164,14 +1166,14 @@ describe("run links", () => {
 
   it.skipIf(!hasXz)("installs the Node a project pins beside the box's, hands commands the depot's stores, and leaves an install command to install", async () => {
     const turbo = JSON.stringify({ remoteCache: { apiUrl: "https://cache.example" } });
-    const { home, request, advance } = boxFor("true", [], { "a.txt": "a\n", "package.json": "{}\n", "pnpm-lock.yaml": "v1\n", "tools/vibestack/turbo.json": turbo });
+    const { home, request, advance } = boxFor("true", [], { "a.txt": "a\n", ".gitignore": ".turbo/\n", "package.json": "{}\n", "pnpm-lock.yaml": "v1\n", "tools/vibestack/turbo.json": turbo });
     write(home, ".config/vibestack/turbo-cache.json", JSON.stringify({ apiUrl: "https://cache.example", writeToken: "write", boxToken: "box" }));
     const env = { PATH: `${fakeToolchain()}:${process.env.PATH}` };
     const log = path.join(home, "log");
     const says = (word: string) => `echo ${word} >> ${log}`;
     const needs: Requirements = { ...request.needs, node: FAKE_NODE, setup: [says("A")], provision: [says("P")], start: [says("S")] };
     const install = { ...request, needs, argv: ["pnpm", "install"] };
-    const shows = "node -v; echo $npm_config_store_dir; echo $TURBO_CACHE_DIR; echo $XDG_CACHE_HOME; echo $TURBO_API $TURBO_TOKEN";
+    const shows = "node -v; echo $npm_config_store_dir; echo ${TURBO_CACHE_DIR:-unset} $(readlink .turbo/cache); echo $XDG_CACHE_HOME; echo $TURBO_API $TURBO_TOKEN";
 
     expect((await finish(home, "node-1", install, env)).record).toMatchObject({ exitCode: 0 });
     expect([lines(log), lines(path.join(home, "pnpm-calls")), lines(path.join(home, "curl-calls"))]).toEqual([[], ["-v", "install"], ["none"]]);
@@ -1179,7 +1181,7 @@ describe("run links", () => {
     expect(lines(log)).toEqual(["A"]);
     const shown = await finish(home, "node-3", { ...request, needs, argv: ["sh", "-c", shows] }, env);
     const depot = path.join(home, ".vibestack-depot");
-    expect(shown.out.split("\n")).toEqual([`v${FAKE_NODE}`, path.join(depot, "pnpm-store"), path.join(depot, "turbo", "r"), path.join(depot, "cache"), "https://cache.example box", ""]);
+    expect(shown.out.split("\n")).toEqual([`v${FAKE_NODE}`, path.join(depot, "pnpm-store"), `unset ${path.join(depot, "turbo", "r")}`, path.join(depot, "cache"), "https://cache.example box", ""]);
     expect(lines(log)).toEqual(["A", "P", "S"]);
     const state = advance({ "pnpm-lock.yaml": "v2\n" });
     await finish(home, "node-4", { ...install, state }, env);
@@ -1624,7 +1626,7 @@ cd "${home}" && HOME="${home}" ${boxEnv} exec sh -c "$*"
     expect(refused.said.err).toContain("[remote] no box available: the box is shutting down: its user services are gone");
 
     // A VM over ssh whose user lingers with no user bus is not shutting down: it runs the command, unscoped.
-    const vm = laptopFor({}, { boxEnv: sshEnv });
+    const vm = laptopFor({}, { boxEnv: `BOAT_ID= ${sshEnv}` });
     lingers(vm.home);
     const plain = vm.client(command);
     expect({ code: await plain.code, out: plain.said.out, ran: read(vm.home, "ran") }).toEqual({ code: 0, out: "ran\n", ran: "once\n" });

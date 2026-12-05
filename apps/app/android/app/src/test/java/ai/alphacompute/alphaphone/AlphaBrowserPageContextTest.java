@@ -8,12 +8,13 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import ai.alphacompute.alphaphone.browser.AlphaBottomSheet;
 import ai.alphacompute.alphaphone.browser.AlphaPageContext;
 import ai.alphacompute.alphaphone.browser.AlphaReviewedReading;
 import ai.alphacompute.alphaphone.browser.SiteSearch;
 import ai.eliza.plugins.browsersurface.BrowserPageReading;
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.os.Looper;
 import android.webkit.ValueCallback;
@@ -34,7 +35,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
-import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowDialog;
 
 /**
  * Verifies bounded isolated-world readiness and empty-capture retries in
@@ -367,9 +368,9 @@ public final class AlphaBrowserPageContextTest {
 
    reviewed.reviewQuestion(askCall, TAB_ID, page, null, () -> true);
    assertEquals(0, askCall.settlements);
-   AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-   assertNotNull(dialog);
-   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+   Dialog dialog = ShadowDialog.getLatestDialog();
+   assertTrue(dialog instanceof AlphaBottomSheet);
+   ((AlphaBottomSheet) dialog).getPositiveButton().performClick();
    shadowOf(Looper.getMainLooper()).idle();
 
    assertEquals(1, askCall.settlements);
@@ -380,9 +381,9 @@ public final class AlphaBrowserPageContextTest {
    page.scriptedEvaluations.add("{\"text\":\"Dismissed excerpt\",\"truncated\":false}");
    TestCall cancelledCall = new TestCall(new JSObject());
    reviewed.reviewQuestion(cancelledCall, TAB_ID, page, null, () -> true);
-   AlertDialog cancelDialog = ShadowAlertDialog.getLatestAlertDialog();
-   assertNotNull(cancelDialog);
-   cancelDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+   Dialog cancelDialog = ShadowDialog.getLatestDialog();
+   assertTrue(cancelDialog instanceof AlphaBottomSheet);
+   ((AlphaBottomSheet) cancelDialog).getNegativeButton().performClick();
    shadowOf(Looper.getMainLooper()).idle();
    assertEquals(1, cancelledCall.settlements);
    assertEquals(AlphaReviewedReading.READING_CANCELLED, cancelledCall.code);

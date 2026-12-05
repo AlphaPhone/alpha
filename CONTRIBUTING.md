@@ -69,7 +69,7 @@ See [CI](#ci) for the checks each branch runs on pull requests and pushes.
 |---|---|
 | `vibestack/spec.ts`, `vibestack/pipeline.ts` | the `vibestack` / `spec` CLI, and the pipeline it runs |
 | `vibestack/config.ts` | `vibestack.json` and `package.json#vibestack` configuration (`mode`, `spec.exclude`, `spec.owners`, `cacheDir`, `stages`, `signOff`) |
-| `vibestack/doctor.ts`, `vibestack/upgrade.ts` | `vibestack doctor [--install-dafny]`, `vibestack init`, `vibestack link`, and `vibestack upgrade` |
+| `vibestack/doctor.ts`, `vibestack/upgrade.ts` | `vibestack doctor [--install-dafny | --install]`, `vibestack init`, `vibestack link`, and `vibestack upgrade` |
 | `vibestack/worktrees.ts` | `vibestack worktrees` and `vibestack clean`: the `.worktrees.json` registry, each worktree's class, and removal |
 | `vibestack/remote/` | `vibestack remote` (`vibestack-remote`): running a repository's `pnpm`, `npx` and `pnpx` on a remote box |
 | `vibestack/parse.ts`, `vibestack/review.ts` | literate specs and the review ledger |
@@ -78,7 +78,7 @@ See [CI](#ci) for the checks each branch runs on pull requests and pushes.
 | `vibestack/util.ts` | source discovery, package fingerprints and citations |
 | `vibestack/testing/check.ts` | the `tests` stage and the rules it holds tests to |
 | `vibestack/gen/vibe.ts` | `gen/<name>.effect.vibe`, read off the generated TypeScript |
-| `vibestack/machine.ts` | `gen/_machine.ts`, a copy in each package's `gen/`: what its generated machines share when the program runs, the proof of an accepted event (`Accepted`, made by `prove`), receipts (`fileReceipt`, `fileDebt`), senders (`Sender`, made by `authenticated`), the brand of a secret (`Secret`, made and read by generated code alone) and that of a checked value (`Checked`, given by a spec predicate `valid…`) |
+| `vibestack/machine.ts` | `gen/_machine.ts`, a copy in each package's `gen/`: what its generated machines share when the program runs, the proof of an accepted event (`Accepted`, made by `prove`), receipts (`fileReceipt`, `fileDebt`), an instance of a kind with its package's filers (`Bound`), senders (`Sender`, made by `authenticated`), the brand of a secret (`Secret`, made and read by generated code alone) and that of a checked value (`Checked`, given by a spec predicate `valid…`) |
 | `vibestack/gen/react.ts` | `gen/<name>.react.ts` (`useMachine`), in a package that depends on React |
 | `vibestack/scan.ts` | how a spec's lines are read; imports nothing, so Studio's page uses it too |
 | `vibestack/studio/` | Studio, a workspace package with its own spec, checked by `pnpm --filter vibestack-studio check`: change `spec/`, then its shell in `src/`. Under `pnpm dev`, its `dev` script waits for what its build does, Studio's `gen` and the packages it builds on, then rebuilds the page it serves on each save of the page's sources, and builds afresh when the Vite config, `vibestack/design` or the tokens change: reload the browser, no restart. `pnpm build` bundles its server (`dist/server.mjs`) and page (`dist/page/`), and the packaged command starts it |
@@ -87,7 +87,7 @@ See [CI](#ci) for the checks each branch runs on pull requests and pushes.
 | `vibestack/std/` | specs that ship with the tools, which any spec may import, each with its proof file |
 | `vibestack/conform.ts` | the `traces` stage and `spec conformance`: drivers, each in a Node of its own, `driver:` programs and recorded traces; saved counterexamples; the driver stub |
 | `vibestack/explore.ts` | the `explore` stage and `spec explore`: serves a package's page with its app script, runs Bombadil on it, and replays and removes a saved run |
-| `vibestack/conformance.ts` | the comparing: journeys, deterministic model-based path planning (`planModel`), malformed-input probes, walks, shrinking and replay; copied into `gen/` for a driver's types |
+| `vibestack/conformance.ts` | the comparing: journeys, deterministic model-based path planning (`planModel`), malformed-input probes, walks, receipts against the events the spec accepted (`receiptProblem`), shrinking and replay; copied into `gen/` for a driver's types |
 | `vibestack/testing/` | what packages import via `vibestack/testing*`: `project()` (the Vitest configuration), the property-test generator, `effectDriver`, `planModel`, `runModel` |
 | `vibestack/stories/`, `vibestack/design/` | generated stories and their tests; design tokens and their lint rules. The design project module in [`vibestack/design/project.ts`](vibestack/design/project.ts) builds or checks several token directories in one process |
 | `vibestack/eslint.ts` | `withWorkspaceBarrels` and `vibestackConfig`: ESLint rules enforcing barrel-only workspace `exports` and imports plus a reusable downstream preset |
@@ -156,8 +156,9 @@ then builds, signs and publishes automatically.
    uploads it to `app-stable-alphacompute`, checks its anonymous download, and
    only then moves `alpha-update-stable.json`, which phones install from. It
    reads the manifest back, checks channel health and records the floor.
-3. `queue-pixel` starts the [Pixel release](.github/workflows/release-pixel.yml),
-   which builds and signs the Pixel 10a image with that APK inside and then
+3. `queue-pixel` starts the [Pixel release](.github/workflows/release-pixel.yml) and
+   waits for it to admit this APK while the launcher channel still names it. The
+   admitted release takes its turn on GCP, signs the Pixel 10a image with that APK inside and then
    queues [the OS publication](.github/workflows/release-os-ota-publish.yml). It
    publishes the signed OTA to `os-pilot` and finalizes `alpha-v<version>` with
    the signed APK, fastboot image, AVB public key and `alpha-release-bundle.json`.
@@ -280,8 +281,11 @@ still running and the group of each process a tool started outside its own, as
 a browser is: no verifier, simulation or browser outlives it. A worker of the
 simulator also ends when the process that started it is killed, once the job it
 is in ends; one that ends in a job leaves that job unremembered and is replaced
-for the next. Once the jobs stop coming, as between the checks of `watch`, the
-two workers used last wait for the next and any other ends after ten seconds. A tool stopped
+for the next. Once the jobs stop coming, as while a check's later stages run,
+the two workers used last wait for the next and any other ends after ten
+seconds. None outlives the process of its check: `watch` and Studio run each
+round's check in a process of its own, so each round starts its workers again,
+at some 0.3 s of CPU each. A tool stopped
 for its time or its output is ended the same way. An unreached simulation goal
 or an event its guard never allows cancels the queued proofs started alongside
 the simulations. On systems with process groups, it also stops their running

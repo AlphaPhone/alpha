@@ -73,6 +73,9 @@ export const allMounts: readonly Mount[] = [
   at("settings/voice", () => import("./assistant/settingsVoice.tsx")),
   at("settings/notification-collection", () => import("./notices/SettingsCollection.tsx")),
   at("assistant/calendar", () => import("./calendar/sheet.tsx")),
+  at("assistant/contacts", () => import("./contacts/assistantCard.tsx")),
+  at("assistant/availability", () => import("./calendar/availabilityInline.tsx")),
+  at("assistant/messaging", () => import("./assistant/MessagingDrafts.tsx")),
   at("overlay", () => import("./calendar/availability.tsx")),
 ];
 

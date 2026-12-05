@@ -3,7 +3,7 @@ import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListG
 import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, Play, QrCode, Trash2, Volume2 } from "lucide-react";
 import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
-import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
+import { sends, shows, type Mode, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import { Schemas as ProviderSchemas } from "../../gen/app__account__provider.effect.vibe";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
@@ -1226,7 +1226,6 @@ function IOSOnDevicePanel({
   directLlmEnabled,
   hostMode,
   remoteUrl,
-  aiMode,
   runtime,
   onActivatedOnDevice,
 }: {
@@ -1235,7 +1234,6 @@ function IOSOnDevicePanel({
   readonly directLlmEnabled: boolean;
   readonly hostMode: "on-device" | "remote";
   readonly remoteUrl: string;
-  readonly aiMode: AiMode;
   readonly runtime: AccountRuntime;
   readonly onActivatedOnDevice: () => void;
 }) {
@@ -1262,9 +1260,7 @@ function IOSOnDevicePanel({
     if (hostMode === "remote") {
       await iosHostStore.disconnect(remoteUrl);
     }
-    if (aiMode !== "local") {
-      await setAccountAiMode(runtime, "local", modelLabel);
-    }
+    await setAccountAiMode(runtime, "local", modelLabel);
     onActivatedOnDevice();
   };
 
@@ -1403,14 +1399,12 @@ function IOSApiKeyPanel({
   directKeyState,
   hostMode,
   remoteUrl,
-  aiMode,
   runtime,
   onActivatedApiKey,
 }: {
   readonly directKeyState: IosDirectKeyStoreState;
   readonly hostMode: "on-device" | "remote";
   readonly remoteUrl: string;
-  readonly aiMode: AiMode;
   readonly runtime: AccountRuntime;
   readonly onActivatedApiKey: () => void;
 }) {
@@ -1448,9 +1442,7 @@ function IOSApiKeyPanel({
     if (hostMode === "remote") {
       await iosHostStore.disconnect(remoteUrl);
     }
-    if (aiMode !== "local") {
-      await setAccountAiMode(runtime, "local", formatDirectShortLabel({ provider: effectiveProvider, model: effectiveModel }));
-    }
+    await setAccountAiMode(runtime, "local", formatDirectShortLabel({ provider: effectiveProvider, model: effectiveModel }));
     setApiKeyInput("");
     setProviderOverride(undefined);
     setBaseUrlOverride(undefined);
@@ -2697,7 +2689,7 @@ function IOSProviderExperience({
 }: {
   readonly runtime: AccountRuntime;
   readonly aiMode: AiMode;
-  readonly providerMode: "Undecided" | "CloudAi" | "OwnKey";
+  readonly providerMode: Mode;
   readonly signedInContact: string | undefined;
   readonly providerError: string | undefined;
   readonly providerChoiceOpen: boolean;
@@ -2789,7 +2781,6 @@ function IOSProviderExperience({
           directLlmEnabled={directLlmEnabled}
           hostMode={hostState.host.mode}
           remoteUrl={hostState.host.remoteUrl}
-          aiMode={aiMode}
           runtime={runtime}
           onActivatedOnDevice={() => {
             setCloudChosen(false);
@@ -2803,7 +2794,6 @@ function IOSProviderExperience({
           directKeyState={directKeyState}
           hostMode={hostState.host.mode}
           remoteUrl={hostState.host.remoteUrl}
-          aiMode={aiMode}
           runtime={runtime}
           onActivatedApiKey={() => {
             setCloudChosen(false);

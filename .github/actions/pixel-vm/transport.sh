@@ -8,7 +8,8 @@ purpose=${PIXEL_PURPOSE:-release}
 account="alpha-pixel-${PIXEL_ROLE}"
 if [[ "$purpose" = qualification ]]; then account="alpha-pixel-qa-${PIXEL_ROLE}"; fi
 [[ "$PIXEL_ROLE" = build || "$PIXEL_ROLE" = sign ]]
-[[ "$PIXEL_ATTEMPT" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+[[ "$PIXEL_ATTEMPT" =~ ^[1-9][0-9]*$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+(( GITHUB_RUN_ATTEMPT >= PIXEL_ATTEMPT ))
 machine="alpha-pixel-release-${PIXEL_ROLE}-${GITHUB_RUN_ID}-${PIXEL_ATTEMPT}"
 place=(--project="$project" --zone="$zone")
 directory="$RUNNER_TEMP/pixel-$PIXEL_ROLE"
@@ -78,7 +79,9 @@ case "$1" in
         ;;
       build)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == build ]]
-        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha-release/guest.sh build $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose"
+        retry=
+        if [[ "$GITHUB_RUN_ATTEMPT" != "$PIXEL_ATTEMPT" ]]; then retry=" --job-attempt $GITHUB_RUN_ATTEMPT"; fi
+        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha-release/guest.sh build $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose$retry"
         ;;
       wait)
         deadline=$((SECONDS + $2))
@@ -101,7 +104,7 @@ case "$1" in
       sign)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == sign && "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]
         mkfifo -m 600 "$directory/key-pipe"
-        "${remote[@]}" "sudo -n /bin/bash /srv/alpha/.github/actions/pixel-vm/guest.sh sign $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose $GITHUB_SHA" < "$directory/key-pipe" &
+        "${remote[@]}" "sudo -n /bin/bash /srv/alpha/.github/actions/pixel-vm/guest.sh sign $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose $GITHUB_SHA $GITHUB_RUN_ATTEMPT" < "$directory/key-pipe" &
         receiver=$!
         trap 'kill "$receiver" 2>/dev/null || true; rm -f "$directory/key-pipe"' EXIT
         exec 3>"$directory/key-pipe"

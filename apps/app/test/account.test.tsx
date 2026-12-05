@@ -26,10 +26,10 @@ import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
-import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
+import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
@@ -118,14 +118,14 @@ async function bootAccount(overrides: Partial<AccountScene> = {}, options: { rea
     requiresSignIn: false,
     dispose: root.dispose,
   };
-  const OverlayScreen = accountPanelOverlay.open(alpha, "overlay");
+  const overlay = accountPanelOverlay.open(alpha, "overlay");
   const container = document.body.appendChild(document.createElement("div"));
   const reactRoot = createRoot(container);
   await drawn(async () => {
     reactRoot.render(
       <>
         <div data-testid="settings-status"><AccountStatus alpha={alpha} /></div>
-        <OverlayScreen />
+        {overlay}
       </>,
     );
     await root.runtime.runPromise(Effect.void);
@@ -299,13 +299,13 @@ describe("Account", () => {
     }
   });
 
-  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return, with the AI kept on the phone (spec/app/account/signIn.md, \"Story: Sign in with a code\"; spec/app/account/session.md, \"Story: Use Alpha before signing in\")", async () => {
+  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return, moving an AI the owner never chose to Alpha Cloud (spec/app/account/signIn.md, \"Story: Sign in with a code\"; spec/app/account/session.md, \"Story: Use Alpha before signing in\")", async () => {
     // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
     localStorage.setItem(storeKey(SignIn.Machine.key, 1), JSON.stringify({
       ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
     }));
-    localStorage.setItem(LLM_MODE_KEY, "local");
-    onTestFinished(() => localStorage.removeItem(LLM_MODE_KEY));
+    localStorage.setItem(AI_MODE_KEY, "local");
+    onTestFinished(() => { for (const key of [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY]) localStorage.removeItem(key); });
     const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
@@ -363,10 +363,10 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.work === "Resting" && s.how === "Phone");
     await waitFor(runtime, Resident.Machine, (s) => s.phase === "Up" && !s.forSignIn);
 
-    // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed in, the AI stays on the phone, and the row opens where it is chosen.
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed in, the language model and voice the owner never chose move to Alpha Cloud, and the row opens where it is chosen.
     await vi.waitFor(() => expect(panel()).toContain("Signed in"));
-    expect([panel().includes("This phone"), panel().includes("Mail, Calendar and Slack need an account."), localStorage.getItem(LLM_MODE_KEY), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
-      .toEqual([true, false, "local", "local"]);
+    await vi.waitFor(() => expect([panel().includes("Alpha Cloud"), panel().includes("This phone"), panel().includes("Mail, Calendar and Slack need an account."), localStorage.getItem(LLM_MODE_KEY), localStorage.getItem(VOICE_MODE_KEY), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
+      .toEqual([true, false, false, "cloud", "cloud", "cloud"]));
     await press(/^Language model/);
     await vi.waitFor(() => expect([document.querySelector('[data-tab="provider"]')?.getAttribute("aria-selected"), panel().includes("Language Model")]).toEqual(["true", true]));
 
@@ -681,9 +681,9 @@ describe("Account", () => {
 
     // spec/app/account/access.md, "Story: Decide what the agent may change in Google"
     scene.agentConsentCalls.length = 0;
-    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true, origin: "ByOwner" })));
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && !Access.shown(a).calendar && !a.saving);
-    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true, origin: "ByOwner" })));
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
     expect(scene.agentConsentCalls).toEqual([
       { gmailChanges: true, calendarEdits: false },
@@ -822,6 +822,8 @@ describe("Account", () => {
         keys: Effect.sync(() => [...storeMap.keys()]),
       }),
     );
+    for (const key of [LLM_MODE_KEY, VOICE_MODE_KEY]) storeMap.set(key, "cloud");
+    for (const key of [LLM_MODE_CHOSEN_KEY, VOICE_MODE_CHOSEN_KEY]) storeMap.set(key, "true");
     const scene = accountScene({ signedIn: false });
     const platform = Layer.mergeAll(accountPlatform(scene), persistedStore);
     const { startupRoot, startupAlpha, container, reactRoot } = await bootStartupSignIn(platform);
@@ -852,6 +854,8 @@ describe("Account", () => {
     expect(storeMap.get(LLM_MODE_KEY)).toBe("local");
     expect(storeMap.get(VOICE_MODE_KEY)).toBe("local");
     expect(storeMap.get(LOCAL_MODEL_KEY)).toBe(DEFAULT_LOCAL_MODEL_ID);
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": continuing without an account is not the owner's choice of the phone, even over Cloud they chose before signing out, so a later sign-in moves both to Alpha Cloud.
+    expect([storeMap.get(LLM_MODE_CHOSEN_KEY), storeMap.get(VOICE_MODE_CHOSEN_KEY)]).toEqual(["false", "false"]);
 
     const { startupRoot: restartedRoot } = await bootStartupSignIn(platform);
     const restartedRead = await restartedRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
@@ -2126,7 +2130,9 @@ describe("Account", () => {
     expect(scene.signOutCalls).toBe(1);
   });
 
-  it("shows signing-out progress and refreshes AccountStatus and VerifiedProfileSummary after sign-out and sign-in settle (spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Story: Hold the account signed in\")", async () => {
+  it("shows signing-out progress and refreshes AccountStatus and VerifiedProfileSummary after sign-out and sign-in settle, keeping where the owner put the language model (spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Story: Hold the account signed in\")", async () => {
+    const modes = [LLM_MODE_CHOSEN_KEY, VOICE_MODE_CHOSEN_KEY, LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
+    onTestFinished(() => { for (const key of modes) localStorage.removeItem(key); });
     const { alpha, scene, runtime, container } = await bootAccount(
       { signedIn: true, emitSignInSettledOnVerify: true },
       { liveProfile: true },
@@ -2152,6 +2158,11 @@ describe("Account", () => {
       expect(dialog).not.toContain("owner@alpha.test");
     });
 
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed out, the owner puts the language model on the phone in AI settings and leaves the voice to follow it.
+    await selectAccountTab("AI");
+    await press("On-Device (Gemma 4)");
+    await vi.waitFor(() => expect(modes.map((key) => localStorage.getItem(key))).toEqual(["true", "false", "local", "local", null]));
+
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
     await vi.waitFor(() => expect(statusText()).toContain("Signed out"));
@@ -2161,15 +2172,25 @@ describe("Account", () => {
     await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("owner@alpha.test"));
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed in again, the voice the owner never chose moves to Alpha Cloud and the language model they put on the phone stays there.
+    await vi.waitFor(() => expect(localStorage.getItem(VOICE_MODE_KEY)).toBe("cloud"));
+    expect([...modes.map((key) => localStorage.getItem(key)), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
+      .toEqual(["true", "false", "local", "local", "cloud", "local"]);
 
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
     await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
   });
 
-  it("reconciles an external phone sign-out and sign-in on resume (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
+  it("reconciles an external phone sign-out and sign-in on resume, with the AI a tool left on the phone moved to Alpha Cloud (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
+    const modes = [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
+    localStorage.setItem(AI_MODE_KEY, "local");
+    onTestFinished(() => { for (const key of modes) localStorage.removeItem(key); });
     const { scene, runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": a phone prepared with the AI on it and already signed in runs it on Alpha Cloud once its plan is checked.
+    await waitFor(runtime, Plan.Machine, (p) => Plan.aiOn(p));
+    await vi.waitFor(() => expect(modes.map((key) => localStorage.getItem(key))).toEqual(["cloud", "cloud", "cloud"]));
 
     scene.online = false;
     await runtime.runPromise(AccountShelf.use((s) => s.setOnline(false)));
@@ -2200,5 +2221,95 @@ describe("Account", () => {
 
     await openAccountSheet(alpha);
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Overview"));
+  });
+
+  it("recovers Resident and Binding across Cloud sign-out and sign-in without a credential retry storm, and joins when the phone reports running (spec/app/account/index.md, \"Story: Change what the agent runs on\"; spec/app/account/index.md, \"A down agent that failed or could not start joins immediately when the phone reports it running\")", async () => {
+    const { alpha, scene, runtime, advance } = await bootAccount({
+      signedIn: true,
+      requireCredentialForAgent: true,
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+
+    await openAccountSheet(alpha);
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "CannotStart" && !r.forSignIn);
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Unbound" && !b.cloud);
+
+    const startsWhileSignedOut = scene.agentStartCalls;
+    await advance(120_000);
+    expect(scene.agentStartCalls).toBe(startsWhileSignedOut);
+
+    const stopsBeforeSignIn = scene.agentStopCalls;
+    await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+    expect(scene.agentStopCalls).toBe(stopsBeforeSignIn);
+
+    scene.agentStartFailuresLeft = Resident.maxTries;
+    scene.agentState = "failed";
+    scene.agentFailure = undefined;
+    scene.emitAgentStatus?.({ available: true, epoch: 50, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "FoundDead");
+    for (const attempt of [0, 1, 2, 3]) {
+      await advance(Resident.wait(attempt));
+      const expectedTries = attempt + 1;
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "StartFailed" && r.tries === expectedTries);
+    }
+    const exhausted = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(Resident.ownerIsAsked(exhausted)).toBe(true);
+
+    scene.agentState = "running";
+    scene.emitAgentStatus?.({ available: true, epoch: 99, requestBodyLimit: 1_048_576, state: "running" });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+  });
+
+  it("resets native Google agent consent on sign-out and isolates per-account switches across Account A and Account B (spec/app/account/access.md, \"Story: Keep the switches to their sign-in, across a restart and an erase\")", async () => {
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: true,
+      userId: "user-a",
+      email: "a@alpha.test",
+      credentialId: "cred-a",
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded");
+
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
+    await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && !a.saving);
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true }, From.owner)));
+    await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
+
+    scene.agentConsentCalls.length = 0;
+    await openAccountSheet(alpha);
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.work === "Resting");
+    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: false, calendarEdits: false });
+
+    scene.agentConsentCalls.length = 0;
+    scene.userId = "user-b";
+    scene.email = "b@alpha.test";
+    scene.credentialId = "cred-b";
+    await completeEmailOtpSignIn(runtime, "b@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded");
+    const accountBAccess = await runtime.runPromise(Access.Machine.use((m) => m.get()));
+    expect(Access.shown(accountBAccess)).toEqual({ mail: false, calendar: false });
+    expect(scene.agentConsentCalls.some((call) => call.gmailChanges || call.calendarEdits)).toBe(false);
+
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.work === "Resting");
+
+    scene.agentConsentCalls.length = 0;
+    scene.userId = "user-a";
+    scene.email = "a@alpha.test";
+    scene.credentialId = "cred-a-2";
+    await completeEmailOtpSignIn(runtime, "a@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
+    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true });
   });
 });

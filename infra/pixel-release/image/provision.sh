@@ -69,7 +69,7 @@ pnpm eliza
 node packages/eliza-harness/src/cli.ts --ready
 cd apps/app
 node --input-type=module <<'JS'
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -93,7 +93,11 @@ for (const { name, manifestFile, manifestSha256, patchFile } of patches) {
   const manifest = JSON.parse(manifestBytes);
   if (digest(patchFile) !== manifest.patchSha256) throw new Error(`${name} patch digest mismatch`);
   const project = join(sourceRoot, manifest.project);
-  const snapshot = (key) => manifest.files.every(row => digest(join(project, row.path)) === row[key]);
+  const matches = (row, key) => {
+    const file = join(project, row.path);
+    return row[key] === null ? !existsSync(file) : existsSync(file) && digest(file) === row[key];
+  };
+  const snapshot = (key) => manifest.files.every(row => matches(row, key));
   if (snapshot("beforeSha256")) execFileSync("git", ["-C", project, "apply", patchFile]);
   if (!snapshot("afterSha256")) throw new Error(`${name} is missing its reviewed postimage`);
 }

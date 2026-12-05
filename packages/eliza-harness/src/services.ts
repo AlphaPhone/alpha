@@ -1,23 +1,34 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
-import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import http, { type ServerResponse } from "node:http";
 import https from "node:https";
 import { type AddressInfo, createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream";
 import { Effect, Schema } from "effect";
+import { PayloadTooLargeError } from "vibestack/emulate";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
+import {
+  DEFAULT_CARTESIA_VOICE_ID,
+  type RunningCartesiaVoiceProvider,
+  startCartesiaVoiceProvider,
+} from "./providers/cartesia-voice.ts";
 import { type GmailSeed, googleGmailFake } from "./providers/google-gmail.ts";
 import { googleMapsFake, type MapsSeed } from "./providers/google-maps.ts";
+import {
+  type RealModel,
+  type Reply,
+  paymentKey,
+  plans,
+  readBoundedBytes,
+  scriptedModel,
+  startProvider,
+} from "./providers/provider-routes.ts";
 
-/** What the model answers next: the pieces of a reply, or one piece and then nothing until the caller gives up. */
-export type Reply =
-  | { readonly kind: "text"; readonly parts: readonly string[] }
-  | { readonly kind: "stall"; readonly first: string }
-  | { readonly kind: "tool"; readonly name: string; readonly input: unknown; readonly descriptionIncludes?: string };
+export type { RealModel, Reply };
 
 /** The loopback broker endpoint and 64-character bearer token that forwards owner mail reads under a fresh device lease. */
 export interface MailBroker {
@@ -32,24 +43,10 @@ export interface DeviceKey {
   readonly organizationId: string;
   /** The code the cloud mailed this owner, which signed them in. */
   readonly mailed: string;
-  /** The signed-in session the code opened, which a Google link starts from as the owner's browser does. */
-  readonly session: string;
   /** The device-lease refresh token minted during mobile sign-in, when the cloud issued one. */
   readonly leaseRefresh?: string;
   /** The local mail-read broker bound to this owner's device lease, when available. */
   readonly mailBroker?: MailBroker;
-}
-
-/**
- * A real model the local cloud's provider forwards every call to, in place of the scripted one: an OpenAI-compatible
- * endpoint, the model it is asked for, the output cap the cloud holds for a call that names none, and its key, which
- * stays in this process and goes only to that endpoint.
- */
-export interface RealModel {
-  readonly baseUrl: string;
-  readonly model: string;
-  readonly defaultMaxTokens: number;
-  readonly key: string;
 }
 
 /**
@@ -61,6 +58,22 @@ export interface RealSpeech {
 }
 
 /**
+ * Deterministic loopback Cartesia voice emulator for offline speech QA and tests: serves HTTP synthesis/transcription
+ * and RFC 6455 WebSocket STT/TTS streams without network access or API keys.
+ */
+export interface EmulatedSpeech {
+  readonly emulated: true;
+  readonly transcripts?: readonly string[];
+}
+
+/** Speech backend wired into a local cloud instance: either live Cartesia credentials or the local loopback emulator. */
+export type SpeechConfig = RealSpeech | EmulatedSpeech;
+
+function isEmulatedSpeech(speech: SpeechConfig): speech is EmulatedSpeech {
+  return "emulated" in speech && speech.emulated === true;
+}
+
+/**
  * The hosted cloud's speech settings (apps/cloud/profile/candidate.example.json) with the voice and model eliza's own
  * Cartesia client speaks in (`CartesiaSpeech.VOICE`), so Talk in the browser is heard and spoken as on the phone.
  */
@@ -69,7 +82,7 @@ const speechSettings = {
   baseUrl: "https://api.cartesia.ai",
   realtimeUrl: "wss://api.cartesia.ai",
   apiKeyEnv: "CARTESIA_API_KEY",
-  tts: { defaultVoiceId: "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4", defaultModelId: "sonic-3.5", voiceIds: ["db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"], modelIds: ["sonic-3.5"], microsPerCharacter: 30 },
+  tts: { defaultVoiceId: DEFAULT_CARTESIA_VOICE_ID, defaultModelId: "sonic-3.5", voiceIds: [DEFAULT_CARTESIA_VOICE_ID], modelIds: ["sonic-3.5"], microsPerCharacter: 30 },
   stt: { languageCodes: ["en", "en-US"], microsPerSecond: 100 },
 } as const;
 
@@ -88,6 +101,8 @@ export interface Cloud {
   readonly model: string;
   /** Where the scripted model is told what to say and asked what it heard (`/operator/model`, `/operator/asked`). */
   readonly provider: string;
+  /** Origin of the loopback Cartesia voice emulator when `startCloud` was started with emulated speech. */
+  readonly speech?: string;
   /** Each owner the cloud was started with, by email: signed in by the mailed code, with a device key, and funded. */
   readonly owners: ReadonlyMap<string, DeviceKey>;
   /** The current mail-lease access of the owner `email`, from the mail broker's own rotation, so a refresh is never spent twice. */
@@ -104,15 +119,6 @@ export interface Agent {
 
 const node = process.execPath;
 const base64url = (bytes: Buffer) => bytes.toString("base64url");
-/** The scripted model's id, which no provider serves: the one model the local cloud offers where it is given no real one. */
-const scriptedModel = "alpha-chat";
-/**
- * The scripted model's reply to `said` as eliza's agent asks a model to answer: tagged `[answer]` as a complete reply,
- * and repeating only the person's own words, since the agent appends its notes, each starting "Note from the agent
- * host", and delivers no reply that repeats one.
- */
-const ownerWords = (text: string) => text.split(/(?:^|\n+)Note from the agent host\b/u, 1)[0].trimEnd();
-const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 /** Alpha as the cloud's staging registry knows it: the client a device signs in as. */
 const client = { clientId: "ai.alphacompute.alphaphone", displayName: "Alpha", androidPackage: "ai.alphacompute.alphaphone", certFingerprints: [Array.from({ length: 32 }, () => "AA").join(":")] };
 
@@ -161,8 +167,6 @@ const children = new Set<ChildProcess>();
 process.once("exit", () => { for (const child of children) child.kill("SIGKILL"); });
 
 const MAX_LOG_CHARS = 65_536;
-const MAX_ASKED_SYSTEMS = 100;
-const MAX_ASKED_PER_SYSTEM = 200;
 const STARTUP_DEADLINE_MS = 120_000;
 
 function appendRing(existing: string, chunk: string): string {
@@ -240,268 +244,6 @@ export async function said<A>(url: string, init?: Parameters<typeof exchange>[1]
   const answer = await exchange(url, init);
   if (answer.status < 200 || answer.status >= 300) throw new Error(`${url} answered ${answer.status} ${answer.text}`);
   return (answer.text === "" ? undefined : JSON.parse(answer.text)) as A;
-}
-
-interface Message { readonly role: string; readonly content?: unknown }
-
-/** A tool of a chat request, as the cloud forwards it to its provider. */
-interface Tool { readonly type: string; readonly function: { readonly name: string; readonly strict?: boolean; readonly description?: string } }
-
-/**
- * `tools` strict only where every one is, and otherwise none of them, as Cerebras takes them: it refuses a list that
- * mixes them (elizaOS/eliza#40482, #40485). The agent already sends Alpha's model a uniform list; this keeps any other
- * caller of the local cloud, such as a journey's own call, from a refusal the phone never meets.
- */
-const uniformTools = (tools: readonly Tool[]): Tool[] =>
-  tools.every((tool) => tool.function.strict === true) ? [...tools] : tools.map(({ function: { strict: _strict, ...declared }, ...tool }) => ({ ...tool, function: declared }));
-
-function isLoopbackHost(hostname: string): boolean {
-  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
-}
-
-/** One model call as `ALPHA_MODEL_TIMING_LOG` keeps it: when it started, how long until its headers, its first output and its end, what it asked and called with which arguments, and the start of the text it wrote. */
-interface CallTiming {
-  readonly kind: "model";
-  readonly startedAt: number;
-  readonly headersMs: number;
-  readonly firstMs: number | undefined;
-  readonly ms: number;
-  readonly status: number | undefined;
-  readonly messages: number;
-  readonly tools: number;
-  readonly called: string[];
-  readonly answered: string[];
-  readonly said: string;
-  readonly args: string[];
-  readonly usage: unknown;
-}
-
-type Delta = { content?: unknown; reasoning?: unknown; reasoning_content?: unknown; tool_calls?: { index?: unknown; function?: { name?: unknown; arguments?: unknown } }[] };
-type Choice = { delta?: Delta; message?: Delta };
-
-/** What the tools answered since the model last spoke, as this call tells it: why a turn took the steps it did. */
-function answeredBefore(messages: unknown): string[] {
-  if (!Array.isArray(messages)) return [];
-  const told: string[] = [];
-  for (const message of (messages as { role?: unknown; content?: unknown }[]).toReversed()) {
-    if (message.role !== "tool") break;
-    told.unshift(typeof message.content === "string" ? message.content.slice(0, 600) : JSON.stringify(message.content).slice(0, 600));
-  }
-  return told;
-}
-
-/** Whether a streamed or whole answer's choice carries output: text, reasoning or a tool call. */
-const carries = (part: Delta | undefined) =>
-  part !== undefined && ([part.content, part.reasoning, part.reasoning_content].some((one) => typeof one === "string" && one !== "") || (part.tool_calls?.length ?? 0) > 0);
-
-/**
- * A listener for the real model's answer to one call that appends the call's timing to the file `log` names once the
- * answer ends, read from the answer's own JSON, streamed as server-sent events or whole: a developer's measure of
- * where a turn's time goes, kept only on the dev server.
- */
-function noted(log: string, input: Record<string, unknown>, startedAt: number, answer: IncomingMessage) {
-  const headersMs = Date.now() - startedAt;
-  const called = new Set<string>();
-  let firstMs: number | undefined;
-  let usage: unknown;
-  let said = "";
-  const args = new Map<number, string>();
-  let pending = "";
-  const read = (json: string) => {
-    let body: { choices?: Choice[]; usage?: unknown };
-    try { body = JSON.parse(json) as typeof body; } catch { return; }
-    for (const choice of body.choices ?? []) {
-      const part = choice.delta ?? choice.message;
-      if (firstMs === undefined && carries(part)) firstMs = Date.now() - startedAt;
-      if (typeof part?.content === "string" && said.length < 600) said += part.content;
-      for (const [at, call] of (part?.tool_calls ?? []).entries()) {
-        if (typeof call.function?.name === "string") called.add(call.function.name);
-        const index = typeof call.index === "number" ? call.index : at;
-        if (typeof call.function?.arguments === "string") args.set(index, `${args.get(index) ?? ""}${call.function.arguments}`.slice(0, 300));
-      }
-    }
-    if (body.usage !== undefined && body.usage !== null) usage = body.usage;
-  };
-  const lines = (text: string) => {
-    pending += text;
-    const done = pending.split("\n");
-    pending = done.pop() ?? "";
-    for (const line of done) if (line.startsWith("data:") && line.slice(5).trim() !== "[DONE]") read(line.slice(5).trim());
-  };
-  const streamed = String(answer.headers["content-type"] ?? "").includes("text/event-stream");
-  answer.on("end", () => {
-    if (streamed) lines("\n");
-    else read(pending);
-    const messages = Array.isArray(input.messages) ? input.messages.length : 0;
-    const tools = Array.isArray(input.tools) ? input.tools.length : 0;
-    const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer.statusCode, messages, tools, called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
-    fs.appendFileSync(log, `${JSON.stringify(row)}\n`);
-  });
-  return (part: Buffer) => {
-    if (streamed) lines(part.toString("utf8"));
-    else pending += part.toString("utf8");
-  };
-}
-
-/** Send the cloud's call on to `real`, which the cloud already asks for by its own id, under its key, and its answer back as it comes, a stream included. */
-function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: ServerResponse) {
-  const startedAt = Date.now();
-  const tools = input.tools as readonly Tool[] | undefined;
-  const url = new URL(`${real.baseUrl}/chat/completions`);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
-    outgoing.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "invalid_request_error", message: "Refusing non-loopback HTTP upstream for bearer key" } }));
-    return;
-  }
-  const upstream = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${real.key}` } }, (answer) => {
-    const wait = answer.headers["retry-after"];
-    outgoing.writeHead(answer.statusCode ?? 502, { "content-type": answer.headers["content-type"] ?? "application/json", "cache-control": "no-store", ...(wait === undefined ? {} : { "retry-after": wait }) }).flushHeaders();
-    const timing = process.env.ALPHA_MODEL_TIMING_LOG;
-    if (timing) answer.on("data", noted(timing, input, startedAt, answer));
-    pipeline(answer, outgoing, () => undefined);
-  });
-  upstream.on("error", (cause) => {
-    if (outgoing.destroyed) return;
-    if (outgoing.headersSent) return void outgoing.destroy();
-    outgoing.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "upstream_unreachable", message: cause.message } }));
-  });
-  outgoing.on("close", () => upstream.destroy());
-  upstream.end(JSON.stringify({ ...input, ...(tools === undefined ? {} : { tools: uniformTools(tools) }) }));
-}
-
-/** The two plans the cloud sells, as its payment provider's catalog lists them: the cloud checks them before it serves billing. */
-const plans = { plus_monthly: { priceId: "price_plus", productId: "prod_plus", unitAmount: 3_000 }, pro_monthly: { priceId: "price_pro", productId: "prod_pro", unitAmount: 10_000 } };
-const paymentKey = "sk_test_local";
-
-/** The payment provider's catalog, read-only: a price or a product of `plans`, as Stripe's API answers one. */
-function catalogued(route: string, authorization: string | undefined): [number, unknown] {
-  if (authorization !== `Bearer ${paymentKey}`) return [401, { error: { type: "invalid_request_error" } }];
-  for (const { priceId, productId, unitAmount } of Object.values(plans)) {
-    if (route === `/v1/prices/${priceId}`) {
-      return [200, {
-        id: priceId, object: "price", active: true, currency: "usd", unit_amount: unitAmount, type: "recurring", billing_scheme: "per_unit", transform_quantity: null,
-        livemode: false, product: productId, recurring: { interval: "month", interval_count: 1, trial_period_days: null, usage_type: "licensed" },
-      }];
-    }
-    if (route === `/v1/products/${productId}`) return [200, { id: productId, object: "product", active: true, livemode: false }];
-  }
-  return [404, { error: { type: "invalid_request_error", message: "no such object" } }];
-}
-
-/**
- * The model provider a deployment's cloud pays: an OpenAI-compatible `chat/completions`, which says what a journey
- * scripted, or repeats the owner's last message, and reports the tokens it is paid for; or, given a `real` model, asks
- * that model instead. An agent is told apart by its character's system prompt, which begins the system message eliza
- * sends, so journeys share one cloud.
- */
-async function startProvider(
-  key: string,
-  real: RealModel | undefined,
-  maps: ReturnType<typeof googleMapsFake> | undefined,
-  gmail: ReturnType<typeof googleGmailFake> | undefined,
-) {
-  const replies = new Map<string, { readonly prompt?: string; readonly reply: Reply }[]>();
-  const asked = new Map<string, Message[][]>();
-  const listed = <A>(lists: Map<string, A[]>, system: string): A[] => {
-    const existing = lists.get(system);
-    if (existing !== undefined) return existing;
-    const created: A[] = [];
-    lists.set(system, created);
-    return created;
-  };
-  const scripted = (system: string) => [...replies.keys()].filter((character) => system.startsWith(character)).sort((a, b) => b.length - a.length)[0] ?? system;
-  const heard = (character: string) => [...asked].filter(([system]) => system.startsWith(character)).flatMap(([, calls]) => calls);
-  const frame = (data: unknown) => `data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`;
-  const usage = (messages: readonly Message[], text: string) => {
-    const promptTokens = JSON.stringify(messages).length;
-    return { prompt_tokens: promptTokens, completion_tokens: text.length, total_tokens: promptTokens + text.length };
-  };
-  const json = (outgoing: ServerResponse, status: number, data: unknown) => void outgoing.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
-  async function read(incoming: IncomingMessage) {
-    let text = "";
-    for await (const part of incoming.setEncoding("utf8")) text += part as string;
-    return text === "" ? {} : JSON.parse(text) as Record<string, unknown>;
-  }
-  function completed(input: Record<string, unknown>, outgoing: ServerResponse) {
-    const messages = (input.messages ?? []) as Message[];
-    const character = messages.find((message) => message.role === "system")?.content;
-    const system = typeof character === "string" ? character : "";
-    if (real !== undefined) return forwarded(real, input, outgoing);
-    if (!asked.has(system) && asked.size >= MAX_ASKED_SYSTEMS) {
-      const oldest = asked.keys().next().value;
-      if (oldest !== undefined) asked.delete(oldest);
-    }
-    const recorded = listed(asked, system);
-    recorded.push(messages);
-    if (recorded.length > MAX_ASKED_PER_SYSTEM) recorded.splice(0, recorded.length - MAX_ASKED_PER_SYSTEM);
-    const content = messages.findLast((message) => message.role === "user")?.content;
-    const last = Array.isArray(content)
-      ? content.flatMap((part: unknown) => typeof part === "object" && part !== null && "type" in part && part.type === "text"
-        && "text" in part && typeof part.text === "string" ? [part.text] : []).join("\n")
-      : content;
-    const pending = replies.get(scripted(system)) ?? [];
-    const prompt = typeof last === "string" ? ownerWords(last) : undefined;
-    const choice = pending.findIndex((entry) => entry.prompt === undefined || entry.prompt === prompt);
-    const queued = choice < 0 ? undefined : (pending[choice]?.reply.kind === "stall" && input.stream !== true ? undefined : pending.splice(choice, 1)[0]?.reply);
-    const reply = queued ?? { kind: "text", parts: [typeof last === "string" ? repeated(last) : `You said: ${JSON.stringify(last)}`] };
-    if (reply.kind === "tool" && reply.descriptionIncludes !== undefined) {
-      const tools = input.tools as readonly Tool[] | undefined;
-      const description = tools?.find((tool) => tool.function.name === reply.name)?.function.description;
-      if (!description?.includes(reply.descriptionIncludes)) {
-        return json(outgoing, 400, { error: { message: `${reply.name} did not offer the expected instructions.` } });
-      }
-    }
-    const parts = reply.kind === "text" ? reply.parts : reply.kind === "stall" ? [reply.first] : [];
-    const text = parts.join("");
-    const tool = reply.kind === "tool"
-      ? { id: "call-local", type: "function", function: { name: reply.name, arguments: JSON.stringify(reply.input) } }
-      : undefined;
-    const reason = tool === undefined ? "stop" : "tool_calls";
-    const named = { id: "chatcmpl-local", created: 1_790_000_000, model: input.model };
-    if (input.stream !== true) {
-      return json(outgoing, 200, { ...named, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: tool === undefined ? text : null, ...(tool === undefined ? {} : { tool_calls: [tool] }) }, finish_reason: reason }], usage: usage(messages, text) });
-    }
-    const piece = (delta: object, finish: string | null) => frame({ ...named, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] });
-    outgoing.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" }).flushHeaders();
-    outgoing.write(piece({ role: "assistant", content: "" }, null));
-    for (const part of parts) outgoing.write(piece({ content: part }, null));
-    if (reply.kind === "stall") return;
-    if (tool !== undefined) outgoing.write(piece({ tool_calls: [{ index: 0, ...tool }] }, null));
-    outgoing.write(piece({}, reason));
-    outgoing.write(frame({ ...named, object: "chat.completion.chunk", choices: [], usage: usage(messages, text) }));
-    outgoing.end(frame("[DONE]"));
-  }
-  const server = http.createServer((incoming, outgoing) => void (async () => {
-    const url = new URL(incoming.url ?? "/", "http://provider");
-    if (maps !== undefined && url.pathname.startsWith("/maps/")) {
-      let text = "";
-      for await (const part of incoming.setEncoding("utf8")) text += part as string;
-      const answer = maps(incoming.method ?? "GET", new URL(url.pathname.slice("/maps".length) + url.search, url), incoming.headers, text);
-      if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
-      return void outgoing.writeHead(answer.status, { "content-type": answer.type }).end(answer.body);
-    }
-    if (gmail !== undefined && url.pathname.startsWith("/google/")) {
-      let text = "";
-      for await (const part of incoming.setEncoding("utf8")) text += part as string;
-      const answer = gmail(incoming.method ?? "GET", new URL(url.pathname.slice("/google".length) + url.search, url), incoming.headers, text);
-      if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
-      return void outgoing.writeHead(answer.status, { "content-type": answer.type, ...(answer.location === undefined ? {} : { location: answer.location }) }).end(answer.body);
-    }
-    if (url.pathname === "/operator/model") {
-      const body = await read(incoming);
-      const prompt = typeof body.prompt === "string" ? body.prompt : undefined;
-      return json(outgoing, 200, { scripted: listed(replies, String(body.system)).push({ prompt, reply: body.reply as Reply }) });
-    }
-    if (url.pathname === "/operator/asked") {
-      if (real !== undefined) return json(outgoing, 403, { error: "disabled_in_real_model_mode" });
-      return json(outgoing, 200, heard(url.searchParams.get("system") ?? ""));
-    }
-    if (url.pathname.startsWith("/stripe/")) return json(outgoing, ...catalogued(url.pathname.slice("/stripe".length), incoming.headers.authorization));
-    if (incoming.method !== "POST" || url.pathname !== "/v1/chat/completions") return json(outgoing, 404, { error: { type: "invalid_request_error", message: "no such route" } });
-    if (incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: { type: "authentication_error", message: "bad key" } });
-    completed(await read(incoming), outgoing);
-  })().catch((cause: unknown) => json(outgoing, 500, { error: String(cause) })));
-  const origin = `http://127.0.0.1:${await listening(server)}`;
-  return { origin, stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
 }
 
 /** An https listener in front of `upstream`, under a certificate made for this run: the agent calls its cloud only over https. */
@@ -588,22 +330,29 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
   const minted = await call<{ credentialId: string; secret: string; lease?: { refresh: string; refreshExpiresIn: number } }>("/api/v1/app-auth/mobile/token", { ...redeemed, grantType: "authorization_code" });
   await call("/api/v1/app-auth/mobile/ack", { ...redeemed, credentialId: minted.credentialId, secret: minted.secret });
   return {
-    token: minted.secret, accountId: signed.user.id, organizationId: signed.organizationId, mailed, session: signed.accessToken,
+    token: minted.secret, accountId: signed.user.id, organizationId: signed.organizationId, mailed,
     ...(minted.lease === undefined ? {} : { leaseRefresh: minted.lease.refresh }),
   };
 }
 
-/** Complete the managed Google browser OAuth handshake against the local cloud and fake Google provider for `email`. */
-async function connectGoogle(local: string, session: string, email: string): Promise<void> {
+/**
+ * Complete the managed Google browser OAuth handshake against the local cloud and fake Google provider for `email`, as the
+ * phone does: on a mail lease's access token, which the cloud asks of mail routes in place of the device key. Returns
+ * the key with the lease's rotated refresh.
+ */
+async function connectGoogle(local: string, key: DeviceKey, email: string): Promise<DeviceKey> {
+  if (key.leaseRefresh === undefined) throw new Error(`the cloud offered ${email} no mail lease, which connecting Google needs`);
+  const lease = await said<{ access: string; refresh: string }>(`${local}/api/v1/app-auth/mobile/lease`, { method: "POST", headers: { authorization: `Bearer ${key.leaseRefresh}` } });
   const initiated = await said<{ authUrl: string }>(`${local}/api/v1/eliza/google/connect/initiate`, {
     body: { capabilities: ["google.gmail.triage", "google.gmail.send", "google.gmail.manage", "google.gmail.drafts"] },
-    headers: { authorization: `Bearer ${session}` },
+    headers: { authorization: `Bearer ${lease.access}` },
   });
   const consent = await exchange(initiated.authUrl, { headers: { "x-qa-google-email": email } });
   if (consent.status !== 302 || consent.location === undefined) throw new Error(`fake Google consent for ${email} answered ${consent.status} ${consent.text}`);
   const callback = new URL(consent.location);
   const finished = await exchange(`${local}${callback.pathname}${callback.search}`);
   if (finished.status < 200 || finished.status >= 300) throw new Error(`Google OAuth callback for ${email} answered ${finished.status} ${finished.text}`);
+  return { ...key, leaseRefresh: lease.refresh };
 }
 
 interface LeaseState {
@@ -662,9 +411,8 @@ async function startMailBroker(local: string, owners: Map<string, DeviceKey>) {
       return replyJson(outgoing, 403, { reason: "not-brokered" });
     }
     const lease = await freshLease(state);
-    const chunks: Buffer[] = [];
-    for await (const chunk of incoming) chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk as Buffer);
-    const body = chunks.length === 0 ? undefined : Buffer.concat(chunks);
+    const rawBody = await readBoundedBytes(incoming);
+    const body = rawBody.byteLength === 0 ? undefined : rawBody;
     const headers: Record<string, string> = {
       authorization: `Bearer ${lease}`,
       accept: typeof incoming.headers.accept === "string" ? incoming.headers.accept : "application/json",
@@ -683,8 +431,13 @@ async function startMailBroker(local: string, owners: Map<string, DeviceKey>) {
     });
     outgoing.on("close", () => forwarded.destroy());
     forwarded.end(body);
-  })().catch(() => {
-    if (!outgoing.destroyed && !outgoing.headersSent) replyJson(outgoing, 502, { reason: "cloud-unreachable" });
+  })().catch((cause: unknown) => {
+    if (outgoing.destroyed || outgoing.headersSent) return;
+    if (cause instanceof PayloadTooLargeError) {
+      replyJson(outgoing, 413, { reason: "payload-too-large" });
+      return;
+    }
+    replyJson(outgoing, 502, { reason: "cloud-unreachable" });
   }));
   const origin = `http://127.0.0.1:${await listening(server)}`;
   for (const [email, brokerToken] of tokensByEmail) {
@@ -708,7 +461,7 @@ export async function startCloud(
   emails: readonly string[],
   credits: number,
   real?: RealModel,
-  speech?: RealSpeech,
+  speech?: SpeechConfig,
   maps?: MapsSeed,
   gmail?: GmailSeed,
   gmailEmails?: readonly string[],
@@ -726,13 +479,27 @@ export async function startCloud(
     maps === undefined ? undefined : googleMapsFake(maps, mapsKey),
     gmail === undefined ? undefined : googleGmailFake(gmail, googleSecret),
   );
+  let voiceEmulator: RunningCartesiaVoiceProvider | undefined;
+  try {
+    if (speech !== undefined && isEmulatedSpeech(speech)) {
+      voiceEmulator = await startCartesiaVoiceProvider({ defaultTranscripts: speech.transcripts });
+    }
+  } catch (cause) {
+    await provider.stop();
+    throw cause;
+  }
+  const activeSpeechProfile = speech === undefined
+    ? undefined
+    : voiceEmulator !== undefined
+      ? { ...speechSettings, baseUrl: voiceEmulator.origin, realtimeUrl: voiceEmulator.wsOrigin }
+      : speechSettings;
   const profile = JSON.parse(fixture("profile.json")) as { environments: { staging: { web: string } & Record<string, unknown> } };
   const { web } = profile.environments.staging;
   profile.environments.staging = {
     ...profile.environments.staging,
     capabilities: [
       "inference", "billing",
-      ...(speech === undefined ? [] : ["speech"]),
+      ...(activeSpeechProfile === undefined ? [] : ["speech"]),
       ...(maps === undefined ? [] : ["maps"]),
       ...(gmail === undefined ? [] : ["managedGoogle"]),
     ],
@@ -751,7 +518,7 @@ export async function startCloud(
         issuers: ["https://accounts.google.com"],
       },
     }),
-    ...(speech === undefined ? {} : { speech: speechSettings }),
+    ...(activeSpeechProfile === undefined ? {} : { speech: activeSpeechProfile }),
     billing: {
       apiUrl: `${provider.origin}/stripe`, secretKeyEnv: "STRIPE_SECRET_KEY", webhookSecretEnv: "STRIPE_WEBHOOK_SECRET", publishableKey: "pk_test_local",
       plans: Object.fromEntries(Object.entries(plans).map(([plan, { priceId, productId }]) => [plan, { priceId, productId }])),
@@ -768,16 +535,17 @@ export async function startCloud(
   const owners = new Map<string, DeviceKey>();
   let running: ChildProcess | undefined;
   let broker: Awaited<ReturnType<typeof startMailBroker>> | undefined;
-  const keys: Readonly<Record<string, string>> = speech === undefined ? {} : { [speechSettings.apiKeyEnv]: speech.key };
+  const keys: Readonly<Record<string, string>> = speech === undefined
+    ? {}
+    : voiceEmulator !== undefined
+      ? { [speechSettings.apiKeyEnv]: voiceEmulator.apiKey }
+      : { [speechSettings.apiKeyEnv]: (speech as RealSpeech).key };
   try {
     const first = await served(secrets, [...at, "--seed", file("seed.json", JSON.stringify(seed))], local, keys);
     try {
       for (const email of emails) {
-        const key = await signIn(local, email, signInReturn);
-        owners.set(email, key);
-        if (gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email))) {
-          await connectGoogle(local, key.session, email);
-        }
+        const signed = await signIn(local, email, signInReturn);
+        owners.set(email, gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email)) ? await connectGoogle(local, signed, email) : signed);
       }
     } finally {
       await ended(first);
@@ -791,10 +559,28 @@ export async function startCloud(
     broker = await startMailBroker(local, owners);
     const activeBroker = broker;
     const front = await startFront(home, new URL(local));
-    return { api: front.api, caFile: front.caFile, local, model, provider: provider.origin, owners, mailAccess: activeBroker.access, stop: async () => { await front.stop(); await activeBroker.stop(); await ended(active); await provider.stop(); } };
+    const activeVoice = voiceEmulator;
+    return {
+      api: front.api,
+      caFile: front.caFile,
+      local,
+      model,
+      provider: provider.origin,
+      ...(activeVoice === undefined ? {} : { speech: activeVoice.origin }),
+      owners,
+      mailAccess: activeBroker.access,
+      stop: async () => {
+        await front.stop();
+        await activeBroker.stop();
+        await ended(active);
+        if (activeVoice !== undefined) await activeVoice.stop();
+        await provider.stop();
+      },
+    };
   } catch (cause) {
     if (broker !== undefined) await broker.stop();
     if (running !== undefined) await ended(running);
+    if (voiceEmulator !== undefined) await voiceEmulator.stop();
     await provider.stop();
     throw cause;
   }
@@ -870,7 +656,7 @@ const owner = { email: "owner@alpha.test", credits: 50_000_000 };
  * The agent runs in the owner's time zone, the dev server's own, as the phone's does (its launch and its process
  * clock), so "6 PM" is the owner's 6 PM; the journeys' agents keep UTC.
  */
-export async function startEliza(keep?: string, real?: RealModel, speech?: RealSpeech) {
+export async function startEliza(keep?: string, real?: RealModel, speech?: SpeechConfig) {
   const { character } = await builtPack();
   const state = keep === undefined ? scratch() : owned(path.join(keep, "harness"));
   let cloud: Cloud | undefined;

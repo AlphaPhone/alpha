@@ -1,0 +1,528 @@
+// spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"
+import type { DeviceOperation } from "@elizaos/agent"
+import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
+import { live as summaryLive } from "../../gen/app__assistant__cards.effect.vibe"
+import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
+import * as Inbox from "../../gen/app__inbox.effect.vibe"
+import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
+import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import { boundIn, type Ran } from "../calendar/asked.ts"
+import { CalendarReviews } from "../calendar/reviews.vibe"
+import { Letters } from "../inbox/composer.vibe"
+import { Mail } from "../inbox/gmail.vibe"
+import { type EmailDraftOffer, emailDraftAvailability, openEmailDraft, showInbox } from "../inbox/handoff.vibe"
+import { Agent, Device, NoteStore, Telephony } from "../platform/index.vibe"
+import { SlackDesk } from "../slack/desk.vibe"
+import { TelegramDesk } from "../telegram/desk.vibe"
+import { type MediaCard, MediaReview } from "./media-review.vibe"
+import { type RecordingSummary, reviewRecordingSummary, saveRecordingSummary } from "./recording-summary.vibe"
+import { type Board, Talk } from "./talk.vibe"
+
+export type PendingReviewKind =
+  | "sms"
+  | "email"
+  | "contact"
+  | "call"
+  | "calendar"
+  | "telegram"
+  | "slack"
+  | "files"
+  | "browser"
+  | "screen"
+  | "notes"
+  | "photos"
+  | "recording_summary"
+  | "device_action"
+
+export interface PendingReviewSummary {
+  readonly id: string
+  readonly kind: PendingReviewKind
+  readonly title: string
+  readonly detail: string
+  readonly status: "awaiting_decision" | "awaiting_choice"
+  readonly choices?: readonly { readonly index: number; readonly label: string }[]
+}
+
+export interface PendingReviewDecision {
+  readonly reviewId: string
+  readonly decision: "approve" | "decline" | "choose"
+  readonly choiceIndex?: number
+}
+
+export type PendingReviewTarget =
+  | { readonly id: string; readonly kind: PendingReviewKind; readonly target: "media"; readonly card: MediaCard }
+  | { readonly id: string; readonly kind: "email"; readonly target: "email"; readonly offer: EmailDraftOffer }
+  | { readonly id: string; readonly kind: "calendar"; readonly target: "calendar"; readonly requestId: string }
+  | { readonly id: string; readonly kind: "telegram"; readonly target: "telegram"; readonly proposalId: number; readonly revision: number }
+  | { readonly id: string; readonly kind: "slack"; readonly target: "slack"; readonly draftId: string; readonly revision: number; readonly text: string }
+  | { readonly id: string; readonly kind: "recording_summary"; readonly target: "recording_summary"; readonly offer: RecordingSummary }
+
+export interface PendingReviewSnapshot {
+  readonly summaries: readonly PendingReviewSummary[]
+  readonly targets: ReadonlyMap<string, PendingReviewTarget>
+}
+
+export const emptyPendingReviews: PendingReviewSnapshot = {
+  summaries: [],
+  targets: new Map(),
+}
+
+const DECIDE_PENDING_REVIEW_ACTION = "DECIDE_PENDING_REVIEW"
+
+function mediaCardKind(op: DeviceOperation): PendingReviewKind {
+  if (op.type === "sms_send" || op.type === "sms_compose") return "sms"
+  if (op.type === "contact_create" || op.type === "contact_show" || op.type === "contact_update" || op.type === "contact_delete") return "contact"
+  if (op.type === "phone_call" || op.type === "phone_dial" || op.type === "calls_read_recent"
+    || op.type === "voicemail_read_selected" || op.type === "voicemail_delete_selected") return "call"
+  if (op.type === "calendar_availability" || op.type === "calendar_read_day"
+    || op.type === "calendar_create_local" || op.type === "calendar_edit_local") return "calendar"
+  if (op.type.startsWith("files_")) return "files"
+  if (op.type.startsWith("browser_")) return "browser"
+  if (op.type === "screen_press" || op.type === "screen_fill") return "screen"
+  if (op.type.startsWith("notes_")) return "notes"
+  if (op.type.startsWith("photos_") || op.type.startsWith("photo_library_") || op.type === "camera_capture_photo") return "photos"
+  return "device_action"
+}
+
+/** Whether `actionResults` contains a newly created Telegram send proposal awaiting owner review. */
+export function hasTelegramSendProposal(ran: ReadonlyArray<Ran>): boolean {
+  return ran.some(({ action, data }) => {
+    if (action !== "TELEGRAM_SEND_MESSAGE" || typeof data !== "object" || data === null) return false
+    const proposal = (data as { readonly proposal?: unknown }).proposal
+    return typeof proposal === "object" && proposal !== null && "id" in proposal
+      && (typeof (proposal as { readonly id?: unknown }).id === "number" || typeof (proposal as { readonly id?: unknown }).id === "string")
+  })
+}
+
+/** Whether `actionResults` contains a newly created Slack send draft awaiting owner review. */
+export function hasSlackSendDraft(ran: ReadonlyArray<Ran>): boolean {
+  return ran.some(({ action, data }) => {
+    if (action !== "SLACK_SEND_MESSAGE" || typeof data !== "object" || data === null) return false
+    const draftId = (data as { readonly draftId?: unknown }).draftId
+    return typeof draftId === "string" && draftId !== ""
+  })
+}
+
+/** Whether `board` holds a pending Email draft card anchored to `messageId` in `conversation`. */
+export function hasPendingEmailDraftForReply(board: Board, conversation: number, conversationId: string | undefined, messageId: string): boolean {
+  return board.snapshot().emailDrafts.some((item) => item.status === "pending"
+    && item.message === messageId
+    && (conversationId !== undefined ? item.conversationId === conversationId : item.conversation === conversation))
+}
+
+/** Whether `board` holds any pending Email draft card for the active conversation. */
+export function hasPendingEmailDraft(board: Board, conversation: number, conversationId: string | undefined): boolean {
+  return board.snapshot().emailDrafts.some((item) => item.status === "pending"
+    && (conversationId !== undefined ? item.conversationId === conversationId : item.conversation === conversation))
+}
+
+/**
+ * Snapshot all live, non-sensitive, non-Wallet pending inline reviews BEFORE sending a turn.
+ * Any `DECIDE_PENDING_REVIEW` returned by the turn is admitted ONLY against this pre-turn snapshot,
+ * making same-turn self-approval impossible.
+ */
+export effect function capturePendingReviews(input: {
+  readonly board: Board
+  readonly conversation: number
+  readonly conversationId: string | undefined
+  readonly revision: number
+  readonly sensitive: boolean
+}): PendingReviewSnapshot!! {
+  if (input.sensitive) return emptyPendingReviews
+  const now = try Clock.currentTimeMillis
+  const summaries: PendingReviewSummary[] = []
+  const targets = new Map<string, PendingReviewTarget>()
+  const seen = input.board.snapshot()
+
+  for (const card of seen.media) {
+    if (card.conversation !== input.conversation || card.revision !== input.revision
+      || card.decision !== undefined || card.asked === true || card.notice !== undefined || now >= card.expiresAt) continue
+    if (card.phone?.tag === "Unavailable") continue
+    const id = `media:${card.id}`
+    if (targets.has(id)) continue
+    const kind = mediaCardKind(card.operation)
+    const awaitingChoice = card.phone?.tag === "Choices" && card.phone.options.length > 0
+    const choices = awaitingChoice && card.phone?.tag === "Choices"
+      ? card.phone.options.map((option, index) => ({ index, label: `${option.name} (${option.number})` }))
+      : undefined
+    const detail = card.recipientName !== undefined && card.operation.type === "sms_send"
+      ? `To: ${card.recipientName}\n${card.detail}`
+      : card.detail
+    summaries.push({
+      id,
+      kind,
+      title: card.title,
+      detail,
+      status: awaitingChoice ? "awaiting_choice" : "awaiting_decision",
+      ...(choices === undefined ? {} : { choices }),
+    })
+    targets.set(id, { id, kind, target: "media", card })
+  }
+
+  for (const offer of seen.emailDrafts) {
+    const sameChat = input.conversationId !== undefined
+      ? offer.conversationId === input.conversationId
+      : offer.conversation === input.conversation
+    if (!sameChat || offer.status !== "pending") continue
+    const id = `email:${offer.id}`
+    if (targets.has(id)) continue
+    const recipients = [...offer.draft.to, ...(offer.draft.contacts ?? [])]
+    const title = recipients.length === 0 ? "Email draft" : `Email to ${recipients.join(", ")}`
+    const detail = [
+      offer.draft.subject.trim() === "" ? "" : `Subject: ${offer.draft.subject.trim()}`,
+      offer.draft.body,
+    ].filter((part) => part !== "").join("\n")
+    summaries.push({ id, kind: "email", title, detail, status: "awaiting_decision" })
+    targets.set(id, { id, kind: "email", target: "email", offer })
+  }
+
+  const calendarReviews = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))
+  const calAsked = calendarReviews?.asked.snapshot()
+  const calRequestId = calAsked?.shown === "ChangeUnderWay" ? boundIn(calAsked, input.conversation) : undefined
+  if (calendarReviews !== undefined && calRequestId !== undefined) {
+    const calSummary = try calendarReviews.pending(calRequestId)
+    if (calSummary !== undefined) {
+      const id = `calendar:${calSummary.id}`
+      if (!targets.has(id)) {
+        summaries.push({ id, kind: "calendar", title: calSummary.title, detail: calSummary.detail, status: "awaiting_decision" })
+        targets.set(id, { id, kind: "calendar", target: "calendar", requestId: calSummary.id })
+      }
+    }
+  }
+
+  const telegramDesk = Option.getOrUndefined(try Effect.serviceOption(TelegramDesk))
+  const telegramProposal = telegramDesk?.shown.get().proposal
+  if (telegramProposal !== undefined) {
+    const id = `telegram:${telegramProposal.id}`
+    if (!targets.has(id)) {
+      summaries.push({
+        id,
+        kind: "telegram",
+        title: `Telegram message to ${telegramProposal.title}`,
+        detail: telegramProposal.text,
+        status: "awaiting_decision",
+      })
+      targets.set(id, { id, kind: "telegram", target: "telegram", proposalId: telegramProposal.id, revision: telegramProposal.revision })
+    }
+  }
+
+  const slackDesk = Option.getOrUndefined(try Effect.serviceOption(SlackDesk))
+  for (const draft of slackDesk?.shown.get().drafts ?? []) {
+    if (draft.phase !== "open") continue
+    const id = `slack:${draft.id}`
+    if (targets.has(id)) continue
+    summaries.push({
+      id,
+      kind: "slack",
+      title: `Slack message to ${draft.destination} (${draft.teamName})`,
+      detail: draft.text,
+      status: "awaiting_decision",
+    })
+    targets.set(id, { id, kind: "slack", target: "slack", draftId: draft.id, revision: draft.revision, text: draft.text })
+  }
+
+  const recording = seen.recordingSummary
+  if (recording !== undefined && recording.conversation === input.conversation
+    && (input.conversationId === undefined || recording.conversationId === input.conversationId)) {
+    const state = try recording.machine.get()
+    if (summaryLive(state)) {
+      const id = `summary:${recording.message}`
+      if (!targets.has(id)) {
+        summaries.push({
+          id,
+          kind: "recording_summary",
+          title: "Save recording summary to Notes",
+          detail: recording.words.slice(0, 300),
+          status: "awaiting_decision",
+        })
+        targets.set(id, { id, kind: "recording_summary", target: "recording_summary", offer: recording })
+      }
+    }
+  }
+
+  return summaries.length === 0 ? emptyPendingReviews : { summaries, targets }
+}
+
+/** Parse valid structured `DECIDE_PENDING_REVIEW` tool results returned by the agent. */
+export function parsePendingReviewDecisions(ran: ReadonlyArray<Ran>): readonly PendingReviewDecision[] {
+  const seen = new Set<string>()
+  const decisions: PendingReviewDecision[] = []
+  for (const { action, data } of ran) {
+    if (action !== DECIDE_PENDING_REVIEW_ACTION || typeof data !== "object" || data === null) continue
+    const record = data as Record<string, unknown>
+    if (typeof record.code === "string") continue
+    const reviewId = typeof record.reviewId === "string" ? record.reviewId.trim() : ""
+    const decision = record.decision
+    if (reviewId === "" || seen.has(reviewId)) continue
+    if (decision !== "approve" && decision !== "decline" && decision !== "choose") continue
+    const rawChoice = record.choiceIndex
+    const choiceIndex = typeof rawChoice === "number" && Number.isInteger(rawChoice) && rawChoice >= 0 ? rawChoice : undefined
+    if (decision === "choose" && choiceIndex === undefined) continue
+    seen.add(reviewId)
+    decisions.push({ reviewId, decision, ...(choiceIndex === undefined ? {} : { choiceIndex }) })
+  }
+  return decisions
+}
+
+export interface AppliedPendingReviewResult {
+  readonly handled: boolean
+  readonly decidedMediaIds: ReadonlySet<string>
+  readonly stillPending: boolean
+  readonly note: string | undefined
+}
+
+effect function decideEmailOffer(board: Board, offer: EmailDraftOffer, approve: boolean): { readonly applied: boolean; readonly note: string }!! {
+  const live = board.snapshot().emailDrafts.find((item) => item.id === offer.id && item.status === "pending")
+  if (live === undefined) return { applied: false, note: "That email draft is already handled." }
+  const settle = (status: "opened" | "dismissed", from = "", unaddressed: readonly string[] = []) => {
+    board.change({
+      emailDrafts: board.snapshot().emailDrafts.map((item) => item.id === live.id && item.status === "pending"
+        ? { ...item, status, ...(from === "" ? {} : { from }), ...(unaddressed.length === 0 ? {} : { unaddressed }) }
+        : item),
+    })
+  }
+  if (!approve) {
+    settle("dismissed")
+    return { applied: true, note: "Email draft declined." }
+  }
+  const inbox = Option.getOrUndefined(try Effect.serviceOption(Inbox.Machine))
+  const drafts = Option.getOrUndefined(try Effect.serviceOption(Drafts.Machine))
+  const mail = Option.getOrUndefined(try Effect.serviceOption(Mail))
+  const shell = Option.getOrUndefined(try Effect.serviceOption(Shell.Machine))
+  const letters = Option.getOrUndefined(try Effect.serviceOption(Letters))
+  const telephony = Option.getOrUndefined(try Effect.serviceOption(Telephony))
+  if (inbox === undefined || drafts === undefined || mail === undefined || shell === undefined) {
+    return { applied: false, note: "Inbox is unavailable right now." }
+  }
+  const inboxState = try inbox.get()
+  const draftsState = try drafts.get()
+  const availability = emailDraftAvailability(inboxState, draftsState, mail.ownerConfirmed())
+  if (availability === "ready" && letters !== undefined && telephony !== undefined) {
+    const emailLayer = Layer.mergeAll(
+      Layer.succeed(Inbox.Machine, inbox),
+      Layer.succeed(Drafts.Machine, drafts),
+      Layer.succeed(Letters, letters),
+      Layer.succeed(Mail, mail),
+      Layer.succeed(Shell.Machine, shell),
+      Layer.succeed(Telephony, telephony),
+    )
+    const opened = try Effect.provide(openEmailDraft(live.draft, inboxState.selected.account), emailLayer)
+    if (opened !== undefined) {
+      settle("opened", opened.from, opened.unaddressed)
+      return { applied: true, note: "Opened the email draft in Inbox." }
+    }
+    return { applied: false, note: "Could not open the email draft right now." }
+  }
+  const shown = try Effect.provideService(showInbox(), Shell.Machine, shell)
+  return {
+    applied: shown,
+    note: shown ? "Opened Inbox so you can finish setting up Gmail and send this draft." : "Could not open Inbox right now.",
+  }
+}
+
+/**
+ * Execute admitted `DECIDE_PENDING_REVIEW` decisions strictly against the pre-turn `snapshot`.
+ * Any `reviewId` absent from `snapshot.targets` (including same-turn proposals or Wallet transfers) is rejected.
+ */
+export effect function applyPendingReviewDecisions(
+  decisions: readonly PendingReviewDecision[],
+  snapshot: PendingReviewSnapshot,
+  board: Board,
+  confirmation: "Voice" | "Chat",
+): AppliedPendingReviewResult!! {
+  const decidedMediaIds = new Set<string>()
+  const notes: string[] = []
+  let handled = false
+  let stillPending = false
+
+  for (const decision of decisions) {
+    const target = snapshot.targets.get(decision.reviewId)
+    if (target === undefined) continue
+
+    if (target.target === "media") {
+      const mediaReview = Option.getOrUndefined(try Effect.serviceOption(MediaReview))
+      const conversation = Option.getOrUndefined(try Effect.serviceOption(Conversation))
+      const chats = Option.getOrUndefined(try Effect.serviceOption(Chats))
+      const talk = Option.getOrUndefined(try Effect.serviceOption(Talk))
+      if (mediaReview === undefined || conversation === undefined || chats === undefined || talk === undefined) continue
+      const liveCard = board.snapshot().media.find((one) => one.id === target.card.id && one.digest === target.card.digest && one.decision === undefined)
+      if (liveCard === undefined) {
+        handled = true
+        notes.push("That review is no longer active.")
+        continue
+      }
+      const mediaLayer = Layer.mergeAll(
+        Layer.succeed(Talk, talk),
+        Layer.succeed(Conversation, conversation),
+        Layer.succeed(Chats, chats),
+      )
+      if (decision.decision === "choose" && decision.choiceIndex !== undefined) {
+        handled = true
+        decidedMediaIds.add(liveCard.id)
+        provide mediaLayer { try mediaReview.choosePhone(liveCard, decision.choiceIndex) }
+        const updated = board.snapshot().media.find((one) => one.id === liveCard.id && one.digest === liveCard.digest && one.decision === undefined)
+        if (updated?.phone?.tag === "Exact") {
+          stillPending = true
+          notes.push(`Selected ${updated.phone.selected.name}. Say send to confirm or decline to cancel.`)
+        } else {
+          stillPending = updated !== undefined
+          notes.push("Could not select that option. Please check the card.")
+        }
+        continue
+      }
+      let cardToDecide = liveCard
+      if (decision.decision === "approve" && decision.choiceIndex !== undefined && liveCard.phone?.tag === "Choices") {
+        provide mediaLayer { try mediaReview.choosePhone(liveCard, decision.choiceIndex) }
+        const updated = board.snapshot().media.find((one) => one.id === liveCard.id && one.digest === liveCard.digest && one.decision === undefined)
+        if (updated?.phone?.tag !== "Exact") {
+          handled = true
+          decidedMediaIds.add(liveCard.id)
+          stillPending = updated !== undefined
+          notes.push("Could not select that phone number. Please choose on the card.")
+          continue
+        }
+        cardToDecide = updated
+      }
+      if (decision.decision === "approve" && cardToDecide.phone?.tag === "Choices") {
+        handled = true
+        stillPending = true
+        notes.push("Pick one of the listed numbers first.")
+        continue
+      }
+      handled = true
+      decidedMediaIds.add(cardToDecide.id)
+      const notesBefore = board.snapshot().mediaNotes
+      const lastBefore = notesBefore.at(-1)
+      provide mediaLayer { try mediaReview.decide(cardToDecide, decision.decision === "approve", decision.decision === "approve" ? confirmation : undefined) }
+      const notesAfter = board.snapshot().mediaNotes
+      const lastAfter = notesAfter.at(-1)
+      const addedNote = lastAfter !== undefined && lastAfter !== lastBefore ? lastAfter.text : undefined
+      const remains = board.snapshot().media.some((one) => one.id === cardToDecide.id && one.digest === cardToDecide.digest && one.decision === undefined)
+      if (remains) stillPending = true
+      notes.push(addedNote ?? (decision.decision === "approve" ? "Done." : "Declined."))
+      continue
+    }
+
+    if (target.target === "email") {
+      if (decision.decision === "choose") continue
+      handled = true
+      const outcome = try decideEmailOffer(board, target.offer, decision.decision === "approve")
+      notes.push(outcome.note)
+      continue
+    }
+
+    if (target.target === "calendar") {
+      if (decision.decision === "choose") continue
+      const calendarReviews = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))
+      if (calendarReviews === undefined) continue
+      handled = true
+      const outcome = try calendarReviews.decide(target.requestId, decision.decision === "approve")
+      if (!outcome.settled && calendarReviews.asked.snapshot().shown === "ChangeUnderWay") stillPending = true
+      notes.push(outcome.note)
+      continue
+    }
+
+    if (target.target === "telegram") {
+      if (decision.decision === "choose") continue
+      const telegramDesk = Option.getOrUndefined(try Effect.serviceOption(TelegramDesk))
+      if (telegramDesk === undefined) continue
+      handled = true
+      const live = telegramDesk.shown.get().proposal
+      if (live === undefined || live.id !== target.proposalId || live.revision !== target.revision) {
+        notes.push("That Telegram draft changed or is no longer waiting.")
+        continue
+      }
+      if (decision.decision === "approve") {
+        try telegramDesk.approve()
+        const after = telegramDesk.shown.get()
+        const outcome = after.decided === "Delivered" ? "Sent on Telegram."
+          : after.decided === "NotDelivered" ? "Telegram did not send that message."
+          : after.decided === "Stale" ? "That Telegram draft is out of date."
+          : after.decided === "Unsure" ? "Telegram could not confirm the send."
+          : after.proposal === undefined ? "Sent on Telegram." : "Telegram could not confirm the send."
+        if (after.proposal !== undefined) stillPending = true
+        notes.push(outcome)
+      } else {
+        try telegramDesk.decline()
+        notes.push("Telegram message declined.")
+      }
+      continue
+    }
+
+    if (target.target === "slack") {
+      if (decision.decision === "choose") continue
+      const slackDesk = Option.getOrUndefined(try Effect.serviceOption(SlackDesk))
+      if (slackDesk === undefined) continue
+      handled = true
+      const live = slackDesk.shown.get().drafts.find((one) => one.id === target.draftId)
+      if (live === undefined || live.phase !== "open" || live.revision !== target.revision || live.text !== target.text) {
+        notes.push("That Slack draft changed or is no longer waiting.")
+        continue
+      }
+      if (decision.decision === "approve") {
+        try slackDesk.approve(live.id, live.revision, live.text)
+        const updated = slackDesk.shown.get().drafts.find((one) => one.id === live.id)
+        if (updated?.phase === "open") stillPending = true
+        notes.push(updated?.phase === "sent" ? "Posted to Slack."
+          : updated?.phase === "not_sent" ? "Slack did not post that message."
+          : updated?.phase === "unconfirmed" ? "Slack could not confirm whether the message posted."
+          : "Posted to Slack.")
+      } else {
+        try slackDesk.decline(live.id)
+        notes.push("Slack message declined.")
+      }
+      continue
+    }
+
+    if (target.target === "recording_summary") {
+      if (decision.decision === "choose") continue
+      handled = true
+      if (board.snapshot().recordingSummary !== target.offer) {
+        notes.push("That recording summary is no longer active.")
+        continue
+      }
+      if (decision.decision === "decline") {
+        try ignore(target.offer.machine.send({ type: "dismissSummary" }))
+        board.change({ recordingSummary: undefined })
+        notes.push("Summary dismissed.")
+        continue
+      }
+      const talk = Option.getOrUndefined(try Effect.serviceOption(Talk))
+      const chats = Option.getOrUndefined(try Effect.serviceOption(Chats))
+      const conversation = Option.getOrUndefined(try Effect.serviceOption(Conversation))
+      const agent = Option.getOrUndefined(try Effect.serviceOption(Agent))
+      const noteStore = Option.getOrUndefined(try Effect.serviceOption(NoteStore))
+      const device = Option.getOrUndefined(try Effect.serviceOption(Device))
+      const notesMachine = Option.getOrUndefined(try Effect.serviceOption(Notes))
+      if (talk === undefined || chats === undefined || conversation === undefined
+        || agent === undefined || noteStore === undefined || device === undefined || notesMachine === undefined) {
+        notes.push("Could not save the summary right now.")
+        continue
+      }
+      const env = Layer.mergeAll(
+        Layer.succeed(Talk, talk),
+        Layer.succeed(Chats, chats),
+        Layer.succeed(Conversation, conversation),
+        Layer.succeed(Agent, agent),
+        Layer.succeed(NoteStore, noteStore),
+        Layer.succeed(Device, device),
+        Layer.succeed(Notes, notesMachine),
+      )
+      const currentState = try target.offer.machine.get()
+      provide env {
+        if (!currentState.reviewing) try reviewRecordingSummary(target.offer)
+        try saveRecordingSummary(target.offer, target.offer.words, "")
+      }
+      const after = try target.offer.machine.get()
+      notes.push(after.settled ? "Saved the summary to Notes." : "Could not save the summary right now.")
+    }
+  }
+
+  return {
+    handled,
+    decidedMediaIds,
+    stillPending,
+    note: notes.length > 0 ? notes.join(" ") : undefined,
+  }
+}

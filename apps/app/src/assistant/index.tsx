@@ -116,6 +116,9 @@ function LiveAssistant({ runtime, alpha }: Shown<Layer.Success<typeof screens> |
   }, [account, draft, openLink, readingMessage, readingTicket, runtime, session]);
   const onBack = useCallback(() => void alpha.back(), [alpha]);
   const calendarReview = alpha.slot("assistant/calendar");
+  const contactReview = alpha.slot("assistant/contacts");
+  const availabilityReview = alpha.slot("assistant/availability");
+  const messagingDrafts = alpha.slot("assistant/messaging");
   const interim = useMemo(() => <VoiceInterim runtime={runtime} />, [runtime]);
   const speech = useMemo(() => {
     const playback = previewing ? { playing: previewPlaying, toggle: (ticket: number) => void runtime.runPromise(readTranscript(ticket)) } : undefined;
@@ -136,6 +139,9 @@ function LiveAssistant({ runtime, alpha }: Shown<Layer.Success<typeof screens> |
     onBack={onBack}
     messageActions={messageActions}
     calendarReview={calendarReview}
+    contactReview={contactReview}
+    availabilityReview={availabilityReview}
+    messagingDrafts={messagingDrafts}
     reviewSelectedEmail={reviewSelectedEmail}
     speech={speech}
   />;

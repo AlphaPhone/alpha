@@ -15,8 +15,10 @@ import { Machine as Trash } from "../gen/app__notes__trash.effect.vibe";
 import { Machine as Voice } from "../gen/app__notes__voice.effect.vibe";
 import { Machine as List, nothing, writing as listWriting } from "../gen/app__notes.effect.vibe";
 import { Machine as Talk } from "../gen/app__voice.effect.vibe";
+import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { Views } from "../src/assistant/views.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { kept } from "../src/calendar/editor.vibe";
@@ -28,10 +30,11 @@ import notes from "../src/notes/index.tsx";
 import { clock, dated, preview } from "../src/notes/present.ts";
 import { agentAt } from "../src/platform/agent.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
-import { IosElizaAgentHost, iosAgentFor } from "../src/platform/index.vibe";
+import { iosAgentFor } from "../src/platform/iosAgent.vibe";
+import { IosElizaAgentHost } from "../src/platform/iosAgentRuntime.ts";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { note, notesRoutes, prepared } from "./fakes/notes.ts";
 import { freshIosStores } from "./fakes/ios.ts";
 import { type Answering, answering, fetched } from "./fakes/routes.ts";
@@ -116,10 +119,11 @@ async function selectingNotes(world: Scene) {
 
 /** Copy the shared note's text after the notes changed under the share: it is refused, and `copy` was not called again. */
 async function copyAfterChange(world: Scene, copy: MockInstance) {
+  const copied = copy.mock.calls.length;
   world.notes.revision++;
   await pressOnTop("Copy text");
   await rendered(() => expect(document.body.textContent).toContain("Sharing unavailable"));
-  expect(copy).toHaveBeenCalledTimes(1);
+  expect(copy).toHaveBeenCalledTimes(copied);
 }
 
 async function openNotesFromHome(world: Scene) {
@@ -226,8 +230,9 @@ describe("Notes", () => {
   it("Reviews a deleted note in a sheet and recovers it (spec/app/notes/trash.md, \"Story: Delete a note and get it back\")", async () => {
     const world = scene();
     world.now = Date.now();
-    const deleted = world.notes.notes.pop();
-    if (deleted === undefined) throw new Error("The fixture needs a note to recover");
+    const last = world.notes.notes.pop();
+    if (last === undefined) throw new Error("The fixture needs a note to recover");
+    const deleted = { ...last, title: "Erase old receipts" };
     world.notes.trash.push({ note: deleted, deletedAt: new Date(world.now - 60_000).toISOString() });
 
     const { alpha } = await open(world, only("view:Notes"));
@@ -242,6 +247,9 @@ describe("Notes", () => {
     expect(row?.closest("ul")?.getAttribute("aria-label")).toBe("Recently deleted notes");
     expect(row?.getAttribute("aria-description")).toMatch(/^Deleted /);
     expect(button("Recover")).toBeUndefined();
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a row named by the owner's title is not consequential, the view's own Empty still is
+    const consequences = new Map(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence]));
+    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted")]).toEqual([true, undefined, "destructive"]);
 
     await press(deleted.title);
     await until(alpha, runtime, Trash, (state) => state.opened !== 0);
@@ -345,8 +353,8 @@ describe("Notes", () => {
   });
 
   it("Write a note (spec/app/notes/editor.md, \"Story: Write a note\")", async () => {
-    const world = scene();
-    const { alpha, runtime } = await openNotesFromHome(world);
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime, close } = await openNotesFromHome(world);
     await until(alpha, runtime, List, (s) => s.read.status === "Loaded");
 
     // spec/app/notes/index.md, "A voice note opens only as a voice note, a link note only in its dialog, and text and checklists only in the editor"
@@ -357,22 +365,41 @@ describe("Notes", () => {
     // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
     await fill("Title", "Enclave launch plan");
     await until(alpha, runtime, Editor, (s) => s.draft.sync === "Edited");
+    // spec/app/update/page.md, "A page is ready for an update only with no voice turn, connection step, call or recording under way, and for a hands-off update only while the phone is still idle"
+    await seen(false);
+    world.update.state = { pending: true, phase: "preparing", activationId: "editing", bridgeId: "notes-page", automatic: true };
+    window.dispatchEvent(new Event("alpha-launcher-update-changed"));
+    await until(alpha, alpha.runtime, UpdatePage, (s) => s.reply === "Refused");
+    expect(world.update.answers).toEqual([{ activationId: "editing", ready: false }]);
+    world.update.state = { idle: true, activationId: "editing", bridgeId: "notes-page", outcome: "canceled" };
+    window.dispatchEvent(new Event("alpha-launcher-update-changed"));
+    await until(alpha, alpha.runtime, UpdatePage, (s) => s.activation === 0 && !s.frozen);
+    await seen(true);
     await hardware("home");
     await until(alpha, runtime, Editor, (s) => !s.showing && waiting(s));
     const content = runtime.runSync(NoteContent);
     const kept = await runtime.runPromise(content.rawDraft(content.snapshot().collection.owner));
     expect(JSON.parse(kept ?? "{}")).toMatchObject({ id: "enclave", title: "Enclave launch plan" });
-    await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+    // spec/app/update/index.md, "A page lets a hands-off update go ahead while the owner is idle with no call and normal audio, on screen or asleep"
+    await seen(false);
+    world.update.state = { pending: true, phase: "preparing", activationId: "home", bridgeId: "notes-page", automatic: true };
+    window.dispatchEvent(new Event("alpha-launcher-update-changed"));
+    await until(alpha, alpha.runtime, UpdatePage, (s) => s.reply === "Readied");
+    expect(world.update.answers).toEqual([{ activationId: "editing", ready: false }, { activationId: "home", ready: true }]);
+    await close();
+    world.update.state = { idle: true };
+    await seen(true);
+    const reopened = await openNotesFromHome(world);
     await control("Reopen");
     await press("Reopen");
-    await until(alpha, runtime, Editor, (s) => s.showing && s.draft.sync === "Edited");
+    await until(reopened.alpha, reopened.runtime, Editor, (s) => s.showing && s.draft.sync === "Edited");
     expect(editorTitle()).toBe("Enclave launch plan");
 
     // spec/app/notes/editor.md, "A save lands, finds a newer revision, finds the note deleted, or fails, and only the phone's answer to the last save counts"
     await press("Done");
-    await until(alpha, runtime, Editor, (s) => !s.showing && s.draft.sync === "Kept");
+    await until(reopened.alpha, reopened.runtime, Editor, (s) => !s.showing && s.draft.sync === "Kept");
     expect(world.notes.notes.find((note) => note.id === "enclave")?.title).toBe("Enclave launch plan");
-    await until(alpha, runtime, List, (s) => s.read.status === "Loaded" && s.version === world.notes.revision + 1);
+    await until(reopened.alpha, reopened.runtime, List, (s) => s.read.status === "Loaded" && s.version === world.notes.revision + 1);
   });
 
   it('Pins the exact saved voice note from More (spec/app/notes/voice.md, "Pinning writes the chosen flag over the revision shown")', async () => {
@@ -440,7 +467,7 @@ describe("Notes", () => {
     } finally { copy.mockRestore(); }
   });
 
-  it('Reviews the saved editor note before handing its text off (spec/app/notes/actions.md, "Share reviews the saved note before an explicit destination receives its text")', async () => {
+  it('Reviews the saved editor note before handing its text off, also under Ask Alpha\'s sheet (spec/app/notes/actions.md, "Share reviews the saved note before an explicit destination receives its text"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
     const world = scene();
     const { alpha, runtime } = await openNotesFromHome(world);
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
@@ -468,7 +495,13 @@ describe("Notes", () => {
         expect(document.body.textContent).toContain("Note text copied.");
         expect(options().map((item) => item.textContent?.trim())).toEqual(["Share", "Unpin", "Delete"]);
       });
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+      await drawn(() => options()[0]?.click());
+      await pressOnTop("Copy text");
+      await rendered(() => expect(copy).toHaveBeenCalledTimes(2));
       await hardware("back");
+      await hardware("back");
+      await until(alpha, alpha.runtime, Shell, (where) => where.assistant === "Bar");
       await rendered(() => expect(menu()).toBeNull());
       await press("Done");
       await until(alpha, runtime, Editor, (state) => !state.showing);
@@ -676,6 +709,7 @@ describe("Notes", () => {
     await until(alpha, ask, Composer, (state) => state.slot === "Open");
     await control("Ask Alpha about this transcript");
     await press("Ask Alpha about this transcript");
+    await until(alpha, runtime, Shell, (state) => state.assistant === "Sheet");
     await until(alpha, ask, Conversation, (state) => state.ready && state.context.selected);
     world.ask.nextReplyChunks = ["The door closes at dusk."];
     const before = world.notes.notes.find((one) => one.id === noteId);

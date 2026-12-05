@@ -1,7 +1,6 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 import { describe, expect, it } from "vitest";
 import {
-  IosElizaAgentHost,
   formatDirectLlmEngineLabel,
   loadIosPairedMacName,
   parseAlphaPairingUri,
@@ -12,6 +11,7 @@ import {
   type ElizaLocalLlmPlugin,
   type ElizaLocalLlmStatusResponse,
 } from "../src/platform/index.vibe";
+import { IosElizaAgentHost } from "../src/platform/iosAgentRuntime.ts";
 import { doneEvent, foundationText, framesAbortedOnceStarted, freshIosStores, nativeListeners, nativeStreamStart, readyLocalModel, sseEvents, type StreamDone } from "./fakes/ios.ts";
 
 function createFakeFoundationModel(calls: string[]): AppleFoundationModelPlugin {

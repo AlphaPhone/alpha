@@ -15,7 +15,7 @@ import type { Resident } from "../runtime/ui.tsx";
 import { useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { fromAreas, latestTime, type MailStatus, named, openRoutedCard, others } from "./cards.vibe";
-import { messagingStateOf, renderMessagingCard } from "./MessagingCards.tsx";
+import { renderMessagingCard } from "./MessagingCards.tsx";
 
 const where: Readonly<Record<Cards.Origin, string>> = { PhoneCalendar: "Calendar", AgentCalendar: "Alpha", Reminder: "Reminder" };
 
@@ -110,7 +110,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
   return useMemo(() => {
     if (!state || !shell || now === undefined) return { cards: [], settled: false };
     const answered = state.calendar.source !== "Unanswered" && state.agent.source !== "Unanswered";
-    const told = others(given, shell.image, messagingStateOf(messaging.cards.Telegram), messagingStateOf(messaging.cards.Slack));
+    const told = others(given, shell.image, messaging.cards.Telegram, messaging.cards.Slack);
     const latest = now;
     const open = (kind: Cards.Kind) => {
       if (kind === "MailCard" || beside) {

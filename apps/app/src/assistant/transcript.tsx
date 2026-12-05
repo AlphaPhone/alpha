@@ -5,7 +5,7 @@ import {
 } from "@repo/ui";
 import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
-import { FileText, FileWarning } from "lucide-react";
+import { ChevronRight, FileText, FileWarning } from "lucide-react";
 import { type FormEvent, type ReactNode, memo, useCallback, useDeferredValue, useId, useMemo } from "react";
 import { type Conversation as Talking, Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
 import { askable, inFlight, pending } from "../../gen/app__assistant.ts";
@@ -13,7 +13,7 @@ import { useMachine as useConversation } from "../../gen/app__assistant.react.ts
 import { loading as pageLoading, sendResumesFollowing } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
-import { offerShown, reviewCardAnchor, reviewShown } from "../../gen/app__assistant__cards.ts";
+import { draftDrawnAtFoot, offerShown, reviewCardAnchor, reviewShown } from "../../gen/app__assistant__cards.ts";
 import { type Composer as Writing, type Event as ComposerEvent, Machine as ComposerMachine } from "../../gen/app__assistant__composer.effect.vibe";
 import { enabled as composerAllows, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
@@ -22,8 +22,9 @@ import { useMachine as useReply } from "../../gen/app__assistant__reply.react.ts
 import { Machine as ShellMachine, showing } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { shownInAskAlpha } from "../../gen/app__calendar__agent.ts";
-import { AskedRequest, asked, boundIn, filedBy } from "../calendar/asked.ts";
-import { displayNumber } from "../comms/index.vibe";
+import { AskedRequest, boundIn, filedBy } from "../calendar/asked.ts";
+import { CalendarReviews } from "../calendar/reviews.vibe";
+import { callerInitials, displayNumber } from "../comms/index.vibe";
 import { handToMaps } from "../maps/handoff.ts";
 import { cardPlaceShown, mapsCardDirections, openMapsDirections } from "./maps-context.vibe";
 import { currentSurface } from "../surface.ts";
@@ -36,6 +37,7 @@ import { HeldConversation, useMessageRows, useSeen } from "./history.tsx";
 import { mapsCardQuery } from "./maps-cards.tsx";
 import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
 import { holdMessagePress } from "./message-actions.vibe";
+import { NewContactReview } from "./NewContactReview.tsx";
 import { ReplyFailure, UntoldSteps } from "./ReplyFailure.tsx";
 import {
   actionsOf, actionUnits, type RecordingSummary, reviewRecordingSummary, saveRecordingSummary, summaryActions, summaryUnits,
@@ -69,7 +71,8 @@ function turnOf(talking: Talking, label: string, writing: boolean, live: boolean
 /** A phone step Alpha asks the owner to review, drawn again only when the card changes. */
 const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { runtime: AssistantProps["runtime"]; card: MediaCard; withdrawn: boolean }) {
   if (withdrawn) return <AssistantCard settled card={{ kind: "decision", variant: "proposal", title: card.title, detail: `${card.detail.replace(/\.$/u, "")}. Withdrawn because the screen changed. Ask again from this screen.` }} />;
-  const decide = (approve: boolean, confirmation?: "Tap") => void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation)));
+  const decide = (approve: boolean, confirmation?: "Tap", contactCreateMode?: "save" | "edit") =>
+    void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation, contactCreateMode)));
   const deciding = card.decision === "Deciding";
   const unavailable = card.decision === "Unconfirmed";
   const text = card.operation.type === "sms_send" ? { body: card.operation.body, recipients: card.operation.recipients }
@@ -77,26 +80,53 @@ const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { 
       ? { body: card.operation.body ?? "", recipients: card.phone?.tag === "Exact" ? [card.phone.selected.number]
         : "target" in card.operation && card.operation.target.kind === "number" ? [card.operation.target.number] : [] }
       : undefined;
-  const line = card.sms?.subscription ?? card.composeLine?.subscription;
+  const line = card.sms !== undefined
+    ? (card.sms.multiple ? card.sms.subscription : undefined)
+    : card.composeLine?.multiple ? card.composeLine.subscription : undefined;
+  const newContactCard = card.operation.type === "contact_create" && card.notice === undefined;
   const textCard = text !== undefined && card.phone?.tag !== "Choices" && card.phone?.tag !== "Unavailable" && card.notice === undefined;
-  const decisionCard = text === undefined && card.phone?.tag !== "Choices" && card.phone?.tag !== "Unavailable" && card.notice === undefined;
+  const decisionCard = !newContactCard && text === undefined && card.phone?.tag !== "Choices" && card.phone?.tag !== "Unavailable" && card.notice === undefined;
   return (
     <div className="grid gap-2" aria-busy={deciding}>
       {card.phone?.tag === "Choices" ? (
-        <div role="group" aria-label="Choose a phone number" className="grid gap-2 rounded-sheet bg-secondary p-3">
-          <p className="font-semibold">Choose a number for {namedReviewQuery(card.operation)}</p>
-          {card.phone.options.map((choice, index) => (
-            <Button key={`${choice.contact}\n${choice.number}`} variant="ghost" className="h-auto min-h-11 justify-start text-left whitespace-normal" disabled={card.decision !== undefined}
-              onClick={() => void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.choosePhone(card, index)))}>
-              {choice.name} · {displayNumber(choice.number)}
-            </Button>
-          ))}
-          {card.phone.more && <p className="text-sm text-muted-foreground">More contacts matched</p>}
+        <div role="group" aria-label="Choose a phone number" className="grid gap-2.5 rounded-tile bg-secondary p-3.5">
+          <p className="text-sm font-semibold text-foreground">Choose a number for {namedReviewQuery(card.operation)}</p>
+          <div className="grid gap-1.5">
+            {card.phone.options.map((choice, index) => (
+              <Button
+                key={`${choice.contact}\n${choice.number}`}
+                variant="outline"
+                className="h-auto min-h-14 w-full justify-start gap-3 rounded-action border-border/80 bg-background px-3.5 py-2.5 text-left whitespace-normal shadow-sm"
+                disabled={card.decision !== undefined}
+                onClick={() => void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.choosePhone(card, index)))}
+              >
+                <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-bold text-foreground">
+                  {callerInitials(choice.name)}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate text-sm font-semibold text-foreground">{choice.name}</span>
+                  <span className="text-xs font-normal text-muted-foreground tabular-nums">{displayNumber(choice.number)}</span>
+                </span>
+                <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              </Button>
+            ))}
+          </div>
+          {card.phone.more && <p className="text-xs text-muted-foreground">More contacts matched</p>}
         </div>
       ) : card.phone?.tag === "Unavailable" ? (
         <Alert role="status">{card.phone.reason}</Alert>
       ) : card.notice !== undefined ? (
         <Alert role="status">{`${card.title}: ${card.detail}. ${card.notice}`}</Alert>
+      ) : card.operation.type === "contact_create" ? (
+        <NewContactReview
+          review={card.id}
+          contact={card.operation.contact}
+          canSave={card.contactWritable !== false && !unavailable}
+          disabled={deciding}
+          onSave={unavailable ? undefined : () => decide(true, "Tap", "save")}
+          onEdit={unavailable ? undefined : () => decide(true, "Tap", "edit")}
+          onDecline={unavailable ? undefined : () => decide(false)}
+        />
       ) : text !== undefined ? (
         <SmsReviewCard review={card.id} body={text.body}
           to={card.phone?.tag === "Exact" ? card.phone.selected.name : card.recipientName ?? text.recipients.map(displayNumber).join(", ")}
@@ -114,7 +144,7 @@ const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { 
       )}
       {unavailable
         ? <Alert role="status">Decision unconfirmed · Check Activity</Alert>
-        : !textCard && !decisionCard && <Button className="justify-self-end" variant="ghost" disabled={deciding} onClick={() => decide(false)}>Decline</Button>}
+        : !textCard && !decisionCard && !newContactCard && <Button className="justify-self-end" variant="secondary" size="sm" disabled={deciding} onClick={() => decide(false)}>Decline</Button>}
     </div>
   );
 });
@@ -247,21 +277,21 @@ const shownSeen = (seen: Seen) => ({
 });
 
 // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
-function mediaAnchor(card: MediaCard, drawn: ReadonlyArray<{ readonly id: string; readonly author: "owner" | "alpha" }>): string | undefined {
-  const offerReply = card.offeredBy?.reply;
+/** The drawn row a review card stands under: the reply that offered it, the reply to the request that asked for it, or that request; none sends it to the foot. */
+function cardAnchor(offerReply: string | undefined, request: string, drawn: ReadonlyArray<{ readonly id: string; readonly author: "owner" | "alpha" }>): string | undefined {
   const offerReplyDrawn = offerReply !== undefined && drawn.some((row) => row.id === offerReply);
-  const askedAt = drawn.findIndex((row) => row.id === card.message);
+  const askedAt = drawn.findIndex((row) => row.id === request);
   const next = askedAt >= 0 ? drawn[askedAt + 1] : undefined;
   const requestReplyDrawn = next !== undefined && next.author === "alpha";
   switch (reviewCardAnchor(offerReplyDrawn, askedAt >= 0, requestReplyDrawn)) {
     case "OfferReply": return offerReply;
     case "RequestReply": return next?.id;
-    case "RequestMessage": return card.message;
+    case "RequestMessage": return request;
     case "TranscriptFoot": return undefined;
   }
 }
 
-interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageActions" | "calendarReview"> {
+interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageActions" | "calendarReview" | "contactReview" | "availabilityReview" | "messagingDrafts"> {
   canReadAloud: boolean;
   onPreview?: (file: Attached) => void;
   /** Whether the conversation is open: its messages can be held and voice interim shows. */
@@ -281,7 +311,7 @@ interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageA
  * keystroke in the composer, which changes none of it, never draws it again. The reply grows at a lower priority than
  * typing, so a streamed token never holds up a keystroke; a reply put away, or written again from its start, shows at once.
  */
-export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, canReadAloud, onPreview, open, visible, interim, retry, briefing, draftCard }: LiveTranscriptProps) {
+export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, contactReview, availabilityReview, messagingDrafts, canReadAloud, onPreview, open, visible, interim, retry, briefing, draftCard }: LiveTranscriptProps) {
   const conversation = useConversation(runtime);
   const chats = useChats(runtime);
   const writing = useComposer(runtime, whole, sameForRows).state;
@@ -294,7 +324,8 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const replyWords = useMemo(() => replyBlocks(reply, true).words, [reply]);
   const [talking, shown] = [conversation.state, chats.state];
   const replying = talking === undefined || inFlight(talking.turn);
-  const calendar = useStore(asked);
+  const filings = useMemo(() => runtime.runSync(CalendarReviews).asked, [runtime]);
+  const calendar = useStore(filings);
   const holdMessage = useCallback((held: () => void) => {
     const fiber = runtime.runFork(holdMessagePress(held));
     return () => fiber.interruptUnsafe();
@@ -352,14 +383,26 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const onOpenLink = messageActions?.openLink;
   // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
   const writingReply = useMemo(() => replyWords !== "" || seen.replyUntold.length > 0 ? [{
-    id: "reply", author: "alpha", text: replyWords, onOpenLink,
+    id: "reply", author: "alpha", text: replyWords, streaming: true, onOpenLink,
     ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
   } as const] : [], [onOpenLink, replyWords, seen.replyUntold]);
   // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
   const stepsShown = useMemo(() => !writingNow || seen.steps.length < 2 ? [] : [{
     id: "steps", author: "alpha", text: "", children: <AssistantSteps steps={seen.steps} />,
   } as const], [seen.steps, writingNow]);
-  const standing = useMemo(() => draftCard ? <DraftCard runtime={runtime} board={board} /> : undefined, [board, draftCard, runtime]);
+  const sensitive = talking?.context.sensitive === true;
+  const standing = useMemo(() => {
+    const inlineSlots = !sensitive && (contactReview !== undefined || availabilityReview !== undefined || messagingDrafts !== undefined);
+    if (!inlineSlots && !draftCard) return undefined;
+    return (
+      <>
+        {!sensitive ? contactReview : null}
+        {!sensitive ? availabilityReview : null}
+        {!sensitive ? messagingDrafts : null}
+        {draftCard ? <DraftCard runtime={runtime} board={board} /> : null}
+      </>
+    );
+  }, [availabilityReview, board, contactReview, draftCard, messagingDrafts, runtime, sensitive]);
   const returnToOriginal = useCallback(() => {
     const now = runtime.runSyncExit(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
     if (now._tag === "Success" && shown !== undefined) void sendChats({ type: "returnToOriginal", ...freedom(replying, holds(now.value), shown.chosen) });
@@ -399,7 +442,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const filer = calendar.shown === "ChangeEnded" ? filedBy(calendar, shown.chosen) : undefined;
   const drawn = [...rows.messages, ...(rows.messagesAfterLater ?? [])];
   const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
-  const mediaAnchors = new Map(activeMedia.map(({ card }) => [card.id, mediaAnchor(card, drawn)]));
+  const mediaAnchors = new Map(activeMedia.map(({ card }) => [card.id, cardAnchor(card.offeredBy?.reply, card.message, drawn)]));
   // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it"
   const notes = talking.context.sensitive ? [] : seen.mediaNotes.filter((note) => note.conversation === shown.chosen);
   const currentConversationId = board.known(shown.chosen)?.record.id;
@@ -411,19 +454,18 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     text: "",
     children: <EmailDraftReview runtime={runtime} board={board} offer={item} />,
   });
-  const emailDrawn = (item: EmailDraftOffer) => drawn.some((row) => row.id === item.message);
+  const emailAnchors = new Map(emailOffers.map((item) => [item.id, cardAnchor(item.message, item.id, drawn)]));
   const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
   const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
   const under = (placed: typeof rows.messages) => activeMedia.length === 0 && notes.length === 0 && emailOffers.length === 0 && endedUnder === undefined ? placed : placed.flatMap((row) => {
     const anchoredMedia = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === row.id).map(mediaRow);
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
-    const emailCards = emailOffers.filter((item) => emailDrawn(item) && item.message === row.id).map(emailRow);
+    const emailCards = emailOffers.filter((item) => emailAnchors.get(item.id) === row.id).map(emailRow);
     const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
     return [...(offer ? [row] : []), ...anchoredMedia, ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
   const unplacedMediaCards = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === undefined).map(mediaRow);
-  const newestReply = newest ? lines.findLast((line) => !line.mine)?.id : undefined;
-  const unplacedEmailDrafts = emailOffers.filter((item) => !emailDrawn(item) && item.message === newestReply).map(emailRow);
+  const unplacedEmailDrafts = emailOffers.filter((item) => draftDrawnAtFoot(item.status === "pending", emailAnchors.get(item.id) !== undefined)).map(emailRow);
   const offer = seen.recordingSummary;
   const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
     && lines.some((line) => !line.mine && line.id === offer.message)
@@ -433,7 +475,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const failure = seen.failure;
   const liveFix = failure?.kind === "OutOfFunds" ? "FundingFix" : failure?.fix ?? "NoFix";
   const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
-  const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
+  const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live runtime={runtime} onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
   return (
     <HeldConversation runtime={runtime}>
       <AssistantTranscript

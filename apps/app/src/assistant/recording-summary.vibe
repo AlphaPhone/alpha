@@ -1,6 +1,7 @@
 // spec/app/assistant/cards.md, "The owner reviews the summary before it can be saved"; spec/app/assistant/cards.md, "A summary saved, or perhaps saved, is never saved again"
 import { noteLimits, parseNoteFormat, sameJson, type StickyNote } from "@elizaos/plugin-notes-client"
 import * as Cards from "../../gen/app__assistant__cards.effect.vibe"
+import { fileReceipt } from "../../gen/_machine.ts"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
 import { sameArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
@@ -94,7 +95,8 @@ export effect function saveRecordingSummary(offer: RecordingSummary, text: strin
   const board = (try Talk).board
   if (board.snapshot().recordingSummary !== offer) return
   const started = offer.machine.send({ type: "saveToNotes" }) catch () => undefined
-  const save = started?.out.find((one) => one.tag === "SaveNote")
+  if (started === undefined) return
+  const save = started.out.find((one) => one.tag === "SaveNote")
   if (save?.tag !== "SaveNote") return
   const result = effect {
     const refused = { confirmed: false, known: true }
@@ -112,5 +114,6 @@ export effect function saveRecordingSummary(offer: RecordingSummary, text: strin
     if (confirmed) try ignore((try Notes).send({ type: "storeChanged" }, From.phone))
     return { confirmed, known: confirmed }
   } catch (error) => ({ confirmed: false, known: error.known })
+  if (result.confirmed) fileReceipt("app__assistant__cards", "SaveNote", started)
   try ignore(offer.machine.send({ type: "noteSaved", ticket: save.ticket, ...result }))
 }

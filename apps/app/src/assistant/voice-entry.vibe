@@ -7,11 +7,16 @@ import { Machine as Comms } from "../../gen/app__phone__comms.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
+import { boundIn } from "../calendar/asked.ts"
+import { CalendarReviews } from "../calendar/reviews.vibe"
 import { CommsPrompts } from "../comms/index.vibe"
 import { Device, VoiceBridge, attachOverlayEvents, type OverlayShowDetail } from "../platform/index.vibe"
-import { contained, started, untimed } from "../runtime/index.vibe"
+import { contained, shelfChanges, started, untimed } from "../runtime/index.vibe"
 import { keyboardVoice } from "../shell/index.vibe"
+import { SlackDesk } from "../slack/desk.vibe"
 import { currentSurface } from "../surface.ts"
+import { TelegramDesk } from "../telegram/desk.vibe"
+import { hasPendingEmailDraft } from "./pending-reviews.vibe"
 import { Talk } from "./talk.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -78,29 +83,61 @@ export const spokenReviewNotice = started(effect {
   const conversation = try Conversation
   const chats = try Chats
   const { board } = try Talk
-  const reviews = Stream.callback<void>((queue) => acquireRelease(sync(() => {
-    let previous = board.snapshot().media
+  const telegramDesk = Option.getOrUndefined(try Effect.serviceOption(TelegramDesk))
+  const slackDesk = Option.getOrUndefined(try Effect.serviceOption(SlackDesk))
+  const boardReviews = Stream.callback<void>((queue) => acquireRelease(sync(() => {
+    let previousMedia = board.snapshot().media
+    let previousEmails = board.snapshot().emailDrafts
     return board.subscribe(() => {
-      const current = board.snapshot().media
+      const snap = board.snapshot()
+      if (snap.media === previousMedia && snap.emailDrafts === previousEmails) return
+      previousMedia = snap.media
+      previousEmails = snap.emailDrafts
+      Queue.offerUnsafe(queue, undefined)
+    })
+  }), (off) => sync(off)))
+  const calendarAsks = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))?.asked
+  const calendarReviews = calendarAsks === undefined ? Stream.empty : Stream.callback<void>((queue) => acquireRelease(sync(() => {
+    let previous = calendarAsks.snapshot()
+    return calendarAsks.subscribe(() => {
+      const current = calendarAsks.snapshot()
       if (current === previous) return
       previous = current
       Queue.offerUnsafe(queue, undefined)
     })
   }), (off) => sync(off)))
+  const telegramReviews = telegramDesk === undefined
+    ? Stream.empty
+    : Stream.as(Stream.changes(Stream.map(shelfChanges(telegramDesk.shown), (shown) => shown.proposal?.id ?? 0)), undefined)
+  const slackReviews = slackDesk === undefined
+    ? Stream.empty
+    : Stream.as(Stream.changes(Stream.map(shelfChanges(slackDesk.shown), (shown) => shown.drafts.filter((d) => d.phase === "open").map((d) => `${d.id}:${d.revision}`).join(","))), undefined)
   const pages = Stream.changes(Stream.map(chats.changes, (state) => state.chosen))
   const shown = Stream.changes(Stream.map(conversation.changes, (state) => state.context.revision))
   const pending = Stream.changes(Stream.map(voice.changes, (state) => state.reviewPending ? state.session : 0))
-  const changes = Stream.merge(reviews, Stream.as(Stream.mergeAll([pages, shown, pending], { concurrency: "unbounded" }), undefined))
+  const changes = Stream.mergeAll([
+    boardReviews, calendarReviews, telegramReviews, slackReviews,
+    Stream.as(Stream.mergeAll([pages, shown, pending], { concurrency: "unbounded" }), undefined),
+  ], { concurrency: "unbounded" })
   try Stream.runForEach(changes, effect () => {
     const state = try voice.get()
     if (!Voice.canReviewSettled(state)) return
     const page = (try chats.get()).chosen
     const context = (try conversation.get()).context
-    const cards = board.snapshot().media
-    const remains = !context.sensitive && cards.some((card) => card.conversation === page && card.revision === context.revision
+    const snap = board.snapshot()
+    const cards = snap.media
+    const emailDrafts = snap.emailDrafts
+    const conversationId = board.known(page)?.record.id
+    const cal = calendarAsks?.snapshot()
+    const hasMedia = cards.some((card) => card.conversation === page && card.revision === context.revision
       && (card.spoken?.session ?? card.spokenSms?.session) === state.session)
+    const hasEmail = hasPendingEmailDraft(board, page, conversationId)
+    const hasCalendar = cal?.shown === "ChangeUnderWay" && boundIn(cal, page) !== undefined
+    const hasTelegram = telegramDesk?.shown.get().proposal !== undefined
+    const hasSlack = slackDesk?.shown.get().drafts.some((d) => d.phase === "open") === true
+    const remains = !context.sensitive && (hasMedia || hasEmail || hasCalendar || hasTelegram || hasSlack)
     if (!remains) try contained(voice.send({ type: "reviewSettled" }, (live) => live.session === state.session
-      && Voice.canReviewSettled(live) && board.snapshot().media === cards), "clearing the settled Talk review")
+      && Voice.canReviewSettled(live) && board.snapshot().media === cards && board.snapshot().emailDrafts === emailDrafts), "clearing the settled Talk review")
   })
 }, "following the exact Talk reviews shown in chat")
 

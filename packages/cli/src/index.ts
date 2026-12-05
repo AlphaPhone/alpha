@@ -47,7 +47,6 @@ export {
   LOCAL_MODELS_DEVICE_ROOT,
   SELF_TEST_RECEIVER_COMPONENT,
   SELF_TEST_REPORT_DEVICE_PATH,
-  SHARED_PREFS_DEVICE_PATH,
   SYSTEM_UPDATER_PACKAGE,
   buildPixelDeploySteps,
   discoverLocalModels,
@@ -57,7 +56,6 @@ export {
   parsePixelPackageSummary,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
-  renderSharedPrefsXml,
   resolveBackupPaths,
   type CoreBackupPaths,
   type DiscoveredLocalModel,
@@ -92,6 +90,7 @@ export {
 } from "./commands/alpha-next-walkthrough-render.ts";
 export {
   cssLengthToDp,
+  findWoff2Decompressor,
   generateAndroidResources,
   oklchToHex,
   parseAlphaDesignTokens,
@@ -107,6 +106,7 @@ export {
   type TokenSyncTarget,
 } from "./commands/alpha-next-tokens.ts";
 export {
+  resolveAapt2Path,
   scanSecurityInvariants,
   validateSuiteManifest,
   type Aapt2CheckResult,

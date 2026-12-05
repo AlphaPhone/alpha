@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Crisp geometric Alpha mark suitable for Android Settings IA_SETTINGS injection and monochrome tinting -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.15,4.2C11.48,3.45 12.52,3.45 12.85,4.2L19.1,18.45C19.39,19.11 18.91,19.85 18.19,19.85H16.32C15.9,19.85 15.52,19.6 15.36,19.21L14.08,16.15H9.92L8.64,19.21C8.48,19.6 8.1,19.85 7.68,19.85H5.81C5.09,19.85 4.61,19.11 4.9,18.45L11.15,4.2ZM12,8.55L10.62,13.95H13.38L12,8.55Z" />
+</vector>

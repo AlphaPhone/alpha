@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode } from "react";
+import type { FocusEvent, FormEvent, ReactNode } from "react";
 import { CircleAlert, UserRound, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
@@ -18,7 +18,7 @@ export type InboxRecipientFieldProps = {
   value: string;
   /** Called with the text as it is typed. */
   onValueChange: (value: string) => void;
-  /** Adds the address typed, when it is submitted. */
+  /** Adds the address typed, when it is submitted or focus leaves the line. */
   onAdd: (address: string) => void;
   /** Removes a recipient. */
   onRemove: (address: string) => void;
@@ -38,10 +38,18 @@ export const inboxLineButton = cn(focusRing, "flex size-11 shrink-0 items-center
  * @model spec/app/inbox/drafts.md
  */
 export function InboxRecipientField({ label, recipients, value, onValueChange, onAdd, onRemove, onPickContact, trailing }: InboxRecipientFieldProps) {
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
+  const add = () => {
     const address = value.trim();
     if (address) onAdd(address);
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    add();
+  };
+  const leave = (event: FocusEvent<HTMLInputElement>) => {
+    const next = event.relatedTarget;
+    if (next instanceof Element && (event.currentTarget.closest('[role="group"]')?.contains(next) || next.closest("[data-recipient-choices]"))) return;
+    add();
   };
   return (
     <div role="group" aria-label={label} className={cn("flex items-start gap-2 border-b border-border", label === "To" ? "min-h-13 py-1.5" : "min-h-11 py-0.75")}>
@@ -69,6 +77,7 @@ export function InboxRecipientField({ label, recipients, value, onValueChange, o
             autoComplete="off"
             value={value}
             onChange={(event) => onValueChange(event.target.value)}
+            onBlur={leave}
             className={cn(focusRing, "min-h-11 w-full rounded-sm bg-transparent p-0 text-md leading-tight text-foreground placeholder:text-muted-foreground")}
           />
         </form>

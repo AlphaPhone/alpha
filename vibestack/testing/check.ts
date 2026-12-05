@@ -188,7 +188,30 @@ export async function tests(
           said.push([true, "tests", "pass: the test runner recorded success for these inputs"]);
           return said;
         }
-      } catch { /* no matching successful test run */ }
+      } catch {
+        void 0;
+      }
+      try {
+        const cacheDir = path.dirname(testReceipt(root, mode));
+        const shardFiles = fs.existsSync(cacheDir)
+          ? fs.readdirSync(cacheDir).filter((name) => name.startsWith(`test-result-${mode}-shard-`) && name.endsWith(".json"))
+          : [];
+        const byCount = new Map<number, Set<number>>();
+        for (const name of shardFiles) {
+          const parsed = JSON.parse(fs.readFileSync(path.join(cacheDir, name), "utf8")) as { fingerprint?: string; shard?: number; count?: number };
+          if (parsed.fingerprint === fingerprint && Number.isInteger(parsed.shard) && Number.isInteger(parsed.count) && parsed.count! >= 1 && parsed.shard! >= 1 && parsed.shard! <= parsed.count!) {
+            const set = byCount.get(parsed.count!) ?? new Set<number>();
+            set.add(parsed.shard!);
+            byCount.set(parsed.count!, set);
+          }
+        }
+        if ([...byCount.entries()].some(([count, shards]) => shards.size === count)) {
+          said.push([true, "tests", "pass: the test runner recorded success for these inputs"]);
+          return said;
+        }
+      } catch {
+        void 0;
+      }
     }
     const runTests = async (): Promise<Reported<"tests">> => {
       const { NODE_TEST_CONTEXT: _, ...env } = process.env;

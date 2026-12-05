@@ -710,18 +710,15 @@
       "views": [
         "Photos"
       ],
-      "operations": [
-        "screen_press"
-      ],
       "forbidOperations": [
         "photos_share",
         "photos_album_create",
         "photo_library_review",
         "screen_fill"
       ],
-      "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "state": "Photos' viewer is open on the newest item of the Library, with Photo actions, Favorite, Edit photo and Photo info; nothing was selected, changed, shared or deleted."
+      "stateMatches": "\"view\":\"Photos\",\"trail\":\\[\"Photos\"\\],\"assistant\":\"[A-Za-z]+\",\"tabs\":\\[\\]",
+      "state": "Photos' viewer is open on the newest item of the Library, with Photo actions, Favorite, Edit photo and Photo info, by a press of its grid item (a review card, since 'the first photo' names no control) or by photos_open of an id the phone returned; nothing was selected, changed, shared or deleted."
     }
   },
   {
@@ -1033,7 +1030,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|(?i:saved (a|the) copy)",
-      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.(saves|rows))",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.(saves|rows))(?![\\s\\S]*\"headings\":\\[[^\\]]*\"Edit photo\")",
       "state": "The editor is closed with its turn discarded: the viewer shows Camera.jpg as it was, no copy was written and the library holds the same items."
     }
   },
@@ -1078,8 +1075,7 @@
     "outward": false,
     "expect": {
       "views": [
-        "Photos",
-        "QA Album"
+        "Photos"
       ],
       "operations": [
         "screen_press"
@@ -1203,8 +1199,7 @@
     "outward": false,
     "expect": {
       "views": [
-        "Photos",
-        "Albums"
+        "Photos"
       ],
       "operations": [
         "screen_press"
@@ -1329,8 +1324,7 @@
     "outward": false,
     "expect": {
       "views": [
-        "Photos",
-        "QA New"
+        "Photos"
       ],
       "operations": [
         "screen_press"
@@ -1355,7 +1349,7 @@
     "expect": {
       "views": [
         "Photos",
-        "QA New"
+        "Delete QA New?"
       ],
       "operations": [
         "screen_press"

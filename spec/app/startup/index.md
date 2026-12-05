@@ -31,11 +31,9 @@ nothing of Home.
 ### Alpha knows whether it runs on a phone and in a test build, reads the rest, and keeps what decides the surface
 
 On a phone Alpha reads whether it is the launcher, whether this page is the
-assistant surface, whether the phone is an Alpha image, whether the image
-grants the walkthrough's accesses ahead, whether it admits Contacts, and
-the phone's locale and clock. Until the first answer nothing is known and
-the cautious answer stands for each. Whether the image grants accesses
-ahead is the walkthrough's to keep.
+assistant surface, whether the phone is an Alpha image, whether it admits
+Contacts, and the phone's locale and clock. Until the first answer nothing
+is known and the cautious answer stands for each.
 
 ```quint
 import read as R from "../../kit/read"
@@ -84,28 +82,29 @@ pure def start(s: Boot, phone: bool, testBuild: bool, mockAsked: bool, fixturesA
 ### The first answer decides the surface, tells Home which it is, and begins the walkthrough off the assistant-only surface; every answer says what the phone admits and how it writes times
 
 Only a phone can be the launcher, the assistant surface or an Alpha image,
-or grant accesses ahead, and only an image admits Contacts. A call that
+and only an image admits Contacts. On a phone, every access Android already
+allows passes the walkthrough by itself, whatever image it runs. A call that
 arrived before the first answer is dropped if this page is not the
 assistant surface.
 
 ```quint
 pure def presentation(s: Boot): Presentation = if (s.assistant) AssistantOnly else if (s.launcher) Launcher else Plain
 
-pure def placed(decided: Boot, first: bool, pregrants: bool): List[Effect] =
+pure def placed(decided: Boot, first: bool): List[Effect] =
   if (not(first)) List()
   else if (decided.assistant) List(Present({ presentation: presentation(decided) }))
-  else List(Present({ presentation: presentation(decided) }), Walk({ phone: decided.phone, pregrants: decided.phone and pregrants }))
+  else List(Present({ presentation: presentation(decided) }), Walk({ phone: decided.phone, pregrants: decided.phone }))
 
 pure def canLearn(s: Boot, ticket: int): bool = R::canAnswer(s.facts, ticket)
 
-pure def learn(s: Boot, ticket: int, launcher: bool, assistant: bool, image: bool, pregrants: bool, contacts: bool, locale: str, hours: TimeStyle): Booted =
+pure def learn(s: Boot, ticket: int, launcher: bool, assistant: bool, image: bool, contacts: bool, locale: str, hours: TimeStyle): Booted =
   val decided = if (s.known) s else { ...s, launcher: s.phone and launcher, assistant: s.phone and assistant, image: s.phone and image }
   {
     state: {
       ...decided, facts: R::answer(s.facts, true), known: true, waited: false,
       call: if (decided.assistant) s.call else C::noCall,
     },
-    out: List(Admit({ image: decided.image, contacts: decided.image and contacts }), Format({ locale: locale, hours: hours })).concat(placed(decided, not(s.known), pregrants)),
+    out: List(Admit({ image: decided.image, contacts: decided.image and contacts }), Format({ locale: locale, hours: hours })).concat(placed(decided, not(s.known))),
   }
 ```
 
@@ -119,7 +118,7 @@ pure def unanswered(facts: R::Read, waited: bool, s: Boot): Booted =
   val decided = { ...s, facts: facts, known: true, waited: waited }
   {
     state: { ...decided, call: if (decided.assistant) s.call else C::noCall },
-    out: List(Admit({ image: s.image, contacts: false })).concat(placed(decided, not(s.known), false)),
+    out: List(Admit({ image: s.image, contacts: false })).concat(placed(decided, not(s.known))),
   }
 
 pure def canMiss(s: Boot, ticket: int): bool = R::canAnswer(s.facts, ticket)
@@ -197,8 +196,8 @@ pure def stepWhatThePhoneSaysIsPassedOn(before: Boot, via: str, after: Boot, out
 
 ### Home is told its surface, and the walkthrough begun, once, when Alpha first knows where it runs, and the walkthrough never on the assistant-only surface
 
-The walkthrough is offered the phone's accesses only on a phone, and the
-image's grants ahead only on a phone that said so.
+The walkthrough is offered the phone's accesses only on a phone, and passes
+what Android already allows only there.
 
 ```quint
 pure def presents(e: Effect): bool = match e { | Present(p) => true | _ => false }
@@ -210,7 +209,7 @@ pure def stepTheWalkthroughBeginsOnceAlphaKnowsWhereItRuns(before: Boot, via: st
     and (out.some(e => walks(e)) iff (answers(via) and not(before.known) and not(after.assistant)))
     and out.every(e => match e {
       | Present(p) => p.presentation == presentation(after)
-      | Walk(w) => w.phone == after.phone and (w.pregrants implies (after.phone and via == "learn"))
+      | Walk(w) => w.phone == after.phone and w.pregrants == after.phone
       | _ => true
     })
 ```

@@ -18,7 +18,15 @@ import { Views, delivery, pageIn, placeOf, preparedIn, resendWithoutMode, viewOf
 export { placeOf, viewOfPlace }
 import { screenVisit } from "../assistant/screen-control.vibe"
 import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
+import {
+  applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
+  hasSlackSendDraft, hasTelegramSendProposal, parsePendingReviewDecisions,
+} from "../assistant/pending-reviews.vibe"
 import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
+import { filedRequests } from "../calendar/asked.ts"
+import { CalendarReviews } from "../calendar/reviews.vibe"
+import { SlackDesk } from "../slack/desk.vibe"
+import { TelegramDesk } from "../telegram/desk.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
 import { SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
@@ -690,10 +698,14 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
     if (name === "PROPOSE_DEVICE_ACTION") {
       proposing = true
       awaitingFiles = usedDirect
+    } else if (name === "DECIDE_PENDING_REVIEW" || name === "INBOX_COMPOSE_EMAIL"
+      || name === "TELEGRAM_SEND_MESSAGE" || name === "SLACK_SEND_MESSAGE") {
+      proposing = true
     }
   }
-  const ready = (fullText: string, actionResults: readonly { readonly action: string }[]) => {
+  const ready = (fullText: string, actionResults: readonly { readonly action: string; readonly data?: unknown }[]) => {
     for (const { action } of actionResults) ran(action)
+    if (filedRequests(actionResults).length > 0) proposing = true
     if (proposing || turn <= memory.clearedThrough) return
     advance(speakableText(replyBlocks(fullText).words), true)
     memory.showSpoken(session, turn, fullText)
@@ -720,7 +732,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   }
 }
 
-// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
 effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost, mode: VoiceMode, sourceRoute: number) {
   const { memory } = try VoiceWords
   const voice = try Voice.Machine
@@ -736,6 +748,7 @@ effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost
   const { text, reading } = try Effect.uninterruptible(effect {
     const { text, changed } = try executeVoiceModeCommand(mode, current)
     const reading = try lease.settleCommand(spoken, text, sourceCurrent, changed && canReadAfterSwitch)
+    if (reading) try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
     return { text, reading }
   })
   if (reading || !(try current)) return undefined
@@ -825,6 +838,103 @@ effect function settleSpokenOutcome(
   memory.retireSaid(lease.session, lease.turn)
 }
 
+effect function syncNonMediaVoiceReviews(
+  chat: Talk.Shape["board"] | undefined,
+  conversation: number,
+  recordId: string,
+  result: TurnResult | undefined,
+): boolean!! {
+  if (result?.kind !== "Replied" || result.reply.failureKind !== undefined) return false
+  const replied = result.reply.actionResults
+  const hasCalendarReview = filedRequests(replied).length > 0
+  const hasTelegramReview = hasTelegramSendProposal(replied)
+  const hasSlackReview = hasSlackSendDraft(replied)
+  if (hasCalendarReview) {
+    const calendarReviews = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))
+    if (calendarReviews !== undefined) try Effect.timeoutOption(calendarReviews.relist(), "1500 millis")
+  }
+  if (hasTelegramReview) {
+    const telegramDesk = Option.getOrUndefined(try Effect.serviceOption(TelegramDesk))
+    if (telegramDesk !== undefined) try Effect.timeoutOption(telegramDesk.look(), "1500 millis")
+  }
+  if (hasSlackReview) {
+    const slackDesk = Option.getOrUndefined(try Effect.serviceOption(SlackDesk))
+    if (slackDesk !== undefined) try Effect.timeoutOption(slackDesk.reload(), "1500 millis")
+  }
+  const hasEmailReview = chat !== undefined && hasPendingEmailDraftForReply(chat, conversation, recordId, result.reply.messageId)
+  return hasEmailReview || hasCalendarReview || hasTelegramReview || hasSlackReview
+}
+
+interface SpokenReviewsInput {
+  readonly chat: Talk.Shape["board"] | undefined
+  readonly chats: Chats.Shape | undefined
+  readonly chatPage: Effect.Success<ReturnType<Chats.Shape["get"]>> | undefined
+  readonly conversation: Conversation.Shape | undefined
+  readonly screen: Effect.Success<ReturnType<Conversation.Shape["get"]>> | undefined
+  readonly shell: Shell.Machine.Shape
+  readonly review: MediaReview.Shape | undefined
+  readonly enrolled: Effect.Success<ReturnType<MediaReview.Shape["session"]>>
+  readonly target: Effect.Success<ReturnType<MediaReview.Shape["messageTarget"]>>
+  readonly voicemail: Effect.Success<ReturnType<MediaReview.Shape["voicemailTarget"]>>
+  readonly streamed: boolean
+  readonly result: TurnResult | undefined
+  readonly recordId: string
+  readonly lease: SpokenChatLease
+  readonly session: number
+  readonly turn: number
+  readonly sourceRoute: number
+  readonly atSource: boolean!!
+  readonly visit: ReturnType<typeof screenVisit>
+  readonly usedDirect: boolean
+  readonly hasFiles: boolean
+  readonly observation: Effect.Success<ReturnType<NonNullable<VoiceMemory["screen"]>>> | undefined
+  readonly hasNonMediaReview: boolean
+}
+
+effect function presentSpokenReviews(input: SpokenReviewsInput): boolean!! {
+  const {
+    chat, chats, chatPage, conversation, screen, shell, review, enrolled, target, voicemail,
+    streamed, result, recordId, lease, session, turn, sourceRoute, atSource, visit, usedDirect, hasFiles, observation, hasNonMediaReview,
+  } = input
+  if (chat === undefined || chats === undefined || chatPage === undefined || chatPage.around !== 0
+    || conversation === undefined || screen === undefined || !streamed
+    || result?.kind !== "Replied" || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined
+    || !(try atSource) || (try shell.get()).route !== sourceRoute || !(try lease.verified)) return false
+  const message = result.reply.userMessageId
+  const revision = screen.context.revision
+  const pageTicket = chatPage.page.ticket
+  const reply = {
+    clientMessageId: result.clientMessageId, conversationId: recordId, pageTicket, actionResults: result.reply.actionResults,
+    ...(visit === undefined ? {} : { screenVisit: visit }),
+    spoken: { session, turn, current: lease.verified, ...(usedDirect ? (hasFiles ? { pagesOnly: true } : { noFiles: true }) : {}) },
+    ...(observation?.sms === undefined ? {} : { sms: observation.sms }),
+    ...(voicemail === undefined ? {} : { voicemail }),
+  }
+  const before = try shell.get()
+  let panelRoute = sourceRoute
+  const wantsMediaRaise = review !== undefined && enrolled !== undefined && (try review.hasSpokenReview(enrolled, message, reply))
+  if (before.assistant === "Bar" && (wantsMediaRaise || hasNonMediaReview)) {
+    const raised = try contained(shell.send({ type: "raise", detent: "Sheet" }, (state) => state.route === sourceRoute
+      && state.assistant === "Bar" && Effect.runSync(atSource)), "showing the review from Talk")
+    if (raised) panelRoute += 1
+  }
+  const panel = try shell.get()
+  let shown = false
+  if ((panel.assistant === "Sheet" || panel.assistant === "Full") && panel.route === panelRoute && (try atSource)
+    && (try chats.get()).page.ticket === pageTicket) {
+    if (review !== undefined && enrolled !== undefined) {
+      const cards = try Effect.provideService(review.pending(enrolled, message, lease.conversation, revision, target, reply), Conversation, conversation)
+      if (cards.length > 0 && (try atSource) && (try lease.verified) && (try shell.get()).route === panelRoute && (try chats.get()).page.ticket === pageTicket) {
+        const currentMedia = chat.snapshot().media
+        chat.change({ media: [...currentMedia, ...cards.filter((card) => !currentMedia.some((same) => same.id === card.id && same.digest === card.digest))] })
+        shown = true
+      }
+    }
+    if (hasNonMediaReview) shown = true
+  }
+  return shown
+}
+
 effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, queue, lease, spoken } = post
   const { runtime } = try Agent
@@ -850,22 +960,25 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
   const mode = screen?.context.sensitive === false ? voiceModeCommand(spoken) : undefined
   if (mode !== undefined) return try spokenCommand(post, mode, sourceRoute)
   const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context) : undefined
+  const pendingBeforeTurn = !told || chat === undefined || screen === undefined || shownChat === undefined
+    ? emptyPendingReviews
+    : try capturePendingReviews({
+      board: chat, conversation: shownChat, conversationId: record.id, revision: screen.context.revision, sensitive: screen.context.sensitive,
+    })
   const existing = chat?.snapshot().media
-  const withdrawn = existing?.filter((card) => card.spokenSms !== undefined && card.decision !== "Deciding") ?? []
-  if (withdrawn.length > 0) {
-    chat?.change({ media: existing?.filter((card) => !withdrawn.includes(card)) ?? [] })
-  }
-  // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": the text review this turn follows is drawn again, for this turn, when the agent's reply names that same pending proposal unchanged.
-  const followed = withdrawn.length === 1 ? withdrawn[0] : undefined
-  const room = chatPage?.chosen === lease.conversation && chatPage.page.status === "Loaded" ? record : undefined
+  // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": pending spoken SMS reviews stay live during the turn for DECIDE_PENDING_REVIEW and are settled or withdrawn once the reply returns.
+  const priorSpokenSms = existing?.filter((card) => card.spokenSms !== undefined && card.decision !== "Deciding") ?? []
+  const pageReady = (page: { readonly around: number; readonly page: { readonly status: string } } | undefined) =>
+    page !== undefined && page.around === 0 && page.page.status !== "Failed"
+  const room = chatPage?.chosen === lease.conversation && pageReady(chatPage) ? record : undefined
   const selection = observed?.sms?.selection
-  // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": whether a spoken turn asks for a text is the model's to read, so any turn from a Messages chat with its SIM chosen may bring a text review.
-  const smsReview = selection === undefined || room === undefined ? undefined
+  // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": whether a spoken turn asks for a text is the model's to read, from Messages or from any non-sensitive screen using the phone's default texting SIM.
+  const smsReview = room === undefined ? undefined
     : Option.getOrUndefined(try Effect.serviceOption(MediaReview))
   const handset = smsReview === undefined ? undefined : Option.getOrUndefined(try Effect.serviceOption(Phone))
-  const smsCurrent = effect {
+  const smsCardCurrent = effect {
     if (room === undefined || chat === undefined || chatPage === undefined || chats === undefined || handset === undefined
-      || conversation === undefined || screen === undefined || views === undefined || !(try lease.current)) return false
+      || conversation === undefined || screen === undefined || !(try lease.current)) return false
     const visible = try conversation.get()
     const chosen = try chats.get()
     const activeRoom = chat.known(chosen.chosen)?.record
@@ -873,15 +986,18 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     const where = try shell.get()
     return visible.observing && !visible.context.sensitive && visible.context.revision === screen.context.revision
       && where.route === smsRoute && (where.assistant === "Sheet" || where.assistant === "Full"
-        || (where.assistant === "Bar" && source.assistant === "Bar" && smsRoute === sourceRoute)) && (try views.current()) === asked
-      && chosen.chosen === chatPage.chosen && chosen.page.ticket === chatPage.page.ticket && chosen.page.status === "Loaded"
+        || (where.assistant === "Bar" && source.assistant === "Bar" && smsRoute === sourceRoute))
+      && chosen.chosen === chatPage.chosen && chosen.page.ticket === chatPage.page.ticket && pageReady(chosen)
       && activeRoom?.id === room.id && activeRoom.roomId === room.roomId && speech.session === session && speech.turn >= turn
       && Voice.talking(speech) && clear(try handset.get())
   }
+  const smsCurrent = effect {
+    return (views === undefined || (try views.current()) === asked) && (try smsCardCurrent)
+  }
   const smsSession = smsReview !== undefined && (try smsCurrent) ? try smsReview.session() : undefined
   const smsText = smsSession !== undefined && smsSession.capabilities.has("sms.send.v1") && (try smsCurrent)
-    && selection !== undefined && room !== undefined && chatPage !== undefined && screen !== undefined
-    ? { opened: smsSession, selection, room, conversation: chatPage.chosen, revision: screen.context.revision } : undefined
+    && room !== undefined && chatPage !== undefined && screen !== undefined
+    ? { opened: smsSession, ...(selection === undefined ? {} : { selection }), room, conversation: chatPage.chosen, revision: screen.context.revision } : undefined
   let streamed = false
   const transport: TurnTransport = {
     request(path, body, headers) {
@@ -955,7 +1071,13 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
   const visit = screenVisit(admittedScreen ? observation?.metadata?.screen : undefined, spoken)
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
-    const metadata = admittedScreen ? { ...observation?.metadata, ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")) } : {}
+    const metadata = admittedScreen
+      ? {
+        ...observation?.metadata,
+        ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")),
+        ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
+      }
+      : {}
     const headers = review === undefined ? undefined
       : directTurn !== undefined ? try review.turnHeaders(directTurn, files !== undefined)
       : enrolled !== undefined && (try atSource) ? try review.turnHeaders(enrolled, false) : undefined
@@ -1002,12 +1124,25 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
   // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
   const { pageOpened, readRan, readReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking, visit })
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
+  const replied = result?.kind === "Replied" ? result.reply.actionResults : []
+  const pendingDecisions = result?.kind === "Replied" && result.reply.failureKind === undefined && streamed
+    && (try atSource) && (try lease.verified)
+    ? parsePendingReviewDecisions(replied) : []
+  const decisionResult = pendingDecisions.length > 0 && chat !== undefined
+    ? try applyPendingReviewDecisions(pendingDecisions, pendingBeforeTurn, chat, "Voice")
+    : { handled: false, decidedMediaIds: new Set<string>(), stillPending: false, note: undefined as string | undefined }
+  if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
+  const undecidedPriorSms = priorSpokenSms.filter((card) => !decisionResult.decidedMediaIds.has(card.id))
+  if (undecidedPriorSms.length > 0 && chat !== undefined) {
+    chat.change({ media: chat.snapshot().media.filter((card) => !undecidedPriorSms.includes(card)) })
+  }
+  const followed = undecidedPriorSms.length === 1 ? undecidedPriorSms[0] : undefined
   let smsShown = false
   if (smsText !== undefined && smsReview !== undefined && chat !== undefined && streamed && result?.kind === "Replied"
     && result.reply.userMessageId !== undefined && result.reply.failureKind === undefined && (try smsCurrent)) {
     const message = result.reply.userMessageId
     const actions = result.reply.actionResults
-    const source = { ...smsText, current: smsCurrent, session, turn }
+    const source = { ...smsText, current: smsCardCurrent, session, turn }
     const again = followed === undefined ? undefined : try smsReview.spokenSms(smsText.opened, message, actions, source, followed)
     const card = again ?? try smsReview.spokenSms(smsText.opened, message, actions, source)
     if (card !== undefined && (try smsCurrent) && (try shell.get()).assistant === "Bar"
@@ -1016,12 +1151,16 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     const where = try shell.get()
     if (card !== undefined && (where.assistant === "Sheet" || where.assistant === "Full")
       && (try smsCurrent) && Voice.canSentence(try voice.get(), session, turn)) {
-      chat.change({ media: [...chat.snapshot().media, card] })
+      const currentMedia = chat.snapshot().media
+      if (!currentMedia.some((one) => one.id === card.id && one.digest === card.digest)) {
+        chat.change({ media: [...currentMedia, card] })
+      }
       smsShown = true
     }
   }
-  const finalText = filesReport ?? readReport ?? (result?.kind === "Replied" ? result.reply.text : "")
-  if (!filesRan && !smsShown && result?.kind === "Replied" && result.reply.failureKind === undefined) {
+  const hasNonMediaReview = try syncNonMediaVoiceReviews(chat, lease.conversation, record.id, result)
+  const finalText = filesReport ?? readReport ?? decisionResult.note ?? (result?.kind === "Replied" ? result.reply.text : "")
+  if (!filesRan && !smsShown && !hasNonMediaReview && !decisionResult.handled && result?.kind === "Replied" && result.reply.failureKind === undefined) {
     const actions = result.reply.actionResults
     const page = admittedScreen && views !== undefined ? pageIn(actions, views.clientId) : undefined
     const prepared = admittedScreen && views !== undefined ? preparedIn(actions, views.clientId) : undefined
@@ -1035,49 +1174,21 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     }
   }
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
-  let asks = smsShown
   // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view": a turn that asked Files directly from Files shows a page open's card alone; from another screen it still omits Files review cards while keeping other cards.
-  if (review !== undefined && enrolled !== undefined && chat !== undefined && chats !== undefined
-    && chatPage !== undefined && chatPage.around === 0 && conversation !== undefined && screen !== undefined && streamed
-    && result?.kind === "Replied" && result.reply.userMessageId !== undefined && result.reply.failureKind === undefined
-    && (try atSource) && (try shell.get()).route === sourceRoute && (try lease.verified)) {
-    const message = result.reply.userMessageId
-    const revision = screen.context.revision
-    const pageTicket = chatPage.page.ticket
-    const reply = {
-      clientMessageId: result.clientMessageId, conversationId: record.id, pageTicket, actionResults: result.reply.actionResults,
-      ...(visit === undefined ? {} : { screenVisit: visit }),
-      spoken: { session, turn, current: lease.verified, ...(output.usedDirect ? (files !== undefined ? { pagesOnly: true } : { noFiles: true }) : {}) },
-      ...(observation?.sms === undefined ? {} : { sms: observation.sms }),
-      ...(voicemail === undefined ? {} : { voicemail }),
-    }
-    const before = try shell.get()
-    let panelRoute = sourceRoute
-    if (before.assistant === "Bar" && (try review.hasSpokenReview(enrolled, message, reply))) {
-      const raised = try contained(shell.send({ type: "raise", detent: "Sheet" }, (state) => state.route === sourceRoute
-        && state.assistant === "Bar" && Effect.runSync(atSource)), "showing the review from Talk")
-      if (raised) panelRoute += 1
-    }
-    const panel = try shell.get()
-    if ((panel.assistant === "Sheet" || panel.assistant === "Full") && panel.route === panelRoute && (try atSource)
-      && (try chats.get()).page.ticket === pageTicket) {
-      const cards = try Effect.provideService(review.pending(enrolled, message, lease.conversation, revision, target, reply), Conversation, conversation)
-      if (cards.length > 0 && (try atSource) && (try lease.verified) && (try shell.get()).route === panelRoute && (try chats.get()).page.ticket === pageTicket) {
-        const existing = chat.snapshot().media
-        chat.change({ media: [...existing, ...cards.filter((card) => !existing.some((same) => same.id === card.id && same.digest === card.digest))] })
-        asks = true
-      }
-    }
-  }
+  const presented = try presentSpokenReviews({
+    chat, chats, chatPage, conversation, screen, shell, review, enrolled, target, voicemail, streamed, result,
+    recordId: record.id, lease, session, turn, sourceRoute, atSource, visit, usedDirect: output.usedDirect, hasFiles: files !== undefined, observation, hasNonMediaReview,
+  })
+  const asks = smsShown || decisionResult.stillPending || presented
   memory.lastReply = finalText
   // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view": a direct Files result is said even beside a page's card, whose notice Talk still shows.
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a reply that proposed a text to send or a step to run at once, which Talk neither showed as a card nor ran, speaks of what did not happen, so the turn ends quietly without setting reviewPending; the chat keeps the reply.
-  const replied = result?.kind === "Replied" ? result.reply.actionResults : []
   const texter = smsReview ?? review
   const textSession = smsText?.opened ?? enrolled
   const claimed = ranDirect(replied)
     || (texter !== undefined && textSession !== undefined && proposedReview(replied) && (try texter.proposedText(textSession, replied)))
-  const says = Voice.replySaid(claimed, asks, filesRan || pageOpened || readRan, filesReport !== undefined || readReport !== undefined)
+  const says = Voice.replySaid(claimed, asks, filesRan || pageOpened || readRan || decisionResult.handled,
+    filesReport !== undefined || readReport !== undefined || decisionResult.note !== undefined)
   if (says) output.finishSpeech(finalText)
   return { type: "replyEnds", session, turn, asks, says }
 }
@@ -1240,8 +1351,8 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const confirmed = try (try VoiceBridge).setSpeakerMuted(session, muted)
       return { type: "speakerSet", session, speakerTicket, muted, confirmed }
     }, { type: "speakerSet", session, speakerTicket, muted, confirmed: false });
-    when { tag: "CloseMicrophone", let session }: answer("mic", effect {
-      const closed = effect { try (try VoiceBridge).closeMic(session); return true } catch () => false
+    when { tag: "CloseMicrophone", let session, let keep }: answer("mic", effect {
+      const closed = effect { try (try VoiceBridge).closeMic(session, keep); return true } catch () => false
       return closed ? { type: "micClosed", session } : { type: "micCloseFailed", session }
     }, { type: "micCloseFailed", session });
     when { tag: "Send", let session, let turn }: stream("send", sendVoiceTurn(session, turn), { type: "replyEnds", session, turn, asks: false, says: true });
@@ -1492,8 +1603,8 @@ const bridgeEvents = hearing(
       }
       return match (event) {
         when { kind: "speechStart", let session }: { type: "speechHeard", session };
-        when { kind: "speechEnd", let session }: { type: "turnEnded", session };
-        when { kind: "bargeIn", let session, let echo }: { type: "bargeIn", session, echo };
+        when { kind: "speechEnd", let session, let text }: text === "" ? { type: "utteranceEmpty", session } : { type: "turnEnded", session };
+        when { kind: "bargeIn", let session, let heard }: { type: "bargeIn", session, heard };
         when { kind: "recordingStopped", let ticket, let recorded }: recorded
           ? { type: "recordingStopped", ticket, showing: try dictationVisible(), now: untimed }
           : { type: "recordingFailed", ticket, failure: "NoMicrophone" };

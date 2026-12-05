@@ -3,6 +3,11 @@ import { AssistantCard } from "@repo/ui";
 import { memo } from "react";
 import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.effect.vibe";
 import { fixShown, managesPlan, showsWait, waitSeconds } from "../../gen/app__assistant__reply.ts";
+import {
+  type LocalModelReadinessRuntime,
+  localModelReadinessCopy,
+  useLocalModelReadiness,
+} from "./localModelReadiness.ts";
 
 const failures: Record<Failure, string> = {
   CredentialInvalid: "Provider refused key", InsufficientCredits: "Out of credits", LimitReached: "Too many requests",
@@ -37,16 +42,19 @@ interface ReplyFailureProps {
   waitMs?: number;
   live?: boolean;
   cutOff?: CutOff;
+  runtime?: LocalModelReadinessRuntime;
   onRetry?: () => void;
   onSettings?: () => void;
 }
 
 /** The agent's reason a reply stopped and the action available for it. */
-export const ReplyFailure = memo(function ReplyFailure({ kind, fix = "NoFix", waitMs = -1, live = false, cutOff = "NotCutOff", onRetry, onSettings }: ReplyFailureProps) {
+export const ReplyFailure = memo(function ReplyFailure({ kind, fix = "NoFix", waitMs = -1, live = false, cutOff = "NotCutOff", runtime, onRetry, onSettings }: ReplyFailureProps) {
+  const readiness = useLocalModelReadiness(runtime, live && kind === "ProviderIssue");
+  const localCopy = localModelReadinessCopy(readiness);
   const action = actionOf(kind, fix);
   const wait = showsWait(kind, waitMs) ? `Try again in about ${about(waitMs)}` : !live && kind === "LimitReached" ? "Wait a moment, then try again" : undefined;
-  const detail = [cutOffs[cutOff], wait].filter((part): part is string => part !== undefined).join(". ") || undefined;
-  const title = failures[kind];
+  const detail = [cutOffs[cutOff], localCopy?.detail ?? wait].filter((part): part is string => part !== undefined).join(". ") || undefined;
+  const title = localCopy?.title ?? failures[kind];
   return <AssistantCard
     card={action === undefined || !fixShown(fix, kind)
       ? { kind: "plain", text: detail === undefined ? title : `${title}. ${detail}` }

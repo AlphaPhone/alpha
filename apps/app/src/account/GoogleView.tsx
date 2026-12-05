@@ -7,7 +7,7 @@ import type { Note } from "../../gen/app__account__google.ts";
 import { useMachine as useGoogle } from "../../gen/app__account__google.react.ts";
 import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
-import { untimed } from "../runtime/index.vibe";
+import { From, untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { refreshGoogleAccounts } from "./google.vibe";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
@@ -126,8 +126,8 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Switch
               id="account-google-access-mail"
               checked={switches.mail}
-              disabled={!access.can({ type: "setAccess", which: "MailChanges", on: !switches.mail, origin: "ByOwner" })}
-              onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "MailChanges", on: checked, origin: "ByOwner" }); }}
+              disabled={!access.can({ type: "setAccess", which: "MailChanges", on: !switches.mail }, "Owner")}
+              onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "MailChanges", on: checked }, From.owner); }}
             />
           }
         >
@@ -140,8 +140,8 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Switch
               id="account-google-access-calendar"
               checked={switches.calendar}
-              disabled={!access.can({ type: "setAccess", which: "CalendarEdits", on: !switches.calendar, origin: "ByOwner" })}
-              onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "CalendarEdits", on: checked, origin: "ByOwner" }); }}
+              disabled={!access.can({ type: "setAccess", which: "CalendarEdits", on: !switches.calendar }, "Owner")}
+              onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "CalendarEdits", on: checked }, From.owner); }}
             />
           }
         >

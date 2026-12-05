@@ -14,6 +14,12 @@ export const LLM_MODE_KEY = "alpha.llmMode"
 /** Shared preference key selecting the active Voice provider (`"local" | "cloud"`) independently of LLM. */
 export const VOICE_MODE_KEY = "alpha.voiceMode"
 
+/** Shared preference key holding `"true"` once the owner chose where the LLM runs, and `"false"` while it follows the account. */
+export const LLM_MODE_CHOSEN_KEY = "alpha.llmModeChosen"
+
+/** Shared preference key holding `"true"` once the owner chose where the voice runs, and `"false"` while it follows the account. */
+export const VOICE_MODE_CHOSEN_KEY = "alpha.voiceModeChosen"
+
 /** Shared preference key naming the preferred on-device GGUF model id. */
 export const LOCAL_MODEL_KEY = "alpha.localModel"
 
@@ -443,6 +449,21 @@ export effect function writeStoredVoiceMode(mode: VoiceMode): boolean!!KeyValueS
     if (!registered("AlphaPreferences")) {
       notifyLocalSharedPreference(VOICE_MODE_KEY, mode)
     }
+    return true
+  } catch () => false
+}
+
+/** Reads whether the owner chose where the LLM or the voice runs, from `LLM_MODE_CHOSEN_KEY` or `VOICE_MODE_CHOSEN_KEY`. */
+export effect function readModeChosen(key: string): boolean!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  return (store.get(key) catch () => undefined) === "true"
+}
+
+/** Records under `LLM_MODE_CHOSEN_KEY` or `VOICE_MODE_CHOSEN_KEY` whether the owner chose where it runs or Alpha put it there without them. */
+export effect function writeModeChosen(key: string, chosen: boolean): boolean!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  return effect {
+    try store.set(key, chosen ? "true" : "false")
     return true
   } catch () => false
 }

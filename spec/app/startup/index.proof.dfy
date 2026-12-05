@@ -1,24 +1,24 @@
-lemma learn_ensures(s: Boot, ticket: int, launcher: bool, assistant: bool, image: bool, pregrants: bool, contacts: bool, locale: string, hours: TimeStyle)
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysOnlyAPhoneDecidesTheSurface(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysNothingIsKnownBeforeTheFirstAnswer(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysNothingIsKnownBeforeAsking(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysAProductionBuildNeverMocks(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysMockModeShowsItsBanner(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysTheAssistantSurfaceShowsNothingOfHome(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysTheMarkHidesHome(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysOnlyTheAssistantSurfaceIsCalled(learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepTheSurfaceIsDecidedOnce(s, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepWhatThePhoneSaysIsPassedOn(s, "learn", learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).out))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepTheWalkthroughBeginsOnceAlphaKnowsWhereItRuns(s, "learn", learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).out))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepTheConnectionResolvesOnce(s, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepOnlyTheConnectionEndsTheWait(s, "learn", learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepHomeOnceShownStaysShown(s, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepOnlyCloseEndsTheSurface(s, "learn", learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).out))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepACallIsSpentOnce(s, "learn", learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).out))
-  ensures (inv(s) ==> canLearn(s, ticket) ==> stepOnlyAFreshTrustedCallListens(s, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours).out))
+lemma learn_ensures(s: Boot, ticket: int, launcher: bool, assistant: bool, image: bool, contacts: bool, locale: string, hours: TimeStyle)
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysOnlyAPhoneDecidesTheSurface(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysNothingIsKnownBeforeTheFirstAnswer(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysNothingIsKnownBeforeAsking(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysAProductionBuildNeverMocks(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysMockModeShowsItsBanner(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysTheAssistantSurfaceShowsNothingOfHome(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysTheMarkHidesHome(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> alwaysOnlyTheAssistantSurfaceIsCalled(learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepTheSurfaceIsDecidedOnce(s, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepWhatThePhoneSaysIsPassedOn(s, "learn", learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).out))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepTheWalkthroughBeginsOnceAlphaKnowsWhereItRuns(s, "learn", learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).out))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepTheConnectionResolvesOnce(s, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepOnlyTheConnectionEndsTheWait(s, "learn", learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepHomeOnceShownStaysShown(s, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepOnlyCloseEndsTheSurface(s, "learn", learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).out))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepACallIsSpentOnce(s, "learn", learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).out))
+  ensures (inv(s) ==> canLearn(s, ticket) ==> stepOnlyAFreshTrustedCallListens(s, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).state, learn(s, ticket, launcher, assistant, image, contacts, locale, hours).out))
 {
   if inv(s) && canLearn(s, ticket) {
-    var after := learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours);
+    var after := learn(s, ticket, launcher, assistant, image, contacts, locale, hours);
     assert after.out[0] in after.out && isAdmit(after.out[0]);
     assert after.out[1] in after.out && formats(after.out[1]);
     if !s.known {

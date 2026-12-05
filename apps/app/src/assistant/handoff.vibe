@@ -1,0 +1,19 @@
+// spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together"; spec/app/assistant/composer.md, "Files chosen are added up to the upload limit of four"; spec/app/assistant/index.md, "Stored attachments are posted with their message, and a message whose attachments could not be stored never left"
+import type { NoteTranscript } from "../notes/selection.vibe"
+import type { PageSpeech } from "../voice/voice.vibe"
+import type { AttachmentSource, ReviewedDraft } from "./attachments.vibe"
+import type { BrowserPageOffer } from "./talk.vibe"
+
+/** The owner sends a file reviewed in another app to the existing Ask Alpha draft. */
+export service MediaHandoff {
+  attach(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!
+  offerTranscript(transcript: NoteTranscript): boolean!!
+  offerBrowserPage(page: BrowserPageOffer): boolean!!
+  reviewedDraft(): (ReviewedDraft | undefined)!!
+  offerPageSpeech(speech: PageSpeech): boolean!!
+  stopPageSpeech(item: number, source?: PageSpeech["source"]): void!!
+}
+
+export effect function attachToAlpha(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!MediaHandoff {
+  return try (try MediaHandoff).attach(source, current, suggestion)
+}

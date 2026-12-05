@@ -11,7 +11,7 @@ import { withTelegramActions } from "../src/plugins/telegram.vibe"
 import { type RecordedRequest, type Reply, packagedWorkflowWorker, said, startSlackProvider } from "@repo/eliza-harness"
 import {
   calendarEdits, configurationExit, coreActions, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
-  serviceAvailable, telegramPageBodyLimits, viewsAdmitted, workerAdmitted,
+  serviceAvailable, pageBodyLimits, viewsAdmitted, workerAdmitted,
 } from "../gen/agent.effect.vibe"
 import { type Running, call, consentToSlack, hostFile, launchFor, listed, manifest, pinnedWorker, policy, ready, slackNetwork, socketBridge, startInboxBroker, startPhoneAgent, startRun, taskStorageKey } from "./phone.ts"
 
@@ -53,6 +53,7 @@ const filled = (route: string, conversation: ConversationRecord, taskId: string,
     .replace("{submissionId}", conversation.id)
     .replace("{accountId}", "T0NOSUCHTEAM")
     .replace("{channel}", "C0NOSUCHCHANNEL")
+    .replace("{channelId}", "C0NOSUCHCHANNEL")
     .replace("{draftId}", "no-such-draft")
   return path === "/api/scheduled-tasks" ? `${path}?ownerVisibleOnly=1` : path
 }
@@ -124,9 +125,9 @@ describe("Build the pack only from the pinned eliza", () => {
     const gate = defineRoutes(listed())
     const encoder = new TextEncoder()
     const emptyBody = encoder.encode(JSON.stringify({ padding: "" })).length
-    for (const { path, bytes } of telegramPageBodyLimits) {
+    for (const { path, bytes } of pageBodyLimits) {
       const admittedAt = (size: number) => gate.admit({
-        method: "POST", target: path, streamed: false,
+        method: "POST", target: path.replace(/\{[a-zA-Z]+\}/g, "x"), streamed: false,
         body: encoder.encode(JSON.stringify({ padding: "x".repeat(size - emptyBody) })),
       }).tag
       expect([admittedAt(bytes), admittedAt(bytes + 1)], path).toEqual(["Admitted", "TooLarge"])

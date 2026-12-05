@@ -2,7 +2,9 @@
 import type {
   SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
-import type { Person, Proposal, Status, TelegramChat, TelegramChatPhoto, TelegramMediaData, TelegramMessage } from "@elizaos/plugin-telegram-client";
+import type {
+  Person, Proposal, Status, TelegramChat, TelegramChatPhoto, TelegramMediaData, TelegramMessage, TelegramPeerProfile, UpdateMeProfileInput,
+} from "@elizaos/plugin-telegram-client";
 import { type Faked, plugin } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
 
@@ -17,6 +19,7 @@ export interface SlackScene {
   resumeConsent: (() => void) | undefined;
   accountReads: number;
   holdActivity?: Promise<void>;
+  holdConversations?: Map<string, Promise<void>>;
   holdHistory?: Promise<void>;
   holdUsers?: Map<string, Promise<void>>;
   holdApprove?: Promise<void>;
@@ -37,6 +40,16 @@ export interface SlackScene {
   readonly started: Set<string>;
   readonly marked: string[];
   readonly posted: SlackSendRequest[];
+  readonly uploadedFiles: Array<{
+    readonly accountId: string;
+    readonly channelId: string;
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly base64: string;
+    readonly comment?: string | undefined;
+    readonly threadTs?: string | undefined;
+  }>;
+  failUpload?: { readonly status: number; readonly code: string; readonly message?: string | undefined };
   revoked: string[];
   /** What the messages were searched for, in order. */
   readonly searched: string[];
@@ -52,7 +65,7 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     approveCalls: 0,
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
-    started: new Set(), marked: [], posted: [], revoked: [], searched: [], userLookups: [],
+    started: new Set(), marked: [], posted: [], uploadedFiles: [], revoked: [], searched: [], userLookups: [],
   };
 }
 
@@ -203,6 +216,11 @@ export function slackRoutes(scene: SlackScene): Route[] {
           return Response.json({ ok: true, revoked: true });
         }
         if (get && rest === "conversations") {
+          const held = scene.holdConversations?.get(owner.accountId);
+          if (held !== undefined) {
+            scene.holdConversations?.delete(owner.accountId);
+            await held;
+          }
           const section = url.searchParams.get("section") ?? "all";
           const query = (url.searchParams.get("query") ?? "").toLowerCase();
           const listed = conversations.filter((one) => (section === "unread" ? one.unread > 0 : section === "mentions" ? one.mentions > 0 || one.threadReplies > 0
@@ -254,6 +272,53 @@ export function slackRoutes(scene: SlackScene): Route[] {
           }
           return Response.json({ channel });
         }
+        if (!get && path[2] === "channels" && path[4] === "files" && path.length === 5) {
+          if (scene.failUpload !== undefined) {
+            const msg = scene.failUpload.message ?? scene.failUpload.code;
+            return Response.json(
+              { error: msg, code: scene.failUpload.code, message: msg },
+              { status: scene.failUpload.status },
+            );
+          }
+          const channelId = path[3] ?? "";
+          const fileName = typeof body.fileName === "string" ? body.fileName : "";
+          const mimeType = typeof body.mimeType === "string" ? body.mimeType : "";
+          const base64 = typeof body.base64 === "string" ? body.base64 : "";
+          const comment = typeof body.comment === "string" ? body.comment : typeof body.initialComment === "string" ? body.initialComment : undefined;
+          const threadTs = typeof body.threadTs === "string" ? body.threadTs : undefined;
+          if (!fileName || !mimeType || !base64) return refused(400, "SLACK_BAD_REQUEST");
+          const size = Math.floor((base64.replace(/=+$/u, "").length * 3) / 4);
+          if (size <= 0 || size > 4 * 1024 * 1024) return refused(413, "SLACK_FILE_TOO_LARGE");
+          const ts = `1700002${String(scene.uploadedFiles.length).padStart(3, "0")}.000100`;
+          const fileId = `F${scene.uploadedFiles.length + 1}`;
+          scene.uploadedFiles.push({
+            accountId: owner.accountId,
+            channelId,
+            fileName,
+            mimeType,
+            base64,
+            ...(comment === undefined ? {} : { comment }),
+            ...(threadTs === undefined ? {} : { threadTs }),
+          });
+          const text = comment ? `${comment} (${fileName})` : fileName;
+          const uploadedMessage: SlackMessageView = {
+            ts,
+            user: owner.userId,
+            userName: owner.userName,
+            text,
+            replyCount: 0,
+            reactions: [],
+            edited: false,
+            own: true,
+            ...(threadTs === undefined ? {} : { threadTs }),
+          };
+          const shown = scene.messages.get(key(owner.accountId, channelId)) ?? [];
+          scene.messages.set(key(owner.accountId, channelId), [
+            uploadedMessage,
+            ...shown.map((one) => one.ts === threadTs ? { ...one, replyCount: one.replyCount + 1, latestReply: ts } : one),
+          ]);
+          return Response.json({ ok: true, fileId, fileName, mimeType, size, channelId, ...(threadTs === undefined ? {} : { threadTs }), ts });
+        }
         if (!get && rest === "messages") {
           const sent = body as unknown as SlackSendRequest;
           const ts = `1700001${String(scene.posted.length).padStart(3, "0")}.000100`;
@@ -296,11 +361,18 @@ export interface TelegramScene {
   readonly code: string;
   password: string | undefined;
   me: Person;
+  meAbout?: string;
   chats: TelegramChat[];
   readonly photos: Map<string, TelegramChatPhoto | Promise<TelegramChatPhoto | undefined>>;
   readonly photoReads: string[];
   readonly media: Map<string, TelegramMediaData | Promise<TelegramMediaData | undefined>>;
   readonly mediaReads: string[];
+  readonly profiles: Map<string, TelegramPeerProfile>;
+  readonly profileReads: string[];
+  readonly meProfileUpdates: UpdateMeProfileInput[];
+  readonly forwarded: Array<{ readonly fromChat: string; readonly toChat: string; readonly messages: readonly number[]; readonly dropAuthor: boolean }>;
+  readonly pins: Array<{ readonly chat: string; readonly message: number; readonly unpin: boolean }>;
+  readonly sentMedia: Array<{ readonly chat: string; readonly kind: string; readonly mime: string; readonly fileName?: string; readonly caption?: string; readonly replyTo?: number; readonly duration?: number; readonly base64: string }>;
   /** Each chat's messages, newest first. */
   readonly messages: Map<string, TelegramMessage[]>;
   readonly people: Person[];
@@ -318,7 +390,9 @@ const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"]
 export function telegramScene(): TelegramScene {
   return {
     served: true, configured: true, status: { configured: true, auth: auth("SignedOut"), now: 1 }, code: "12345", password: undefined,
-    me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], media: new Map(), mediaReads: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
+    me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], media: new Map(), mediaReads: [],
+    profiles: new Map(), profileReads: [], meProfileUpdates: [], forwarded: [], pins: [], sentMedia: [],
+    messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
   };
 }
 
@@ -388,7 +462,8 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "search": {
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
             scene.searched.push(query);
-            return Response.json({ messages: [...scene.messages.values()].flat().filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
+            const pool = chat === "" ? [...scene.messages.values()].flat() : shown;
+            return Response.json({ messages: pool.filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
           }
           case "resolve": {
             const name = (url.searchParams.get("name") ?? "").replace(/^@/, "");
@@ -400,6 +475,137 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             scene.sent.push({ chat, text: message.text, key: String(body.key) });
             scene.messages.set(chat, [message, ...shown]);
             return changed(message);
+          }
+          case "send-media": {
+            const kind = String(body.kind) as "photo" | "file" | "voice";
+            const mime = String(body.mime);
+            const fileName = typeof body.fileName === "string" ? body.fileName : undefined;
+            const caption = typeof body.caption === "string" ? body.caption : "";
+            const replyTo = typeof body.replyTo === "number" ? body.replyTo : undefined;
+            const duration = typeof body.duration === "number" ? body.duration : undefined;
+            const base64 = typeof body.base64 === "string" ? body.base64 : "";
+            const id = 3000 + scene.sentMedia.length;
+            const mediaId = String(9000 + scene.sentMedia.length);
+            scene.sentMedia.push({
+              chat, kind, mime, base64,
+              ...(fileName === undefined ? {} : { fileName }),
+              ...(caption === "" ? {} : { caption }),
+              ...(replyTo === undefined ? {} : { replyTo }),
+              ...(duration === undefined ? {} : { duration }),
+            });
+            const message: TelegramMessage = {
+              id, chat, date: Math.trunc(now() / 1000), text: caption, out: true, mentioned: false, reactions: [],
+              ...(replyTo === undefined ? {} : { replyTo }),
+              media: {
+                kind: kind === "photo" ? "photo" : "document",
+                id: mediaId,
+                mime,
+                ...(fileName === undefined ? {} : { name: fileName }),
+              },
+            };
+            scene.messages.set(chat, [message, ...shown]);
+            scene.media.set(`${chat}:${id}@${mediaId}`, {
+              mime: (kind === "photo" ? mime : (mime === "application/pdf" || mime === "text/plain" || mime === "text/csv" || mime === "application/json" ? mime : "text/plain")) as TelegramMediaData["mime"],
+              base64,
+              ...(fileName === undefined ? {} : { name: fileName }),
+            });
+            return changed(message);
+          }
+          case "forward": {
+            const fromChat = typeof body.fromChat === "string" ? body.fromChat : "";
+            const toChat = typeof body.toChat === "string" ? body.toChat : "";
+            const ids = (body.messages as number[] | undefined) ?? [];
+            const dropAuthor = body.dropAuthor === true;
+            const target = scene.chats.find((one) => one.chat === toChat);
+            if (target !== undefined && !target.canPost) {
+              return Response.json({ outcome: "not-delivered", messages: [], reason: "TELEGRAM_READ_ONLY_CHAT" });
+            }
+            const sourceMessages = scene.messages.get(fromChat) ?? [];
+            const copied = ids.map((sourceId, index): TelegramMessage => {
+              const original = sourceMessages.find((one) => one.id === sourceId);
+              return {
+                id: 4000 + scene.forwarded.length * 10 + index,
+                chat: toChat,
+                date: Math.trunc(now() / 1000),
+                text: original?.text ?? "",
+                out: true,
+                mentioned: false,
+                reactions: [],
+                ...(original?.media === undefined ? {} : { media: original.media }),
+              };
+            });
+            scene.forwarded.push({ fromChat, toChat, messages: ids, dropAuthor });
+            scene.messages.set(toChat, [...copied, ...(scene.messages.get(toChat) ?? [])]);
+            return Response.json({ outcome: "delivered", messages: copied });
+          }
+          case "pin": {
+            const messageId = Number(body.message ?? 0);
+            const unpin = body.unpin === true;
+            scene.pins.push({ chat, message: messageId, unpin });
+            return Response.json({ outcome: "delivered", chat, message: messageId, pinned: !unpin });
+          }
+          case "profile": {
+            const offset = Number(url.searchParams.get("offset") ?? "0");
+            const limit = Number(url.searchParams.get("limit") ?? "50");
+            scene.profileReads.push(`${chat}@${offset}:${limit}`);
+            const preset = scene.profiles.get(chat);
+            if (preset !== undefined) {
+              const allMembers = preset.members;
+              if (allMembers === undefined) return Response.json(preset);
+              const slice = allMembers.slice(offset, offset + limit);
+              const nextOffset = offset + slice.length < allMembers.length ? offset + slice.length : undefined;
+              return Response.json({
+                ...preset,
+                members: slice,
+                membersOffset: offset,
+                ...(nextOffset === undefined ? {} : { nextMembersOffset: nextOffset }),
+              });
+            }
+            if (chat === `user:${scene.me.id}`) {
+              const title = [scene.me.firstName, scene.me.lastName].filter(Boolean).join(" ").trim() || "Owner";
+              return Response.json({
+                chat, kind: "DirectMessage", title,
+                firstName: scene.me.firstName,
+                ...(scene.me.lastName === undefined ? {} : { lastName: scene.me.lastName }),
+                ...(scene.me.username === undefined ? {} : { username: scene.me.username }),
+                ...(scene.me.photoVersion === undefined ? {} : { photoVersion: scene.me.photoVersion }),
+                ...(scene.meAbout === undefined ? {} : { about: scene.meAbout }),
+              } satisfies TelegramPeerProfile);
+            }
+            const listedChat = scene.chats.find((one) => one.chat === chat);
+            return Response.json({
+              chat,
+              kind: listedChat?.kind ?? "DirectMessage",
+              title: listedChat?.title ?? chat,
+              ...(listedChat?.username === undefined ? {} : { username: listedChat.username }),
+              ...(listedChat?.photoVersion === undefined ? {} : { photoVersion: listedChat.photoVersion }),
+            } satisfies TelegramPeerProfile);
+          }
+          case "me/profile": {
+            const update = body as unknown as UpdateMeProfileInput;
+            scene.meProfileUpdates.push(update);
+            const nextPhotoVersion = update.clearPhoto === true
+              ? undefined
+              : update.photo !== undefined
+                ? String(700 + scene.meProfileUpdates.length)
+                : scene.me.photoVersion;
+            scene.me = {
+              id: scene.me.id,
+              firstName: update.firstName ?? scene.me.firstName,
+              ...(update.lastName !== undefined ? (update.lastName === "" ? {} : { lastName: update.lastName }) : scene.me.lastName === undefined ? {} : { lastName: scene.me.lastName }),
+              ...(scene.me.username === undefined ? {} : { username: scene.me.username }),
+              ...(scene.me.phone === undefined ? {} : { phone: scene.me.phone }),
+              ...(nextPhotoVersion === undefined ? {} : { photoVersion: nextPhotoVersion }),
+            };
+            if (update.about !== undefined) scene.meAbout = update.about;
+            if (update.photo !== undefined && nextPhotoVersion !== undefined) {
+              scene.photos.set(`user:${scene.me.id}@${nextPhotoVersion}`, { mime: "image/jpeg", base64: update.photo.base64 });
+            }
+            scene.status = { ...scene.status, user: scene.me };
+            return Response.json({
+              user: scene.me,
+              ...(scene.meAbout === undefined ? {} : { about: scene.meAbout }),
+            });
           }
           case "edit": case "react": {
             const found = shown.find((one) => one.id === body.message);

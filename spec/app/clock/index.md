@@ -26,12 +26,17 @@ screen.
 
 ### Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active
 
+An alarm and a timer are each named by an id of their own, so one is never
+taken for the other.
+
 ```quint
 type Tab = World | Alarms | Timers | Stopwatch
-type Sheet = NoSheet | NewAlarm | EditAlarm({ alarmId: int }) | NewTimer | AddCity
-type AlertKind = NoAlert | AlarmRing({ id: int }) | TimerRing({ id: int })
+type AlarmId = int
+type TimerId = int
+type Sheet = NoSheet | NewAlarm | EditAlarm({ alarmId: AlarmId }) | NewTimer | AddCity
+type AlertKind = NoAlert | AlarmRing({ id: AlarmId }) | TimerRing({ id: TimerId })
 type ClockView = {
-  tab: Tab, sheet: Sheet, ringingAlarm: int, ringingTimer: int, soundOn: bool, muted: bool,
+  tab: Tab, sheet: Sheet, ringingAlarm: AlarmId, ringingTimer: TimerId, soundOn: bool, muted: bool,
 }
 
 pure val initial: ClockView = {
@@ -110,19 +115,19 @@ pure def activeAlert(s: ClockView): AlertKind =
   else if (s.ringingTimer > 0) TimerRing({ id: s.ringingTimer })
   else NoAlert
 
-pure def lawAlarmRingPriority(s: ClockView, alarmId: int, timerId: int): bool =
+pure def lawAlarmRingPriority(s: ClockView, alarmId: AlarmId, timerId: TimerId): bool =
   alarmId > 0 implies activeAlert({ ...s, ringingAlarm: alarmId, ringingTimer: timerId }) == AlarmRing({ id: alarmId })
 ```
 
 ### Syncing ringing alerts updates playback and clears mute when a new ring starts or all rings end
 
 ```quint
-pure def hasAlert(alarmId: int, timerId: int): bool = alarmId > 0 or timerId > 0
+pure def hasAlert(alarmId: AlarmId, timerId: TimerId): bool = alarmId > 0 or timerId > 0
 
-pure def canSyncAlerts(s: ClockView, alarmId: int, timerId: int): bool =
+pure def canSyncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): bool =
   alarmId >= 0 and timerId >= 0 and (alarmId != s.ringingAlarm or timerId != s.ringingTimer)
 
-pure def syncAlerts(s: ClockView, alarmId: int, timerId: int): ClockView =
+pure def syncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): ClockView =
   val ringing = hasAlert(alarmId, timerId)
   val freshRing = (alarmId > 0 and alarmId != s.ringingAlarm) or (timerId > 0 and timerId != s.ringingTimer)
   val nextMuted = if (not(ringing) or freshRing) false else s.muted

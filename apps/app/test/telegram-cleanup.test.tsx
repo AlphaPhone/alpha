@@ -21,17 +21,8 @@ const makeMessage = (id: number, key: string, text: string, patch: Partial<Teleg
   id, chat: key, date: 1_700_000_000 + id, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
 });
 
-const chooseRadio = async (trigger: string, item: string) => {
-  await drawn(() => button(trigger)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-  await drawn(() => {
-    const found = [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find((one) => one.textContent?.trim() === item);
-    if (!found) throw new Error(`no radio item ${item}`);
-    found.click();
-  });
-};
-
 describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise")', () => {
-  it("shows Saved Messages for self-chat, keeps mute inside Chat options, puts Archived in More filters, groups consecutive bubbles, and avoids nested main landmarks", async () => {
+  it("shows Saved Messages for self-chat, keeps mute inside Chat options, surfaces Archived inline in the single filter strip, uses clean Message placeholder, groups consecutive bubbles, and avoids nested main landmarks", async () => {
     const world = { ...scene(), phone: true, now: 1_700_000_100_000 };
     world.telegram.me = { id: 7, firstName: "Nubs" };
     world.telegram.status = {
@@ -62,16 +53,16 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
 
     expect(button(/^Saved Messages/)).toBeDefined();
     expect(button(/^Nubs/)).toBeUndefined();
+    expect(shownText()).toContain("Sam: Ready to ship");
 
     const tablist = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Chat filters"]');
     expect(tablist).not.toBeNull();
     const tabs = [...(tablist?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
-    expect(tabs.map((one) => one.textContent)).toEqual(["All", "Unread", "Personal", "Groups", "Channels"]);
+    expect(tabs.map((one) => one.textContent)).toEqual(["All", "Unread", "Personal", "Groups", "Channels", "Archived"]);
     expect(document.querySelector('[role="group"][aria-label="Folders"]')).toBeNull();
 
-    await chooseRadio("More filters", "Archived");
+    await press("Archived");
     await vi.waitFor(() => expect(shownText()).toContain("Archived Note"));
-    expect(button("Archived, more filters")).toBeDefined();
     await press("All");
     await vi.waitFor(() => expect(shownText()).toContain("Remember milk"));
 
@@ -87,7 +78,8 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
     expect(document.querySelectorAll("main").length).toBe(1);
     expect(document.querySelector('[role="region"][aria-label="Saved Messages"]')).not.toBeNull();
     expect(document.querySelector("h1")?.textContent).toBe("Saved Messages");
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.placeholder).toBe("Message Saved Messages");
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.placeholder).toBe("Message");
+    expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
 
     expect(button("Mute chat")).toBeUndefined();
     expect(button("Unmute chat")).toBeUndefined();
@@ -100,14 +92,14 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
     await vi.waitFor(() => expect(button(/^Team/)).toBeDefined());
     await press(/^Team/);
     await vi.waitFor(() => expect(shownText()).toContain("First hello"));
-    const bubbles = [...document.querySelectorAll<HTMLElement>('[role="log"][aria-label="Telegram messages"] article')];
+    const bubbles = [...document.querySelectorAll<HTMLElement>('[role="log"][aria-label="Telegram messages"] article [data-alpha-bubble]')];
     expect(bubbles).toHaveLength(3);
     expect(bubbles[0]?.textContent).toContain("Alex");
     expect(bubbles[1]?.textContent).not.toContain("Alex");
     expect(bubbles[2]?.textContent).toContain("Sam");
   });
 
-  it("folds custom Telegram folders into the single-row More filters menu with active radio state and toggles back to All", async () => {
+  it("surfaces custom Telegram folders inline in the single-row Chat filters strip and toggles back to All", async () => {
     const folders: readonly Folder[] = [{ id: 10, title: "Work" }, { id: 20, title: "Friends" }];
     const selectedEvents: Array<{ readonly tab: string; readonly folderId: number }> = [];
     const baseShown = (tab: TelegramShown["list"]["state"]["selected"]["tab"], folderId: number): TelegramShown => {
@@ -142,8 +134,15 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
         proposal: undefined,
         decided: undefined,
         found: undefined,
+        chatFound: undefined,
+        chatSearching: false,
         person: undefined,
         missing: false,
+        profile: undefined,
+        profileLoading: false,
+        profileError: undefined,
+        meAbout: undefined,
+        pinnedByChat: {},
       };
     };
     const shelf = createShelf<TelegramShown>(baseShown("AllChats", 0));
@@ -165,8 +164,16 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
       step: () => Effect.void,
       signOut: () => Effect.void,
       search: () => Effect.void,
+      searchChat: () => Effect.void,
+      clearChatSearch: () => Effect.void,
       retireSearch: () => Effect.void,
       findPerson: () => Effect.void,
+      loadProfile: () => Effect.void,
+      clearProfile: () => Effect.void,
+      updateMeProfile: () => Effect.succeed({ ok: false as const, message: "stub" }),
+      forward: () => Effect.succeed({ outcome: "not-delivered" as const, messages: [] }),
+      pin: (input) => Effect.succeed({ outcome: "not-delivered" as const, chat: input.chat, message: input.message, pinned: false }),
+      sendMedia: () => Effect.succeed({ outcome: "not-delivered" as const }),
       approve: () => Effect.void,
       decline: () => Effect.void,
       look: () => Effect.void,
@@ -177,18 +184,17 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
     try {
       await drawn(() => root.render(<TelegramScreen runtime={runtime} />));
       expect(document.querySelector('[role="group"][aria-label="Folders"]')).toBeNull();
+      const tablist = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Chat filters"]');
+      const tabs = [...(tablist?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+      expect(tabs.map((one) => one.textContent)).toEqual(["All", "Unread", "Personal", "Groups", "Channels", "Work", "Friends", "Archived"]);
 
-      await chooseRadio("More filters", "Work");
+      await press("Work");
       expect(selectedEvents).toEqual([{ tab: "FolderChats", folderId: 10 }]);
-      const activeMore = button("Work, more filters");
-      expect(activeMore).toBeDefined();
+      expect(button("Work")?.getAttribute("aria-selected")).toBe("true");
 
-      await drawn(() => activeMore?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-      const workItem = [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find((one) => one.textContent?.trim() === "Work");
-      expect(workItem?.getAttribute("aria-checked")).toBe("true");
-      await drawn(() => workItem?.click());
+      await press("Work");
       expect(selectedEvents.at(-1)).toEqual({ tab: "AllChats", folderId: 0 });
-      expect(button("More filters")).toBeDefined();
+      expect(button("All")?.getAttribute("aria-selected")).toBe("true");
     } finally {
       await drawn(() => root.unmount());
       host.remove();

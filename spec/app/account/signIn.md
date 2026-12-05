@@ -89,7 +89,7 @@ What the person typed is given to the phone's sign-in service to check, and
 to nothing else.
 
 ```quint
-pure def declassifyCodeToVerify(code: SecretCode): str = code
+pure def declassifyToVerifier(code: SecretCode): str = code
 ```
 
 ### Opening sign-in shows the choice and asks the phone which ways work, from Account or from the assistant's card, never by the agent
@@ -218,8 +218,12 @@ pure def lawTheRequiredChoiceHasNoBack(entry: Entry): bool =
 
 ### Saving the owner's own key, or continuing without an account, ends a required sign-in, and drops any code on screen
 
-Continue without an account keeps the AI on the phone (local mode, the
-[agent](../../agent/index.md)'s) and makes the account optional, as the
+Continue without an account puts the AI on the phone until the owner signs
+in (local mode, the [agent](../../agent/index.md)'s; it is not the owner's
+choice, so a later sign-in moves it to Cloud, [session](./session.md),
+"Signed in to an account whose plan allows AI, a language model or voice
+the owner never chose runs on Alpha Cloud, and one the owner chose stays
+where they put it") and makes the account optional, as the
 owner's own key does; it ends the sign-in the same way. Mail, Calendar and
 Slack then wait for the owner to sign in from Account.
 

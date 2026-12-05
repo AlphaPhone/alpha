@@ -5,58 +5,30 @@
 // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
 // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
-import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
-import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
-import assistant from "../src/assistant/index.tsx";
-import type { Alpha } from "../src/runtime/area.tsx";
-import { untimed } from "../src/runtime/reactor.vibe";
-import * as From from "../src/runtime/senders.auth.vibe";
-import { closeAll, drawn, later, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, only, press, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { alsoPending, textReview, type TextReviewScene } from "./fakes/text-review.ts";
+import { approveButtons, bindDirect, directProposal, lastOwnerTurn, openAssistant, reviewProposal, sendTyped, speak, startVoice } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
 
 const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view:Notes", "view:Phone", "notice");
 
-const directProposal = (proposalId: string) => ({
-  action: "PROPOSE_DEVICE_ACTION",
-  data: { proposalId, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true },
-});
-
-const reviewProposal = (proposalId: string) => ({
-  action: "PROPOSE_DEVICE_ACTION",
-  data: { proposalId, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
-});
-
-function lastOwnerTurn(world: Scene) {
-  const chat = [...world.ask.kept].at(-1);
-  const owner = chat?.[1].messages.at(-1);
-  if (!chat || owner?.role !== "user" || typeof owner.clientMessageId !== "string") {
-    throw new Error("The fake resident did not retain the owner turn");
-  }
-  return { conversationId: chat[0], messageId: owner.id, requestId: owner.clientMessageId };
-}
-
-function bindDirect(world: Scene, review: TextReviewScene) {
-  review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
-  return [directProposal(review.proposal.id)];
-}
-
 function bindDirectRead(world: Scene, review: TextReviewScene) {
-  const turn = lastOwnerTurn(world);
-  review.proposal.payload.requestMessageId = turn.messageId;
-  review.readOrigin = { version: 1, requestId: turn.requestId, conversationId: turn.conversationId, inReplyTo: turn.messageId };
+  const { conversationId, messageId, requestId } = lastOwnerTurn(world);
+  if (requestId === undefined) throw new Error("Alpha sent the owner turn without its request id");
+  review.proposal.payload.requestMessageId = messageId;
+  review.readOrigin = { version: 1, requestId, conversationId, inReplyTo: messageId };
   return [directProposal(review.proposal.id)];
 }
 
@@ -69,56 +41,8 @@ function nextProposal(review: TextReviewScene, id: string, operation: TextReview
   review.others.length = 0;
 }
 
-async function setAskFirst(alpha: Alpha, askFirst: boolean) {
-  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
-  const current = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()));
-  if (current.askFirst !== askFirst) {
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setAskFirst", askFirst, at: untimed }, From.owner))));
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.askFirst === askFirst);
-  }
-}
+const bootApp = (world: Scene, askFirst: boolean, sheet = true) => openAssistant(world, mounts, { askFirst, sheet });
 
-async function bootApp(world: Scene, askFirst: boolean, sheet = true) {
-  const { alpha, close } = await open(world, mounts);
-  const area = assistant.runtime(alpha);
-  await until(alpha, area, Composer, (s) => s.slot === "Open");
-  await until(alpha, area, Conversation, (s) => s.ready && s.observing);
-  await until(alpha, alpha.runtime, Shell.Machine, (s) => s.image);
-  await setAskFirst(alpha, askFirst);
-  if (sheet) {
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "raise", detent: "Sheet" }))));
-    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
-  }
-  return { alpha, area, close };
-}
-
-async function sendTyped(alpha: Alpha, area: ReturnType<typeof assistant.runtime>, text: string) {
-  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
-  act(() => {
-    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
-    if (!box) throw new Error("no composer");
-    typeInto(box, text);
-  });
-  await until(alpha, area, Composer, (s) => s.draft.sync === "Kept");
-  await press("Send");
-  await until(alpha, area, Conversation, (s) => s.turn.reply === "Complete");
-}
-
-async function startVoice(alpha: Alpha, area: ReturnType<typeof assistant.runtime>) {
-  await until(alpha, area, Voice.Machine, (s) => s.warmed);
-  await drawn(() => area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.send({ type: "permissionChanged", grant: "Granted" }))));
-  await drawn(() => area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.send({ type: "startTalking", now: untimed }))));
-  await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
-}
-
-function speak(world: Scene, text: string) {
-  world.voice.emitLocal?.("liveCaptureTranscript", {
-    captureId: world.voice.activeMicSession,
-    final: { turnId: `turn-${world.ask.said.length + 1}`, text, mode: "device" },
-  });
-}
-
-const approveButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Approve");
 const declineButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Decline");
 
 describe("Approvals mode, Legible text consequence, compound reviews, and Voice reads", () => {

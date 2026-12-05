@@ -1,5 +1,5 @@
 import { Archive, Check, ChevronLeft, Ellipsis, Mail, MailOpen, Plus, RotateCw, Search, Star, Trash2 } from "lucide-react";
-import { useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useRef } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
@@ -10,7 +10,10 @@ import { InboxListState, type InboxListStateKind } from "./InboxListState.tsx";
 import { InboxNotice, type InboxNoticeKind } from "./InboxNotice.tsx";
 import { InboxSearchBar, type InboxSearchBarProps } from "./InboxSearchBar.tsx";
 
-const actionChip = cn(focusRing, "min-h-11 shrink-0 rounded-action bg-secondary px-3 text-caption whitespace-nowrap text-secondary-foreground disabled:opacity-50");
+const actionChip = cn(
+  focusRing,
+  "min-h-11 shrink-0 rounded-action bg-secondary px-3 text-caption whitespace-nowrap text-secondary-foreground disabled:opacity-50 aria-pressed:bg-foreground aria-pressed:font-semibold aria-pressed:text-background",
+);
 
 /** What an empty folder says, as develop's list words it: Starred, All mail and Spam read as a search. */
 const emptyIn = {
@@ -81,6 +84,10 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     accounts?: { id: string; email: string }[];
     /** Shows the mail of the account chosen among `accounts`. */
     onChooseAccount?: (id: string) => void;
+    /** Starts connecting another Google account to Inbox. */
+    onAddAccount?: () => void;
+    /** Account picker rendered directly in the body before a mailbox is chosen, replacing the list and top account chips. */
+    chooser?: ReactNode;
     /** The drafts set aside, each offered as "Open local draft" under the folders, which brings it back as it was left. */
     aside?: { id: string; onOpen?: () => void }[];
   };
@@ -103,7 +110,7 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
 export function InboxListScreen({
   account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch,
   notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
-  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, accounts = [], onChooseAccount, aside = [], rows, loading, onLoadMore, loadingMore,
+  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
   const focusSearchAfterCloseRef = useRef(false);
   const attachSearchButton = useCallback((button: HTMLButtonElement | null) => {
@@ -120,7 +127,7 @@ export function InboxListScreen({
   const emptyState = state === "empty" ? emptyIn[folder] : asksSignIn && searching ? "searchPrompt" : state;
   const compose = asksSignIn ? undefined : onCompose;
   const hasAccount = account !== undefined;
-  const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading);
+  const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading || onAddAccount);
   const actions = (
     <>
       <Button variant="ghost" size="icon" aria-label="Search email" disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
@@ -136,6 +143,9 @@ export function InboxListScreen({
               </MenuItem>
             ) : null}
             <MenuItem disabled={!onStartSelection && !onFinishSelection} onSelect={onFinishSelection ?? onStartSelection}><Check aria-hidden className="size-5.5" />{onFinishSelection ? "Finish selection" : folder === "drafts" ? "Select drafts" : "Select emails"}</MenuItem>
+            {onAddAccount ? (
+              <MenuItem onSelect={onAddAccount}><Plus aria-hidden className="size-5.5" />Add another Google account</MenuItem>
+            ) : null}
             {onFinishSelection ? (
               <>
                 <MenuItem disabled={!onChooseAll && !onClearSelection} onSelect={onChooseAll ?? onClearSelection}><Check aria-hidden className="size-5.5" />{onChooseAll || !onClearSelection ? "Select all shown" : "Deselect all"}</MenuItem>
@@ -166,7 +176,7 @@ export function InboxListScreen({
       className={cn("@container [&_main>div]:gap-0 [&_main>div]:pt-1 in-data-[alpha-wide]:[&>header]:max-w-none", searching ? searchHeader : launcherHeader)}
     >
       {!searching && hasAccount && !asksSignIn ? <InboxFolderBar folder={folder} unavailable={unavailable} onChoose={onChooseFolder} /> : null}
-      {!searching && (aside.length > 0 || accounts.length > 1) ? (
+      {!searching && !chooser && (aside.length > 0 || accounts.length > 1) ? (
         <div role="group" aria-label="Mail actions" className="-mx-4 flex touch-pan-x gap-2 overflow-x-auto px-5 pb-2">
           {aside.map(({ id, onOpen }) => (
             <button key={id} type="button" disabled={!onOpen} onClick={onOpen} className={actionChip}>Open local draft</button>
@@ -174,10 +184,14 @@ export function InboxListScreen({
           {accounts.length > 1 ? accounts.map(({ id, email }) => (
             <button key={id} type="button" aria-label={email} aria-pressed={email === account} disabled={!onChooseAccount} onClick={() => onChooseAccount?.(id)} className={actionChip}>{email}</button>
           )) : null}
+          {accounts.length > 1 && onAddAccount ? (
+            <button key="add-account" type="button" onClick={onAddAccount} className={actionChip}>Add another Google account</button>
+          ) : null}
         </div>
       ) : null}
       {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} plain /> : null}
-      {rows.length === 0 && loading ? <InboxListState kind="loading" />
+      {chooser ? <div className="pt-2">{chooser}</div>
+        : rows.length === 0 && loading ? <InboxListState kind="loading" />
         : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} />
         : <InboxList rows={rows} searching={searching} loading={loading} onLoadMore={onLoadMore} loadingMore={loadingMore} />}
     </Screen>

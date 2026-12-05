@@ -158,20 +158,23 @@ const DEV_SERVER_PORT = 5180;
 
 /**
  * Runs a Vite development server on this machine until Ctrl-C and, once it answers, points a debug Alpha's bridge at it,
- * so each saved change reaches the phone's page by hot replacement. The bridge takes the APK's own configuration with
+ * so a saved component reaches the phone's page by Fast Refresh with its state kept (Vite's `vibelangHmrGuard` stops a save
+ * whose `.vibe` importers compile to the same JavaScript from reloading it); a save that changes a `.vibe` module's
+ * output, or one to a module that exports more than components, reloads the page. The bridge takes the APK's own configuration with
  * `server.url` on the server, reached through `adb reverse`; the page keeps the phone's agent and plugins, at the
  * server's origin. The server's output goes to stderr, so stdout holds only the command's result.
  */
 async function serve(adb: Adb, ctx: CliContext): Promise<CommandResult> {
   const port = String(DEV_SERVER_PORT);
   const origin = `http://localhost:${port}`;
+  const answers = () => fetch(`http://127.0.0.1:${port}/`).then(() => true, () => false);
+  if (await answers()) return { ok: false, exitCode: 2, message: `Something already answers on port ${port} (ss -ltnp 'sport = :${port}' names it); stop it first, or Alpha would load another server's page. Alpha's page is unchanged.` };
   const server = spawn("pnpm", ["--filter", "@repo/app", "android", "serve", port], { cwd: ctx.rootDir, stdio: ["ignore", 2, 2] });
   const ended: { exit?: number | null } = {};
   const stopped = once(server, "close").then(([code]) => { ended.exit = typeof code === "number" ? code : null; });
   const keep = () => {};
   process.on("SIGINT", keep);
   try {
-    const answers = () => fetch(`http://127.0.0.1:${port}/`).then(() => true, () => false);
     for (let waited = 0; ended.exit === undefined && !(await answers()); waited++) {
       if (waited >= 300) {
         server.kill("SIGINT");

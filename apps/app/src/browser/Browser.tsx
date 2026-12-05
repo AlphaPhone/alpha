@@ -9,6 +9,7 @@ import type { Browser as State } from "../../gen/app__browser.ts";
 import { useMachine } from "../../gen/app__browser.react.ts";
 import type { Machine } from "../../gen/app__browser.effect.vibe";
 import { addressHint, showsTheLock, verdict } from "../../gen/app__browser__address.ts";
+import type { Kind } from "../../gen/app__browser__shared.ts";
 import { useMachine as usePage } from "../../gen/app__browser__address.react.ts";
 import { Machine as LibraryMachine } from "../../gen/app__browser__library.effect.vibe";
 import { useMachine as useLibrary } from "../../gen/app__browser__library.react.ts";
@@ -35,6 +36,7 @@ import type { SiteRows } from "./site.vibe";
 import type { Machine as SafariCopilotMachine } from "../../gen/app__browser__safariCopilot.effect.vibe";
 import type { SafariCopilotShelf } from "./safariCopilot.vibe";
 import { SafariCopilotPanel } from "./SafariCopilotPanel.tsx";
+import { BrowserReadingSheet } from "./BrowserReadingSheet.tsx";
 
 export interface BrowserProps {
   /** Provides the Browser's tabs and each tab's page, `browser` of browser.vibe, over the resident machines and the phone's tab host. */
@@ -188,7 +190,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions);
   };
   const others = tabs.open.filter((one) => one !== tab);
-  const opening = (kind: "Normal" | "Private") => (canOpenTab(tabs, kind) ? () => {
+  const opening = (kind: Kind) => (canOpenTab(tabs, kind) ? () => {
     void browser.send({ type: "openTab", kind }).then(readSuggestions);
   } : undefined);
   const binding = tabs.layer === "Menu" && state.phase === "Shown"
@@ -322,6 +324,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
         {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? nativeReview.url} externally?\n${nativeReview.url}` : undefined}
       </BrowserReview>
       <AgentPageCard runtime={runtime} />
+      <BrowserReadingSheet runtime={runtime} />
       <BrowserReview open={tabs.erasing === "Asked"} title="Clear browsing data?" confirmLabel="Clear data" destructive
         onConfirm={() => { if (canConfirmErase(tabs)) void browser.send({ type: "confirmErase" }); }}
         onCancel={() => { if (canCancelErase(tabs)) void browser.send({ type: "cancelErase" }); }}>

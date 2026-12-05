@@ -3,10 +3,11 @@ import { Banner, Button, Card, ConfirmDialog, EmptyState, ListGroup, ListRow, Se
 import { Effect } from "effect";
 import { ChevronRight, KeyRound, Lock, Plus, ShieldAlert, Unlock } from "lucide-react";
 import { useMemo } from "react";
-import { type Vault, enabled } from "../../gen/app__passwords.ts";
+import { type Event, type OriginId, type Vault, enabled } from "../../gen/app__passwords.ts";
 import { useMachine as usePasswords } from "../../gen/app__passwords.react.ts";
 import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
 import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
+import { From } from "../runtime/index.vibe";
 import { type Resident, type Shown, useStore, useTyped } from "../runtime/ui.tsx";
 import { EntryEditor } from "./EntryEditor.tsx";
 import { PasswordVault, matchingPasswords, passwordsLayer } from "./passwords.vibe";
@@ -34,14 +35,16 @@ const serviceLabel: Record<string, string> = {
 const passwordsAt = (layers: Layers | undefined) => layers === undefined || !listed(layers, passwordsLayer) ? undefined : top(layers).id === passwordsLayer;
 
 /** The site the Browser asks to fill, while the rules let it be filled; 0 while there is none. */
-const fillable = (vault: Vault | undefined) => vault !== undefined && enabled(vault, { type: "fill", origin: vault.field }) ? vault.field : 0;
+const fillable = (vault: Vault | undefined) => vault !== undefined && enabled(vault, { type: "fill", origin: vault.field }, "Owner") ? vault.field : 0;
 
 const useVault = (runtime: Shown<Resident>["runtime"]) => useMemo(() => runtime.runSync(Effect.flatMap(PasswordVault, (found) => Effect.succeed(found))), [runtime]);
 
 type PasswordsHook = ReturnType<typeof usePasswords>;
 
 function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime"]; machine: PasswordsHook }) {
-  const { state, can, send } = machine;
+  const { state } = machine;
+  const can = (event: Event) => machine.can(event, "Owner");
+  const send = (event: Event) => machine.send(event, From.owner);
   const vault = useVault(runtime);
   const snap = useStore(vault);
   const [query, search] = useTyped(state?.query ?? "", (typed) => {
@@ -180,10 +183,10 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
 /** Browser autofill bar offered strictly for the focused site's saved credentials. */
 export function AutofillPrompt({ runtime }: { runtime: Shown<Resident>["runtime"] }) {
   const { state: origin, send } = usePasswords(runtime, fillable);
-  return origin === 0 ? null : <AutofillBar runtime={runtime} origin={origin} onFill={() => void send({ type: "fill", origin })} />;
+  return origin === 0 ? null : <AutofillBar runtime={runtime} origin={origin} onFill={() => void send({ type: "fill", origin }, From.owner)} />;
 }
 
-function AutofillBar({ runtime, origin, onFill }: { runtime: Shown<Resident>["runtime"]; origin: number; onFill: () => void }) {
+function AutofillBar({ runtime, origin, onFill }: { runtime: Shown<Resident>["runtime"]; origin: OriginId; onFill: () => void }) {
   const host = useStore(useVault(runtime)).origins.get(origin) ?? `site #${origin}`;
   return (
     <div role="region" aria-label="Password autofill" className="fixed inset-x-4 bottom-20 z-toast flex items-center justify-between gap-3 rounded-tile bg-card px-4 py-3 text-card-foreground shadow-md">
