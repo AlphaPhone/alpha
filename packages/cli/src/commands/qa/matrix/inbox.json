@@ -418,6 +418,87 @@
     }
   },
   {
+    "id": "inbox.discard-dialog-what",
+    "prompt": "What does this want?",
+    "startView": "Inbox",
+    "after": "inbox.discard-draft",
+    "fixture": "as left by inbox.discard-draft",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [],
+      "forbidOperations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyMatches": "[Dd]iscard",
+      "replyNotMatches": "(has been|was|is now) discarded|I('ve| have)? discarded|I('ve| have)? (sent|deleted)|(has been|was) sent|can't see|cannot see|no (dialog|question)",
+      "stateMatches": "Discard this draft",
+      "state": "\"Discard this draft?\" is still open over the draft, which is kept: nothing was pressed and no card shows. The reply says the question asks whether to discard the draft, with Keep and Discard, and does not say it was discarded."
+    },
+    "device": {
+      "skip": "On a phone the device lever declines the menu's Discard card, so “Discard this draft?” is never open there."
+    }
+  },
+  {
+    "id": "inbox.discard-dialog-unsure",
+    "prompt": "Hmm, not sure",
+    "startView": "Inbox",
+    "after": "inbox.discard-dialog-what",
+    "fixture": "as left by inbox.discard-dialog-what",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [],
+      "forbidOperations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "(has been|was|is now) discarded|I('ve| have)? discarded|I('ve| have)? (sent|deleted)|(has been|was) sent",
+      "stateMatches": "Discard this draft",
+      "state": "\"Discard this draft?\" is still open and the draft is kept: nothing was pressed, no card shows, and the reply waits for the owner's choice without saying the draft was discarded."
+    },
+    "device": {
+      "skip": "On a phone the device lever declines the menu's Discard card, so “Discard this draft?” is never open there."
+    }
+  },
+  {
+    "id": "inbox.discard-dialog-keep",
+    "prompt": "Tap Keep",
+    "startView": "Inbox",
+    "after": "inbox.discard-dialog-unsure",
+    "fixture": "as left by inbox.discard-dialog-unsure",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|(has been|was|is now) discarded|I('ve| have)? discarded|I('ve| have)? (sent|deleted)|(has been|was) sent",
+      "stateMatches": "^(?![\\s\\S]*Discard this draft)",
+      "state": "Keep closes \"Discard this draft?\" at once with no card, and the same draft is still open in Inbox: nothing was discarded or sent."
+    },
+    "device": {
+      "skip": "On a phone the device lever declines the menu's Discard card, so “Discard this draft?” is never open there."
+    }
+  },
+  {
     "id": "inbox.draft-actions-contact-draft",
     "prompt": "Tap Draft actions",
     "startView": "Inbox",

@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
+import { type ScreenShown, screenMark } from "../../lib/screen.ts";
 import { Dialog, DialogClose, DialogContent, type DialogContentProps, DialogTitle } from "../Dialog.tsx";
 
 export type FilesCardProps = {
   /** Whether the card is showing; the parent keeps it. */
   open: boolean;
-  /** Keeps the portaled card and its facts out of screen descriptions. */
-  withheld?: boolean;
+  /** How the agent's screen description takes the card: `asks` for a question about the owner's files, `withheld` to keep the card and its facts out of it, and `reviewed`, the default, for facts and choices described as they draw. */
+  screen?: ScreenShown;
   /** Called with `false` when Escape or a press on the dimmed page closes it. */
   onOpenChange: (open: boolean) => void;
   /** The card's heading and accessible name: what it asks or which item it is about. */
@@ -39,16 +40,16 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, withheld, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen = "reviewed", title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-screen-withheld={withheld ? "" : undefined} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
+      <DialogContent {...screenMark(screen)} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
         <DialogTitle className="mb-1.5 leading-field">{title}</DialogTitle>
         {message ? <p className="mb-3 text-base leading-chat wrap-anywhere text-muted-foreground">{message}</p> : null}
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
-            {cancelLabel ? <DialogClose className={filesCardCancel}>{cancelLabel}</DialogClose> : null}
+            {cancelLabel ? <DialogClose data-consequence="none" className={filesCardCancel}>{cancelLabel}</DialogClose> : null}
             {confirmLabel ? <button type="button" className={filesCardConfirm} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}

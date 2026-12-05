@@ -554,7 +554,25 @@ own consent or operation: the body of an email, the bubbles of a
 conversation and the previews of conversations and emails, the call log,
 voicemail and the keypad, and every Call and Send control of a call, text,
 email or chat, so a call or a message goes only through its own reviewed
-operation; a code the owner types for an account is marked secret. While a
+operation; a code the owner types for an account is marked secret. A
+question a view asks the owner before something of theirs is done, opened
+by the owner's tap or by a press the owner asked for, is not withheld:
+Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
+email?”, a draft's “Save to Gmail Drafts?”, the deletion of a list, a note,
+a message, an event, an album or a model, Files' “Name conflict” and
+“Delete permanently?”, and the clear, restart, recover and sign-out
+questions of Settings, Browser and Account. The view marks such a question
+`data-screen-asks`, and it is described as the layer in front, with its
+title, its text and its buttons; a send inside one, the body of an email as
+it would go, and the subjects and senders of the emails or drafts it names
+stay withheld as everywhere, its title giving their count. A question that
+pays, or that gives a provider, a cloud or the agent more of the owner's
+data (a plan change or cancellation, a key or Cloud switch, cloud speech,
+reading other apps' notifications, a private page handed to another
+browser), is described but not marked as asking, as is every confirmation
+a view does not mark. A question that reviews what the agent proposed or
+what it may read (the agent's own page, a Photos request, a notice or an
+email shared with Alpha, a workflow to save) stays withheld. While a
 withheld layer stands in front, or the page is covered with no layer over
 it, the description holds no control and no text. Ask Alpha's own sheet
 covers nothing here: Home under it, at any height, is the view in front, as
@@ -587,7 +605,9 @@ with such a word (Send, Call, Answer, Accept, Join, Pay, Share, Delete,
 Remove, Clear, Deny, Decline, Unsubscribe, Sign out and their like) or holds
 Send, Call, Pay, Delete or Sign out anywhere, or a link that is not a web
 address of Alpha's own. A control a view itself marks
-`data-consequence="none"` is not consequential whatever its name: a note's
+`data-consequence="none"` is not consequential whatever its name: the
+control that backs out of or closes a dialog or sheet, such as a list
+deletion's “Cancel delete list”, only closes it; a note's
 row, named by the title the owner wrote, only opens or selects that note,
 a chip's clear control the view marks as a filter's or a search's ("Clear
 filter") only takes that filter or search away, leaving every item as it

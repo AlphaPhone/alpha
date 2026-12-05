@@ -486,6 +486,7 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
     <>
       <FilesCard
         open={state.deleting.showing}
+        screen="asks"
         onOpenChange={(open) => { if (!open && owner({ type: "keepFiles" })) tell({ type: "keepFiles" }); }}
         title={`Move ${picked.length === 1 ? `“${picked[0]?.name}”` : `${picked.length} items`} to the Trash?`}
         message={owner({ type: "confirmDelete" }) ? undefined : "What is selected changed"}
@@ -529,10 +530,10 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
         </form>
       </FilesCard>
       <Dialog open={change.clash.showing} onOpenChange={(open) => { if (!open && owner({ type: "goBack" })) tell({ type: "goBack" }); }}>
-        <DialogContent data-screen-withheld="">
+        <DialogContent data-screen-asks="">
           <DialogTitle>Name conflict</DialogTitle>
           <div className="flex flex-col gap-2">
-            {owner({ type: "keepBoth" }) && <Button onClick={() => tell({ type: "keepBoth" })}>Keep both</Button>}
+            {owner({ type: "keepBoth" }) && <Button consequence="outward" onClick={() => tell({ type: "keepBoth" })}>Keep both</Button>}
             {owner({ type: "replaceThem" }) && <Button variant="destructive" onClick={() => tell({ type: "replaceThem" })}>Replace</Button>}
             {owner({ type: "goBack" }) && <Button variant="secondary" onClick={() => tell({ type: "goBack" })}>Back</Button>}
           </div>

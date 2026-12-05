@@ -38,6 +38,7 @@ import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
 afterEach(closeAll);
@@ -954,6 +955,8 @@ describe("The Browser on a phone", () => {
     await drawn(() => vi.waitFor(async () => expect(showing(await alpha.runtime.runPromise(Effect.flatMap(Shell, (sh) => sh.get())), "Browser")).toBe(true)));
     await drawn(() => vi.waitFor(() => expect(button("Open")).toBeDefined()));
     expect(document.body.textContent).toContain("example.com");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the review of the agent's own page is withheld from it.
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
     const typed = await shown();
     await later(alpha, 500);
     expect([(await shown()).open.length, (await shown()).agent, [...world.browser.tabs.values()].some((tab) => tab.history[tab.at] === "https://example.com/")]).toEqual([typed.open.length, 0, false]);

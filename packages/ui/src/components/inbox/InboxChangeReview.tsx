@@ -40,10 +40,10 @@ export function InboxChangeReview({ open, operation, messages, changed = false, 
   const count = `${messages.length} ${messages.length === 1 ? "email" : "emails"}`;
   const suffix = "suffix" in action ? action.suffix : "";
   return (
-    <InboxReviewDialog open={open} title={`${action.verb} ${count}${suffix}?`} onYes={changed ? undefined : onConfirm} busy={confirming} onNo={onCancel}>
+    <InboxReviewDialog open={open} title={`${action.verb} ${count}${suffix}?`} destructive={operation === "trash"} onYes={changed ? undefined : onConfirm} busy={confirming} onNo={onCancel}>
       {changed ? <InboxNotice kind="selectAgain" />
-        : one ? <p className="truncate text-muted-foreground">{one.subject || one.sender}</p>
-          : <ul className="flex max-h-50 flex-col gap-1 overflow-y-auto text-muted-foreground">{messages.map(({ id, subject, sender }) => <li key={id} className="truncate">{subject || sender}</li>)}</ul>}
+        : one ? <p data-screen-withheld="" className="truncate text-muted-foreground">{one.subject || one.sender}</p>
+          : <ul data-screen-withheld="" className="flex max-h-50 flex-col gap-1 overflow-y-auto text-muted-foreground">{messages.map(({ id, subject, sender }) => <li key={id} className="truncate">{subject || sender}</li>)}</ul>}
     </InboxReviewDialog>
   );
 }

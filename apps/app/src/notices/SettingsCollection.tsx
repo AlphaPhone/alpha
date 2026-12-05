@@ -95,7 +95,7 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
           <ListRow key={id} title={appLabel} detail={`${historyWords[word.toLowerCase()] ?? "Notification"} · ${new Date(at).toLocaleString()}`} />)
           : <ListRow title="History" trailing="None" /> : null}
       </ListGroup>
-      {review ? <ConfirmDialog open title={review.title} confirmLabel={review.label} destructive={panel.selection.command === "ClearPolicyHistory"}
+      {review ? <ConfirmDialog open screen={panel.selection.command === "ClearPolicyHistory" ? "asks" : "reviewed"} title={review.title} confirmLabel={review.label} destructive={panel.selection.command === "ClearPolicyHistory"}
         onConfirm={() => { if (can(confirm, "Owner")) void send(confirm, From.owner); }}
         onCancel={() => { if (can(cancel, "Owner")) void send(cancel, From.owner); }}>{review.detail}</ConfirmDialog> : null}
     </>

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import { cn } from "../../lib/cn.ts";
 import { useLayerRef, usePortalContainer } from "../../lib/layers.tsx";
+import { type ScreenShown, screenMark } from "../../lib/screen.ts";
 import { aboveDock, aboveDockFootPadding, overlay, sheetHandle, sheetKeyboard, sheetPanel, surfaceTitle } from "../../lib/styles.ts";
 import { Button } from "../Button.tsx";
 
@@ -22,6 +23,8 @@ export type BrowserReviewProps = {
   onConfirm: () => void;
   /** Called by the cancel button and Escape. */
   onCancel: () => void;
+  /** How the agent's screen description takes the review: `asks` for a question about the owner's own browsing data, `withheld` for the owner's review of what the agent proposed, and `reviewed`, the default, for one whose going ahead waits on a review card. */
+  screen?: ScreenShown;
 };
 
 const reviewOverlay = cn(overlay, "z-alert", aboveDock);
@@ -35,14 +38,14 @@ const reviewPanel = cn(
 );
 
 /** The Browser's bottom-sheet review before an operation on the phone's browsing data: its details, then Cancel, focused first, and the operation. */
-export function BrowserReview({ open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, onConfirm, onCancel }: BrowserReviewProps) {
+export function BrowserReview({ open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, onConfirm, onCancel, screen = "reviewed" }: BrowserReviewProps) {
   const container = usePortalContainer();
   const layerRef = useLayerRef("DialogLayer");
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <AlertDialogPrimitive.Portal container={container}>
         <AlertDialogPrimitive.Overlay className={reviewOverlay} />
-        <AlertDialogPrimitive.Content ref={layerRef} {...(children ? {} : { "aria-describedby": undefined })} className={reviewPanel}>
+        <AlertDialogPrimitive.Content ref={layerRef} {...screenMark(screen)} {...(children ? {} : { "aria-describedby": undefined })} className={reviewPanel}>
           <section aria-label="Operation details" className="min-h-0 flex-1 overflow-y-auto overscroll-contain wrap-anywhere">
             <AlertDialogPrimitive.Title className={surfaceTitle}>{title}</AlertDialogPrimitive.Title>
             {children ? (
@@ -53,7 +56,7 @@ export function BrowserReview({ open, title, children, confirmLabel, cancelLabel
           </section>
           <footer className="mt-6 flex shrink-0 gap-2.5 *:h-13 *:flex-1">
             <AlertDialogPrimitive.Cancel asChild>
-              <Button variant="secondary">{cancelLabel}</Button>
+              <Button variant="secondary" data-consequence="none">{cancelLabel}</Button>
             </AlertDialogPrimitive.Cancel>
             <Button
               className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined}

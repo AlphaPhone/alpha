@@ -149,7 +149,8 @@ function visibleSurface(root: Element) {
       if (selected.hasAttribute("label")) return selected.getAttribute("label") ?? "";
     }
     if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
-    return Array.from(element.childNodes, (child) => collect(child)).join(" ");
+    const parts = Array.from(element.childNodes, (child) => ({ text: collect(child), joined: child.nodeType === 3 && child.previousSibling?.nodeType === 3 }));
+    return parts.map(({ text, joined }, at) => (at === 0 || joined ? text : ` ${text}`)).join("");
   }
 
   function words(element: Element | null | undefined, selectedOption = false): string {
