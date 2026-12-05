@@ -19,7 +19,8 @@ type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<R
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
 type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
-type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: DestinationReadback | undefined }
+type Destination = { readonly capture: DestinationReadback; readonly source?: string };
+type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
@@ -34,12 +35,13 @@ const maxOfferBytes = 8_192;
 const maxControls = 60;
 const reviews = new WeakMap<Element, ReviewBinding>();
 const confirmations = new WeakMap<Element, Confirmation>();
-const destinations = new WeakMap<Element, DestinationReadback>();
+const destinations = new WeakMap<Element, Destination>();
 
-/** Binds a navigation control to the mounted destination it expects to draw. */
-export function thinScreenDestination(element: HTMLElement, capture: DestinationReadback): () => void {
-  destinations.set(element, capture);
-  return () => { if (destinations.get(element) === capture) destinations.delete(element); };
+/** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
+export function thinScreenDestination(element: HTMLElement, capture: DestinationReadback, source?: string): () => void {
+  const binding = { capture, source };
+  destinations.set(element, binding);
+  return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
 
 /** The mounted control's own handler and the state that was offered before it runs. */
@@ -100,8 +102,14 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
 
 function sameAction(one: Action, other: Action): boolean {
   if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
-  if (one.kind === "navigation") return other.kind === one.kind && other.layer === one.layer
-    && other.witness === one.witness && other.destination === one.destination;
+  if (one.kind === "navigation") {
+    if (other.kind !== one.kind || other.layer !== one.layer || other.witness !== one.witness) return false;
+    const previous = one.destination;
+    const current = other.destination;
+    return previous?.source !== undefined || current?.source !== undefined
+      ? previous?.source === current?.source
+      : previous?.capture === current?.capture;
+  }
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
   return other.kind === one.kind && other.value === one.value;
 }
@@ -276,7 +284,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         return "pending";
       }
       const chose = choiceOptionReadback(live.element);
-      const destination = action.kind === "navigation" ? action.destination : undefined;
+      const destination = action.kind === "navigation" ? action.destination?.capture : undefined;
       const arrived = destination?.();
       if (destination !== undefined && arrived === undefined) return "refused";
       flushSync(() => pressElement(live.element));
@@ -330,7 +338,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       preparing = undefined;
       const claimed: NonNullable<typeof settling> = { id: nonce, outcome: "pending" };
       settling = claimed;
-      void pending.plan.perform(async () => settling === claimed && pending.current(false)).then(
+      void pending.plan.perform(() => new Promise((resolve) => resolve(settling === claimed && pending.current(false)))).then(
         (outcome) => { claimed.outcome = outcome; }, () => { claimed.outcome = "uncertain"; },
       );
       return "pending";

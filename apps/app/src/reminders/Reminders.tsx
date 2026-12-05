@@ -555,7 +555,7 @@ function completedFilterOffer(mark: string, changed: string): ThinCompletedFilte
       return (anchor) => listInFront() === list && (destination === "menu"
         ? list.dataset.alphaThinReady === mark && isMenu(anchor)
         : anchor === list && list.dataset.alphaThinReady === changed);
-    });
+    }, JSON.stringify([destination, mark, changed]));
   };
   return { mark, trigger: (element) => bind(element, "menu"), choice: (element) => bind(element, "list") };
 }

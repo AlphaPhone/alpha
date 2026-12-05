@@ -1093,7 +1093,7 @@ describe("Browser hit-test", () => {
     world.reminders.items.push(completed);
     const writes: string[] = [];
     const { agent } = services(world);
-    await openOver(fakeWorld(world, { agent: (request) => {
+    const { alpha } = await openOver(fakeWorld(world, { agent: (request) => {
       const path = new URL(request.url).pathname;
       if (path.startsWith("/api/alpha/reminders/") && request.method !== "GET") writes.push(`${request.method} ${path}`);
       return agent(request);
@@ -1197,8 +1197,13 @@ describe("Browser hit-test", () => {
       { role: "button", label: "Show completed", id: expect.any(String) },
     ] });
     expect(JSON.stringify(showOffer)).not.toMatch(/Confidential packing|signed papers|blue envelope/u);
-    await actThin("Show completed");
+    const showCompleted = showOffer?.controls.find(({ label }) => label === "Show completed")?.id ?? "";
+    await later(alpha, 61_000);
+    await expect.element(sortMenu.getByRole("menuitem", { name: "Show completed", exact: true })).toBeVisible();
+    const afterRedraw = thinBridge()?.perform(showCompleted);
+    await expect.poll(() => afterRedraw === "pending" ? thinBridge()?.status(showCompleted) : afterRedraw).toBe("applied");
     await expect.element(sortMenu).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(showCompleted)).toBe("refused");
     await expect.element(page.getByRole("heading", { name: privateList, exact: true })).toBeVisible();
     await expect.element(doneItem).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toMatch(/Confidential packing|signed papers|blue envelope/u);

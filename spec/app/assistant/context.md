@@ -732,7 +732,9 @@ disabled, on a sensitive or withheld view, or once the owner's request or
 the described screen visit is no longer current. The phone binds the control
 to the foreground view or layer that held it when the request was sent.
 Closing a layer ends that visit, even when a reopened layer uses the same
-title and control label. On Home the owner's
+title and control label. A redraw keeps a bound press available when the
+same mounted control still acts on the same state and draws the same
+destination. On Home the owner's
 typed or spoken request must explicitly ask to press, tap or click the
 control by its entire visible name. Home does not allow a screen fill.
 “Press Notes” uses the visible Notes control. “Open Notes” uses Alpha's

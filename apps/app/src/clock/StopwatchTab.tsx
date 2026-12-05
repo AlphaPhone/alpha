@@ -61,7 +61,7 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
             if (arrived !== anchor || pending.after === undefined || stopwatchDraws.get(mounted) !== pending.after) return false;
             return lap === undefined || (mounted.querySelector(`[data-alpha-stopwatch-lap="${lap}"]`)?.getClientRects().length ?? 0) > 0;
           };
-        });
+        }, JSON.stringify([event.type, witness]));
       },
       onClick: () => {
         const claimed = receipt;
