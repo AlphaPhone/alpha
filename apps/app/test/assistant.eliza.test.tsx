@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { readTurnContext } from "@elizaos/agent";
+import { ConversationRecord, readTurnContext } from "@elizaos/agent";
 import { owned } from "@repo/eliza-harness";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
@@ -11,12 +11,16 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import type { View } from "../gen/app__shell.ts";
 import { type Mount, allMounts } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
+import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
+import { fresh } from "../src/platform/preferenceDocuments.vibe";
 import { SURFACE_VIEWS } from "../src/surface.ts";
 import { button, closeAll, drawn, fill, goHome, heard, layOutNativePage, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
-import { finishTurn, onScreen, turnId } from "./eliza/conversation.ts";
+import { enrolledPhone, finishTurn, onScreen, turnId } from "./eliza/conversation.ts";
 import { type Exchange, forward } from "./eliza/forward.ts";
 import { seededWorld } from "./eliza/qa/fixture.ts";
 import { elizaWorld, phoneWorld } from "./eliza/world.vibe";
+import { plugIn } from "./fakes/phone.ts";
+import { plugins } from "./fakes/plugins.ts";
 
 let elizaHandle: Awaited<ReturnType<typeof owned>>;
 
@@ -62,6 +66,74 @@ it("Ask Alpha production assistant talks to eliza's agent and stops a stalled tu
   await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
   await until(alpha, runtime, Chats, (s) => s.page.status === "Loaded");
   expect(transcriptLines()).toContain("Take your time.");
+}, 300_000);
+
+it('Sends Core screen proposals to current Android controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const mine = elizaHandle;
+  const { world, enrollment } = enrolledPhone();
+  const exchanges: Exchange[] = [];
+  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const created = await agent(new Request("http://agent.phone/api/conversations", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  }));
+  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  let sendEvent: ((name: string, value: unknown) => void) | undefined;
+  let approve: ((value: { approved: boolean }) => void) | undefined;
+  let lease = "";
+  let layout = "Grid view";
+  let search = "";
+  const actions: unknown[] = [];
+  const replies: { id: string; kind: string; text?: string }[] = [];
+  const unplug = plugIn({
+    ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
+    AlphaPreferences: () => ({ get: async () => ({ found: true, value: JSON.stringify({ ...fresh, askFirst: true }) }) }),
+    AlphaCoreScreen: (emit) => {
+      sendEvent = emit;
+      return {
+        ready: async () => undefined,
+        current: async (asked: { lease: string }) => ({ current: asked.lease === lease }),
+        review: () => new Promise((resolve) => { approve = resolve; }),
+        reply: async (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); },
+      };
+    },
+    AlphaOverlayHost: () => ({
+      getNativeScreen: async () => ({ screen: {
+        view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
+        controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
+      } }),
+      performNativeScreenAction: async (asked: { lease: string; role: string; label: string; value?: string }) => {
+        if (asked.lease !== lease) return { applied: false };
+        actions.push(asked);
+        lease = "";
+        if (asked.role === "button" && asked.label === layout) layout = "Single column view";
+        else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
+        else return { applied: false };
+        return { applied: true };
+      },
+    }),
+  });
+  try {
+    await attachCoreScreen();
+    const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }) => {
+      lease = crypto.randomUUID();
+      await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
+      await mine.script({ kind: "text", parts: ["[answer] I can do that."] }, text);
+      sendEvent?.("turn", { id, text, conversation });
+    };
+    await prompt("first", "Press Grid view", { type: "screen_press", label: "Grid view" });
+    await onScreen(() => expect(replies.find((reply) => reply.id === "first" && reply.kind === "finished")?.text).toContain("Done."), 60_000);
+    expect(layout).toBe("Single column view");
+    await prompt("second", "Fill Search your notes with Tokyo", { type: "screen_fill", label: "Search your notes", value: "Tokyo" });
+    await onScreen(() => expect(approve).toBeDefined(), 60_000);
+    expect(search).toBe("");
+    approve?.({ approved: true });
+    await onScreen(() => expect(replies.find((reply) => reply.id === "second" && reply.kind === "finished")?.text).toContain("Done."), 60_000);
+    expect(search).toBe("Tokyo");
+    expect([...enrollment.journal.values()].map((entry) => entry.acknowledged)).toEqual([true, true]);
+    expect(exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(2);
+  } finally {
+    unplug();
+  }
 }, 300_000);
 
 const initialObservation = {
