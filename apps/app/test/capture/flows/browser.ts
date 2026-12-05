@@ -135,7 +135,7 @@ export const browser: AreaFlows = {
         await shot("a private page");
         await tap(page, /^Tabs\b/);
         await shot("switcher: a private tab beside normal ones");
-        await tap(page, "Close New tab");
+        await tap(page, /^Close tab \d+, New tab$/);
         await shot("one tab closed");
         await page.locator("button[aria-current=true]").first().click();
         await shot("back on the tab picked");

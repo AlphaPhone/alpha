@@ -770,7 +770,7 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered" && s.selected === s.open[0]);
     // spec/app/browser/index.md, "Closing a tab closes its native tab, shows another open tab if it was the one shown, and leaves one new tab when it was the last"
     await press(/^Tabs\b/);
-    await press("Close The case for on-device agents");
+    await press("Close current tab");
     await until(alpha, runtime, Tabs, (s) => s.open.length === 1 && s.selected === s.privates[0]);
     expect(world.browser.tabs.size).toBe(1);
     // spec/app/browser/index.md, "Cleared data takes every normal tab and the saved session with it, and keeps the private tabs"
