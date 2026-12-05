@@ -380,7 +380,7 @@ describe("Browser hit-test", () => {
     ]) });
     await actThin("New timer");
     await expect.element(page.getByRole("heading", { name: "New timer", exact: true })).toBeVisible();
-    const fields = [["Timer hours", "1"], ["Timer minutes", "7"], ["Timer seconds", "8"], ["Timer label", "Tea"]] as const;
+    const fields = [["Hours", "1"], ["Minutes", "7"], ["Seconds", "8"], ["Timer label", "Tea"]] as const;
     for (const [label, value] of fields) {
       await actThin(label, value);
       await expect.element(page.getByRole("textbox", { name: label, exact: true })).toHaveValue(value);

@@ -10,8 +10,8 @@ restart recovery, and sync with the resident agent.
 > resume them, add a minute at any time, and stop a ringing timer cleanly.
 
 In the packaged Clock, Ask Alpha can open Timers and its custom timer draft,
-fill the hours, minutes, seconds, and label, and go back to Timers. The owner
-starts the timer.
+fill Hours, Minutes, and Seconds by their displayed labels, fill Timer
+label, and go back to Timers. The owner starts the timer.
 
 ### Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints
 
