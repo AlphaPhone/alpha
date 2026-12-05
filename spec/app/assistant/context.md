@@ -564,8 +564,11 @@ unsent text through the field's own handler after review of the exact
 value. Review ends if the account, conversation, draft, or foreground
 visit changes. Telegram also offers Back to chats when the owner opened
 that conversation from the current chat list and its draft is empty.
-It settles when the same account's list and its original filter are drawn
-again. The account and list identity used to check the return stays in
+Slack offers Back to conversations for a loaded conversation in the
+current workspace's list with an empty draft. If the owner types while
+Slack is closing, the phone keeps the new draft open. A return settles
+when the same account's list and its original filter are drawn again.
+The account and list identity used to check the return stays in
 memory. The offers use fixed control labels. Account and conversation
 names, message history, typed values, thread and reply composers, edits,
 attachments, in-flight sends, and review panels stay on the phone.

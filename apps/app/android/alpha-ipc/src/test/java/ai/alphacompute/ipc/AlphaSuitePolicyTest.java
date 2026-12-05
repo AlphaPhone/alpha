@@ -448,6 +448,14 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, telegramOffer.replace("\"role\":\"button\"", "\"role\":\"field\"")));
         assertNull(ThinNotesObservation.offer(telegram, composer.replace("slack", "telegram").formatted(back)));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(telegram.app(), ThinNotesObservation.ACTION), telegramOffer));
+        String slackOffer = withBack.replace("Back to chats", "Back to conversations");
+        var slackParsed = ThinNotesObservation.offer(slack, slackOffer);
+        assertNotNull(slackParsed);
+        assertEquals(List.of("Message", "Back to conversations"), slackParsed.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals("destructive", slackParsed.controls().get(0).consequence());
+        assertNull(slackParsed.controls().get(1).consequence());
+        assertNull(ThinNotesObservation.offer(slack, slackOffer.replace("Back to conversations", "Back to channel")));
+        assertNull(ThinNotesObservation.offer(telegram, telegramOffer.replace("Back to chats", "Back to conversations")));
     }
 
     @Test public void mapsPlaceNameReviewBelongsToTheCurrentMapsDraft() {
