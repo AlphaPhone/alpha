@@ -31,6 +31,7 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
 
 const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-7 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-4 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-4 dark:border-border dark:shadow-lift-dark";
 const sheetContent = cn(sheetPanel, sheetHandle, panelLook);
+const companionHeight = "max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(8))]";
 const sheetTitle = cn(surfaceTitle, "min-w-0 flex-1 pt-1.5");
 
 /** A task that rises from the foot of the screen: holds a `SheetTrigger` and a `SheetContent`. */
@@ -57,7 +58,8 @@ export function SheetContent({ title, description, actions, container, overlayCl
       {frame ? frame.backdrop : <DialogOverlay className={cn("z-sheet", overDock && aboveDock, overlayClassName)} />}
       <DialogPrimitive.Content
         {...(description ? {} : { "aria-describedby": undefined })}
-        className={cn(sheetContent, !placed && sheetKeyboard, overDock && [aboveDock, aboveDockFootPadding], className)}
+        className={cn(sheetContent, !placed && sheetKeyboard, overDock && [aboveDock, aboveDockFootPadding],
+          !placed && companion && companionHeight, className)}
         {...surface.contentProps}
         {...props}
         onEscapeKeyDown={(event) => {
