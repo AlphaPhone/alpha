@@ -18,7 +18,8 @@ type ReviewPlan = {
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
-type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null }
+type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
+type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: DestinationReadback | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
@@ -32,6 +33,13 @@ const maxOfferBytes = 8_192;
 const maxControls = 60;
 const reviews = new WeakMap<Element, ReviewBinding>();
 const confirmations = new WeakMap<Element, Confirmation>();
+const destinations = new WeakMap<Element, DestinationReadback>();
+
+/** Binds a navigation control to the mounted destination it expects to draw. */
+export function thinScreenDestination(element: HTMLButtonElement, capture: DestinationReadback): () => void {
+  destinations.set(element, capture);
+  return () => { if (destinations.get(element) === capture) destinations.delete(element); };
+}
 
 /** The mounted control's own handler and the state that was offered before it runs. */
 export function thinScreenConfirmation(element: HTMLButtonElement, witness: string, confirm: ConfirmPress): () => void {
@@ -82,7 +90,7 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
     return binding !== undefined && control.value !== "selected" ? { kind: "confirmation", binding } : undefined;
   }
   const next = element.getAttribute(controlMarker);
-  if (next) return { kind: "navigation", layer: next, witness: element.getAttribute(readinessMarker) };
+  if (next) return { kind: "navigation", layer: next, witness: element.getAttribute(readinessMarker), destination: destinations.get(element) };
   if (((control.role === "option" || control.role === "tab") && control.value !== "selected") || control.role === "toggle") {
     return { kind: "selection", element, value: control.value };
   }
@@ -91,7 +99,8 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
 
 function sameAction(one: Action, other: Action): boolean {
   if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
-  if (one.kind === "navigation") return other.kind === one.kind && other.layer === one.layer && other.witness === one.witness;
+  if (one.kind === "navigation") return other.kind === one.kind && other.layer === one.layer
+    && other.witness === one.witness && other.destination === one.destination;
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
   return other.kind === one.kind && other.value === one.value;
 }
@@ -264,8 +273,12 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         return "pending";
       }
       const chose = choiceOptionReadback(live.element);
+      const destination = action.kind === "navigation" ? action.destination : undefined;
+      const arrived = destination?.();
+      if (destination !== undefined && arrived === undefined) return "refused";
       flushSync(() => pressElement(live.element));
-      return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true),
+      return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true)
+        && (arrived?.(latest.anchor) ?? true),
         action.kind === "navigation" && action.witness !== null ? 4_000 : undefined);
     },
     status(id) {

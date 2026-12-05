@@ -215,6 +215,7 @@ interface ScheduledTask {
 }
 
 export interface WorkflowsScene {
+  catalogGeneration?: 1;
   readonly prompts: Map<string, Prompt>;
   readonly tasks: ScheduledTask[];
   readonly taskActions: Array<{ taskId: string; verb: string }>;
@@ -344,7 +345,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         }
         case "/api/scheduled-tasks": return Response.json({ tasks: world.tasks });
         case "/api/workflow/workflows": return Response.json({ workflows: [...world.statement.removed ? [] : [world.statement], ...world.created] });
-        case "/api/workflow/phone/catalog": return Response.json(catalog);
+        case "/api/workflow/phone/catalog": return Response.json({ ...catalog, generationProtocol: world.catalogGeneration });
         case "/api/workflow/removed-workflows": return Response.json({ workflows: world.statement.removed ? [world.statement, removed] : [removed] });
         case `/api/workflow/workflows/${record.id}`: return Response.json(world.statement);
         case `/api/workflow/workflows/${removed.id}`: return Response.json(removed);
