@@ -426,6 +426,7 @@ export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
       },
       permission: () => Promise.resolve({ grant: "granted" }),
       requestMicrophone: () => Promise.resolve({ grant: "granted" }),
+      settings: () => Promise.resolve(),
       status: () => scene.statusGate === undefined ? Promise.resolve(reading()) : scene.statusGate.then(reading),
       start: ({ ownerDigest, folderId }: { ownerDigest: string; folderId?: string }) => {
         if (scene.tape.state !== "idle") return Promise.reject(rejection("A recording is already open"));

@@ -10,6 +10,7 @@ import { Machine as Listing } from "../gen/app__workflows__list.effect.vibe";
 import { Machine as Definition } from "../gen/app__workflows.effect.vibe";
 import { Machine as Automations } from "../gen/app__workflows__automations.effect.vibe";
 import { Machine as Builder } from "../gen/app__workflows__builder.effect.vibe";
+import { Machine as Generate } from "../gen/app__workflows__generate.effect.vibe";
 import { Machine as Runs } from "../gen/app__workflows__runs.effect.vibe";
 import { Machine as Sheet } from "../gen/app__workflows__sheet.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
@@ -29,7 +30,7 @@ import type { Alpha } from "../src/runtime/area.tsx";
 import home from "../src/home/index.tsx";
 import { fromAreas } from "../src/home/cards.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
-import { button, closeAll, drawn, fill, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
@@ -72,10 +73,10 @@ const write = (name: string, text: string) => drawn(() => {
   typeInto(found, text);
 });
 
-async function openWorkflows(world: Scene, withAssistant = false) {
+async function openWorkflowsMount(world: Scene, withAssistant = false) {
   const mounts = only("home", "view:Workflows", "notice", ...(withAssistant ? ["assistant" as const] : []));
-  const { alpha } = await open(world, mounts);
-  const runtime = home.runtime(alpha);
+  const mounted = await open(world, mounts);
+  const runtime = home.runtime(mounted.alpha);
   await vi.waitFor(async () => {
     await drawn(() => undefined);
     const state = await runtime.runPromise(Home.use((machine) => machine.get()));
@@ -83,15 +84,19 @@ async function openWorkflows(world: Scene, withAssistant = false) {
     expect(button("Workflows")).toBeDefined();
   }, { timeout: 15_000 });
   await press("Workflows");
-  return alpha;
+  return mounted;
+}
+
+async function openWorkflows(world: Scene, withAssistant = false) {
+  return (await openWorkflowsMount(world, withAssistant)).alpha;
 }
 
 /** Open Workflows on `world`, with Ask Alpha where `assistant` holds, and wait for its list: every page of it where `complete` holds. */
 async function onList(world: Scene, { assistant = false, complete = false } = {}) {
-  const alpha = await openWorkflows(world, assistant);
+  const { alpha, close } = await openWorkflowsMount(world, assistant);
   const area = workflows.runtime(alpha);
   await until(alpha, area, Listing, (state) => state.list.status === "Loaded" && (!complete || state.complete));
-  return { alpha, area };
+  return { alpha, area, close };
 }
 
 /** Open Workflows on a fresh scene, optionally configure it, and wait until the list has loaded. */
@@ -1185,5 +1190,106 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await choose("Desk check");
     await until(alpha, area, Listing, (state) => state.place.tag === "ListingDetail");
     expectHeading("Desk check", "in-data-[alpha-launcher]:text-home-display");
+  });
+
+  async function switchWorkflowsOwner(
+    world: Scene,
+    alpha: Alpha,
+    area: ReturnType<typeof workflows.runtime>,
+    nextOwner: string,
+  ) {
+    const before = await area.runPromise(Effect.flatMap(Listing, (listing) => listing.get()));
+    world.notes.owner = nextOwner;
+    world.notes.ownerIdentity = nextOwner;
+    await seen(false);
+    await seen(true);
+    await until(alpha, area, Listing, (state) => state.owner > before.owner && state.list.status === "Loaded");
+  }
+
+  it('Configures a custom schedule, keeps builder drafts across restart, and closes generation prompts on Back or owner change (spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/builder.md, "Story: Keep the builder to its owner and through a restart"; spec/app/workflows/generate.md, "Story: Close the prompt")', async () => {
+    const world = scene();
+    const first = await onList(world);
+    await openStepsBuilder(first.alpha, first.area);
+    await until(first.alpha, first.area, Builder, (state) => state.open && state.offer.status === "Loaded");
+
+    await press("Custom");
+    await press("Wednesday");
+    const timeInput = document.querySelector<HTMLInputElement>('input[type="time"]');
+    if (timeInput === null) throw new Error("Schedule time input missing");
+    await drawn(() => typeInto(timeInput, "09:30"));
+    await until(first.alpha, first.area, Builder, (state) => state.when.preset === "Custom" && state.when.hour === 9 && state.when.minute === 30);
+    expect([button("Custom")?.getAttribute("aria-pressed"), button("Wednesday")?.getAttribute("aria-pressed")]).toEqual(["true", "true"]);
+
+    await write("Name", "Morning digest");
+    await write("Text", "Summarize today.");
+    await press("Add step");
+    await until(first.alpha, first.area, Builder, (state) => state.steps.length === 1 && state.draft.sync === "Kept");
+    await press("Review workflow");
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("09:30");
+    await pressOnTop("Cancel");
+    await until(first.alpha, first.area, Builder, (state) => !state.review.showing);
+
+    await drawn(() => first.area.runPromise(Generate.use((g) => g.send({ type: "describe", unlocked: true, generates: true }))));
+    await until(first.alpha, first.area, Generate, (state) => state.describing);
+    expect(document.body.textContent).toContain("Describe a workflow");
+    await write("What should it do?", "Read a daily summary aloud");
+    await hardware("back");
+    await until(first.alpha, first.area, Generate, (state) => !state.describing);
+    expect(document.body.textContent).not.toContain("Describe a workflow");
+
+    await first.close();
+    const { alpha } = await open(world, only("home", "view:Workflows", "notice"));
+    const area = workflows.runtime(alpha);
+    await until(alpha, area, Listing, (state) => state.list.status === "Loaded");
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded" && state.name === "Morning digest".length);
+    const nameInput = [...document.querySelectorAll("label")].find((one) => one.firstChild?.textContent?.trim() === "Name")?.querySelector<HTMLInputElement>("input");
+    expect(nameInput?.value).toBe("Morning digest");
+
+    await drawn(() => area.runPromise(Generate.use((g) => g.send({ type: "describe", unlocked: true, generates: true }))));
+    await until(alpha, area, Generate, (state) => state.describing);
+    await switchWorkflowsOwner(world, alpha, area, "builder-owner-two");
+    expect(document.body.textContent).not.toContain("Describe a workflow");
+    await press("Add to Workflows");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded");
+    const nextNameInput = [...document.querySelectorAll("label")].find((one) => one.firstChild?.textContent?.trim() === "Name")?.querySelector<HTMLInputElement>("input");
+    expect(nextNameInput?.value).toBe("");
+  });
+
+  it('Unwinds rename review on Back and clears list filters, workflow detail, approvals, and run history for another owner (spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"; spec/app/workflows/list.md, "Story: Keep the list to its owner"; spec/app/workflows/approvals.md, "Story: Keep approvals to their owner and through a restart"; spec/app/workflows/sheet.md, "Story: See a workflow\'s history"; spec/app/workflows/sheet.md, "Story: Keep the sheet to its owner")', async () => {
+    const { world, alpha, area } = await launchWorkflows((w) => {
+      w.workflows.run = true;
+      w.workflows.stage = "Waiting";
+    }, true);
+
+    await press("Filter workflows");
+    await pressOnTop("Workflows");
+    await pressOnTop("Done");
+    expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement"]);
+
+    await choose("Monthly statement");
+    await until(alpha, area, Definition, (state) => state.open && state.detail.status === "Loaded");
+    await until(alpha, area, Sheet, (state) => state.history.status === "Loaded" && state.shown === 1);
+    expect(document.querySelector("header h1")?.textContent).toBe("Monthly statement");
+
+    await pressWorkflowAction("Change");
+    await fill("Workflow name", "Monthly brief");
+    await press("Review");
+    await until(alpha, area, Definition, (state) => state.review.showing);
+    expect(document.querySelector('[aria-label="Review workflow change"]')?.textContent).toContain("Monthly brief");
+    await hardware("back");
+    await until(alpha, area, Definition, (state) => !state.review.showing && state.open);
+    expect(document.querySelector('[aria-label="Review workflow change"]')).toBeNull();
+
+    await openFirstRunHistory();
+    await until(alpha, area, Approvals, (state) => state.approval === "Waiting" && state.sheet);
+    expect(document.querySelector('[aria-label="Workflow approval"]')?.textContent).toContain("Review the statement preview");
+
+    await switchWorkflowsOwner(world, alpha, area, "workflows-owner-two");
+    expect(document.querySelector('[aria-label="Workflow approval"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Run history"]')).toBeNull();
+    expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement", "Desk check"]);
   });
 });
