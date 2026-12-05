@@ -210,7 +210,7 @@ function osSummary(installed: InstalledOs, verdict: OsVerdict): { readonly stand
     case "updater-disabled":
       return { standing: "warn", summary: `${mine} was built with its system updater switched off, so it reads no OS channel; only flashing an enrolled image changes that` };
     case "other-channel":
-      return { standing: "warn", summary: `${mine} reads ${verdict.manifestUrl || "no manifest"}, not the pilot OS channel` };
+      return { standing: "warn", summary: `${mine} is enrolled in a different OS channel (${verdict.manifestUrl || "no manifest"})` };
     case "channel-unreadable":
       return { standing: "fail", summary: `${mine}: the OS channel could not be read (${verdict.error})` };
     case "other-product":
@@ -240,8 +240,8 @@ export async function runOtaDevice(options: { readonly rootDir: string; readonly
     ? { kind: "channel-unreadable", error: releases.error ?? "unreadable" }
     : launcherVerdict(installed, releases.rows);
   const launcher = { manifestUrl: launcherManifestUrl, installed, verdict, ...launcherSummary(installed, verdict) };
-  const channelUrl = osManifestUrl(options.rootDir);
   const system = await readInstalledOs(serial);
+  const channelUrl = osManifestUrl(options.rootDir, system.manifestUrl);
   const systemVerdict = await osVerdict(system, channelUrl);
   const osReport = { manifestUrl: channelUrl, installed: system, verdict: systemVerdict, ...osSummary(system, systemVerdict) };
   return { ok: launcher.standing !== "fail" && osReport.standing !== "fail", serial, launcher, os: osReport };

@@ -229,7 +229,7 @@ Successful CI on a push to `main` starts the launcher release. Publishing the AP
 launcher channel still names that APK and records the build input. The next launcher can
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
-which publishes the signed OTA to the OS pilot channel and opens the versioned downloads. The
+which publishes the signed OTA to the production OS channel and opens the versioned downloads. The
 image's own OS updater starts disabled. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
 automatic deletion if the runner disappears. Before requesting a compiler, the build job
@@ -485,9 +485,11 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    locations.
 4. **release-downloads** queues the OS publication with the Pixel run, admission
    attempt and signing attempt. It verifies the signed OTA's digest and release
-   key, publishes it to `os-pilot`, reads the public manifest and ZIP back, and
-   finalizes `alpha-v<version>`. For a launcher that predates versioned drafts,
-   it queues the standalone OS publication instead. No recovery drill holds
+   key, publishes it to `os-stable`, reads the public manifest and ZIP back, and
+   finalizes `alpha-v<version>` with the signed release record. The production
+   publisher compares each candidate's security patch level and rollback
+   locations to the preceding protected signed record. On first publication it
+   checks the enrolled trust profile and verifies that no predecessor exists. No recovery drill holds
    publication back; the drills and
    [OS updater enrollment on GCP](#os-updater-enrollment-on-gcp) govern only
    whether later images turn their own updater on.
@@ -513,7 +515,7 @@ the recorded signer file and the IDs and digests of both original GitHub artifac
 Use the successful **reconcile** run ID and attempt for subsequent Pixel builds.
 
 **Download a completed version.** The protected OS publication verifies the
-single OTA at the existing OS pilot URL before the combined GitHub release
+single OTA at the production OS URL before the combined GitHub release
 opens. The launcher's stable feed advances as soon as its publication
 succeeds, while its Pixel download page is still a draft. All public OTA
 downloads stay on GitHub. A signed whole OTA at or above 2 GiB holds both
@@ -531,7 +533,7 @@ gh release download "alpha-v${VERSION}" --repo AlphaPhone/alpha --dir "$release_
 
 The release index names the original launcher source and CI run, the actual
 Pixel source, SDK and CI run, and the signed APK, fastboot image, AVB public
-key and whole OTA. Its `pixel.attempt` identifies admission and
+key, signed release record and whole OTA. Its `pixel.attempt` identifies admission and
 `pixel.signAttempt` identifies the successful signature. A later OS build
 that reuses the same launcher has its own
 `alpha-os-<buildNumber>` release if that launcher version already has a
@@ -556,7 +558,7 @@ the complete image. Each file is checked against its indexed size and SHA-256.
   joined=$(mktemp .fastboot-image.XXXXXX)
   partial=$(mktemp .os-ota.XXXXXX)
   trap 'rm -f "$rows" "$joined" "$partial"' EXIT
-  jq -er '([.apk, .avb] + .fastboot.parts)[] | [.name, .bytes, .sha256] | @tsv' "$index" > "$rows"
+  jq -er '([.apk, .avb, .signedRecord] + .fastboot.parts)[] | [.name, .bytes, .sha256] | @tsv' "$index" > "$rows"
   while IFS="$(printf '\t')" read -r name bytes sha; do
     case "$name" in ''|.*|*/*) exit 1 ;; esac
     check_file "./$name" "$bytes" "$sha"
@@ -572,7 +574,7 @@ the complete image. Each file is checked against its indexed size and SHA-256.
     check_file "$joined" "$bytes" "$digest"
     mv "$joined" "./$image"
   fi
-  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/os-pilot/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
+  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/os-stable/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
   ota=${ota_url##*/}
   bytes=$(jq -er .ota.bytes "$index")
   digest=$(jq -er .ota.sha256 "$index")
@@ -583,11 +585,11 @@ the complete image. Each file is checked against its indexed size and SHA-256.
     check_file "$partial" "$bytes" "$digest"
     mv "$partial" "./$ota"
   fi
-  printf 'Verified %s, %s, the APK and the AVB key.\n' "$image" "$ota"
+  printf 'Verified %s, %s, the APK, the AVB key and the signed release record.\n' "$image" "$ota"
 )
 ```
 
-Android's OS updater fetches the same whole archive from its reviewed pilot manifest.
+A production Pixel with the updater enabled fetches this whole archive from the `os-stable` manifest.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
 A Pixel build for an existing launcher publication can be dispatched with
@@ -645,30 +647,18 @@ publication run. It resumes the original draft and verifies assets already
 uploaded. Every production signing queues this publication from its
 protected receipt.
 
-**Legacy v1294 publication.** [Run 46800128415](https://github.com/AlphaPhone/alpha/actions/runs/46800128415)
-predates `release-downloads`; publish a run of that era with the standalone OS
-path below. Set `TESTED_PIXEL_RUN` to its run ID and `TESTED_PIXEL_ATTEMPT` to its
-admission attempt from its `pixel-sign-<attempt>` artifact name. Set
-`REVIEWED_MAIN_SHA` to the full commit currently on `main`, then run:
+If the job stops while uploading, rerun the failed job. A later green release can
+also finish the earlier reserved publication from its original, protected object
+generations. A missing or changed public pointer without a matching pending
+publication holds the channel. Inspect the signed record and release index
+before restoring the exact withdrawn pointer or making an owner recovery decision.
 
-```sh
-(
-  set -eu
-  receipts=$(mktemp -d)
-  gh run download "$TESTED_PIXEL_RUN" --repo AlphaPhone/alpha \
-    -n "pixel-sign-$TESTED_PIXEL_ATTEMPT" -D "$receipts"
-  signed="$receipts/sign-receipt.json"
-  test "$REVIEWED_MAIN_SHA" = "$(gh api repos/AlphaPhone/alpha/commits/main --jq .sha)"
-  gh workflow run release-os-ota-publish.yml --repo AlphaPhone/alpha --ref main \
-    -f workflow_commit="$REVIEWED_MAIN_SHA" -f asset_name="alpha-os-$TESTED_PIXEL_RUN-$TESTED_PIXEL_ATTEMPT.zip" \
-    -f signed_ota_object="$(jq -er .ota.object "$signed")" \
-    -f signed_ota_generation="$(jq -er .ota.generation "$signed")" \
-    -f signed_ota_sha256="$(jq -er .ota.sha256 "$signed")"
-)
-```
-
-This publishes the signed archive to `os-pilot`. A later launcher
-with its own successful main-push CI can use the combined page flow above.
+**Existing pilot phones.** Test-key pilot phones continue to read `os-pilot`.
+Their explicit standalone workflow accepts a compatible signed pilot archive.
+A production enrollment embeds the stable manifest plus GitHub and its two release-asset hosts. The compiler and signer check those values in the compiled updater APK.
+Production uses `os-stable` and requires a versioned main release with its green
+CI marker. A pre-versioned launcher publication such as v1294 needs a newer
+main release to start a production Pixel build.
 
 ### Pixel 10a production build and OTA
 
@@ -740,17 +730,18 @@ target-files. The hosted preserving signer retains the APK, APEX and AVB
 keys of its input image. Use full-image signing to establish the production
 `user/release-keys` base.
 
-A hand-signed OTA is published the same way as a GCP one, without drills. The
-release custodian stores it with a create-only write under
-`signed/os-ota/<sha256>/<32-hex-id>/ota.zip` in the workflow's private release
-bucket. Dispatch the [OS publish workflow](../.github/workflows/release-os-ota-publish.yml)
-on `main` with `workflow_commit`, `signed_ota_object`, `signed_ota_generation`,
-`signed_ota_sha256` and `asset_name`, and read back the anonymous archive and
-manifest. On a backed-up spare, the physical operator can record the signed
-update, interrupted update, compatible recovery and stock restore drills under
-[the build issue](https://github.com/AlphaPhone/alpha/issues/672) and
-[the recovery issue](https://github.com/AlphaPhone/alpha/issues/673); they
-feed updater enrollment below, not publication.
+Production publication uses the protected Pixel build and signing receipts. A
+successful signing run queues publication automatically. To resume it, follow
+the Pixel run and attempt instructions above. A standalone archive can reach
+an existing compatible pilot through the OS publish workflow. Store it with
+a create-only write to `signed/os-ota/<sha256>/<32-hex-id>/ota.zip` in the
+private release bucket. Dispatch the workflow on `main` with `workflow_commit`,
+`signed_ota_object`, `signed_ota_generation`, `signed_ota_sha256`, `asset_name`
+and `channel_tag=os-pilot`. Verify the anonymous archive and manifest. [OS publish workflow](../.github/workflows/release-os-ota-publish.yml)
+
+The four physical recovery drills qualify the updater for enrollment. Record
+the signed update, interrupted update, compatible recovery and stock restore
+on the backed-up spare. [Build issue](https://github.com/AlphaPhone/alpha/issues/672) · [Recovery issue](https://github.com/AlphaPhone/alpha/issues/673)
 
 ### Qualify the native updater on one spare
 

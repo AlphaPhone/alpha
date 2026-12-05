@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from urllib.parse import parse_qs, urlsplit
 
@@ -63,9 +64,7 @@ elif args[:2] == ["api", "graphql"]:
     inventory = dict(nodes=nodes, totalCount=len(nodes), pageInfo=dict(hasNextPage=False, endCursor=None))
     output([dict(data=dict(repository=dict(databaseId=1396333361, release=exact, releases=inventory)))])
 elif route.startswith("releases?"):
-    for release in state["releases"]:
-        if not release["draft"] and json.dumps(release["tag_name"]) in args[-1]:
-            output(release)
+    subprocess.run(["jq", "-c", args[args.index("--jq") + 1]], input=json.dumps(state["releases"]), text=True, check=True)
 elif route.startswith("git/matching-refs/tags/"):
     tag = route.split("/")[-1]
     if any(not r["draft"] and r["tag_name"] == tag for r in state["releases"]):
