@@ -20,7 +20,8 @@ afterEach(async () => {
   document.documentElement.style.removeProperty("--alpha-native-inset-top");
 });
 
-it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
@@ -44,6 +45,7 @@ it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event";
   await userEvent.keyboard("Press Edit event");
   await expect.element(composer).toHaveValue("Press Edit event");
 
+  world.ask.metadata = [];
   world.ask.nextReplyChunks = ["Opening the event editor."];
   world.ask.nextActions = () => {
     review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;

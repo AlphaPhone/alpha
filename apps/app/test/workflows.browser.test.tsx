@@ -7,7 +7,8 @@ import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
-it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a workflow"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true };
@@ -25,6 +26,7 @@ it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a work
   await menu.getByRole("button", { name: "Open conversation" }).click();
   await menu.getByRole("textbox", { name: "Message Alpha" }).fill("Press Change");
 
+  world.ask.metadata = [];
   world.ask.nextReplyChunks = ["Opening the workflow name."];
   world.ask.nextActions = () => {
     review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
