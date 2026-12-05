@@ -1,6 +1,5 @@
 // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
 import type { SlackConversationView } from "@elizaos/plugin-slack-client";
-import type { MessageBodyPart, MessageMention } from "@repo/ui";
 
 const QUICK_REACTION_CODES: ReadonlyMap<string, string> = new Map(Object.entries({
   "👍": "+1",
@@ -277,13 +276,52 @@ export function slackTextParts(text: string): readonly SlackTextPart[] {
   return parts;
 }
 
-const SLACK_CODE_FENCE = /```(?:\n)?([\s\S]*?)```/gu;
+const SLACK_CODE_FENCE = /```([a-zA-Z0-9_+#.-]{1,24})?[ \t]*\n([\s\S]*?)```|```([\s\S]*?)```/gu;
 const SLACK_INLINE_CODE = /`([^`\n]+)`/gu;
 const SLACK_INLINE_STYLE = /(^|[\s([{'"-])(\*|_|~)(?=\S)(.+?)(?<=\S)\2(?=$|[\s.,!?;:)\]}'"-])/gu;
 const SLACK_QUOTE_PREFIX = /^(?:&gt;|>)[ \t]?(.*)$/u;
 const SLACK_URL_OR_TOKEN = /<[^<>]+>|https?:\/\/[^\s<>|]+/gu;
 
-function pushMergedPart(out: MessageBodyPart[], next: MessageBodyPart): void {
+/** Safe pure-React AST node produced from Slack mrkdwn text. */
+export type SlackRichNode =
+  | string
+  | { readonly kind: "bold"; readonly children: readonly SlackRichNode[] }
+  | { readonly kind: "italic"; readonly children: readonly SlackRichNode[] }
+  | { readonly kind: "strike"; readonly children: readonly SlackRichNode[] }
+  | { readonly kind: "quote"; readonly children: readonly SlackRichNode[] }
+  | { readonly kind: "code"; readonly text: string }
+  | { readonly kind: "codeblock"; readonly text: string; readonly language?: string | undefined }
+  | { readonly kind: "mention"; readonly member: string; readonly label?: string | undefined }
+  | { readonly kind: "broadcast"; readonly token: "here" | "channel" | "everyone" | "subteam"; readonly label: string }
+  | { readonly kind: "channel"; readonly id: string; readonly label: string }
+  | { readonly kind: "link"; readonly href: string; readonly label: string };
+
+/** Validates an external Slack link URL, rejecting unsafe schemes such as javascript:, data:, or file:. */
+export function safeSlackHref(raw: unknown, allowMailtoTel = false): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const value = raw.trim();
+  if (value === "") return undefined;
+  if (allowMailtoTel && /^mailto:[^\s<>]+$/iu.test(value)) return value;
+  if (allowMailtoTel && /^tel:[+\d().\-\s]{3,}$/iu.test(value)) return value;
+  const parsed = URL.parse(value);
+  if (!parsed) return undefined;
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+  if (!parsed.hostname || parsed.username !== "" || parsed.password !== "") return undefined;
+  return parsed.href;
+}
+
+function trimBareUrl(candidate: string): string {
+  let clean = candidate.replace(/[.,!?;:]+$/u, "");
+  while (clean.endsWith(")")) {
+    const opens = (clean.match(/\(/gu) ?? []).length;
+    const closes = (clean.match(/\)/gu) ?? []).length;
+    if (closes <= opens) break;
+    clean = clean.slice(0, -1);
+  }
+  return clean;
+}
+
+function pushMergedNode(out: SlackRichNode[], next: SlackRichNode): void {
   if (typeof next === "string") {
     if (next === "") return;
     const last = out.at(-1);
@@ -295,8 +333,8 @@ function pushMergedPart(out: MessageBodyPart[], next: MessageBodyPart): void {
   out.push(next);
 }
 
-function parsePlainMrkdwnText(text: string): readonly MessageBodyPart[] {
-  const parts: MessageBodyPart[] = [];
+function parsePlainMrkdwnText(text: string): readonly SlackRichNode[] {
+  const parts: SlackRichNode[] = [];
   let cursor = 0;
   for (const hit of text.matchAll(SLACK_INLINE_STYLE)) {
     const index = hit.index;
@@ -305,20 +343,59 @@ function parsePlainMrkdwnText(text: string): readonly MessageBodyPart[] {
     const inner = hit[3];
     if (index === undefined || marker === undefined || inner === undefined) continue;
     const matchStart = index + lead.length;
-    if (matchStart > cursor) pushMergedPart(parts, text.slice(cursor, matchStart));
+    if (matchStart > cursor) pushMergedNode(parts, text.slice(cursor, matchStart));
     const kind = marker === "*" ? "bold" : marker === "_" ? "italic" : "strike";
-    pushMergedPart(parts, { kind, children: parsePlainMrkdwnText(inner) });
+    pushMergedNode(parts, { kind, children: parsePlainMrkdwnText(inner) });
     cursor = index + hit[0].length;
   }
-  if (cursor < text.length) pushMergedPart(parts, text.slice(cursor));
+  if (cursor < text.length) pushMergedNode(parts, text.slice(cursor));
   return parts;
 }
 
-function parseInlineWithoutCode(
-  chunk: string,
-  resolveMention: (member: string, label: string | undefined) => MessageMention,
-): readonly MessageBodyPart[] {
-  const out: MessageBodyPart[] = [];
+function parseSlackAngleToken(token: string): SlackRichNode {
+  const pipe = token.indexOf("|");
+  const target = pipe === -1 ? token : token.slice(0, pipe);
+  const rawLabel = pipe === -1 ? undefined : token.slice(pipe + 1);
+  const label = rawLabel === undefined || rawLabel === "" ? undefined : decodeSlackEntities(rawLabel);
+
+  const mentionMatch = /^@([UW][A-Z0-9]+)$/u.exec(target);
+  if (mentionMatch !== null && mentionMatch[1] !== undefined) {
+    return { kind: "mention", member: mentionMatch[1], ...(label === undefined ? {} : { label }) };
+  }
+  const channelMatch = /^#([CG][A-Z0-9]+)$/u.exec(target);
+  if (channelMatch !== null && channelMatch[1] !== undefined) {
+    const cleanName = (label ?? channelMatch[1]).replace(/^#+/u, "");
+    return { kind: "channel", id: channelMatch[1], label: cleanName };
+  }
+  if (target.startsWith("#")) {
+    const cleanName = (label ?? target.slice(1)).replace(/^#+/u, "");
+    return `#${cleanName}`;
+  }
+  if (target.startsWith("!")) {
+    const directive = target.slice(1);
+    if (directive === "here" || directive === "channel" || directive === "everyone") {
+      return { kind: "broadcast", token: directive, label: directive };
+    }
+    if (directive.startsWith("subteam^")) {
+      const group = (label ?? directive.slice("subteam^".length)).replace(/^@+/u, "");
+      return { kind: "broadcast", token: "subteam", label: group };
+    }
+    if (directive.startsWith("date^")) return label ?? directive;
+    return label ?? `@${directive}`;
+  }
+  const href = safeSlackHref(decodeSlackEntities(target), true);
+  if (href !== undefined) {
+    const display = label
+      ?? (href.startsWith("mailto:") ? href.slice("mailto:".length)
+        : href.startsWith("tel:") ? href.slice("tel:".length)
+        : href);
+    return { kind: "link", href, label: display };
+  }
+  return label ?? decodeSlackEntities(token);
+}
+
+function parseInlineWithoutCode(chunk: string): readonly SlackRichNode[] {
+  const out: SlackRichNode[] = [];
   let cursor = 0;
   for (const hit of chunk.matchAll(SLACK_URL_OR_TOKEN)) {
     const index = hit.index;
@@ -326,103 +403,106 @@ function parseInlineWithoutCode(
     if (index === undefined) continue;
     if (index > cursor) {
       const before = decodeSlackEntities(chunk.slice(cursor, index));
-      for (const part of parsePlainMrkdwnText(before)) pushMergedPart(out, part);
+      for (const part of parsePlainMrkdwnText(before)) pushMergedNode(out, part);
     }
     if (raw.startsWith("<") && raw.endsWith(">")) {
-      const token = raw.slice(1, -1);
-      const mentionMatch = /^@([UW][A-Z0-9]+)(?:\|([^<>]*))?$/u.exec(token);
-      if (mentionMatch !== null && mentionMatch[1] !== undefined) {
-        const label = mentionMatch[2] === undefined || mentionMatch[2] === "" ? undefined : decodeSlackEntities(mentionMatch[2]);
-        pushMergedPart(out, resolveMention(mentionMatch[1], label));
-      } else {
-        pushMergedPart(out, decodeSlackEntities(formatSlackToken(token, labelOrMember)));
-      }
+      pushMergedNode(out, parseSlackAngleToken(raw.slice(1, -1)));
+      cursor = index + raw.length;
     } else {
-      pushMergedPart(out, decodeSlackEntities(raw));
+      const cleanRaw = trimBareUrl(raw);
+      const href = safeSlackHref(decodeSlackEntities(cleanRaw), false);
+      if (href !== undefined) {
+        pushMergedNode(out, { kind: "link", href, label: decodeSlackEntities(cleanRaw) });
+        cursor = index + cleanRaw.length;
+      } else {
+        pushMergedNode(out, decodeSlackEntities(raw));
+        cursor = index + raw.length;
+      }
     }
-    cursor = index + raw.length;
   }
   if (cursor < chunk.length) {
     const rest = decodeSlackEntities(chunk.slice(cursor));
-    for (const part of parsePlainMrkdwnText(rest)) pushMergedPart(out, part);
+    for (const part of parsePlainMrkdwnText(rest)) pushMergedNode(out, part);
   }
   return out;
 }
 
-function parseMrkdwnLine(
-  line: string,
-  resolveMention: (member: string, label: string | undefined) => MessageMention,
-): readonly MessageBodyPart[] {
-  const out: MessageBodyPart[] = [];
+function parseMrkdwnLine(line: string): readonly SlackRichNode[] {
+  const out: SlackRichNode[] = [];
   let cursor = 0;
   for (const hit of line.matchAll(SLACK_INLINE_CODE)) {
     const index = hit.index;
     const code = hit[1];
     if (index === undefined || code === undefined) continue;
     if (index > cursor) {
-      for (const part of parseInlineWithoutCode(line.slice(cursor, index), resolveMention)) pushMergedPart(out, part);
+      for (const part of parseInlineWithoutCode(line.slice(cursor, index))) pushMergedNode(out, part);
     }
-    pushMergedPart(out, { kind: "code", text: decodeSlackEntities(code) });
+    pushMergedNode(out, { kind: "code", text: decodeSlackEntities(code) });
     cursor = index + hit[0].length;
   }
   if (cursor < line.length) {
-    for (const part of parseInlineWithoutCode(line.slice(cursor), resolveMention)) pushMergedPart(out, part);
+    for (const part of parseInlineWithoutCode(line.slice(cursor))) pushMergedNode(out, part);
   }
   return out;
 }
 
-function parseMrkdwnSegment(
-  segment: string,
-  resolveMention: (member: string, label: string | undefined) => MessageMention,
-): readonly MessageBodyPart[] {
-  const out: MessageBodyPart[] = [];
+function parseMrkdwnSegment(segment: string): readonly SlackRichNode[] {
+  const out: SlackRichNode[] = [];
   const lines = segment.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
+  let index = 0;
+  while (index < lines.length) {
     const line = lines[index] ?? "";
-    const quoteMatch = SLACK_QUOTE_PREFIX.exec(line);
-    if (quoteMatch !== null) {
-      pushMergedPart(out, { kind: "quote", children: parseMrkdwnLine(quoteMatch[1] ?? "", resolveMention) });
-    } else {
-      const parsed = parseMrkdwnLine(line, resolveMention);
-      for (const part of parsed) pushMergedPart(out, part);
-      const nextIsQuote = index + 1 < lines.length && SLACK_QUOTE_PREFIX.test(lines[index + 1] ?? "");
-      if (index + 1 < lines.length && !nextIsQuote) pushMergedPart(out, "\n");
+    if (SLACK_QUOTE_PREFIX.test(line)) {
+      const quoteChildren: SlackRichNode[] = [];
+      while (index < lines.length) {
+        const quoteMatch = SLACK_QUOTE_PREFIX.exec(lines[index] ?? "");
+        if (quoteMatch === null) break;
+        if (quoteChildren.length > 0) pushMergedNode(quoteChildren, "\n");
+        for (const part of parseMrkdwnLine(quoteMatch[1] ?? "")) pushMergedNode(quoteChildren, part);
+        index += 1;
+      }
+      pushMergedNode(out, { kind: "quote", children: quoteChildren });
+      continue;
     }
+    for (const part of parseMrkdwnLine(line)) pushMergedNode(out, part);
+    const nextIsQuote = index + 1 < lines.length && SLACK_QUOTE_PREFIX.test(lines[index + 1] ?? "");
+    if (index + 1 < lines.length && !nextIsQuote) pushMergedNode(out, "\n");
+    index += 1;
   }
   return out;
 }
 
 /**
- * Parses Slack mrkdwn (`*bold*`, `_italic_`, `~strike~`, `` `code` ``, fenced code blocks, `&gt; quotes`, mentions and
- * Slack link tokens) into safe pure-React `MessageBodyPart` nodes without HTML injection. Returns a plain string when
- * no formatting or mention nodes are present so unchanged timeline rows keep referential equality.
+ * Parses Slack mrkdwn (`*bold*`, `_italic_`, `~strike~`, `` `code` ``, fenced code blocks with optional language tag,
+ * grouped `&gt;` blockquotes, mentions, channel chips, broadcast chips, and safe links) into pure-React AST nodes.
  */
-export function slackMrkdwnParts(
-  text: string,
-  resolveMention: (member: string, label: string | undefined) => MessageMention,
-): string | readonly MessageBodyPart[] {
-  if (text === "") return "";
-  const out: MessageBodyPart[] = [];
+export function parseSlackRichNodes(text: string): readonly SlackRichNode[] {
+  if (text === "") return [];
+  const out: SlackRichNode[] = [];
   let cursor = 0;
   for (const hit of text.matchAll(SLACK_CODE_FENCE)) {
     const index = hit.index;
-    const code = hit[1];
-    if (index === undefined || code === undefined) continue;
+    if (index === undefined) continue;
     if (index > cursor) {
       const before = text.slice(cursor, index).replace(/\n$/u, "");
       if (before !== "") {
-        for (const part of parseMrkdwnSegment(before, resolveMention)) pushMergedPart(out, part);
+        for (const part of parseMrkdwnSegment(before)) pushMergedNode(out, part);
       }
     }
-    pushMergedPart(out, { kind: "codeblock", text: decodeSlackEntities(code.replace(/\n$/u, "")) });
+    const language = hit[1]?.trim().toLowerCase() || undefined;
+    const rawCode = hit[2] ?? hit[3] ?? "";
+    const cleaned = rawCode.replace(/^\n|\n$/gu, "");
+    pushMergedNode(out, {
+      kind: "codeblock",
+      text: decodeSlackEntities(cleaned),
+      ...(language === undefined ? {} : { language }),
+    });
     cursor = index + hit[0].length;
     if (text[cursor] === "\n") cursor += 1;
   }
   if (cursor < text.length) {
-    for (const part of parseMrkdwnSegment(text.slice(cursor), resolveMention)) pushMergedPart(out, part);
+    for (const part of parseMrkdwnSegment(text.slice(cursor))) pushMergedNode(out, part);
   }
-  if (out.length === 0) return "";
-  if (out.length === 1 && typeof out[0] === "string") return out[0];
   return out;
 }
 

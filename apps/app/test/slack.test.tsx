@@ -129,10 +129,11 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
 
     await press(/^#design/);
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));
-    expect(shownText()).toContain("Specs (https://alpha.phone/specs) & ping @here");
+    expect(shownText()).toContain("Specs & ping @here");
+    expect(document.querySelector<HTMLAnchorElement>('article a[href="https://alpha.phone/specs"]')?.textContent).toBe("Specs");
     expect(world.slack.marked).toEqual(["C1@1700000002.000100"]);
     // spec/app/slack/index.md, "A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile"
-    await vi.waitFor(() => expect([saying("Thanks"), saying("Morning")]).toEqual(["Thanks @Ana Lima, see Specs (https://alpha.phone/specs)", "Morning @Ben Ito and @unknown member"]));
+    await vi.waitFor(() => expect([saying("Thanks"), saying("Morning")]).toEqual(["Thanks @Ana Lima, see Specs", "Morning @Ben Ito and @unknown member"]));
     expect({ asked: [...world.slack.userLookups].sort(), opensUnknown: button("@unknown member") }).toEqual({ asked: ["u2", "u3", "u8"], opensUnknown: undefined });
     await press("@Ben Ito");
     await vi.waitFor(() => expect(shownText()).toContain("@ben"));
@@ -686,5 +687,140 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
       mimeType: "text/plain",
       threadTs: "1700000002.000100",
     });
+  });
+
+  // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+  it("preserves thread replies when history finishes after replies on a cold-start thread deep-link", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const world = { ...scene(), phone: true };
+    const slowHistory = Promise.withResolvers<void>();
+    onTestFinished(() => slowHistory.resolve());
+    world.slack.holdHistory = slowHistory.promise;
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000003.000100", "Deep-linked thread reply stays intact", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Starter message for deep link", { replyCount: 1, latestReply: "1700000003.000100" }),
+    ]);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/C1/1700000002.000100");
+    const { alpha } = await open(world, only("home", "view:Slack"));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect(shownText()).toContain("Deep-linked thread reply stays intact"));
+    await drawn(() => slowHistory.resolve());
+    await vi.waitFor(() => expect(shownText()).toContain("Starter message for deep link"));
+    expect(shownText()).toContain("Deep-linked thread reply stays intact");
+    expect(document.querySelector("[data-alpha-slack-thread-starter]")).not.toBeNull();
+  });
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
+  it("renders rich mrkdwn, clickable channel chips, safe links, files, unfurl embeds, Block Kit buttons, sender profiles, and slash commands", async () => {
+    const sampleImg = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkmP+/HgAEtAI1xQ0x2QAAAABJRU5ErkJggg==";
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Alpha HQ", userId: "U1", userName: "nubs" }];
+    world.slack.conversations.set("T1", [
+      conversation("C1", {
+        name: "design",
+        title: "design",
+        topic: "Mobile polish sprint",
+        purpose: "Design reviews",
+        memberCount: 14,
+      } as Partial<SlackConversationView>),
+      conversation("C2", { name: "release-ops", title: "release-ops" }),
+      conversation("D1", { kind: "direct", name: "ana", title: "Ana Lima", peer: "U2", peerImage: sampleImg } as Partial<SlackConversationView>),
+    ]);
+    world.slack.users.set("T1", [
+      { id: "U2", name: "ana", realName: "Ana Lima", image: sampleImg, title: "Staff Design Engineer", statusText: "Reviewing specs", statusEmoji: ":sparkles:" } as never,
+      { id: "U4", name: "releasebot", realName: "Release Bot", image: sampleImg, isBot: true } as never,
+    ]);
+    world.slack.messages.set("T1/C1", [
+      message(
+        "1700000005.000100",
+        "Check <#C2|release-ops>, <!here>, <https://alpha.phone/docs|Docs>, <javascript:alert(1)|BadJs>, <data:text/html,x|BadData>\n&gt; Quote one\n&gt; Quote two\n```ts\nconst ready = true;\n```",
+        {
+          user: "U2",
+          userName: "Ana Lima",
+          userImage: sampleImg,
+          files: [
+            { id: "F1", name: "hero.png", title: "Hero Mockup", mimeType: "image/png", fileType: "png", size: 2048, thumbUrl: sampleImg, width: 100, height: 100 },
+            { id: "F2", name: "checklist.pdf", title: "Checklist PDF", mimeType: "application/pdf", fileType: "pdf", size: 8192, permalink: "https://alpha.phone/checklist.pdf" },
+          ],
+          attachments: [
+            {
+              color: "good",
+              authorName: "AlphaPhone",
+              title: "Release v1383",
+              titleLink: "https://alpha.phone/releases/1383",
+              text: "Checks green across mobile layouts.",
+              imageUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+              fields: [{ title: "Status", value: "Passing", short: true }],
+              footer: "Alpha CI",
+            },
+          ],
+          blocks: [
+            { type: "header", text: "Deploy Gate" },
+            {
+              type: "section",
+              text: "Approved by <@U4>",
+              accessory: { type: "button", actionId: "view_ci", text: "Open CI", url: "https://alpha.phone/ci" },
+            },
+            { type: "divider" },
+            {
+              type: "actions",
+              elements: [
+                {
+                  type: "button",
+                  actionId: "approve_btn",
+                  text: "Approve",
+                  style: "primary",
+                  confirm: { title: "Confirm deploy?", text: "Proceed with v1383?", confirm: "Yes", deny: "No" },
+                },
+              ],
+            },
+          ],
+        } as Partial<SlackMessageView>,
+      ),
+    ]);
+    world.slack.messages.set("T1/C2", [message("1700000006.000100", "Inside release-ops channel")]);
+
+    await openSlackOnPhone(world, () => expect(shownText()).toContain("#design"));
+    expect(document.querySelector('button[aria-label^="Ana Lima"] img')?.getAttribute("src") ?? button(/^Ana Lima/)?.querySelector("img")?.getAttribute("src")).toBe(sampleImg);
+
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("Deploy Gate"));
+    expect(shownText()).toContain("Mobile polish sprint");
+    expect(document.querySelectorAll("[data-slack-quote]")).toHaveLength(1);
+    expect(document.querySelector("[data-slack-broadcast]")?.textContent).toBe("@here");
+    expect(document.querySelector("[data-slack-codeblock] code")?.textContent).toBe("const ready = true;");
+    expect(document.querySelector<HTMLAnchorElement>('article a[href="https://alpha.phone/docs"]')?.textContent).toBe("Docs");
+    expect(document.querySelector('article a[href^="javascript:"]')).toBeNull();
+    expect(document.querySelector('article a[href^="data:"]')).toBeNull();
+    expect(document.querySelector('article img[src^="data:image/svg+xml"]')).toBeNull();
+    expect(shownText()).toContain("BadJs");
+    expect(shownText()).toContain("Hero Mockup");
+    expect(shownText()).toContain("Checklist PDF");
+    expect(shownText()).toContain("Release v1383");
+    await vi.waitFor(() => expect(shownText()).toContain("@Release Bot"));
+
+    await press("Approve");
+    await vi.waitFor(() => expect(shownText()).toContain("Confirm deploy?"));
+    await pressOnTop("Yes");
+    await vi.waitFor(() => expect(shownText()).toContain("Open in Slack"));
+
+    await press("Open Ana Lima profile");
+    await vi.waitFor(() => expect(shownText()).toContain("Staff Design Engineer"));
+    expect(shownText()).toContain("Reviewing specs");
+    await pressOnTop("Close profile");
+
+    await fill("Message #design", "/to");
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-slack-commands]")).not.toBeNull());
+    await fill("Message #design", "/topic Shipped rich Slack UI");
+    await drawn(() => document.querySelector<HTMLButtonElement>('[data-alpha-slack-conversation] button[aria-label="Send"]')?.click());
+    await vi.waitFor(() => expect(world.slack.executedCommands).toHaveLength(1));
+    expect(world.slack.executedCommands[0]).toMatchObject({ accountId: "T1", channel: "C1", command: "topic", text: "Shipped rich Slack UI" });
+    await vi.waitFor(() => expect(shownText()).toContain("Shipped rich Slack UI"));
+
+    await drawn(() => document.querySelector<HTMLButtonElement>('[data-slack-channel-chip="C2"]')?.click());
+    await vi.waitFor(() => expect(shownText()).toContain("Inside release-ops channel"));
   });
 });
