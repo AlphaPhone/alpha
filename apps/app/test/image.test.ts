@@ -1,6 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
 import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -893,6 +895,10 @@ elif a[:3]==["api","-H","Accept: application/vnd.github.raw+json"]:
 elif a[:3]==["api","-H","Accept: application/octet-stream"]:
     assert a[3].endswith("/releases/assets/99")
     sys.stdout.write(state["marker"])
+elif a[:3]==["api","-H","X-GitHub-Api-Version: 2026-03-10"]:
+    job=a[3].split("/actions/jobs/")[1].split("/")[0]
+    assert a[3].endswith("/steps/13/logs")
+    print(state["uploadLogs"][job])
 else:
     endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
     if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
@@ -915,16 +921,33 @@ else:
     elif endpoint=="releases/77": emit(next(r for r in state["releases"] if r["id"]==77))
     elif endpoint=="releases/77/assets": emit(state["assets"])
     elif endpoint=="actions/runs/40": emit(state["publication"])
-    elif endpoint=="actions/runs/40/jobs": emit(dict(total_count=len(state["publicationJobs"]), jobs=state["publicationJobs"]))
+    elif endpoint=="actions/runs/40/jobs":
+        jobs=state["publicationJobs"][-1:] if "filter=latest" in a[1] else state["publicationJobs"]
+        emit(dict(total_count=len(jobs),jobs=jobs))
     elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
-    elif endpoint=="actions/runs/60": emit(state["pixel"])
-    elif endpoint=="actions/runs/60/jobs": emit(dict(total_count=1, jobs=[state["admission"]]))
+    elif endpoint in ("actions/runs/60","actions/runs/61"):
+        assert endpoint==f"actions/runs/{state['pixel']['id']}"
+        record=state["pixelReadbacks"].pop(0) if state.get("pixelReadbacks") else state["pixel"]
+        if record is None:
+            file.write_text(json.dumps(state))
+            sys.stderr.write("gh: Not Found (HTTP 404)")
+            sys.exit(1)
+        emit(record)
+    elif endpoint in ("actions/runs/60/jobs","actions/runs/61/jobs"):
+        assert not state.get("pixelReadbacks"), "admission requested before the exact Pixel identity"
+        emit(dict(total_count=1, jobs=[state["admission"]]))
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
-    elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
+    elif endpoint=="actions/runs/40/attempts/1/jobs":
+        jobs=[j for j in state["publicationJobs"] if j["run_attempt"]==1] if "publicationJobs" in state else [dict(name="candidate",conclusion="success")]
+        emit(dict(total_count=len(jobs),jobs=jobs))
     elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
     elif endpoint=="actions/artifacts/88": emit(state["artifact"])
     elif endpoint=="actions/artifacts/88/zip":
         sys.stdout.buffer.write(Path(os.environ["GH_ARCHIVE"]).read_bytes())
+    elif endpoint in ("actions/artifacts/89","actions/artifacts/90"):
+        assert endpoint==f"actions/artifacts/{state['publishedArtifact']['id']}"
+        emit(state["publishedArtifact"])
+    elif endpoint in ("actions/artifacts/89/zip","actions/artifacts/90/zip"): sys.stdout.buffer.write((file.parent/"publication.zip").read_bytes())
     elif endpoint=="actions/runs/50/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/workflows/ci.yml/runs": emit(dict(total_count=len(state["ciRuns"]),workflow_runs=state["ciRuns"]))
     elif endpoint.startswith("contents/"):
@@ -1050,12 +1073,45 @@ file.write_text(json.dumps(state))
     expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
     const pixel = { ...run(60, "release-pixel", "workflow_dispatch"), display_title: "Pixel 10a release for launcher publication 40.1", status: "in_progress", conclusion: null };
     const queue = () => invoke("launcher-queue-pixel");
-    save({ ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
-      publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixel,
+    const publishJob = { id: 71, name: "publish", run_attempt: 1, conclusion: "success", steps: [
+      { number: 13, name: "Run actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4", status: "completed", conclusion: "success" },
+    ] };
+    const members = ["run.json", "alpha-update-stable.json", "private-storage-receipt.json"];
+    for (const member of members) write(directory, member, { number: 1410 });
+    const publicationArchive = join(directory, "publication.zip");
+    execFileSync("zip", ["-q", publicationArchive, ...members], { cwd: directory });
+    const archiveDigest = digestOf(readFileSync(publicationArchive));
+    const uploadLog = (attempt: number, id = 89) => `2026-12-04T23:16:08.4539078Z SHA256 digest of uploaded artifact zip is ${archiveDigest}\n2026-12-04T23:16:08.8076665Z Artifact pixel-launcher-${attempt}.zip successfully finalized. Artifact ID ${id}`;
+    const publishedArtifact = { ...prepared.artifact, id: 89, name: "pixel-launcher-1", size_in_bytes: statSync(publicationArchive).size, digest: `sha256:${archiveDigest}` };
+    const publication = run(40, "release", "workflow_dispatch");
+    save({ ...signed, publication, publicationJobs: [publishJob], publishedArtifact, uploadLogs: { 71: uploadLog(1) }, pixelRuns: [], pixel,
+      pixelReadbacks: [null, { ...pixel, display_title: "release-pixel", head_repository: null }, { ...pixel, status: null }, pixel],
       admission: { name: "admit", conclusion: "success" } });
     queue();
+    const retried = { ...read(), publication: { ...publication, run_attempt: 2 },
+      publicationJobs: [publishJob, { ...publishJob, id: 72, run_attempt: 2 }], uploadLogs: { 71: uploadLog(1), 72: uploadLog(1) } };
+    save(retried);
     queue();
     expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
+    const queued = read();
+    save({ ...retried, uploadLogs: { 71: uploadLog(1), 72: uploadLog(1, 99) } });
+    expect(queue).toThrow(/differs from the original launcher upload/);
+    expect(read().dispatched).toEqual(queued.dispatched);
+    save({ ...retried, publishedArtifact: { ...publishedArtifact, id: 90, name: "pixel-launcher-2" },
+      uploadLogs: { 71: uploadLog(1), 72: uploadLog(2, 90) }, pixel: { ...pixel, id: 61, display_title: "Pixel 10a release for launcher publication 40.2" } });
+    queue();
+    expect(read().dispatched).toEqual([...queued.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "2" }]);
+    for (const [conflict, reason] of [
+      [{ head_repository: { id: 999 } }, /different head_repository/],
+      [{ repository: repository.id }, /invalid repository/],
+      [{ display_title: "Pixel 10a release for launcher publication 40.2" }, /another launcher or purpose/],
+      [{ display_title: "Pixel 10a qualification for launcher publication 40.1" }, /another launcher or purpose/],
+      [{ status: "completed", display_title: "release-pixel" }, /did not confirm.*display_title/],
+    ] as const) {
+      save({ ...queued, pixel: { ...pixel, ...conflict } });
+      expect(queue).toThrow(reason);
+      expect(read().dispatched).toEqual(queued.dispatched);
+    }
     save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
     expect(queue).toThrow(/ended before admitting/);
     expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
@@ -1086,10 +1142,43 @@ file.write_text(json.dumps(state))
     const page = `${comparison}?per_page=1&page=2`;
     const ancestry = { status: "ahead", merge_base_commit: { sha: lock.commit } };
     const large = json({ ...ancestry, files: [{ patch: "x".repeat(65_537) }] });
-    const published = channelAt({ [comparison]: large, [page]: json(ancestry) });
-    expect(compareUrl(lock)).toBe(page);
-    expect(await releasedOver(channelAt({ [page]: large }).port)("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
-    expect(await releasedOver(published.port)("upstream", "--out", upstream)).toMatchObject({ ok: true, value: { ...lock, status: "ahead", mergeBase: lock.commit } });
+    const seen: [string, string | undefined][] = [];
+    const download = "https://release-assets.githubusercontent.com/fixture";
+    let reply: "forbidden" | "redirect" | "oversized" | "ancestry" = "forbidden";
+    const server = http.createServer((request, response) => {
+      const url = request.url ?? "";
+      seen.push([url, request.headers.authorization]);
+      if (url === page && reply === "forbidden") response.writeHead(403).end();
+      else if (url === manifestUrl() || (url === page && reply === "redirect")) response.writeHead(302, { location: download }).end();
+      else if (url === page) response.end(reply === "oversized" ? large : json(ancestry));
+      else if (url === download) response.end("public bytes");
+      else response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("The HTTP fixture needs a TCP port");
+    const transport = vi.spyOn(https, "request").mockImplementation((url, options, callback) =>
+      http.request({ ...options, hostname: "127.0.0.1", port: address.port, path: String(url) }, callback));
+    try {
+      expect(compareUrl(lock)).toBe(page);
+      vi.stubEnv("GH_TOKEN", "fixture");
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused", said: `${page} answered 403` });
+      reply = "redirect";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      expect(seen.splice(0)).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"]]);
+      reply = "oversized";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      reply = "ancestry";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: true, value: { ...lock, status: "ahead", mergeBase: lock.commit } });
+      expect(await Effect.runPromise(createGithubChannel().read(manifestUrl(), 64))).toMatchObject({ size: 12, redirects: 1 });
+      vi.stubEnv("GH_TOKEN", undefined);
+      expect(await released("upstream", "--out", join(directory, "local-upstream.json"))).toMatchObject({ ok: true });
+      expect(seen).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"], [manifestUrl(), undefined], [download, undefined], [page, undefined]]);
+    } finally {
+      transport.mockRestore();
+      vi.unstubAllEnvs();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
     expect([compared({ ...lock, status: "diverged", mergeBase: digest("older") }, lock), compared({ ...lock, commit: "0".repeat(40), status: "ahead", mergeBase: lock.commit }, lock)])
       .toEqual([{ forThePin: true, reached: false }, { forThePin: false, reached: true }]);
     const diverged = await candidate("121", verified, write(directory, "diverged.json", { ...lock, status: "diverged", mergeBase: "0".repeat(40) }));
