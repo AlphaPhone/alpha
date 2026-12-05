@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { gzipSync } from "node:zlib";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -14,7 +13,7 @@ import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { releaseBlockedByLicences } from "../gen/app__image__licences.ts";
-import { assertSafeZipEntry, buildTool, deployDisabled } from "./apk-tools.ts";
+import { assertSafeZipEntry, buildTool, deployDisabled, keepGzipAssets } from "./apk-tools.ts";
 import { inventory as licenceInventory } from "./licences.ts";
 import { localOcrAssets } from "./ocr-assets.ts";
 
@@ -364,22 +363,6 @@ export async function stageRuntime(): Promise<string> {
   mkdirSync(data, { recursive: true });
   for (const file of ["host.json", "character.json", "policy.json"]) copyFileSync(join(packHost(), file), join(data, file));
   return output;
-}
-
-/**
- * The Android Gradle plugin's asset merge gunzips every asset named `*.gz` once and drops the extension. eliza's
- * generated host keeps the runtime payload's inventoried archives (elizaOS/eliza#40652); the page's own `*.gz`
- * assets, the OCR training data `public/ocr/eng.traineddata.gz`, are wrapped in one more gzip layer as
- * `<name>.gz` after `cap copy`, which the merge unwraps back to the exact bytes and name. `verify` audits both.
- */
-export function keepGzipAssets(assets: string) {
-  if (!existsSync(assets)) return;
-  for (const name of readdirSync(assets, { recursive: true }).map(String)) {
-    const file = join(assets, name);
-    if (!name.endsWith(".gz") || name.endsWith(".gz.gz") || !lstatSync(file).isFile()) continue;
-    writeFileSync(`${file}.gz`, gzipSync(readFileSync(file)));
-    rmSync(file);
-  }
 }
 
 /** How the launcher shows its apps: all in its one page, or each in a task of its own that Recents lists. */

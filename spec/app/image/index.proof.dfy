@@ -74,3 +74,9 @@ lemma ListenerProblemsEmpty(s: Stage)
   ListenerProblemsParts(s);
   FilterAllEmpty((set_x: StageProblem) => !((set_x in problemIf((listenerImage(s) && (!s.target.Pixel10a?)), StageProblem.ListenerImageOffThePixel))), problemIf((listenerImage(s) && !((((s.listener && s.qualified) && s.speechPinned) && carriesListenerPatches(s)))), StageProblem.ListenerImageIncomplete));
 }
+
+lemma lawAHeadlessCoreKeepsEveryAccessButHome_ensures(access: Access)
+  ensures (lawAHeadlessCoreKeepsEveryAccessButHome(access) == true)
+{
+  ProofLib.FilterMember((a: Access) => (!a.HomeHeld?), launcherAccess, access);
+}

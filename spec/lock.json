@@ -12252,8 +12252,13 @@
         "2621d86054c9"
       ],
       "Story: Keep the phone and messages on Alpha's phone / Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption": [
-        "cbc7a8b5ea26",
+        "6642602f9b5f",
         "fbe4389b1678"
+      ],
+      "Story: Keep the phone and messages on Alpha's phone / A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused": [
+        "d1444e89e328",
+        "fa8482ebd0e6",
+        "df48d0c1f9a3"
       ],
       "## Story: Let a handed-over phone update its launcher on its own": [
         "4debed8a00a9"

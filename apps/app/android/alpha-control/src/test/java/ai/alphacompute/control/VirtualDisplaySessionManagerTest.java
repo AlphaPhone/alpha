@@ -194,4 +194,51 @@ public final class VirtualDisplaySessionManagerTest {
             "normal clear screen triggers NONE"
         );
     }
+
+    @Test
+    public void testExecutorPauseSessionForTakeoverReleasesDisplayAndPostsTakeoverInterrupt() throws Exception {
+        FakeBridgeHost host = new FakeBridgeHost();
+        VirtualDisplaySessionManager manager = new VirtualDisplaySessionManager(host, null);
+        List<String> postedBodies = new ArrayList<>();
+        List<String> postedPaths = new ArrayList<>();
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                postedPaths.add(method + " " + path);
+                postedBodies.add(body == null ? "" : new String(body, java.nio.charset.StandardCharsets.UTF_8));
+                return java.util.concurrent.CompletableFuture.completedFuture(
+                    new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                );
+            },
+            null,
+            null,
+            () -> true,
+            0L,
+            null,
+            manager,
+            null
+        );
+
+        AlphaUiControlExecutor.StepOutcome created = executor.executeOperation(
+            new org.json.JSONObject()
+                .put("type", "virtual_display_create")
+                .put("packageName", "org.mozilla.firefox")
+                .put("allowForegroundFallback", false),
+            0,
+            "org.mozilla.firefox"
+        );
+        check("done".equals(created.outcome), "executor created virtual display session");
+        check(!host.activeDisplays.isEmpty(), "virtual display active before takeover");
+
+        VirtualDisplaySessionManager.SessionSnapshot paused = executor.pauseSessionForTakeover(
+            VirtualDisplaySessionManager.TakeoverReason.PAYMENT,
+            "Checkout screen"
+        );
+        check(paused.state == VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER, "session paused for takeover");
+        check(host.activeDisplays.isEmpty(), "virtual display released on takeover");
+        check(postedPaths.contains("POST /api/alpha-control/interrupt"), "takeover posted to native interrupt route");
+        org.json.JSONObject sent = new org.json.JSONObject(postedBodies.get(postedBodies.size() - 1));
+        check("TakeoverPayment".equals(sent.optString("takeoverReason")), "wire takeoverReason matches TakeoverPayment");
+        check("org.mozilla.firefox".equals(sent.optString("packageName")), "packageName preserved in takeover report");
+    }
 }

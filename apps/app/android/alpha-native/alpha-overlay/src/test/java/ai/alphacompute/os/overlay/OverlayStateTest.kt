@@ -303,6 +303,11 @@ class OverlayStateTest {
         assertEquals("/api/alpha-control/interrupt", interruptFrame.path)
         assertEquals("owner_stop", JSONObject(interruptFrame.bodyUtf8).getString("reason"))
 
+        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1")
+        assertEquals("POST", resumeFrame.method)
+        assertEquals("/api/alpha/control/lease", resumeFrame.path)
+        assertEquals("{\"resumeTakeover\":true}", resumeFrame.bodyUtf8)
+
         val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsStatusRequest("call-notif-1")
         assertEquals("GET", notifFrame.method)
         assertEquals("/api/alpha/notifications/status", notifFrame.path)
@@ -347,6 +352,56 @@ class OverlayStateTest {
         assertEquals(TakeoverTrigger.PAYMENT, updatedHud.takeoverTrigger)
         assertEquals("Firefox", updatedHud.targetAppName)
         assertEquals(3, updatedHud.usedOps)
+
+        val stringTakeoverPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": true,
+              "lease": {
+                "status": "LeaseRevoked",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 2,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "takeover": "TakeoverAuth"
+            }
+        """.trimIndent()
+        val parsedStringTakeover = AlphaOverlayBrokerProtocol.parseControlStateResponse(stringTakeoverPayload)
+        assertNotNull(parsedStringTakeover)
+        assertTrue(parsedStringTakeover!!.takeoverPaused)
+        assertTrue(parsedStringTakeover.needsReconcile)
+        assertEquals(TakeoverTrigger.SIGN_IN, parsedStringTakeover.takeoverTrigger)
+        assertEquals(ExecutionSurface.FOREGROUND, parsedStringTakeover.surface)
+
+        val reconciledPausedPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": false,
+              "lease": {
+                "status": "LeaseActive",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 2,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "takeover": "TakeoverAuth"
+            }
+        """.trimIndent()
+        val parsedReconciledPaused = AlphaOverlayBrokerProtocol.parseControlStateResponse(reconciledPausedPayload)
+        assertNotNull(parsedReconciledPaused)
+        assertTrue(parsedReconciledPaused!!.takeoverPaused)
+        assertFalse(parsedReconciledPaused.needsReconcile)
+        val reconciledHud = AlphaOverlayBrokerProtocol.applyControlSnapshot(
+            current = PhoneUseHudState.runningVirtualDisplay(),
+            snapshot = parsedReconciledPaused,
+            resolvedAppLabel = "Firefox",
+        )
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, reconciledHud.lifecycle)
+        assertFalse(reconciledHud.reconciliationRequired)
+        assertEquals(TakeoverTrigger.SIGN_IN, reconciledHud.takeoverTrigger)
 
         // Parse live notification intelligence status
         val notifPayload = """
@@ -500,13 +555,16 @@ class OverlayStateTest {
         assertEquals("AppFunctions · Settings (4)", appContext!!.pillLabel)
         assertTrue(appContext.usesAppFunctions)
 
-        // Self-package is ignored so overlay never claims to read itself
-        assertNull(
-            AlphaOverlayBrokerProtocol.extractAssistContext(
-                webUri = null,
-                packageName = "ai.alphacompute.os.overlay",
-            ),
-        )
+        // Self-package and system/shell launch referrers are ignored so overlay never claims to read them
+        for (ignoredPkg in listOf("ai.alphacompute.os.overlay", "com.android.shell", "com.android.systemui", "android")) {
+            assertNull(
+                "Expected ignored package $ignoredPkg to return null context",
+                AlphaOverlayBrokerProtocol.extractAssistContext(
+                    webUri = null,
+                    packageName = ignoredPkg,
+                ),
+            )
+        }
 
         val base = AssistSheetState.defaultState()
         val withContext = AssistSheetReducer.withForegroundContext(base, webContext)

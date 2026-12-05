@@ -213,7 +213,21 @@ export type ControlOpPayload =
     readonly displayId: number;
     readonly packageName: string;
     readonly activityName?: string;
-  };
+  }
+  | {
+    readonly type: "profile_preview";
+    readonly profileId: string;
+    readonly displayName?: string;
+    readonly settings?: Readonly<Record<string, string>>;
+  }
+  | {
+    readonly type: "profile_apply";
+    readonly profileId: string;
+    readonly displayName?: string;
+    readonly settings?: Readonly<Record<string, string>>;
+    readonly durationMs?: number;
+  }
+  | { readonly type: "profile_restore"; readonly receiptId: string };
 
 /** Foreground snapshot held by the control coordinator. */
 export interface ForegroundObservation {
@@ -293,7 +307,19 @@ const PACKAGE_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
 const ACTIVITY_PATTERN = /^[a-zA-Z0-9_.$]{1,220}$/;
 const NODE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const FUNCTION_ID_PATTERN = /^[A-Za-z0-9_.:/-]{1,160}$/;
+const PROFILE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
+const RECEIPT_ID_PATTERN = /^[a-zA-Z0-9._-]{1,96}$/;
 const CAPABILITY_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const PROFILE_SETTING_KEYS: ReadonlySet<string> = new Set([
+  "dnd_mode",
+  "media_volume",
+  "screen_timeout_seconds",
+  "auto_brightness",
+  "notification_silence",
+  "home_shortcuts",
+]);
+const MAX_PROFILE_SETTINGS = 6;
+const MAX_PROFILE_DURATION_MS = 86_400_000;
 const TIER_SET: ReadonlySet<string> = new Set(["TierNone", "TierAccessibility", "TierPrivileged"]);
 const MODE_SET: ReadonlySet<string> = new Set(["ModeForeground", "ModeVirtualDisplay"]);
 const PROTECTION_SET: ReadonlySet<string> = new Set(["ScreenClear", "ScreenLocked", "SecureFlag", "PrivateTab", "SensitiveView"]);
@@ -326,7 +352,10 @@ export function opRequiresSnapshot(op: ControlOpPayload): boolean {
     && op.type !== "app_functions_discover"
     && op.type !== "virtual_display_create"
     && op.type !== "virtual_display_release"
-    && op.type !== "virtual_display_launch";
+    && op.type !== "virtual_display_launch"
+    && op.type !== "profile_preview"
+    && op.type !== "profile_apply"
+    && op.type !== "profile_restore";
 }
 
 function isLeaseModeValid(tier: ControlTier, mode: ExecutionMode, displayId: number): boolean {
@@ -586,9 +615,61 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       if (rec.activityName !== undefined && (activityName === undefined || !ACTIVITY_PATTERN.test(activityName))) return undefined;
       return { type, displayId, packageName, ...(activityName === undefined ? {} : { activityName }) };
     }
+    case "profile_preview":
+    case "profile_apply":
+      return parseProfileMutateOp(type, rec);
+    case "profile_restore": {
+      const receiptId = readString(rec, "receiptId");
+      if (receiptId === undefined || !RECEIPT_ID_PATTERN.test(receiptId)) return undefined;
+      return { type, receiptId };
+    }
     default:
       return undefined;
   }
+}
+
+function parseProfileSettings(raw: unknown): Readonly<Record<string, string>> | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0 || entries.length > MAX_PROFILE_SETTINGS) return undefined;
+  for (const [key, value] of entries) {
+    if (!PROFILE_SETTING_KEYS.has(key) || typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    if (trimmed === "" || trimmed.length > 64) return undefined;
+    out[key] = trimmed;
+  }
+  return out;
+}
+
+function parseProfileMutateOp(
+  type: "profile_preview" | "profile_apply",
+  rec: Record<string, unknown>,
+): ControlOpPayload | undefined {
+  const profileId = readString(rec, "profileId");
+  if (profileId === undefined || !PROFILE_ID_PATTERN.test(profileId)) return undefined;
+  const displayName = readString(rec, "displayName");
+  if (rec.displayName !== undefined && (displayName === undefined || displayName.length > 80)) return undefined;
+  const settings = rec.settings === undefined ? undefined : parseProfileSettings(rec.settings);
+  if (rec.settings !== undefined && settings === undefined) return undefined;
+  if (type === "profile_preview") {
+    return {
+      type,
+      profileId,
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(settings === undefined ? {} : { settings }),
+    };
+  }
+  const durationMs = rec.durationMs === undefined ? undefined : parseIntInRange(rec.durationMs, 0, MAX_PROFILE_DURATION_MS);
+  if (rec.durationMs !== undefined && durationMs === undefined) return undefined;
+  return {
+    type,
+    profileId,
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(settings === undefined ? {} : { settings }),
+    ...(durationMs === undefined ? {} : { durationMs }),
+  };
 }
 
 function parseObservedNode(input: unknown): ObservedUiNode | undefined {
@@ -633,6 +714,9 @@ function opTargetPackage(op: ControlOpPayload, foregroundPackage: string, active
     case "app_functions_discover":
       return op.packageName ?? (foregroundPackage !== "" ? foregroundPackage : activeLeasePackage);
     case "virtual_display_release":
+    case "profile_preview":
+    case "profile_apply":
+    case "profile_restore":
       return activeLeasePackage !== "" ? activeLeasePackage : foregroundPackage;
     case "ui_read_tree":
     case "ui_capture_screen":
@@ -667,6 +751,9 @@ function opSnapshotId(op: ControlOpPayload, currentSnapId: number): number {
     case "virtual_display_create":
     case "virtual_display_release":
     case "virtual_display_launch":
+    case "profile_preview":
+    case "profile_apply":
+    case "profile_restore":
       return 0;
   }
 }
@@ -1421,6 +1508,12 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "The target UI snapshot is no longer current; observe the foreground screen again.";
     case "SENSITIVE_VIEW":
       return "External app control is refused on a password or sensitive field.";
+    case "INVALID_PROFILE":
+      return "The requested reversible OS profile or setting override is invalid.";
+    case "PROFILE_WRITE_DENIED":
+      return "Android denied writing the requested profile settings on the device.";
+    case "RECEIPT_NOT_FOUND":
+      return "No applied reversible profile receipt was found on the device for that receiptId.";
     default:
       return `External app control refused (${code}).`;
   }
@@ -1439,7 +1532,7 @@ export function controlActions(
     parameters: [
       {
         name: "op",
-        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch).",
+        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore).",
         required: true,
         schema: { type: "object" },
       },
@@ -1523,6 +1616,11 @@ export function controlRoutes(
       maxBodyBytes: 4096,
       handler: ({ body }) => {
         const rec = asRecord(body);
+        if (readBoolean(rec, "resumeTakeover") === true) {
+          const resumed = coordinator.resumeAfterTakeover();
+          if (!resumed.ok) return Promise.resolve({ status: resumed.status, body: { error: resumed.code } });
+          return Promise.resolve({ status: 200, body: { ...resumed.state } });
+        }
         const packageName = readString(rec, "packageName") ?? "";
         const maxOps = readNumber(rec, "maxOps") ?? 0;
         const durationMs = readNumber(rec, "durationMs") ?? 0;
@@ -1591,6 +1689,18 @@ export function controlRoutes(
       maxBodyBytes: 2048,
       handler: ({ body }) => {
         const rec = asRecord(body);
+        const rawTakeover = readString(rec, "takeoverReason");
+        if (rec.takeoverReason !== undefined) {
+          if (rawTakeover === undefined || !TAKEOVER_SET.has(rawTakeover)) {
+            return Promise.resolve({ status: 400, body: { error: "INVALID_TAKEOVER_REASON" } });
+          }
+          const paused = coordinator.pauseForTakeover(rawTakeover as TakeoverReason, now());
+          if (!paused.ok) return Promise.resolve({ status: paused.status, body: { error: paused.code } });
+          return Promise.resolve({
+            status: 200,
+            body: { ...coordinator.snapshot(now()), surfacedToForeground: paused.surfacedToForeground },
+          });
+        }
         const reason = readString(rec, "reason") ?? "interrupted";
         const packageName = readString(rec, "packageName");
         return Promise.resolve({ status: 200, body: { ...coordinator.interrupt(reason, packageName, now()) } });

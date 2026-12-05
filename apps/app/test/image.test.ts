@@ -2231,10 +2231,11 @@ describe("Publish a signed OS update", () => {
 describe("Stage Alpha NEXT Cuttlefish suite", () => {
   const elf64 = (machine: number) => {
     const buffer = Buffer.alloc(64);
-    buffer.writeUInt32BE(0x7f454c46, 0);
-    buffer[4] = 2;
-    buffer[5] = 1;
+    buffer.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0);
+    buffer.writeUInt16LE(3, 16);
     buffer.writeUInt16LE(machine, 18);
+    buffer.writeUInt32LE(1, 20);
+    buffer.writeUInt16LE(64, 52);
     return buffer;
   };
   const storedApk = (directory: string, name: string, entries: Readonly<Record<string, Buffer>>) => {
@@ -2252,13 +2253,7 @@ describe("Stage Alpha NEXT Cuttlefish suite", () => {
   const fixtureLauncher = (directory: string, tools: NonNullable<typeof sdkTools>) => {
     const work = join(directory, "fixture");
     mkdirSync(join(work, "lib/x86_64"), { recursive: true });
-    const elf = Buffer.alloc(64);
-    elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0);
-    elf.writeUInt16LE(3, 16);
-    elf.writeUInt16LE(0x3e, 18);
-    elf.writeUInt32LE(1, 20);
-    elf.writeUInt16LE(64, 52);
-    writeFileSync(join(work, "lib/x86_64/libeliza_node.so"), elf);
+    writeFileSync(join(work, "lib/x86_64/libeliza_node.so"), elf64(0x3e));
     const component = (kind: string, name: string, attributes: string, body = "") => `    <${kind} android:name="${name}" ${attributes}>${body}</${kind}>\n`;
     const filter = (action: string, extra = "") => `<intent-filter><action android:name="${action}" />${extra}</intent-filter>`;
     const DEFAULT = '<category android:name="android.intent.category.DEFAULT" />';
@@ -2291,16 +2286,13 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     return apk;
   };
 
-  it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
-    const tools = sdkTools;
-    if (tools === undefined) return;
-    const directory = scratch();
+  const fixtureSuiteApks = (directory: string, writeCore: (apksDir: string) => void) => {
     const apksDir = join(directory, "apks");
     mkdirSync(apksDir, { recursive: true });
     const registry = JSON.parse(readFileSync(place("android/suite/apps.json"), "utf8")) as { apps: { id: string }[] };
     for (const entry of registry.apps) {
       if (entry.id === "core") {
-        fixtureLauncher(apksDir, tools);
+        writeCore(apksDir);
       } else if (entry.id === "camera") {
         storedApk(apksDir, "camera-debug.apk", {
           "lib/x86_64/libimage_processing_util_jni.so": elf64(0x3e),
@@ -2311,7 +2303,14 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
         });
       }
     }
-    const source = frameworksSource(directory);
+    return { apksDir, source: frameworksSource(directory) };
+  };
+
+  it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
+    const tools = sdkTools;
+    if (tools === undefined) return;
+    const directory = scratch();
+    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools));
     const output = join(directory, "staged-cf");
     const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
       "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes");
@@ -2422,5 +2421,60 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     ]) {
       expect(launcherOverlayConfig).toContain(`<item>${filtered}</item>`);
     }
+  });
+
+  it('stages a headless core-debug.apk when Launcher3 holds Home, and refuses one without --with-launcher3 (spec/app/image/index.md, "A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused")', async () => {
+    const directory = scratch();
+    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => {
+      storedApk(dir, "core-debug.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
+    });
+    const badging = [`package: name='${ALPHA}' versionCode='1' versionName='1.0'`, ...launcherRequests.map((name) => `uses-permission: name='${name}'`)].join("\n");
+    const xmltree = [
+      "N: android=http://schemas.android.com/apk/res/android",
+      "  E: manifest (line=1)",
+      `    A: package="${ALPHA}" (Raw: "${ALPHA}")`,
+      ...launcherRequests.flatMap((name) => ["    E: uses-permission (line=2)", `      A: android:name(0x01010003)="${name}" (Raw: "${name}")`]),
+      "    E: application (line=3)",
+      "      A: android:debuggable(0x0101000f)=(type 0x12)0xffffffff",
+      "      E: activity (line=4)",
+      '        A: android:name(0x01010003)=".MainActivity" (Raw: ".MainActivity")',
+      "        A: android:exported(0x01010010)=(type 0x12)0x0",
+      "      E: service (line=5)",
+      '        A: android:name(0x01010003)=".AlphaNotificationListener" (Raw: ".AlphaNotificationListener")',
+      '        A: android:permission(0x01010006)="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" (Raw: "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")',
+      "        A: android:exported(0x01010010)=(type 0x12)0xffffffff",
+      "        E: intent-filter (line=6)",
+      "          E: action (line=7)",
+      '            A: android:name(0x01010003)="android.service.notification.NotificationListenerService" (Raw: "android.service.notification.NotificationListenerService")',
+      "      E: service (line=8)",
+      '        A: android:name(0x01010003)=".AlphaAutofillService" (Raw: ".AlphaAutofillService")',
+      '        A: android:permission(0x01010006)="android.permission.BIND_AUTOFILL_SERVICE" (Raw: "android.permission.BIND_AUTOFILL_SERVICE")',
+      "        A: android:exported(0x01010010)=(type 0x12)0xffffffff",
+    ].join("\n");
+    const fakeAapt = join(directory, "fake-aapt");
+    writeFileSync(fakeAapt, `#!${process.execPath}\nconst mode = process.argv[3];\nprocess.stdout.write(mode === "badging" ? ${JSON.stringify(`${badging}\n`)} : ${JSON.stringify(`${xmltree}\n`)});\n`, { mode: 0o755 });
+    const fakeApksigner = join(directory, "fake-apksigner");
+    writeFileSync(fakeApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${digest("headless-core-signer")}\\n");\n`, { mode: 0o755 });
+
+    const output = join(directory, "staged-headless-cf");
+    const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
+      "--aapt", fakeAapt, "--apksigner", fakeApksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes");
+    expect(result).toMatchObject({ ok: true, value: { launcher: { headlessCore: true, productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, problems: [] } } });
+    expect(existsSync(join(output, "launcher/provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
+    expect(existsSync(join(output, "launcher/sepolicy/eliza_agent_socket.te"))).toBe(true);
+    expect(readFileSync(join(output, "launcher/Android.bp"), "utf8")).toContain("prebuilt_priv_app_native {");
+    const coreDefaults = readFileSync(join(output, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    expect([coreDefaults.includes(`<string name="config_defaultAssistant" translatable="false">${ALPHA}</string>`), coreDefaults.includes(`<string name="config_defaultAutofillService" translatable="false">${ALPHA}/${ALPHA}.AlphaAutofillService</string>`)]).toEqual([true, true]);
+    const stagedRoles = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; defaultRoles: string[] }[] }).apps.filter(({ defaultRoles }) => defaultRoles.length > 0);
+    expect(Object.fromEntries(stagedRoles.map(({ id, defaultRoles }) => [id, defaultRoles]))).toEqual({
+      core: ["ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"], browser: ["ROLE_BROWSER"], notes: ["ROLE_NOTES"],
+    });
+    const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
+    expect(checked).toMatchObject({ ok: true, value: { problems: [] } });
+
+    const refusedOutput = join(directory, "staged-headless-no-launcher3");
+    const refused = await run("suite", "stage", "--target", "cuttlefish", "--output", refusedOutput, "--apks-dir", apksDir, "--aosp-source", source,
+      "--aapt", fakeAapt, "--apksigner", fakeApksigner, "--with-control-bridge");
+    expect(refused).toMatchObject({ ok: false, problems: ["headless core APK requires --with-launcher3"] });
   });
 });
