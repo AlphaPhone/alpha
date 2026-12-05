@@ -2260,7 +2260,7 @@ describe("Browser hit-test", () => {
 
     const telegram = { ...scene(), phone: true };
     const tg = telegram.telegram;
-    tg.status = { ...tg.status, user: tg.me, auth: { ...tg.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 } };
+    tg.status = { ...tg.status, user: tg.me, auth: { ...tg.status.auth, stage: "Authenticated", account: 701067, credentialRev: 701073 } };
     const chat = "user:82", title = "Fixture confidential contact";
     tg.chats = [{ chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 }];
     tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
@@ -2325,6 +2325,9 @@ describe("Browser hit-test", () => {
     await expect.element(contact).toBeVisible();
     await expect.element(page.getByRole("tab", { name: "All", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect.element(telegramField).not.toBeInTheDocument();
+    const chats = contact.element().closest("[data-alpha-telegram-list]");
+    expect(chats).not.toBeNull();
+    expect(Array.from(chats?.attributes ?? [], ({ value }) => value).join(" ")).not.toMatch(/701067|701073/u);
     expect(tg.sent).toEqual([]);
     expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["Telegram history stays private"]);
     await telegramApp.close();

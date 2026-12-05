@@ -496,6 +496,8 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
   );
 }
 
+const telegramListVisits = new WeakMap<Element, string>();
+
 function telegramListVisit({ status, list: { state } }: TelegramShown): string | undefined {
   return status?.auth.stage === "Authenticated" && status.user !== undefined && state.list.status === "Loaded" && state.selected.query === ""
     ? JSON.stringify([status.user.id, status.auth.account, status.auth.credentialRev, state.selected.tab, state.selected.folderId, state.list.ticket])
@@ -505,6 +507,11 @@ function telegramListVisit({ status, list: { state } }: TelegramShown): string |
 function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined; onSignOut: () => void; thinList?: string;
 }) {
+  const bindList = useCallback((element: HTMLDivElement | null) => {
+    if (element === null || thinList === undefined) return;
+    telegramListVisits.set(element, thinList);
+    return () => { if (telegramListVisits.get(element) === thinList) telegramListVisits.delete(element); };
+  }, [thinList]);
   const [query, setQuery] = useState("");
   const [finding, setFinding] = useState(false);
   const [editingMe, setEditingMe] = useState(false);
@@ -551,6 +558,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   }, [runtime, desk]);
   return (
     <Screen
+      ref={bindList}
       as="div"
       title="Telegram"
       leading={backButton(onBack)}
@@ -574,7 +582,6 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
       )}
       className={launcherTop}
       data-alpha-telegram-list
-      data-alpha-telegram-list-visit={thinList}
     >
       <Proposal runtime={runtime} shown={shown} />
       <SearchField
@@ -1527,8 +1534,9 @@ function Chat({ runtime, desk, shown, photos, media, thinList }: {
         || source.querySelector<HTMLTextAreaElement>("textarea[data-alpha-thin-control]")?.value !== "") return undefined;
       return (anchor) => {
         const restored = desk.shown.get();
+        const list = anchor.closest("[data-alpha-telegram-list]");
         return anchor.closest("[data-alpha-view='Telegram']") === parent && !source.isConnected
-          && anchor.closest("[data-alpha-telegram-list]")?.getAttribute("data-alpha-telegram-list-visit") === thinList
+          && list !== null && telegramListVisits.get(list) === thinList
           && restored.conversation.state.chat === "" && telegramListVisit(restored) === thinList;
       };
     }, JSON.stringify([thinList, state.chat, state.read.ticket]));
