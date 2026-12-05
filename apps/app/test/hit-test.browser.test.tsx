@@ -1891,6 +1891,37 @@ describe("Browser hit-test", () => {
     await expect.element(filter).toBeVisible();
     await expect.element(mayaRow).toBeVisible();
     await expect.element(benRow).not.toBeInTheDocument();
+    const filtered = thinOffer();
+    const staleFilter = filtered?.controls.find(({ label }) => label === "Clear filter");
+    expect([staleFilter?.role, typeof staleFilter?.id]).toEqual(["button", "string"]);
+    expect(filtered?.controls.filter(({ label }) => label === "Clear filter")).toHaveLength(1);
+    expect(JSON.stringify(filtered)).not.toMatch(/Maya|Ben Ortiz/u);
+
+    const reads: string[] = [];
+    const fullList = Promise.withResolvers<void>();
+    world.telephony.readContacts = async (query) => {
+      reads.push(query);
+      if (query === "") await fullList.promise;
+    };
+    expect(await contactView.alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: "Ben" }, () => Promise.resolve(true))))
+      .toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
+    await expect.element(page.getByRole("button", { name: "Clear filter Ben", exact: true })).toBeVisible();
+    await expect.element(benRow).toBeVisible();
+    await expect.element(mayaRow).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(staleFilter?.id ?? "")).toBe("refused");
+    const clearCurrent = thinOffer()?.controls.find(({ label }) => label === "Clear filter")?.id ?? "";
+    try {
+      expect(thinBridge()?.perform(clearCurrent)).toBe("pending");
+      await expect.poll(() => reads).toEqual(["Ben", ""]);
+      expect(thinBridge()?.status(clearCurrent)).toBe("pending");
+    } finally {
+      fullList.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(clearCurrent)).toBe("applied");
+    await expect.element(page.getByRole("button", { name: "Clear filter Ben", exact: true })).not.toBeInTheDocument();
+    await expect.element(mayaRow).toBeVisible();
+    await expect.element(benRow).toBeVisible();
+    expect(reads).toEqual(["Ben", ""]);
     expect([world.telephony.people, world.telephony.editors, world.telephony.placed, world.telephony.sent]).toEqual([providerBefore, [], [], []]);
     await contactView.close();
 

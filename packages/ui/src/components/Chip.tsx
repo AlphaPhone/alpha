@@ -9,7 +9,12 @@ export type ChipProps = ComponentProps<typeof TogglePrimitive.Root> & {
   /** The accessible name of the clear control; "Clear" and the chip's own name when left out, so each chip's differs. */
   clearLabel?: string;
   /** Attaches a reference and screen-action markers to the clear button. */
-  clearButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string; "data-consequence"?: "none" };
+  clearButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
+    "data-alpha-thin-control"?: string;
+    "data-alpha-thin-ready"?: string;
+    "data-screen-label"?: string;
+    "data-consequence"?: "none";
+  };
 };
 
 /** A filter that is on or off, 44px tall; with `onClear`, a 32px filter in force with a second control that removes it. */

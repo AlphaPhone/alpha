@@ -4,8 +4,8 @@ import { Effect, Exit, type ManagedRuntime } from "effect";
 import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_NUMBER, type ContactDetail } from "@elizaos/os-bridges";
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
 import { memo, use, useCallback, useMemo, useRef } from "react";
-import type { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, readable, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
+import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, clearFilter, listFailed, listedEmpty, maxEach, noMatches, pending, readable, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
@@ -21,7 +21,7 @@ import { returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
 import { callerInitials, displayNumber } from "../comms/index.vibe";
 import { type Book, type Form, Rows, blankForm, reviewedContactNames, saveReviewedContact, sheetOf } from "./contacts.vibe";
-import { thinScreenReview } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Device } from "../platform/index.vibe";
 import { CommsBar, type CommsServices, useCommsDock } from "../comms/ui.tsx";
 import { emailFieldLabel, emailLabel, emailRemoveLabel, phoneFieldLabel, phoneLabel, phoneRemoveLabel } from "./labels.ts";
@@ -44,6 +44,9 @@ const unheardOf = (voicemail: Voicemail | undefined) => (voicemail?.unheard ?? 0
 const rowsOf = (book: Book) => book.rows;
 const soughtOf = (book: Book) => book.sought;
 const cardOf = (book: Book) => book.card;
+const visitOfList = (state: ContactsState) => JSON.stringify([state.list.ticket, state.chip, state.sought]);
+const ordinaryList = (state: ContactsState) => readable(state) && state.list.status === "Loaded" && state.form === "Shut"
+  && !state.opened && !state.brought && !state.confirming && !pending(state) && !uncertain(state);
 
 /** What Contacts counts, as the screens read it: told of each change. */
 function useBook(runtime: ContactsProps["runtime"]) {
@@ -103,7 +106,29 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     && opened !== undefined && opened.id === state.contact
     ? JSON.stringify([state.contact, state.card.ticket, opened.version]) : undefined;
   const contactVisit = state.editable && (standalone || opened?.notes !== undefined) ? cardVisit : undefined;
-  const listVisit = JSON.stringify([state.list.ticket, state.chip, state.sought]);
+  const listVisit = visitOfList(state);
+  const listLoaded = ordinaryList(state) && listed.length === state.rows ? listVisit : undefined;
+  const clearEvent = { type: "clearFilter" } as const;
+  const canClear = can(clearEvent);
+  const clearVisit = standalone && !fromPhone && listLoaded !== undefined && query !== "" && canClear
+    ? visitOfList(clearFilter(state).state) : undefined;
+  const clearFilterRef = (button: HTMLButtonElement | null) => {
+    if (!button || clearVisit === undefined) return undefined;
+    const currentState = () => runtime.runSync(Effect.flatMap(ContactsMachine, (machine) => machine.get()));
+    return thinScreenDestination(button, () => {
+      const list = button.closest("[data-alpha-thin-layer='contacts-list']");
+      const before = currentState();
+      const held = book.snapshot();
+      if (!list || !ordinaryList(before) || visitOfList(before) !== listVisit || held.sought !== query || held.rows !== listed
+        || list.getAttribute("data-alpha-contacts-list-loaded") !== listVisit) return undefined;
+      return (drawn) => {
+        const after = currentState();
+        const rows = book.snapshot().rows;
+        return drawn === list && !button.isConnected && ordinaryList(after) && visitOfList(after) === clearVisit
+          && rows !== held.rows && rows.length === after.rows && drawn.getAttribute("data-alpha-contacts-list-loaded") === clearVisit;
+      };
+    }, listVisit);
+  };
   const backVisit = standalone && !editing && cardVisit !== undefined ? listVisit : undefined;
   const contactLayer = contactVisit === undefined && backVisit === undefined ? undefined : state.form === "Changing" ? "contacts-edit" : "contacts-detail";
   const phoneTabs = !state.opened && fromPhone;
@@ -150,14 +175,19 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const editor = editing && <Over><Editor runtime={runtime} standalone={standalone} contactVisit={contactLayer === "contacts-edit" ? contactVisit : undefined} /></Over>;
   const content = (
     <section aria-label="Contacts" data-alpha-thin-layer={state.opened || editing ? contactLayer : "contacts-list"}
-      data-alpha-thin-ready={state.opened || editing ? contactLayer && cardVisit : listVisit} className="flex min-h-0 flex-1 flex-col">
+      data-alpha-thin-ready={state.opened || editing ? contactLayer && cardVisit : listVisit}
+      data-alpha-contacts-list-loaded={standalone ? listLoaded : undefined} className="flex min-h-0 flex-1 flex-col">
       <Layers>
         <Under covered={state.opened || editing} className={dockClearance}>
           {!phoneTabs && header}
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
             <div className="px-4 pb-2">
-              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={can({ type: "clearFilter" }) ? () => void send({ type: "clearFilter" }) : undefined} clearLabel={`Clear filter ${query}`}>
+              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={canClear ? () => void send(clearEvent) : undefined} clearLabel={`Clear filter ${query}`}
+                clearButtonProps={clearVisit === undefined ? undefined : {
+                  ref: clearFilterRef, "data-screen-label": "Clear filter", "data-consequence": "none",
+                  "data-alpha-thin-control": "contacts-list", "data-alpha-thin-ready": clearVisit,
+                }}>
                 <span className="truncate">{query} · <span className="tabular-nums">{state.rows}</span></span>
               </Chip>
             </div>
