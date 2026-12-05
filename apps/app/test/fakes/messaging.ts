@@ -21,7 +21,6 @@ export interface SlackScene {
   holdActivity?: Promise<void>;
   holdConversations?: Map<string, Promise<void>>;
   holdHistory?: Promise<void>;
-  holdReplies?: Promise<void>;
   holdUsers?: Map<string, Promise<void>>;
   holdApprove?: Promise<void>;
   approvePhase?: "sent" | "not_sent" | "unconfirmed";
@@ -54,8 +53,6 @@ export interface SlackScene {
   revoked: string[];
   /** What the messages were searched for, in order. */
   readonly searched: string[];
-  /** Slash commands executed via POST /api/slack/accounts/{accountId}/commands. */
-  readonly executedCommands: Array<{ readonly accountId: string; readonly channel: string; readonly command: string; readonly text?: string | undefined; readonly threadTs?: string | undefined }>;
 }
 
 export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/callback"): SlackScene {
@@ -68,7 +65,7 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     approveCalls: 0,
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
-    started: new Set(), marked: [], posted: [], uploadedFiles: [], revoked: [], searched: [], userLookups: [], executedCommands: [],
+    started: new Set(), marked: [], posted: [], uploadedFiles: [], revoked: [], searched: [], userLookups: [],
   };
 }
 
@@ -245,14 +242,7 @@ export function slackRoutes(scene: SlackScene): Route[] {
             return Response.json({ messages: messages.filter((one) => one.threadTs === undefined || one.threadTs === one.ts) });
           }
           if (path[4] === "info") return Response.json(found);
-          if (path[4] === "replies") {
-            const held = scene.holdReplies;
-            if (held !== undefined) {
-              delete scene.holdReplies;
-              await held;
-            }
-            return Response.json({ messages: messages.filter((one) => one.threadTs === url.searchParams.get("thread")).reverse() });
-          }
+          if (path[4] === "replies") return Response.json({ messages: messages.filter((one) => one.threadTs === url.searchParams.get("thread")).reverse() });
           if (path[4] === "mark") {
             scene.marked.push(`${channel}@${String(body.ts)}`);
             scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, unread: 0, mentions: 0, lastRead: String(body.ts) } : one));
@@ -345,53 +335,6 @@ export function slackRoutes(scene: SlackScene): Route[] {
             : rest === "messages/edit" ? { ...one, text: String(body.text), edited: true }
             : { ...one, reactions: body.add === true ? [...one.reactions.filter((r) => r.name !== body.name), { name: String(body.name), count: 1, mine: true }] : one.reactions.filter((r) => r.name !== body.name) }));
           return Response.json(done);
-        }
-        if (get && rest === "commands") {
-          return Response.json({
-            commands: [
-              { name: "me", usage: "/me <action>", description: "Post an italic action message" },
-              { name: "shrug", usage: "/shrug [text]", description: "Append a shrug to your message" },
-              { name: "topic", usage: "/topic <text>", description: "Update the channel topic" },
-              { name: "leave", usage: "/leave", description: "Leave the current channel" },
-              { name: "mute", usage: "/mute", description: "Mute this conversation" },
-              { name: "unmute", usage: "/unmute", description: "Unmute this conversation" },
-            ],
-          });
-        }
-        if (!get && rest === "commands") {
-          const channel = typeof body.channel === "string" ? body.channel : "";
-          const command = typeof body.command === "string" ? body.command.replace(/^\/+/u, "").toLowerCase() : "";
-          const text = typeof body.text === "string" ? body.text : undefined;
-          const threadTs = typeof body.threadTs === "string" ? body.threadTs : undefined;
-          scene.executedCommands.push({
-            accountId: owner.accountId,
-            channel,
-            command,
-            ...(text === undefined ? {} : { text }),
-            ...(threadTs === undefined ? {} : { threadTs }),
-          });
-          if (command === "mute" || command === "unmute") {
-            const muted = command === "mute";
-            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, muted } : one));
-            return Response.json({ ok: true, kind: "muted", message: muted ? "Conversation muted." : "Conversation unmuted." });
-          }
-          if (command === "topic") {
-            const nextTopic = text ?? "";
-            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? ({ ...one, topic: nextTopic } as SlackConversationView) : one));
-            return Response.json({ ok: true, kind: "updated", message: "Channel topic updated." });
-          }
-          if (command === "leave") {
-            scene.conversations.set(owner.accountId, conversations.filter((one) => one.id !== channel));
-            return Response.json({ ok: true, kind: "left", message: "Left channel." });
-          }
-          const postedText = command === "shrug" ? `${text ? `${text} ` : ""}\u00af\\_(\u30c4)_/\u00af` : text ?? `/${command}`;
-          const ts = `1700003${String(scene.executedCommands.length).padStart(3, "0")}.000100`;
-          const shown = scene.messages.get(key(owner.accountId, channel)) ?? [];
-          scene.messages.set(key(owner.accountId, channel), [
-            { ts, user: owner.userId, userName: owner.userName, text: postedText, replyCount: 0, reactions: [], edited: false, own: true, ...(threadTs === undefined ? {} : { threadTs }) },
-            ...shown,
-          ]);
-          return Response.json({ ok: true, kind: "posted", message: `Ran /${command}.`, ts });
         }
         if (get && rest === "search") {
           const query = (url.searchParams.get("query") ?? "").toLowerCase();

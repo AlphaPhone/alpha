@@ -14,16 +14,6 @@ import { type Shelf, Time, createShelf, shelfChanges, started, together } from "
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
 import { formatSlackTitle, slackMentionedMembers } from "./format.ts"
-import {
-  type SlackCommandResult, type SlackCommandView, type SlackConversationExtras, type SlackMessageExtras,
-  type SlackRichBatch, type SlackUserExtras, decodeSlackCommandResult, decodeSlackCommands,
-  extractRichMentionIds, extractSlackRichBatch,
-} from "./richWire.ts"
-
-/** Result of executing a Slack slash command through the resident agent. */
-export type SlackCommandOutcome =
-  | { readonly outcome: "ok"; readonly result: SlackCommandResult }
-  | { readonly outcome: "failed"; readonly reason: string }
 
 /** What the agent's directory of a workspace answered about one member: the person it found, or that it does not know them. */
 export type SlackPerson = { readonly kind: "found"; readonly user: SlackUserView } | { readonly kind: "unknown" }
@@ -60,14 +50,6 @@ export interface SlackShown {
   readonly people: readonly SlackUserView[]
   /** What the directory answered about the members shown messages mention, by the agent's account id and then the member's id. */
   readonly directory: Readonly<Record<string, Readonly<Record<string, SlackPerson>>>>
-  /** Additive rich message fields (userImage, permalink, blocks, attachments, files), by account id and message ts. */
-  readonly richMessages: Readonly<Record<string, Readonly<Record<string, SlackMessageExtras>>>>
-  /** Additive rich conversation fields (peer, peerImage, topic, purpose, memberCount), by account id and channel id. */
-  readonly richConversations: Readonly<Record<string, Readonly<Record<string, SlackConversationExtras>>>>
-  /** Additive rich user profile fields (title, statusText, statusEmoji, isBot), by account id and user id. */
-  readonly richUsers: Readonly<Record<string, Readonly<Record<string, SlackUserExtras>>>>
-  /** Slash commands available in the active workspace. */
-  readonly commands: readonly SlackCommandView[]
   readonly told: SlackSendOutcome | undefined
   /** The conversations with something unread in each workspace, by the agent's account id. */
   readonly unreadIn: Readonly<Record<string, readonly SlackConversationView[]>>
@@ -76,13 +58,12 @@ export interface SlackShown {
 }
 
 const emptyWorkspace: Partial<SlackShown> = {
-  conversations: [], more: undefined, matches: [], open: undefined, messages: [], older: undefined, replies: [], people: [], commands: [], told: undefined,
+  conversations: [], more: undefined, matches: [], open: undefined, messages: [], older: undefined, replies: [], people: [], told: undefined,
 }
 
 const nothingShown: SlackShown = {
   screen: slackScreenInitial, signIn: "unknown", accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
-  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], directory: {},
-  richMessages: {}, richConversations: {}, richUsers: {}, commands: [], told: undefined, unreadIn: {},
+  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], directory: {}, told: undefined, unreadIn: {},
   card: { connected: false, unread: 0, mentions: 0, rows: [], current: false },
 }
 
@@ -98,13 +79,9 @@ const sectionHolds: Readonly<Record<SlackSection, (conversation: SlackConversati
   SlackDirectSection: (conversation) => conversation.kind === "direct" || conversation.kind === "group",
 }
 
-/** The members the shown conversation, thread, rich blocks/attachments and search results mention, each once. */
-function mentionsShown(shown: SlackShown, accountId?: string): readonly string[] {
-  const richByTs = accountId === undefined ? undefined : shown.richMessages[accountId]
-  const richMentions = richByTs === undefined
-    ? []
-    : [...shown.messages, ...shown.replies].flatMap((one) => extractRichMentionIds(richByTs[one.ts]))
-  return [...new Set([...shown.messages, ...shown.replies, ...shown.matches].flatMap((one) => slackMentionedMembers(one.text)).concat(richMentions))]
+/** The members the shown conversation, thread and search results mention, each once. */
+function mentionsShown(shown: SlackShown): readonly string[] {
+  return [...new Set([...shown.messages, ...shown.replies, ...shown.matches].flatMap((one) => slackMentionedMembers(one.text)))]
 }
 
 /** How many conversations with something unread each section of the workspace `accountId` holds. */
@@ -142,12 +119,8 @@ export service SlackDesk {
   react(ts: string, name: string, add: boolean): void!!
   mute(channel: string, muted: boolean): void!!
   findPeople(query: string): void!!
-  /** Ask the directory about one Slack member on demand (for example, tapping a message sender) and cache the answer. */
-  lookupPerson(userId: string): (SlackUserView | undefined)!!
   /** Ask the directory about each member the shown messages mention that it was not asked about in this workspace. */
   meet(): void!!
-  /** Execute a workspace slash command in the open conversation or thread. */
-  runCommand(command: string, text: string): SlackCommandOutcome!!
   openDirect(user: string): void!!
   /** Post the draft as the owner approves it: with `text`, revised to it first when it differs. */
   approve(draftId: string, revision: number, text: string): void!!
@@ -340,7 +313,6 @@ interface CarryContext {
   readonly sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!
   readonly carry: (out: readonly SlackScreenEffect[], text?: string, broadcast?: boolean) => void!!
   readonly reread: () => void!!
-  readonly loadCommands: (accountId: string) => void!!
 }
 
 effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string, broadcast: boolean): void!! {
@@ -358,7 +330,6 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
       try ctx.carry(try ctx.sent({ type: "listAnswered", ticket: fx.ticket }))
       if (page !== undefined) try ctx.show({ conversations: page.conversations, more: page.nextCursor })
       try ctx.show({ matches: found?.matches ?? [] })
-      if (fx.query === "") try ctx.loadCommands(account)
       return
     }
     case "ReadSlackHistory": {
@@ -369,12 +340,7 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
         effect { return ctx.client.info(account, id) catch () => undefined },
       ], { concurrency: "unbounded" })
       if (ctx.shown.get().screen.historyTicket !== fx.ticket) return
-      try ctx.show({
-        messages: read?.messages ?? [],
-        older: read?.nextCursor,
-        open: info ?? ctx.shown.get().conversations.find((conversation) => conversation.id === id),
-        told: undefined,
-      })
+      try ctx.show({ messages: read?.messages ?? [], older: read?.nextCursor, open: info ?? ctx.shown.get().conversations.find((conversation) => conversation.id === id), told: undefined })
       try ctx.carry(try ctx.sent({ type: "historyAnswered", ticket: fx.ticket }))
       return
     }
@@ -424,9 +390,6 @@ effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined
   const before = ctx.shown.get().accounts
   const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
   const directory = Object.fromEntries(Object.entries(ctx.shown.get().directory).filter(([id]) => listedId(id)))
-  const richMessages = Object.fromEntries(Object.entries(ctx.shown.get().richMessages).filter(([id]) => listedId(id)))
-  const richConversations = Object.fromEntries(Object.entries(ctx.shown.get().richConversations).filter(([id]) => listedId(id)))
-  const richUsers = Object.fromEntries(Object.entries(ctx.shown.get().richUsers).filter(([id]) => listedId(id)))
   const effects: SlackScreenEffect[] = []
   for (const gone of before.filter((old) => !listedId(old.accountId))) {
     for (const key of [...ctx.asked]) if (key.startsWith(`${gone.accountId}:`)) ctx.asked.delete(key)
@@ -440,7 +403,7 @@ effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined
     const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: ctx.workspaces.of(fallback.accountId) }
     if (slackScreenEnabled(ctx.shown.get().screen, choose)) effects.push(...(try ctx.sent(choose)))
   }
-  try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory, richMessages, richConversations, richUsers })
+  try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory })
   return { accounts: listed.accounts, effects }
 }
 
@@ -449,7 +412,7 @@ effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined
 effect function openSlackNotice(
   desk: SlackDesk.Shape,
   syncAccounts: () => (SyncedAccounts | undefined)!!,
-  sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!,
+  acted: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!,
   carry: (out: readonly SlackScreenEffect[]) => void!!,
   link: NoticeLinkFor<"Slack">,
 ): void!! {
@@ -480,7 +443,7 @@ effect function openSlackNotice(
     { type: "openConversation", channel: desk.numberOf("channel", link.channel) },
     ...(link.thread === undefined ? [] : [{ type: "openThread", thread: desk.numberOf("thread", link.thread) } as const]),
   ]
-  for (const step of steps) if (desk.can(step)) collected.push(...(try sent(step)))
+  for (const step of steps) if (desk.can(step)) collected.push(...(try acted(step)))
   try Effect.forEach(collected, (fx) => carry([fx]), { concurrency: "unbounded" })
 }
 
@@ -518,160 +481,13 @@ effect function uploadSlackFile(
   return outcome
 }
 
-/** Merges additive rich metadata observed from a raw Slack JSON response into the current desk state. */
-function mergeRichBatch(shown: Shelf<SlackShown>, batch: SlackRichBatch): void {
-  shown.update((now) => {
-    const nextMessages = Object.keys(batch.messages).length === 0
-      ? now.richMessages
-      : { ...now.richMessages, [batch.accountId]: { ...now.richMessages[batch.accountId], ...batch.messages } }
-    const nextConversations = Object.keys(batch.conversations).length === 0
-      ? now.richConversations
-      : { ...now.richConversations, [batch.accountId]: { ...now.richConversations[batch.accountId], ...batch.conversations } }
-    const nextUsers = Object.keys(batch.users).length === 0
-      ? now.richUsers
-      : { ...now.richUsers, [batch.accountId]: { ...now.richUsers[batch.accountId], ...batch.users } }
-    return { ...now, richMessages: nextMessages, richConversations: nextConversations, richUsers: nextUsers }
-  })
-}
-
-/** Wraps the resident Agent so additive rich fields on Slack responses are preserved before strict client schema decoding. */
-function observeSlackRichAgent(agent: Reached, shown: Shelf<SlackShown>): Reached {
-  return {
-    ...agent,
-    call: (request) => effect {
-      const body = try agent.call(request)
-      const pathname = request.url.split("?")[0] ?? ""
-      if (pathname.startsWith("/api/slack/accounts/")) {
-        const batch = extractSlackRichBatch(pathname, body)
-        if (batch !== undefined) mergeRichBatch(shown, batch)
-      }
-      return body
-    },
-  }
-}
-
-/** Fetches available Slack slash commands for one workspace, gracefully degrading to empty on older backends. */
-effect function fetchSlackCommands(agent: Reached, accountId: string): (readonly SlackCommandView[])!! {
-  const path = `/api/slack/accounts/${encodeURIComponent(accountId)}/commands`
-  const raw = agent.call(HttpClientRequest.get(path)) catch () => undefined
-  return decodeSlackCommands(raw)
-}
-
-/** Executes a Slack slash command in the open channel or thread through the resident agent. */
-effect function executeSlackCommand(
-  agent: Reached,
-  client: SlackAgent,
-  account: SlackAccountView | undefined,
-  channel: string | undefined,
-  thread: string | undefined,
-  command: string,
-  text: string,
-  onSettled: (left: boolean, info: SlackConversationView | undefined) => void!!,
-): SlackCommandOutcome!! {
-  if (account === undefined || channel === undefined) {
-    return { outcome: "failed" as const, reason: "Open a Slack conversation before running a command." }
-  }
-  const trimmed = text.trim()
-  const normalizedCommand = command.replace(/^\/+/u, "").toLowerCase()
-  const payload = {
-    channel,
-    command: normalizedCommand,
-    ...(trimmed === "" ? {} : { text: trimmed }),
-    ...(thread === undefined ? {} : { threadTs: thread }),
-  }
-  const path = `/api/slack/accounts/${encodeURIComponent(account.accountId)}/commands`
-  const outcome: SlackCommandOutcome = effect {
-    const raw = try agent.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(path), payload))
-    const decoded = decodeSlackCommandResult(raw)
-    return decoded === undefined
-      ? { outcome: "failed" as const, reason: "Slack did not return a valid command answer." }
-      : { outcome: "ok" as const, result: decoded }
-  } catch (failure) => match (failure) {
-    when Refused: { outcome: "failed" as const, reason: failure.reason !== undefined && failure.reason.trim() !== "" ? failure.reason : "Command failed." };
-    default: { outcome: "failed" as const, reason: "Could not run Slack command." };
-  }
-  if (outcome.outcome === "ok") {
-    const left = outcome.result.kind === "left"
-    const info = left ? undefined : client.info(account.accountId, channel) catch () => undefined
-    try onSettled(left, info)
-  }
-  return outcome
-}
-
-/** Settles local screen state after a Slack slash command succeeds. */
-effect function settleSlackCommand(
-  shown: Shelf<SlackShown>,
-  openChannel: () => string | undefined,
-  show: (patch: Partial<SlackShown>) => void!!,
-  sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!,
-  carry: (out: readonly SlackScreenEffect[]) => void!!,
-  reread: () => void!!,
-  left: boolean,
-  info: SlackConversationView | undefined,
-): void!! {
-  if (left) {
-    if (slackScreenEnabled(shown.get().screen, { type: "closeConversation" })) try carry(try sent({ type: "closeConversation" }))
-    if (slackScreenEnabled(shown.get().screen, { type: "refresh" })) try carry(try sent({ type: "refresh" }))
-    return
-  }
-  if (info !== undefined) {
-    try show({
-      conversations: shown.get().conversations.map((conversation) => conversation.id === info.id ? info : conversation),
-      ...(openChannel() === info.id ? { open: info } : {}),
-    })
-  }
-  try reread()
-}
-
-/** Loads and caches slash commands per workspace, populating the active workspace view when loaded. */
-function slackCommandsLoader(
-  agent: Reached,
-  shownAccount: () => SlackAccountView | undefined,
-  show: (patch: Partial<SlackShown>) => void!!,
-): (accountId: string) => void!! {
-  const cache = new Map<string, readonly SlackCommandView[]>()
-  return effect (accountId) => {
-    const cached = cache.get(accountId)
-    if (cached !== undefined) {
-      if (shownAccount()?.accountId === accountId) try show({ commands: cached })
-      return
-    }
-    const commands = try fetchSlackCommands(agent, accountId)
-    cache.set(accountId, commands)
-    if (shownAccount()?.accountId === accountId && commands.length > 0) try show({ commands })
-  }
-}
-
-/** Looks up one Slack member on demand and caches the answer under the active workspace directory. */
-effect function lookupSlackPerson(
-  client: SlackAgent,
-  shown: Shelf<SlackShown>,
-  asked: Set<string>,
-  account: SlackAccountView | undefined,
-  userId: string,
-  show: (patch: Partial<SlackShown>) => void!!,
-): (SlackUserView | undefined)!! {
-  if (account === undefined || userId === "") return undefined
-  const existing = shown.get().directory[account.accountId]?.[userId]
-  if (existing !== undefined) return existing.kind === "found" ? existing.user : undefined
-  const found = client.users(account.accountId, userId) catch () => undefined
-  if (found === undefined) return undefined
-  const user = found.find((one) => one.id === userId)
-  asked.add(`${account.accountId}:${userId}`)
-  const directory = shown.get().directory
-  const entry: SlackPerson = user === undefined ? { kind: "unknown" } : { kind: "found", user }
-  try show({ directory: { ...directory, [account.accountId]: { ...directory[account.accountId], [userId]: entry } } })
-  return user
-}
-
 const made = effect {
   const time = try Time
   const screen = try SlackScreenMachine
   const agent = try Agent
-  const shown = createShelf<SlackShown>(nothingShown, { reset: () => nothingShown })
-  const observing = observeSlackRichAgent(agent, shown)
-  const http = Layer.provide(agentHttp, Layer.succeed(Agent, observing))
+  const http = Layer.provide(agentHttp, Layer.succeed(Agent, agent))
   const client: SlackAgent = slackAgent({ base: agentOrigin }, http)
+  const shown = createShelf<SlackShown>(nothingShown, { reset: () => nothingShown })
   const numbers: Numberings = { workspace: numbering(), channel: numbering(), thread: numbering() }
   const { workspace: workspaces, channel: channels, thread: threads } = numbers
   let seen = 0
@@ -733,10 +549,8 @@ const made = effect {
     if (replies !== undefined && threads.id(shown.get().screen.thread) === thread) try show({ replies: replies.messages })
   }
 
-  const loadCommands = slackCommandsLoader(agent, shownAccount, show)
-
   effect function carry(out: readonly SlackScreenEffect[], text = "", broadcast = false): void!! {
-    const ctx: CarryContext = { time, client, shown, channels, threads, accountOf, show, sent, carry, reread, loadCommands }
+    const ctx: CarryContext = { time, client, shown, channels, threads, accountOf, show, sent, carry, reread }
     for (const each of out) try carryOne(ctx, each, text, broadcast)
   }
 
@@ -780,13 +594,17 @@ const made = effect {
 
   const retired: MessagingSlot = "messaging-sessions:slack:v2"
   if (retired === retiredSlackSignIn) (try Vault).remove(retired) catch () => undefined
+  effect function acted(event: SlackScreenEvent): readonly SlackScreenEffect[]!! {
+    if (shown.get().trouble !== undefined) try show({ trouble: undefined })
+    if (event.type === "closeConversation") client.front() catch () => undefined
+    return try sent(event)
+  }
+
   const desk: SlackDesk.Shape = {
     shown,
     can: (event) => slackScreenEnabled(shown.get().screen, event),
     effect act(event) {
-      if (shown.get().trouble !== undefined) try show({ trouble: undefined })
-      if (event.type === "closeConversation") client.front() catch () => undefined
-      try carry(try sent(event))
+      try carry(try acted(event))
     },
     numberOf: (kind, id) => numbers[kind].of(id),
     numberShown: (kind, id) => numbers[kind].known(id),
@@ -863,19 +681,12 @@ const made = effect {
       if (ticket !== peopleTicket || shownAccount()?.accountId !== account.accountId) return
       try show({ people })
     },
-    lookupPerson: (userId) => lookupSlackPerson(client, shown, asked, shownAccount(), userId, show),
-    runCommand: (command, text) => executeSlackCommand(
-      observing, client, shownAccount(), openChannel(),
-      shown.get().screen.thread > 0 ? threads.id(shown.get().screen.thread) : undefined,
-      command, text,
-      (left, info) => settleSlackCommand(shown, openChannel, show, sent, carry, reread, left, info),
-    ),
     // spec/app/slack/index.md, "The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer"
     effect meet() {
       const account = shownAccount()
       if (account === undefined) return
       const known = shown.get().directory[account.accountId] ?? {}
-      const wanted = mentionsShown(shown.get(), account.accountId).filter((member) => known[member] === undefined && slackAsksDirectory(asked.has(`${account.accountId}:${member}`)))
+      const wanted = mentionsShown(shown.get()).filter((member) => known[member] === undefined && slackAsksDirectory(asked.has(`${account.accountId}:${member}`)))
       if (wanted.length === 0) return
       for (const member of wanted) asked.add(`${account.accountId}:${member}`)
       const answers = try Effect.forEach(wanted, effect (member) => {
@@ -923,7 +734,7 @@ const made = effect {
     },
     look,
     reload,
-    openNotice: (link) => openSlackNotice(desk, syncAccounts, sent, carry, link),
+    openNotice: (link) => openSlackNotice(desk, syncAccounts, acted, carry, link),
     leave: () => Effect.ignore(client.front()),
   }
   return desk
@@ -966,14 +777,14 @@ const watching = started(effect {
 }, "watching Slack")
 
 /** The members the shown workspace's messages mention, as one key that changes when they do. */
-function mentionedIn(shown: SlackShown, accountId: string | undefined): string {
-  return `${shown.screen.workspace}:${[...mentionsShown(shown, accountId)].sort().join(",")}`
+function mentionedIn(shown: SlackShown): string {
+  return `${shown.screen.workspace}:${[...mentionsShown(shown)].sort().join(",")}`
 }
 
 /** Each time the shown messages mention someone new, the directory is asked who they are. */
 const naming = started(effect {
   const desk = try SlackDesk
-  try Stream.runForEach(Stream.changes(Stream.map(shelfChanges(desk.shown), (state) => mentionedIn(state, desk.accountShown()?.accountId))), () => desk.meet())
+  try Stream.runForEach(Stream.changes(Stream.map(shelfChanges(desk.shown), mentionedIn)), () => desk.meet())
 }, "naming whom Slack messages mention")
 
 /** Home's Slack card and tile, and what Ask Alpha may be told, follow what the Slack desk shows. */
