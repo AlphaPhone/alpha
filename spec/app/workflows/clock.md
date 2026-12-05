@@ -18,6 +18,9 @@ is the shell's: it sends `suspend` when Alpha is hidden.
 > As the owner, I want to say what Clock should do, with a time, a label
 > and repeat days where my phone can carry them, before anything is sent.
 
+Ask Alpha is available inside Clock alarms. It can fill the alarm draft
+and open the handoff review. Confirming the review belongs to the owner.
+
 ### The page holds whether Clock is there, the last handoff read, what to ask of Clock, the review of it, the handoff and its receipt
 
 The label is counted in characters. Repeat days are the days of the week,
@@ -207,8 +210,8 @@ pure def handoffKept(c: Clock, id: int, ok: bool): Moved =
 ### A review ends when Alpha is hidden or the page is closed, and a handoff not yet sent is withdrawn
 
 Closing waits for a handoff in flight. Hiding does not, so the handoff
-recorded for a review that is gone is never sent. Tapping Ask Alpha closes
-the Clock page when that same close is allowed.
+recorded for a review that is gone is never sent. Opening Ask Alpha inside
+Clock alarms keeps that draft open.
 
 ```quint
 pure def withdrawn(c: Clock): A::Attempt = if (c.handoff.outcome == A::Recorded) A::plan(c.handoff.id) else c.handoff
