@@ -176,14 +176,15 @@ export function ChatComposer({
         </div>
       ) : null}
       {context ? (
-        <div className={cn("flex min-h-11 items-center gap-2 rounded-xl bg-secondary pl-3 text-sm text-secondary-foreground", !onCancelContext && "pr-3")}>
+        <div className={cn("relative flex min-h-11 items-center gap-2 overflow-hidden rounded-xl bg-secondary/85 pl-4 text-sm text-secondary-foreground", !onCancelContext && "pr-3")}>
+          <span aria-hidden className="absolute inset-y-1.5 left-1.5 w-[3px] rounded-full bg-primary" />
           {context.kind === "reply" ? (
             <CornerUpLeft aria-hidden className="size-4 shrink-0 text-primary" />
           ) : (
             <Pencil aria-hidden className="size-4 shrink-0 text-primary" />
           )}
-          <div className="flex min-w-0 flex-1 flex-col py-1">
-            <span className="truncate text-xs font-semibold text-foreground">
+          <div className="flex min-w-0 flex-1 flex-col py-1.5">
+            <span className="truncate text-xs font-semibold text-primary">
               {context.kind === "reply" ? `Replying to ${context.sender}` : "Editing message"}
             </span>
             {context.excerpt ? <span className="truncate text-xs text-muted-foreground">{context.excerpt}</span> : null}
@@ -194,7 +195,7 @@ export function ChatComposer({
               aria-label={context.kind === "reply" ? "Cancel reply" : "Cancel edit"}
               disabled={disabled}
               onClick={onCancelContext}
-              className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent disabled:pointer-events-none disabled:opacity-50")}
+              className={cn(focusRing, "flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50")}
             >
               <X aria-hidden className="size-4" />
             </button>

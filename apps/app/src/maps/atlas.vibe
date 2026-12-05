@@ -3,7 +3,7 @@ import type { CredentialId } from "@elizaos/os-bridges"
 import type { CloudClient } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
-import type { Point } from "./geometry.ts"
+import type { Point, tileUnder } from "./geometry.ts"
 import { readAheadFresh, tileKept } from "../../gen/app__maps__connection.ts"
 import { sharedReads } from "./readings.ts"
 
@@ -85,6 +85,19 @@ const maxKeptTileBytes = 32 * 1024 * 1024
 export interface TileAnswer {
   readonly bytes: Uint8Array
   readonly maxAgeSeconds: number
+}
+
+/** The tile size and zooms a coverage's map is drawn with. */
+type Raster = Parameters<typeof tileUnder>[1]
+
+/** A coverage's first tile as Cloud answered it, and when it answered. */
+export type FirstAnswer = TileAnswer & { readonly at: number }
+
+/** The first tile an opening asked of Cloud before the coverage answered: the credential and tile it asked for, and the read. */
+export interface FirstTile {
+  readonly credential: CredentialId
+  readonly key: string
+  readonly read: Fiber.Fiber<FirstAnswer, { readonly cause: unknown }>
 }
 
 /** A tile in memory: its bytes, when Cloud answered it and the max-age it named, or handed to the map once where it named none. */
@@ -172,12 +185,21 @@ export service Atlas {
   readonly readAhead: (readAt: number, account: number, credential: CredentialId, coverage: Coverage | undefined) => void
   readonly takeAccountAhead: (now: number, credential: CredentialId) => number | undefined
   readonly takeCoverageAhead: (now: number, credential: CredentialId, account: number) => Coverage | undefined
+  /** Whether Cloud has named a signed-in account since Alpha started. */
+  readonly accountSeen: () => boolean
+  /** The tile size and zooms of the last coverage read ahead through `credential`, while it drew a map. */
+  readonly rasterOf: (credential: CredentialId) => Raster | undefined
+  /** Holds the first tile an opening asked for, in place of any earlier one. */
+  readonly askedFirst: (first: FirstTile) => void
+  /** The first tile an opening asked for, taken once. */
+  readonly takeFirst: () => FirstTile | undefined
   readonly viewed: (view: View) => void
   readonly creditedFor: (credited: View) => void
   readonly accountOf: (id: string) => number
   readonly handleOf: (place: number) => string
   readonly forgetDetails: () => void
-  readonly forget: () => void
+  /** Forgets the last account: its places, handles and tiles, and the first tile an opening asked for unless it asked through `kept`. */
+  readonly forget: (kept?: CredentialId) => void
 }
 
 /**
@@ -197,6 +219,8 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
   let opening = false
   let aheadRead: Deferred.Deferred<void> | undefined
   let ahead: { readAt: number; credential: CredentialId; account: number; accountTaken: boolean; coverage: Coverage | undefined } | undefined
+  let raster: { credential: CredentialId; tiles: Raster | undefined } | undefined
+  let first: FirstTile | undefined
   const readings = sharedReads<TileAnswer>()
   let next = 1
   let seen: number | undefined
@@ -291,6 +315,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
     },
     readAhead(readAt: number, account: number, credential: CredentialId, coverage: Coverage | undefined): void {
       ahead = { readAt, credential, account, accountTaken: false, coverage }
+      if (coverage !== undefined) raster = { credential, tiles: coverage.available && coverage.capabilities.map ? coverage.tiles : undefined }
     },
     takeAccountAhead(now: number, credential: CredentialId): number | undefined {
       if (ahead === undefined || ahead.credential !== credential || ahead.accountTaken || !readAheadFresh(ahead.readAt, now)) return undefined
@@ -302,6 +327,16 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       const { coverage } = ahead
       ahead = { ...ahead, coverage: undefined }
       return coverage
+    },
+    accountSeen: () => accounts.size > 0,
+    rasterOf: (credential) => (raster?.credential === credential ? raster.tiles : undefined),
+    askedFirst(asked: FirstTile): void {
+      first = asked
+    },
+    takeFirst(): FirstTile | undefined {
+      const taken = first
+      first = undefined
+      return taken
     },
     // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
     putTile(key: string, bytes: Uint8Array, maxAge: number, takenAt: number): void {
@@ -350,10 +385,11 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       }))
     },
     // spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
-    forget(): void {
+    forget(kept?: CredentialId): void {
       byProvider.clear()
       handles.clear()
       clearTiles()
+      if (first?.credential !== kept) first = undefined
       shelf.update((current) => {
         const kept = new Map<number, Spot>()
         for (const [place, spot] of current.spots) {
@@ -373,6 +409,8 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       opening = false
       aheadRead = undefined
       ahead = undefined
+      raster = undefined
+      first = undefined
       next = 1
       shelf.reset()
     },

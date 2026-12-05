@@ -10,6 +10,7 @@ binder_use(alpha_control_bridge)
 allow alpha_control_bridge {
     accessibility_service
     activity_service
+    activity_task_service
     content_service
     display_service
     input_service

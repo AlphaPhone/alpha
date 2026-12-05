@@ -57,7 +57,7 @@ export function ruleOf(trial: VoiceTrial, route: Route | undefined): Rule & { re
 }
 
 /** Which prompt starts the reply a case plays over. */
-export type PromptKind = "story" | "short" | "tool";
+export type PromptKind = "story" | "short" | "tool" | "home";
 
 /** One row of the owner's case matrix: its trials run once per rep, each placed at its anchor plus seeded jitter. */
 export interface VoiceCase {
@@ -84,6 +84,7 @@ export const PROMPTS: Readonly<Record<PromptKind, StimulusSpec>> = {
   story: words("prompt-story", "Tell me a long story about a lighthouse keeper, at least twelve sentences."),
   short: words("prompt-short", "Say one short sentence about the sea."),
   tool: words("prompt-tool", "What is the weather in Boston right now?"),
+  home: words("prompt-home", "Can you go home?"),
 };
 
 const SILENCE = { quiet: true, id: "silence" } as const satisfies QuietStimulus;
@@ -126,6 +127,7 @@ export function voiceCases(places: StimulusPlaces): readonly VoiceCase[] {
   const midSentence = { placement: "MidSentence", prompt: "story", jitterMs: 2000 } as const;
   return [
     { id: "1", critique: "Alpha's own voice through a long reply, with nothing played: residual echo must never hush it nor become a turn", placement: "Reply", prompt: "story", jitterMs: 0, quietMs: 30000, trials: [{ stimulus: SILENCE, expect: nothing, verdict: "hard" }] },
+    { id: "1h", critique: "The owner's report: asked 'Can you go home?', Alpha answers 'Sure, taking you home', and no word of that answer comes back as a turn", placement: "Reply", prompt: "home", jitterMs: 0, quietMs: 3000, trials: [{ stimulus: SILENCE, expect: nothing, verdict: "hard" }] },
     { id: "2", critique: "The owner's words mid-sentence hush Alpha and become the turn", ...midSentence, trials: [hard(WAIT_WHAT, turnOf("wait what time is it"))] },
     { id: "3", critique: "A lone interrupt word ('stop', 'wait', 'no') hushes Alpha and is the turn", ...midSentence, trials: INTERRUPTS.map((one) => hard(one, turnOf(one.script ?? ""))) },
     { id: "3b", critique: "A lone word that is no interrupt ('yeah', 'okay', 'oh') never hushes Alpha nor becomes a turn", ...midSentence, trials: LONE_NOT_INTERRUPTS.map((one) => hard(one, nothing)) },

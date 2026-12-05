@@ -2,23 +2,31 @@
 
 How the resident agent observes and acts inside third-party Android apps
 such as Firefox without bypassing the owner's consent or screen security.
-The owner grants a bounded lease for one target app at a time; at most one
-operation runs at once; every UI operation binds the live observation
-snapshot and foreground app; protected screens and blocked security packages
-are always refused; and the kill-switch halts actuation and revokes the
-lease immediately. On Alpha's own image the accessibility service that
-backs the accessibility tier is switched on once at first boot, as
+The owner grants a bounded lease for one target app at a time in either
+visible foreground mode (`ModeForeground`) or headless background mode on a
+trusted virtual display (`ModeVirtualDisplay`, requiring `TierPrivileged`);
+at most one operation runs at once; every UI operation binds the live
+observation snapshot and target app; protected screens and blocked security
+packages are always refused; UI actuation completes only upon observed
+post-action readback; interruptions or human takeover pauses require a fresh
+observation to reconcile state before retrying (preventing double-toggles);
+and the kill-switch halts actuation, releases any owned virtual display, and
+revokes the lease immediately. On Alpha's own image the accessibility service
+that backs the accessibility tier is switched on once at first boot, as
 [Image](../image/index.md) sets out, and the owner can turn it off; every
-lease is still the owner's to grant. The resident agent keeps this state;
-the [overlay](./overlay.md) shows it to the owner as the agent has it.
+lease is still the owner's to grant. The resident agent keeps this state; the
+[overlay](./overlay.md) shows it to the owner as the agent has it, and
+[reversible profiles](./profile.md) specify reversible OS profile receipts.
 
 ## Story: Control a third-party app within an owner-approved lease
 
 > As the owner, I want to approve Alpha to work inside an app like Firefox
-> for a bounded number of steps, and know it cannot act on locked, private,
-> or security screens, act on stale screens, or keep going after I tap Stop.
+> either visibly or on a managed background virtual display for a bounded
+> number of steps, and know it cannot act on locked, private, or security
+> screens, act on stale or unreconciled screens, bypass human takeover on
+> sign-in/payment/permissions, or keep going after I tap Stop.
 
-### The control state tracks the active capability tier, latest foreground observation, bounded lease, single in-flight operation, and kill-switch
+### The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch
 
 ```quint
 type Actor = Owner | Agent | Phone
@@ -26,6 +34,8 @@ type TargetKind = AllowedApp | BlockedApp | NoTarget
 type ScreenProtection = ScreenClear | ScreenLocked | SecureFlag | PrivateTab | SensitiveView
 type LeaseStatus = LeaseInactive | LeaseActive | LeaseRevoked
 type ControlTier = TierNone | TierAccessibility | TierPrivileged
+type ExecutionMode = ModeForeground | ModeVirtualDisplay
+type TakeoverReason = TakeoverNone | TakeoverAuth | TakeoverPayment | TakeoverPermission | TakeoverAmbiguous
 type ExecutionOutcome = OutcomeDone | OutcomeRefused | OutcomePreempted
 type ControlOp =
   OpLaunchPackage | OpOpenUrl | OpReadTree | OpCaptureScreen
@@ -33,12 +43,23 @@ type ControlOp =
   | OpFunctionsDiscover | OpFunctionExecute
 
 type Snapshot = { snapId: int, appId: int, targetKind: TargetKind, protection: ScreenProtection }
-type ControlLease = { leaseId: int, appId: int, maxOps: int, usedOps: int, expiresAt: int, status: LeaseStatus }
+type ControlLease = {
+  leaseId: int,
+  appId: int,
+  maxOps: int,
+  usedOps: int,
+  expiresAt: int,
+  status: LeaseStatus,
+  mode: ExecutionMode,
+  displayId: int,
+}
 type PendingOp = { pendingId: int, op: ControlOp, boundSnapId: int, boundAppId: int, active: bool }
 type ControlEffect =
-  | DispatchOp({ opId: int, op: ControlOp, snapId: int, appId: int })
+  | DispatchOp({ opId: int, op: ControlOp, snapId: int, appId: int, mode: ExecutionMode, displayId: int })
   | HaltBridge({ reason: str })
   | ClearOverlay
+  | PauseForTakeover({ reason: TakeoverReason, surfaceToForeground: bool })
+  | ReleaseVirtualDisplay({ displayId: int })
 
 type ControlState = {
   tier: ControlTier,
@@ -48,6 +69,9 @@ type ControlState = {
   lastResult: ExecutionOutcome,
   lastOpId: int,
   killed: bool,
+  needsReconcile: bool,
+  takeover: TakeoverReason,
+  lastReadbackSnapId: int,
 }
 type ControlMoved = { state: ControlState, out: List[ControlEffect] }
 
@@ -56,11 +80,17 @@ pure val maxLeaseOps = 12
 pure val initial: ControlState = {
   tier: TierNone,
   foreground: { snapId: 0, appId: 0, targetKind: NoTarget, protection: ScreenClear },
-  lease: { leaseId: 0, appId: 0, maxOps: 0, usedOps: 0, expiresAt: 0, status: LeaseInactive },
+  lease: {
+    leaseId: 0, appId: 0, maxOps: 0, usedOps: 0, expiresAt: 0,
+    status: LeaseInactive, mode: ModeForeground, displayId: 0,
+  },
   pending: { pendingId: 0, op: OpReadTree, boundSnapId: 0, boundAppId: 0, active: false },
   lastResult: OutcomeDone,
   lastOpId: 0,
   killed: false,
+  needsReconcile: false,
+  takeover: TakeoverNone,
+  lastReadbackSnapId: 0,
 }
 
 pure def screenProtected(p: ScreenProtection): bool = p != ScreenClear
@@ -68,47 +98,66 @@ pure def screenProtected(p: ScreenProtection): bool = p != ScreenClear
 pure def requiresSnapshot(op: ControlOp): bool =
   op != OpLaunchPackage and op != OpOpenUrl and op != OpFunctionsDiscover
 
-pure def leaseUsable(l: ControlLease, appId: int, now: int): bool =
+pure def leaseModeValid(tier: ControlTier, mode: ExecutionMode, displayId: int): bool =
+  (mode == ModeForeground and displayId == 0)
+    or (mode == ModeVirtualDisplay and tier == TierPrivileged and displayId > 0)
+
+pure def leaseUsable(l: ControlLease, tier: ControlTier, appId: int, now: int): bool =
   l.status == LeaseActive and l.appId == appId and l.usedOps < l.maxOps and now < l.expiresAt
+    and leaseModeValid(tier, l.mode, l.displayId)
 
 pure val tierValues = Set(TierNone, TierAccessibility, TierPrivileged)
 pure val snapIdValues = Set(0, 1, 2)
+pure val readbackSnapIdValues = Set(0, 1, 2)
 pure val appIdValues = Set(0, 1, 2)
 pure val leaseIdValues = Set(1, 2)
 pure val opIdValues = Set(1, 2)
 pure val maxOpsValues = Set(1, 2)
 pure val nowValues = Set(1, 5)
 pure val expiresAtValues = Set(4, 8)
+pure val displayIdValues = Set(0, 1)
 pure val weight_setTier = 10
 pure val weight_observe = 15
 pure val weight_grantLease = 15
 pure val weight_dispatch = 25
 pure val weight_finish = 15
+pure val weight_pauseForTakeover = 5
+pure val weight_resumeAfterTakeover = 5
 pure val weight_killSwitch = 10
 ```
 
-### The phone reports its native control tier, and losing access immediately revokes any active lease and halts pending work
+### The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work
 
 ```quint
 pure def canSetTier(c: ControlState, tier: ControlTier, by: Actor): bool =
   by == Phone and tier != c.tier
 
 pure def setTier(c: ControlState, tier: ControlTier, by: Actor): ControlMoved =
+  val dropVirtual = tier != TierPrivileged and c.lease.status == LeaseActive and c.lease.mode == ModeVirtualDisplay
+  val revoke = (tier == TierNone and c.lease.status == LeaseActive) or dropVirtual
+  val releaseEffects = if (dropVirtual and c.lease.displayId > 0) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List()
   if (tier == TierNone) {
     state: {
       ...c,
       tier: TierNone,
-      lease: if (c.lease.status == LeaseActive) { ...c.lease, status: LeaseRevoked } else c.lease,
+      lease: if (revoke) { ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0 } else c.lease,
       pending: { ...c.pending, active: false },
+      needsReconcile: if (c.pending.active) true else c.needsReconcile,
     },
-    out: if (c.pending.active) List(HaltBridge({ reason: "tier_disabled" }), ClearOverlay) else List(ClearOverlay),
+    out: (if (c.pending.active) List(HaltBridge({ reason: "tier_disabled" }), ClearOverlay) else List(ClearOverlay)).concat(releaseEffects),
   } else {
-    state: { ...c, tier: tier },
-    out: List(),
+    state: {
+      ...c,
+      tier: tier,
+      lease: if (revoke) { ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0 } else c.lease,
+      pending: if (dropVirtual) { ...c.pending, active: false } else c.pending,
+      needsReconcile: if (dropVirtual and c.pending.active) true else c.needsReconcile,
+    },
+    out: (if (dropVirtual and c.pending.active) List(HaltBridge({ reason: "virtual_display_tier_lost" })) else List()).concat(releaseEffects),
   }
 ```
 
-### Each phone observation advances the snapshot id, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock
+### Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock
 
 ```quint
 pure def canObserve(c: ControlState, snapId: int, appId: int, targetKind: TargetKind, protection: ScreenProtection, by: Actor): bool =
@@ -121,38 +170,79 @@ pure def observe(c: ControlState, snapId: int, appId: int, targetKind: TargetKin
       or (requiresSnapshot(c.pending.op) and (appId != c.pending.boundAppId or targetKind != AllowedApp))
   )
   val revoke = protection == ScreenLocked and c.lease.status == LeaseActive
+  val releaseVd = revoke and c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0
+  val reconciled = not(preempt) and not(screenProtected(protection)) and targetKind != BlockedApp
+  val haltOut = if (preempt) List(HaltBridge({ reason: "screen_changed" })) else List()
+  val vdOut = if (releaseVd) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List()
   {
     state: {
       ...c,
       foreground: nextSnap,
-      lease: if (revoke) { ...c.lease, status: LeaseRevoked } else c.lease,
+      lease: if (revoke) { ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0 } else c.lease,
       pending: if (preempt) { ...c.pending, active: false } else c.pending,
       lastResult: if (preempt) OutcomePreempted else c.lastResult,
+      needsReconcile: if (preempt) true else if (reconciled) false else c.needsReconcile,
     },
-    out: if (preempt) List(HaltBridge({ reason: "screen_changed" })) else List(),
+    out: haltOut.concat(vdOut),
   }
 ```
 
-### Only the owner may grant a bounded lease for a target app while the screen is clear, unblocked, idle, and backed by an active tier
+### Only the owner may grant a bounded dual-mode lease for a target app while the screen is clear, unblocked, idle, reconciled, and backed by a matching tier
+
+Foreground leases run on `displayId == 0`; headless virtual display leases
+require `TierPrivileged` and a positive managed `displayId`.
 
 ```quint
-pure def canGrantLease(c: ControlState, leaseId: int, appId: int, maxOps: int, expiresAt: int, now: int, by: Actor): bool =
+pure def canGrantLease(
+  c: ControlState,
+  leaseId: int,
+  appId: int,
+  maxOps: int,
+  expiresAt: int,
+  now: int,
+  mode: ExecutionMode,
+  by: Actor,
+): bool =
+  val targetDisplayId = if (mode == ModeVirtualDisplay) leaseId else 0
   by == Owner and c.tier != TierNone and leaseId > c.lease.leaseId and appId > 0
     and maxOps >= 1 and maxOps <= maxLeaseOps and expiresAt > now
-    and not(c.pending.active) and c.foreground.targetKind != BlockedApp and not(screenProtected(c.foreground.protection))
+    and leaseModeValid(c.tier, mode, targetDisplayId)
+    and not(c.pending.active) and not(c.needsReconcile)
+    and c.foreground.targetKind != BlockedApp and not(screenProtected(c.foreground.protection))
 
-pure def grantLease(c: ControlState, leaseId: int, appId: int, maxOps: int, expiresAt: int, now: int, by: Actor): ControlMoved =
+pure def grantLease(
+  c: ControlState,
+  leaseId: int,
+  appId: int,
+  maxOps: int,
+  expiresAt: int,
+  now: int,
+  mode: ExecutionMode,
+  by: Actor,
+): ControlMoved =
+  val targetDisplayId = if (mode == ModeVirtualDisplay) leaseId else 0
   {
     state: {
       ...c,
-      lease: { leaseId: leaseId, appId: appId, maxOps: maxOps, usedOps: 0, expiresAt: expiresAt, status: LeaseActive },
+      lease: {
+        leaseId: leaseId,
+        appId: appId,
+        maxOps: maxOps,
+        usedOps: 0,
+        expiresAt: expiresAt,
+        status: LeaseActive,
+        mode: mode,
+        displayId: targetDisplayId,
+      },
       killed: false,
+      takeover: TakeoverNone,
+      needsReconcile: false,
     },
     out: List(),
   }
 ```
 
-### The agent dispatches one operation at a time only under an active lease on a clear unblocked screen, binding the exact live snapshot for every UI operation
+### The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation
 
 Launching an app, opening an HTTPS URL, or discovering AppFunctions may run
 before the target app is foregrounded, provided the current screen is clear
@@ -162,8 +252,9 @@ foreground app and live snapshot id.
 ```quint
 pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =
   by == Agent and c.tier != TierNone and not(c.killed) and not(c.pending.active)
+    and not(c.needsReconcile) and c.takeover == TakeoverNone
     and opId > c.lastOpId and not(screenProtected(c.foreground.protection))
-    and c.foreground.targetKind != BlockedApp and leaseUsable(c.lease, appId, now)
+    and c.foreground.targetKind != BlockedApp and leaseUsable(c.lease, c.tier, appId, now)
     and (requiresSnapshot(op) implies (
       c.foreground.targetKind == AllowedApp and c.foreground.appId == appId
         and snapId > 0 and snapId == c.foreground.snapId
@@ -177,76 +268,145 @@ pure def dispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId:
       pending: { pendingId: opId, op: op, boundSnapId: snapId, boundAppId: appId, active: true },
       lastOpId: opId,
     },
-    out: List(DispatchOp({ opId: opId, op: op, snapId: snapId, appId: appId })),
+    out: List(DispatchOp({
+      opId: opId,
+      op: op,
+      snapId: snapId,
+      appId: appId,
+      mode: c.lease.mode,
+      displayId: c.lease.displayId,
+    })),
   }
 ```
 
-### The phone reports when the in-flight operation finishes, and physical preemption revokes the lease and engages the kill-switch
+### The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry
 
 ```quint
-pure def canFinish(c: ControlState, opId: int, verdict: ExecutionOutcome, by: Actor): bool =
-  by == Phone and c.pending.active and c.pending.pendingId == opId
+pure def canFinish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackSnapId: int, by: Actor): bool =
+  by == Phone and c.pending.active and c.pending.pendingId == opId and readbackSnapId >= 0
+    and (verdict == OutcomeDone implies (
+      not(requiresSnapshot(c.pending.op)) or readbackSnapId > c.pending.boundSnapId
+    ))
 
-pure def finish(c: ControlState, opId: int, verdict: ExecutionOutcome, by: Actor): ControlMoved =
+pure def finish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackSnapId: int, by: Actor): ControlMoved =
   val preempted = verdict == OutcomePreempted
+  val releaseVd = preempted and c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0
+  val haltOut = if (preempted) List(HaltBridge({ reason: "preempted" })) else List()
+  val vdOut = if (releaseVd) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List()
   {
     state: {
       ...c,
-      lease: if (preempted and c.lease.status == LeaseActive) { ...c.lease, status: LeaseRevoked } else c.lease,
+      lease: if (preempted and c.lease.status == LeaseActive) {
+        ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0
+      } else c.lease,
       pending: { ...c.pending, active: false },
       lastResult: verdict,
       killed: if (preempted) true else c.killed,
+      needsReconcile: if (preempted) true else c.needsReconcile,
+      lastReadbackSnapId: if (verdict == OutcomeDone and readbackSnapId > c.lastReadbackSnapId) readbackSnapId else c.lastReadbackSnapId,
     },
-    out: if (preempted) List(HaltBridge({ reason: "preempted" })) else List(),
+    out: haltOut.concat(vdOut),
   }
 ```
 
-### An expired lease is revoked and halts any in-flight operation
+### Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming
+
+A headless grant never becomes a visible one: pausing a virtual-display job
+releases its display and revokes its lease, so after the owner's takeover the
+agent acts again only under a fresh grant.
+
+```quint
+pure def canPauseForTakeover(c: ControlState, reason: TakeoverReason, by: Actor): bool =
+  by == Phone and reason != TakeoverNone and (c.lease.status == LeaseActive or c.pending.active)
+
+pure def pauseForTakeover(c: ControlState, reason: TakeoverReason, by: Actor): ControlMoved =
+  val fromVirtual = c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0
+  val pauseOut = List(PauseForTakeover({ reason: reason, surfaceToForeground: fromVirtual }))
+  val vdOut = if (fromVirtual) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List()
+  {
+    state: {
+      ...c,
+      lease: if (fromVirtual) { ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0 } else c.lease,
+      pending: { ...c.pending, active: false },
+      lastResult: OutcomePreempted,
+      needsReconcile: true,
+      takeover: reason,
+    },
+    out: pauseOut.concat(vdOut),
+  }
+
+pure def canResumeAfterTakeover(c: ControlState, by: Actor): bool =
+  by == Owner and c.takeover != TakeoverNone and not(c.pending.active) and not(c.needsReconcile)
+    and not(screenProtected(c.foreground.protection)) and c.foreground.targetKind != BlockedApp
+
+pure def resumeAfterTakeover(c: ControlState, by: Actor): ControlMoved =
+  {
+    state: { ...c, takeover: TakeoverNone },
+    out: List(),
+  }
+```
+
+### An expired lease is revoked, releases any virtual display, and halts any in-flight operation
 
 ```quint
 pure def canExpireLease(c: ControlState, now: int, by: Actor): bool =
   by == Phone and c.lease.status == LeaseActive and now >= c.lease.expiresAt
 
 pure def expireLease(c: ControlState, now: int, by: Actor): ControlMoved =
+  val releaseVd = c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0
+  val haltOut = if (c.pending.active) List(HaltBridge({ reason: "lease_expired" })) else List()
+  val vdOut = if (releaseVd) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List()
   {
     state: {
       ...c,
-      lease: { ...c.lease, status: LeaseRevoked },
+      lease: { ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0 },
       pending: { ...c.pending, active: false },
+      needsReconcile: if (c.pending.active) true else c.needsReconcile,
     },
-    out: if (c.pending.active) List(HaltBridge({ reason: "lease_expired" })) else List(),
+    out: haltOut.concat(vdOut),
   }
 ```
 
-### The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay
+### The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay
 
 ```quint
 pure def canKillSwitch(c: ControlState, by: Actor): bool =
   (by == Owner or by == Phone) and (c.lease.status == LeaseActive or c.pending.active or not(c.killed))
 
 pure def killSwitch(c: ControlState, by: Actor): ControlMoved =
+  val releaseVd = c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0
+  val vdOut = if (releaseVd) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List()
   {
     state: {
       ...c,
-      lease: if (c.lease.status == LeaseActive) { ...c.lease, status: LeaseRevoked } else c.lease,
+      lease: if (c.lease.status == LeaseActive) {
+        ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0
+      } else { ...c.lease, mode: ModeForeground, displayId: 0 },
       pending: { ...c.pending, active: false },
       killed: true,
     },
-    out: List(HaltBridge({ reason: "kill_switch" }), ClearOverlay),
+    out: List(HaltBridge({ reason: "kill_switch" }), ClearOverlay).concat(vdOut),
   }
 ```
 
 ## Story: Enforce formal safety guarantees over external app control
 
 > As the owner, I want hard guarantees that no agent action runs on a
-> protected or blocked screen, on a stale snapshot, past its lease budget,
-> or after the kill-switch is pressed.
+> protected or blocked screen, on a stale or unreconciled snapshot, during
+> a human takeover pause, on an unauthorized virtual display, past its lease
+> budget, or after the kill-switch is pressed.
 
-### No operation is ever active on a protected screen, while killed, or without a live control tier
+### No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier
 
 ```quint
 pure def alwaysNoActionOnProtectedScreen(c: ControlState): bool =
-  c.pending.active implies (not(screenProtected(c.foreground.protection)) and not(c.killed) and c.tier != TierNone)
+  c.pending.active implies (
+    not(screenProtected(c.foreground.protection))
+      and not(c.killed)
+      and not(c.needsReconcile)
+      and c.takeover == TakeoverNone
+      and c.tier != TierNone
+  )
 ```
 
 ### No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app
@@ -278,34 +438,48 @@ pure def alwaysNoStaleSnapshotActuation(c: ControlState): bool =
   )
 ```
 
-### Every lease stays within its operation budget, and any active operation belongs to the active lease
+### Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease
 
 ```quint
 pure def alwaysLeaseBounded(c: ControlState): bool =
-  c.foreground.snapId >= 0 and c.lease.leaseId >= 0 and c.lastOpId >= 0
+  c.foreground.snapId >= 0 and c.lease.leaseId >= 0 and c.lastOpId >= 0 and c.lastReadbackSnapId >= 0
     and c.lease.maxOps >= 0 and c.lease.maxOps <= maxLeaseOps
     and c.lease.usedOps >= 0 and c.lease.usedOps <= c.lease.maxOps
+    and (c.lease.status == LeaseActive implies leaseModeValid(c.tier, c.lease.mode, c.lease.displayId))
+    and (c.lease.status != LeaseActive implies (c.lease.mode == ModeForeground and c.lease.displayId == 0))
     and (c.pending.active implies (
       c.lease.status == LeaseActive and c.lease.appId == c.pending.boundAppId and c.lease.usedOps > 0
     ))
 ```
 
-### The kill-switch halts immediately, and every dispatched effect honors exact live snapshot, lease, and screen safety
+### The kill-switch and takeover pause halt immediately, and every dispatched effect honors exact live snapshot, reconciliation, takeover, dual-mode, lease, and screen safety
 
 ```quint
 pure def stepKillSwitchHaltsImmediately(before: ControlState, via: str, after: ControlState, out: List[ControlEffect]): bool =
   (via == "killSwitch" implies (
     after.killed and not(after.pending.active) and after.lease.status != LeaseActive
+      and after.lease.mode == ModeForeground and after.lease.displayId == 0
       and out.some(e => match e { | HaltBridge(_) => true | _ => false })
   ))
+    and (via == "pauseForTakeover" implies (
+      after.takeover != TakeoverNone and after.needsReconcile and not(after.pending.active)
+        and after.lease.mode == ModeForeground and after.lease.displayId == 0
+        and (before.lease.mode == ModeVirtualDisplay implies after.lease.status != LeaseActive)
+        and out.some(e => match e { | PauseForTakeover(_) => true | _ => false })
+    ))
     and out.every(e => match e {
       | DispatchOp(d) =>
         via == "dispatch"
           and not(screenProtected(before.foreground.protection))
+          and not(before.needsReconcile)
+          and before.takeover == TakeoverNone
           and before.foreground.targetKind != BlockedApp
           and before.lease.status == LeaseActive
           and before.lease.usedOps < before.lease.maxOps
           and d.appId == before.lease.appId
+          and d.mode == before.lease.mode
+          and d.displayId == before.lease.displayId
+          and leaseModeValid(before.tier, d.mode, d.displayId)
           and (requiresSnapshot(d.op) implies (
             before.foreground.targetKind == AllowedApp
               and d.appId == before.foreground.appId
@@ -334,7 +508,21 @@ pure def lawKilledStateRefusesDispatch(c: ControlState, opId: int, op: ControlOp
   c.killed implies not(canDispatch(c, opId, op, snapId, appId, now, by))
 ```
 
-### The model can dispatch a UI click, launch an app before foregrounding, exhaust a lease, and halt on the kill-switch
+### Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and a UI step completes only with observed readback
+
+```quint
+pure def lawUnreconciledOrPausedRefusesDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =
+  (c.needsReconcile or c.takeover != TakeoverNone) implies not(canDispatch(c, opId, op, snapId, appId, now, by))
+
+pure def lawVirtualDisplayRequiresPrivilegedTier(c: ControlState, displayId: int): bool =
+  c.tier != TierPrivileged implies not(leaseModeValid(c.tier, ModeVirtualDisplay, displayId))
+
+pure def lawUiCompletionRequiresObservedReadback(c: ControlState, opId: int, readbackSnapId: int): bool =
+  (c.pending.active and requiresSnapshot(c.pending.op) and readbackSnapId <= c.pending.boundSnapId)
+    implies not(canFinish(c, opId, OutcomeDone, readbackSnapId, Phone))
+```
+
+### The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, and halt on the kill-switch
 
 ```quint
 pure def sometimesOpDispatched(c: ControlState): bool =
@@ -342,6 +530,12 @@ pure def sometimesOpDispatched(c: ControlState): bool =
 
 pure def sometimesLaunchBeforeForeground(c: ControlState): bool =
   c.pending.active and c.pending.op == OpLaunchPackage and c.foreground.appId != c.pending.boundAppId
+
+pure def sometimesVirtualDisplayActive(c: ControlState): bool =
+  c.lease.status == LeaseActive and c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0 and c.pending.active
+
+pure def sometimesTakeoverPaused(c: ControlState): bool =
+  c.takeover == TakeoverAuth and c.needsReconcile and c.lease.status == LeaseRevoked and c.lease.mode == ModeForeground
 
 pure def sometimesLeaseExhausted(c: ControlState): bool =
   c.lease.status == LeaseActive and c.lease.maxOps > 0 and c.lease.usedOps == c.lease.maxOps
@@ -352,35 +546,56 @@ pure def sometimesKillSwitchStopped(c: ControlState): bool =
 pure val eval_witness_sometimesOpDispatched = (
   ("setTier", TierPrivileged, Phone),
   ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
-  ("grantLease", 1, 1, 2, 8, 1, Owner),
+  ("grantLease", 1, 1, 2, 4, 1, ModeForeground, Owner),
   ("dispatch", 1, OpClick, 1, 1, 1, Agent),
 )
 pure val eval_witness_sometimesLaunchBeforeForeground = (
   ("setTier", TierPrivileged, Phone),
-  ("grantLease", 1, 1, 2, 8, 1, Owner),
+  ("grantLease", 1, 1, 2, 4, 1, ModeForeground, Owner),
   ("dispatch", 1, OpLaunchPackage, 0, 1, 1, Agent),
+)
+pure val eval_witness_sometimesVirtualDisplayActive = (
+  ("setTier", TierPrivileged, Phone),
+  ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
+  ("grantLease", 1, 1, 2, 4, 1, ModeVirtualDisplay, Owner),
+  ("dispatch", 1, OpClick, 1, 1, 1, Agent),
+)
+pure val eval_witness_sometimesTakeoverPaused = (
+  ("setTier", TierPrivileged, Phone),
+  ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
+  ("grantLease", 1, 1, 2, 4, 1, ModeVirtualDisplay, Owner),
+  ("dispatch", 1, OpClick, 1, 1, 1, Agent),
+  ("pauseForTakeover", TakeoverAuth, Phone),
 )
 pure val eval_witness_sometimesLeaseExhausted = (
   ("setTier", TierPrivileged, Phone),
   ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
-  ("grantLease", 1, 1, 1, 8, 1, Owner),
+  ("grantLease", 1, 1, 1, 4, 1, ModeForeground, Owner),
   ("dispatch", 1, OpClick, 1, 1, 1, Agent),
 )
 pure val eval_witness_sometimesKillSwitchStopped = (
   ("setTier", TierPrivileged, Phone),
-  ("grantLease", 1, 1, 1, 8, 1, Owner),
+  ("grantLease", 1, 1, 1, 4, 1, ModeForeground, Owner),
   ("killSwitch", Owner),
 )
 pure val eval_witness_canFinish = (
   ("setTier", TierPrivileged, Phone),
   ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
-  ("grantLease", 1, 1, 2, 8, 1, Owner),
+  ("grantLease", 1, 1, 2, 4, 1, ModeForeground, Owner),
   ("dispatch", 1, OpClick, 1, 1, 1, Agent),
-  ("finish", 1, OutcomeDone, Phone),
+  ("finish", 1, OutcomeDone, 2, Phone),
+)
+pure val eval_witness_canResumeAfterTakeover = (
+  ("setTier", TierPrivileged, Phone),
+  ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
+  ("grantLease", 1, 1, 2, 4, 1, ModeVirtualDisplay, Owner),
+  ("pauseForTakeover", TakeoverAuth, Phone),
+  ("observe", 2, 1, AllowedApp, ScreenClear, Phone),
+  ("resumeAfterTakeover", Owner),
 )
 pure val eval_witness_canExpireLease = (
   ("setTier", TierPrivileged, Phone),
-  ("grantLease", 1, 1, 1, 4, 1, Owner),
+  ("grantLease", 1, 1, 1, 4, 1, ModeForeground, Owner),
   ("expireLease", 5, Phone),
 )
 ```

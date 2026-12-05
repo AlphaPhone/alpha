@@ -1,6 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -15,7 +17,7 @@ import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -918,8 +920,16 @@ else:
     elif endpoint=="actions/runs/40": emit(state["publication"])
     elif endpoint=="actions/runs/40/jobs": emit(dict(total_count=len(state["publicationJobs"]), jobs=state["publicationJobs"]))
     elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
-    elif endpoint=="actions/runs/60": emit(state["pixel"])
-    elif endpoint=="actions/runs/60/jobs": emit(dict(total_count=1, jobs=[state["admission"]]))
+    elif endpoint=="actions/runs/60":
+        record=state["pixelReadbacks"].pop(0) if state.get("pixelReadbacks") else state["pixel"]
+        if record is None:
+            file.write_text(json.dumps(state))
+            sys.stderr.write("gh: Not Found (HTTP 404)")
+            sys.exit(1)
+        emit(record)
+    elif endpoint=="actions/runs/60/jobs":
+        assert not state.get("pixelReadbacks"), "admission requested before the exact Pixel identity"
+        emit(dict(total_count=1, jobs=[state["admission"]]))
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
     elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
@@ -1053,10 +1063,23 @@ file.write_text(json.dumps(state))
     const queue = () => invoke("launcher-queue-pixel");
     save({ ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
       publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixel,
+      pixelReadbacks: [null, { ...pixel, display_title: "release-pixel", head_repository: null }, { ...pixel, status: null }, pixel],
       admission: { name: "admit", conclusion: "success" } });
     queue();
     queue();
     expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
+    const queued = read();
+    for (const [conflict, reason] of [
+      [{ head_repository: { id: 999 } }, /different head_repository/],
+      [{ repository: repository.id }, /invalid repository/],
+      [{ display_title: "Pixel 10a release for launcher publication 40.2" }, /another launcher or purpose/],
+      [{ display_title: "Pixel 10a qualification for launcher publication 40.1" }, /another launcher or purpose/],
+      [{ status: "completed", display_title: "release-pixel" }, /did not confirm.*display_title/],
+    ] as const) {
+      save({ ...queued, pixel: { ...pixel, ...conflict } });
+      expect(queue).toThrow(reason);
+      expect(read().dispatched).toEqual(queued.dispatched);
+    }
     save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
     expect(queue).toThrow(/ended before admitting/);
     expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
@@ -1087,10 +1110,43 @@ file.write_text(json.dumps(state))
     const page = `${comparison}?per_page=1&page=2`;
     const ancestry = { status: "ahead", merge_base_commit: { sha: lock.commit } };
     const large = json({ ...ancestry, files: [{ patch: "x".repeat(65_537) }] });
-    const published = channelAt({ [comparison]: large, [page]: json(ancestry) });
-    expect(compareUrl(lock)).toBe(page);
-    expect(await releasedOver(channelAt({ [page]: large }).port)("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
-    expect(await releasedOver(published.port)("upstream", "--out", upstream)).toMatchObject({ ok: true, value: { ...lock, status: "ahead", mergeBase: lock.commit } });
+    const seen: [string, string | undefined][] = [];
+    const download = "https://release-assets.githubusercontent.com/fixture";
+    let reply: "forbidden" | "redirect" | "oversized" | "ancestry" = "forbidden";
+    const server = http.createServer((request, response) => {
+      const url = request.url ?? "";
+      seen.push([url, request.headers.authorization]);
+      if (url === page && reply === "forbidden") response.writeHead(403).end();
+      else if (url === manifestUrl() || (url === page && reply === "redirect")) response.writeHead(302, { location: download }).end();
+      else if (url === page) response.end(reply === "oversized" ? large : json(ancestry));
+      else if (url === download) response.end("public bytes");
+      else response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("The HTTP fixture needs a TCP port");
+    const transport = vi.spyOn(https, "request").mockImplementation((url, options, callback) =>
+      http.request({ ...options, hostname: "127.0.0.1", port: address.port, path: String(url) }, callback));
+    try {
+      expect(compareUrl(lock)).toBe(page);
+      vi.stubEnv("GH_TOKEN", "fixture");
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused", said: `${page} answered 403` });
+      reply = "redirect";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      expect(seen.splice(0)).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"]]);
+      reply = "oversized";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      reply = "ancestry";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: true, value: { ...lock, status: "ahead", mergeBase: lock.commit } });
+      expect(await Effect.runPromise(createGithubChannel().read(manifestUrl(), 64))).toMatchObject({ size: 12, redirects: 1 });
+      vi.stubEnv("GH_TOKEN", undefined);
+      expect(await released("upstream", "--out", join(directory, "local-upstream.json"))).toMatchObject({ ok: true });
+      expect(seen).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"], [manifestUrl(), undefined], [download, undefined], [page, undefined]]);
+    } finally {
+      transport.mockRestore();
+      vi.unstubAllEnvs();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
     expect([compared({ ...lock, status: "diverged", mergeBase: digest("older") }, lock), compared({ ...lock, commit: "0".repeat(40), status: "ahead", mergeBase: lock.commit }, lock)])
       .toEqual([{ forThePin: true, reached: false }, { forThePin: false, reached: true }]);
     const diverged = await candidate("121", verified, write(directory, "diverged.json", { ...lock, status: "diverged", mergeBase: "0".repeat(40) }));
@@ -1379,6 +1435,95 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
     expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
+
+  it('reads the signing key packet across EAGAIN gaps on a non-blocking stdin pipe and enforces wait and size limits (spec/release/index.md, "Story: Sign a release")', async () => {
+    const directory = scratch();
+    const expected = {
+      ALPHA_OS_RELEASE_KEYS_PART1_B64: "synthetic-part-1",
+      ALPHA_OS_RELEASE_KEYS_PART2_B64: "synthetic-part-2",
+      ALPHA_OS_RELEASE_KEYS_PASSPHRASE: "synthetic-os-pass",
+      ALPHA_APP_RELEASE_KEYSTORE_B64: "synthetic-app-keystore",
+      ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: "synthetic-app-pass",
+    };
+    const releaseScript = place("scripts/release.ts");
+    const readerScript = [
+      'import { readSync } from "node:fs";',
+      'import { pathToFileURL } from "node:url";',
+      "const { pixelSigningSecrets } = await import(pathToFileURL(process.argv[2]).href);",
+      "const timeoutMs = Number(process.argv[3]);",
+      "process.stdin.pause();",
+      'let probe = "blocking";',
+      "try { readSync(0, Buffer.alloc(1), 0, 1, null); } catch (cause) { probe = cause?.code ?? String(cause); }",
+      'process.stdout.write(`ready:${probe}\\n`);',
+      "const secrets = pixelSigningSecrets(0, { retryMs: 10, timeoutMs });",
+      'process.stdout.write(`${JSON.stringify(secrets)}\\n`);',
+    ].join("\n");
+    const runPipeCase = (
+      timeoutMs: number,
+      feed: (stdin: NodeJS.WritableStream) => Promise<void> | void,
+    ) => new Promise<{ code: number | null; ready: string; body: string; stderr: string }>((resolveCase, rejectCase) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", readerScript, "pipe-reader", releaseScript, String(timeoutMs)], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      child.stdin.on("error", () => { void 0; });
+      let stdout = "";
+      let stderr = "";
+      let readyLine = "";
+      let fed = false;
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+        if (!fed && stdout.includes("\n")) {
+          fed = true;
+          const idx = stdout.indexOf("\n");
+          readyLine = stdout.slice(0, idx);
+          void Promise.resolve(feed(child.stdin)).catch(rejectCase);
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+      child.on("error", rejectCase);
+      child.on("close", (code) => {
+        const idx = stdout.indexOf("\n");
+        resolveCase({ code, ready: readyLine, body: idx >= 0 ? stdout.slice(idx + 1).trim() : "", stderr });
+      });
+    });
+
+    const delay = (ms: number) => Effect.runPromise(Effect.sleep(`${ms} millis`));
+    const payload = JSON.stringify(expected);
+    const mid = Math.floor(payload.length / 2);
+    const chunked = await runPipeCase(5_000, async (stdin) => {
+      await delay(60);
+      stdin.write(payload.slice(0, mid));
+      await delay(60);
+      stdin.end(payload.slice(mid));
+    });
+    expect(chunked.ready).toMatch(/^ready:(EAGAIN|EWOULDBLOCK)$/);
+    expect(chunked.code).toBe(0);
+    expect(JSON.parse(chunked.body)).toEqual(expected);
+
+    const timedOut = await runPipeCase(80, () => {
+      void 0;
+    });
+    expect(timedOut.ready).toMatch(/^ready:(EAGAIN|EWOULDBLOCK)$/);
+    expect(timedOut.code).not.toBe(0);
+    expect(timedOut.stderr).toContain("timed out waiting for the Pixel signing key packet");
+
+    const oversized = await runPipeCase(5_000, (stdin) => {
+      const block = Buffer.alloc(16 * 1024, 0x78);
+      for (let i = 0; i < 17; i += 1) stdin.write(block);
+      stdin.end();
+    });
+    expect(oversized.ready).toMatch(/^ready:(EAGAIN|EWOULDBLOCK)$/);
+    expect(oversized.code).not.toBe(0);
+    expect(oversized.stderr).toContain("the Pixel signing key packet is too large");
+
+    const incompleteFile = write(directory, "incomplete.json", { ALPHA_OS_RELEASE_KEYS_PART1_B64: "only-one" });
+    const incompleteFd = openSync(incompleteFile, constants.O_RDONLY);
+    try {
+      expect(() => pixelSigningSecrets(incompleteFd)).toThrow("the Pixel signing key packet is incomplete");
+    } finally {
+      closeSync(incompleteFd);
+    }
+  });
 });
 
 it('binds an owner decision to the applied build and preserves an existing signature (spec/release/os.md, "Story: Recover an image")', async () => {
@@ -1941,7 +2086,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const source = frameworksSource(directory);
     const output = join(directory, "staged-cf");
     const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
-      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play");
+      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes");
     expect(result).toMatchObject({ ok: true, value: { launcher: { productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, problems: [] } } });
     // spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant": the check `pnpm cli pixel-release build` runs reads the suite's launcher as the suite stage did
     const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "launcher-debug.apk"), "--aosp-source", source, "--aapt", tools.aapt);
@@ -1978,6 +2123,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(suiteMk).toContain("AlphaSuitePrivappPermissions");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher/product.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher-features/product.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
+    expect(readFileSync(join(output, "themes/themes.mk"), "utf8")).toContain("AlphaThemeInkDarkFramework");
     expect(existsSync(join(output, "preferred-apps/alpha-home.xml"))).toBe(false);
     expect(existsSync(join(output, "default-permissions"))).toBe(false);
     expect(bp).not.toContain("prebuilt_priv_app_native {");

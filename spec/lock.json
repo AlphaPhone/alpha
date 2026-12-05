@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "a3e536192f7c",
+        "e985ed6a0a64",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -8466,7 +8466,7 @@
         "b7433267b95a"
       ],
       "Story: Let the agent read what I have open / The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it": [
-        "42ac31b41fe6",
+        "c488e9d718c0",
         "b0c9c18401d0"
       ],
       "Story: Let the agent read what I have open / The latest text's sender is named by its number alone, and the whole number only where the agent asked for it": [
@@ -8757,87 +8757,97 @@
     },
     "spec/app/control/index.md": {
       "@document": [
-        "e1ebb5328890"
+        "a2ca8fb00661"
       ],
       "## Story: Control a third-party app within an owner-approved lease": [
-        "1d25cf78e90a"
+        "4e88d1e5bc08"
       ],
-      "Story: Control a third-party app within an owner-approved lease / The control state tracks the active capability tier, latest foreground observation, bounded lease, single in-flight operation, and kill-switch": [
+      "Story: Control a third-party app within an owner-approved lease / The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch": [
         "e3b0c44298fc",
-        "eaa874f288cc"
+        "85c26ca2bc6e"
       ],
-      "Story: Control a third-party app within an owner-approved lease / The phone reports its native control tier, and losing access immediately revokes any active lease and halts pending work": [
+      "Story: Control a third-party app within an owner-approved lease / The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work": [
         "e3b0c44298fc",
-        "68fe3cd6edcf",
-        "aff23f3bf009"
+        "b95c0cb37bd7",
+        "7d0968140ce4"
       ],
-      "Story: Control a third-party app within an owner-approved lease / Each phone observation advances the snapshot id, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock": [
+      "Story: Control a third-party app within an owner-approved lease / Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock": [
         "e3b0c44298fc",
-        "2edcaf561f50",
-        "aff23f3bf009"
+        "2b48220240c6",
+        "7d0968140ce4"
       ],
-      "Story: Control a third-party app within an owner-approved lease / Only the owner may grant a bounded lease for a target app while the screen is clear, unblocked, idle, and backed by an active tier": [
-        "e3b0c44298fc",
-        "a5bbc483a42a",
-        "aff23f3bf009"
+      "Story: Control a third-party app within an owner-approved lease / Only the owner may grant a bounded dual-mode lease for a target app while the screen is clear, unblocked, idle, reconciled, and backed by a matching tier": [
+        "49ef5737097e",
+        "6471b59319b2",
+        "7d0968140ce4"
       ],
-      "Story: Control a third-party app within an owner-approved lease / The agent dispatches one operation at a time only under an active lease on a clear unblocked screen, binding the exact live snapshot for every UI operation": [
+      "Story: Control a third-party app within an owner-approved lease / The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation": [
         "adf316ab298f",
-        "68f600bd297b",
-        "aff23f3bf009"
+        "a31200d2c65e",
+        "7d0968140ce4"
       ],
-      "Story: Control a third-party app within an owner-approved lease / The phone reports when the in-flight operation finishes, and physical preemption revokes the lease and engages the kill-switch": [
+      "Story: Control a third-party app within an owner-approved lease / The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry": [
         "e3b0c44298fc",
-        "7a171c210e53",
-        "aff23f3bf009"
+        "cedaf83b5ce2",
+        "7d0968140ce4"
       ],
-      "Story: Control a third-party app within an owner-approved lease / An expired lease is revoked and halts any in-flight operation": [
-        "e3b0c44298fc",
-        "b8d9fd36911d",
-        "aff23f3bf009"
+      "Story: Control a third-party app within an owner-approved lease / Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming": [
+        "51ce2b1886be",
+        "e1c00360294a",
+        "7d0968140ce4"
       ],
-      "Story: Control a third-party app within an owner-approved lease / The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay": [
+      "Story: Control a third-party app within an owner-approved lease / An expired lease is revoked, releases any virtual display, and halts any in-flight operation": [
         "e3b0c44298fc",
-        "2ca93520cae8",
-        "aff23f3bf009"
+        "35b93de69f0a",
+        "7d0968140ce4"
+      ],
+      "Story: Control a third-party app within an owner-approved lease / The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay": [
+        "e3b0c44298fc",
+        "26525490786f",
+        "7d0968140ce4"
       ],
       "## Story: Enforce formal safety guarantees over external app control": [
-        "413aa2073b15"
+        "e0805454456c"
       ],
-      "Story: Enforce formal safety guarantees over external app control / No operation is ever active on a protected screen, while killed, or without a live control tier": [
+      "Story: Enforce formal safety guarantees over external app control / No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier": [
         "e3b0c44298fc",
-        "94d5e68b3335",
-        "aff23f3bf009"
+        "219d08307632",
+        "7d0968140ce4"
       ],
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app": [
         "b63fbf79ba45",
         "4d0c202fcc11",
-        "aff23f3bf009"
+        "7d0968140ce4"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every active snapshot-bound operation matches the foreground app and carries a positive snapshot id no newer than the current observation": [
         "e3b0c44298fc",
         "78f5327871be",
-        "aff23f3bf009"
+        "7d0968140ce4"
       ],
-      "Story: Enforce formal safety guarantees over external app control / Every lease stays within its operation budget, and any active operation belongs to the active lease": [
+      "Story: Enforce formal safety guarantees over external app control / Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease": [
         "e3b0c44298fc",
-        "8b06550335e7",
-        "aff23f3bf009"
+        "018eb63e61bf",
+        "7d0968140ce4"
       ],
-      "Story: Enforce formal safety guarantees over external app control / The kill-switch halts immediately, and every dispatched effect honors exact live snapshot, lease, and screen safety": [
+      "Story: Enforce formal safety guarantees over external app control / The kill-switch and takeover pause halt immediately, and every dispatched effect honors exact live snapshot, reconciliation, takeover, dual-mode, lease, and screen safety": [
         "e3b0c44298fc",
-        "4519d3e5582a",
-        "aff23f3bf009"
+        "5b108edd210b",
+        "7d0968140ce4"
       ],
       "Story: Enforce formal safety guarantees over external app control / Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch": [
         "e3b0c44298fc",
         "a7cad231e91c",
-        "1e6784bbecf7"
+        "233a66cf997c"
       ],
-      "Story: Enforce formal safety guarantees over external app control / The model can dispatch a UI click, launch an app before foregrounding, exhaust a lease, and halt on the kill-switch": [
+      "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and a UI step completes only with observed readback": [
         "e3b0c44298fc",
-        "c4b05e9e988c",
-        "aff23f3bf009"
+        "f4232126a54a",
+        "ad9931ca906f"
+      ],
+      "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, and halt on the kill-switch": [
+        "e3b0c44298fc",
+        "36c66851137b",
+        "7d0968140ce4"
       ]
     },
     "spec/app/control/overlay.md": {
@@ -8901,6 +8911,61 @@
         "e3b0c44298fc",
         "15f0b570abfa",
         "e44744bd007c"
+      ]
+    },
+    "spec/app/control/profile.md": {
+      "@document": [
+        "de9d9542621d"
+      ],
+      "## Story: Apply and restore reversible OS profiles while preserving manual edits": [
+        "62d4299ebcdc"
+      ],
+      "Story: Apply and restore reversible OS profiles while preserving manual edits / A profile receipt tracks the live values, recorded baseline, profile-written targets, attribution flags, and lifecycle phase": [
+        "e3b0c44298fc",
+        "dc6521f7fef3"
+      ],
+      "Story: Apply and restore reversible OS profiles while preserving manual edits / Previewing a profile is completely pure and never mutates live OS settings": [
+        "e3b0c44298fc",
+        "14022a88105a",
+        "30b5dddbaadd"
+      ],
+      "Story: Apply and restore reversible OS profiles while preserving manual edits / Applying a profile records the baseline and profile-written target for each changed setting": [
+        "e3b0c44298fc",
+        "43262e9c9cbb",
+        "30b5dddbaadd"
+      ],
+      "Story: Apply and restore reversible OS profiles while preserving manual edits / The owner may manually edit any setting at any time, including while a profile is active": [
+        "e3b0c44298fc",
+        "3176d2e18070",
+        "30b5dddbaadd"
+      ],
+      "Story: Apply and restore reversible OS profiles while preserving manual edits / Restoring writes back only values still attributable to the active profile receipt, preserving manual edits idempotently": [
+        "e3b0c44298fc",
+        "772d2949a62e",
+        "30b5dddbaadd"
+      ],
+      "## Story: Enforce reversible profile invariants": [
+        "7e941ba6714d"
+      ],
+      "Story: Enforce reversible profile invariants / The receipt count is never negative, and an applied profile always has at least one receipt": [
+        "e3b0c44298fc",
+        "877f90cac712",
+        "30b5dddbaadd"
+      ],
+      "Story: Enforce reversible profile invariants / Preview never mutates live settings, restore preserves every manual edit while reverting untouched profile values, and repeat restore is an exact no-op": [
+        "e3b0c44298fc",
+        "fe5496e7fed9",
+        "30b5dddbaadd"
+      ],
+      "Story: Enforce reversible profile invariants / Restoring after a restore is always an exact no-op, and preview never changes state": [
+        "e3b0c44298fc",
+        "34d56da5506a",
+        "081f306cf58d"
+      ],
+      "Story: Enforce reversible profile invariants / A profile can be applied, manually edited on one slot, restored with that manual edit preserved, and restored again idempotently": [
+        "e3b0c44298fc",
+        "4fd589f5b880",
+        "30b5dddbaadd"
       ]
     },
     "spec/app/digests/index.md": {
@@ -13647,7 +13712,7 @@
         "e77300cbc3f8"
       ],
       "Story: Serve Maps through my cloud account / Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them": [
-        "d509abcc286f",
+        "56117f858e29",
         "a1134ec38d47"
       ],
       "Story: Serve Maps through my cloud account / Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account": [
@@ -23502,8 +23567,8 @@
         "4c769db10ca7"
       ],
       "Story: Mute, interrupt and stop / Only admitted speech interrupts Alpha's thinking or spoken reply": [
-        "76a47dac18cd",
-        "ad05c92d9607",
+        "cb1d241a6de8",
+        "e86f2cd31aaa",
         "34458926a7ba"
       ],
       "Story: Mute, interrupt and stop / Interrupt stops Alpha speaking and listens for the next turn": [

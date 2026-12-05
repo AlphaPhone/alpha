@@ -101,11 +101,17 @@ pure def connect(c: Connection): Connection = { ...c, unoffered: false, coverage
 While Home is idle after Alpha starts, Maps asks Cloud who is signed in and
 what its Maps covers, at once and nothing else, when the phone can bind both
 requests to its current credential. An opening uses an idle read in progress
-instead of starting another. The first read of the account and the first read
-of the coverage take the replies once while the same credential is current
-and less than ten minutes have passed since both replies arrived. The ordinary reads serve an
-opening without a usable read-ahead answer. The first tile is read with the
-coverage, once Maps opens.
+instead of starting another. An opening that finds no provider working,
+nothing read ahead still to take and no read in progress, once Cloud has
+named a signed-in account since Alpha started, asks for the same two at once
+in the same way, together with the first tile under the tile size and zooms
+of the last coverage read ahead for that credential while no wait holds Maps.
+The first read of the account and the first read of the coverage take the
+replies once while the same credential is current and less than ten minutes
+have passed since both replies arrived. The ordinary reads serve an opening
+without a usable answer. The first tile is read with the coverage, once Maps
+opens: the coverage takes the tile asked at the opening when it names that
+same tile, and otherwise asks for its own once it has answered.
 
 ```quint
 pure val readAheadMs: int = 600000

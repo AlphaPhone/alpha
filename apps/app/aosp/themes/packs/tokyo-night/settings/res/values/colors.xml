@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (tokyo-night -> settings) -->
+<resources>
+  <color name="alpha_color_accent">#31384F</color>
+  <color name="alpha_color_background">#161925</color>
+  <color name="alpha_color_border">#363D55</color>
+  <color name="alpha_color_card">#1E2333</color>
+  <color name="alpha_color_foreground">#C7D2F3</color>
+  <color name="alpha_color_muted_foreground">#9CA4BB</color>
+  <color name="alpha_color_primary">#7AA8FE</color>
+  <color name="alpha_color_primary_foreground">#0E111C</color>
+  <color name="settingslib_accent_primary_variant">#7AA8FE</color>
+  <color name="settingslib_background_surface">#161925</color>
+  <color name="settingslib_surface_dark">#1E2333</color>
+  <color name="settingslib_surface_light">#1E2333</color>
+  <color name="settingslib_text_color_primary_device_default">#C7D2F3</color>
+  <color name="settingslib_text_color_secondary_device_default">#9CA4BB</color>
+  <color name="switchbar_background_color">#292E41</color>
+</resources>

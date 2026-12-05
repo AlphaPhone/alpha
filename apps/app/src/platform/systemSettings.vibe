@@ -51,6 +51,7 @@ module held {
 
   interface SettingsHost {
     settingsFacts(): Promise<unknown>
+    diagnosticsFacts(): Promise<unknown>
     openSettings(input: { page: "screen-lock" | "all-files" | "system-update" }): Promise<{ status: "opened"; specific: boolean }>
     passwordProviderStatus(): Promise<unknown>
     openPasswordProvider(input: { action: PasswordProviderAction }): Promise<unknown>
@@ -270,6 +271,8 @@ const HostFacts = Schema.Struct({
 })
 
 const hostFacts = () => Effect.option(Effect.flatMap(tryPromise(() => hostOf().settingsFacts()), Schema.decodeUnknownEffect(HostFacts)))
+const DiagFacts = Schema.Struct({ versionCode: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))) })
+const diagFacts = () => Effect.option(Effect.flatMap(tryPromise(() => hostOf().diagnosticsFacts()), Schema.decodeUnknownEffect(DiagFacts)))
 
 function boolGrant(access: Access, allowed: boolean | undefined): AccessGrant[] {
   return allowed === undefined ? [] : [{ access, grant: allowed ? "Granted" : "Denied" }]
@@ -299,21 +302,24 @@ function mirrorWord(mirror: MirrorStatus): string {
 }
 
 // spec/app/settings/facts.md, "Facts hold the newest asking, which facts and accesses its answer reported, the roles, and Set as Home in flight"
-/** Alpha's version: the one its package reports, or, where it reports none, the one this build was made as. */
-function bundled(packaged: string): ReadonlyArray<Reading> {
+/** Alpha's version: the one its package reports (with build number when available), or the one this build was made as. */
+function bundled(packaged: string, versionCode?: unknown): ReadonlyArray<Reading> {
   const version = packaged || appVersion()
-  return version === "" ? [] : [{ fact: "Versions", value: version }]
+  if (version === "") return []
+  const code = typeof versionCode === "number" && Number.isSafeInteger(versionCode) && versionCode > 0 ? versionCode : undefined
+  return [{ fact: "Versions", value: code !== undefined && !version.includes("(") ? `${version} (${code})` : version }]
 }
 
 /** What the phone reports through its SDK plugins and Alpha's own build facts. */
 effect function phoneReport(include?: { readonly autofill: boolean }): PhoneReport!! {
-  const [facts, status, build, located, stored, host, photo, delivery, deviceSettings, collection, passwords] = try.all [
+  const [facts, status, build, located, stored, host, diag, photo, delivery, deviceSettings, collection, passwords] = try.all [
     settled(async () => (await systemOf()).getSystemFacts()),
     settled(async () => (await systemOf()).getStatus()),
     settled(async () => (await systemOf()).getBuildInfo()),
     settled(() => locationOf().checkPermissions()),
     settled(() => filesOf().storageState()),
     hostFacts(),
+    diagFacts(),
     settled(() => photosOf().libraryAccess()),
     settled(() => noticesOf().delivery()),
     settled(async () => (await systemOf()).getDeviceSettings()),
@@ -332,7 +338,10 @@ effect function phoneReport(include?: { readonly autofill: boolean }): PhoneRepo
   const readings = [
     ...(Option.isSome(facts) ? switched(facts.value) : []),
     ...(Option.isSome(status) ? [{ fact: "Roles" as const, value: "" }] : []),
-    ...bundled(Option.isSome(build) ? build.value.version : ""),
+    ...bundled(
+      Option.isSome(build) ? build.value.version : "",
+      Option.getOrUndefined(diag)?.versionCode ?? (Option.isSome(build) && "versionCode" in build.value ? (build.value as { readonly versionCode?: unknown }).versionCode : undefined),
+    ),
     ...(settings?.androidRelease === undefined ? [] : [{ fact: "AndroidVersion" as const, value: settings.androidRelease }]),
     ...(notices === undefined ? [] : [{ fact: "Alerts" as const, value: !allowedAlerts ? "off" : alerts.some(({ blocked }) => blocked) ? "some off" : "on" }]),
     ...(storage === undefined ? [] : [storage]),

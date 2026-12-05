@@ -57,12 +57,22 @@ export const soldPlans: readonly PlanOffer[] = [
   { key: "pro_monthly", name: "Pro", amountCents: 10_000, currency: "usd", interval: "month", allowance: { amountUsd: "90.000000" } },
 ];
 
+/** Who the fake cloud says is signed in: whether anyone is, how many times the page asked, and, when set, the answer it waits for. */
+export interface OwnerScene {
+  signedIn: boolean;
+  accountReads: number;
+  accountAnswer?: Promise<void>;
+}
+
 /** What the fake cloud answers for the platform itself; an area adds its own routes beside it in scene.ts. */
-export function cloudRoutes(signedIn: () => boolean, now: () => number, checkout?: CheckoutScene, redemption?: RedemptionScene, sold = plans): Route[] {
+export function cloudRoutes(owner: OwnerScene, now: () => number, checkout?: CheckoutScene, redemption?: RedemptionScene, sold = plans): Route[] {
+  const signedIn = () => owner.signedIn;
   return [
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/user") return undefined;
-      return signedIn() ? Response.json({ success: true, data: account }) : new Response(null, { status: 401 });
+      owner.accountReads += 1;
+      const answer = () => (signedIn() ? Response.json({ success: true, data: account }) : new Response(null, { status: 401 }));
+      return owner.accountAnswer?.then(answer) ?? answer();
     },
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/billing/limits") return undefined;

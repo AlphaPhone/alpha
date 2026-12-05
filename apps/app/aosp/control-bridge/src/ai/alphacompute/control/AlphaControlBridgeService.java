@@ -1,15 +1,22 @@
 package ai.alphacompute.control;
 
+import android.app.ActivityOptions;
 import android.app.KeyguardManager;
 import android.app.Service;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
 import android.hardware.input.InputManagerGlobal;
+import android.media.ImageReader;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
@@ -22,6 +29,7 @@ import android.provider.Settings;
 import android.view.Display;
 import android.view.IWindowManager;
 import android.view.InputDevice;
+import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.WindowManagerGlobal;
@@ -29,19 +37,29 @@ import android.window.ScreenCapture;
 import android.window.ScreenCaptureInternal;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 /**
- * Platform-signed privileged bridge exposing narrowly scoped display capture,
- * input injection, and Alpha accessibility toggling solely to the verified
- * preinstalled Alpha system package.
+ * Platform-signed privileged bridge (v2) exposing narrowly scoped display capture,
+ * trusted virtual display lifecycle, per-display input injection, and Alpha
+ * accessibility toggling solely to the verified preinstalled Alpha system package.
  */
 public final class AlphaControlBridgeService extends Service {
     /** Wire protocol version negotiated by AlphaControlBridgeClient. */
-    public static final int PROTOCOL_VERSION = 1;
+    public static final int PROTOCOL_VERSION = 2;
 
     /** Bitmask capability for unthrottled non-secure display capture. */
     public static final int CAPABILITY_CAPTURE_DISPLAY = 1;
@@ -51,6 +69,12 @@ public final class AlphaControlBridgeService extends Service {
 
     /** Bitmask capability for toggling Alpha's accessibility service. */
     public static final int CAPABILITY_TOGGLE_ACCESSIBILITY = 4;
+
+    /** Bitmask capability for managed trusted VirtualDisplay lifecycle and launch. */
+    public static final int CAPABILITY_VIRTUAL_DISPLAY = 8;
+
+    /** Bitmask capability for targeting input injection at a specific owned display. */
+    public static final int CAPABILITY_PER_DISPLAY_INPUT = 16;
 
     /** Sole authorized client package name. */
     public static final String ALPHA_PACKAGE = "ai.alphacompute.alphaphone";
@@ -90,6 +114,96 @@ public final class AlphaControlBridgeService extends Service {
     static final int MIN_JPEG_QUALITY = 40;
     static final int MAX_JPEG_QUALITY = 85;
 
+    static final int MAX_VIRTUAL_DISPLAYS = 4;
+    static final int MIN_VIRTUAL_WIDTH = 360;
+    static final int MAX_VIRTUAL_WIDTH = 1440;
+    static final int MIN_VIRTUAL_HEIGHT = 640;
+    static final int MAX_VIRTUAL_HEIGHT = 3200;
+    static final int MIN_VIRTUAL_DENSITY_DPI = 120;
+    static final int MAX_VIRTUAL_DENSITY_DPI = 640;
+
+    /** Platform hidden DisplayManager flag enabling touch input on a virtual display. */
+    static final int VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 << 6;
+
+    /** Platform hidden DisplayManager flag destroying hosted tasks upon display release. */
+    static final int VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
+
+    /** Platform hidden DisplayManager flag marking a virtual display as trusted. */
+    static final int VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 << 10;
+
+    private static final Pattern VIRTUAL_DISPLAY_NAME_PATTERN =
+            Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$");
+
+    private static final Pattern PACKAGE_NAME_PATTERN =
+            Pattern.compile("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$");
+
+    private static final Pattern ACTIVITY_NAME_PATTERN =
+            Pattern.compile("^[a-zA-Z0-9_.$]{1,220}$");
+
+    private static final Set<String> BLOCKED_LAUNCH_PACKAGES;
+    private static final Map<String, List<String>> BLOCKED_ACTIVITY_SUBSTRINGS;
+    private static final Method SET_DISPLAY_ID_METHOD = resolveSetDisplayIdMethod();
+
+    static {
+        final Set<String> blocked = new HashSet<>();
+        blocked.add("com.android.permissioncontroller");
+        blocked.add("com.google.android.permissioncontroller");
+        blocked.add("com.android.packageinstaller");
+        blocked.add("com.google.android.packageinstaller");
+        blocked.add("com.android.systemui");
+        blocked.add("com.android.settings");
+        blocked.add("com.google.android.apps.walletnfcrel");
+        blocked.add("proton.android.pass");
+        blocked.add("com.x8bit.bitwarden");
+        blocked.add("com.onepassword.android");
+        blocked.add("com.agilebits.onepassword");
+        blocked.add("keepass2android.keepass2android");
+        blocked.add("com.google.android.apps.authenticator2");
+        blocked.add("com.authy.authy");
+        blocked.add("ai.alphacompute.alphaphone");
+        blocked.add("ai.alphacompute.calendar");
+        blocked.add("ai.alphacompute.workflows");
+        blocked.add("ai.alphacompute.wallet");
+        blocked.add("ai.alphacompute.settings");
+        BLOCKED_LAUNCH_PACKAGES = Collections.unmodifiableSet(blocked);
+
+        final Map<String, List<String>> activities = new HashMap<>();
+        activities.put("com.android.vending",
+                List.of("PurchaseActivity", "BillingActivity", "FinskyBilling", "AuthActivity", "VerifyApps"));
+        activities.put("com.google.android.gms",
+                List.of("Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"));
+        BLOCKED_ACTIVITY_SUBSTRINGS = Collections.unmodifiableMap(activities);
+    }
+
+    private static final class ManagedVirtualDisplay {
+        final int displayId;
+        final String name;
+        final VirtualDisplay virtualDisplay;
+        final ImageReader imageReader;
+
+        ManagedVirtualDisplay(
+                int displayId,
+                String name,
+                VirtualDisplay virtualDisplay,
+                ImageReader imageReader) {
+            this.displayId = displayId;
+            this.name = name;
+            this.virtualDisplay = virtualDisplay;
+            this.imageReader = imageReader;
+        }
+
+        void release() {
+            try {
+                virtualDisplay.release();
+            } finally {
+                imageReader.close();
+            }
+        }
+    }
+
+    private final Object virtualDisplayLock = new Object();
+    private final Map<Integer, ManagedVirtualDisplay> virtualDisplays = new ConcurrentHashMap<>();
+
     private final ExecutorService pipeWriter = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "alpha-bridge-capture");
         thread.setDaemon(true);
@@ -108,13 +222,17 @@ public final class AlphaControlBridgeService extends Service {
             enforceAlphaCaller();
             return CAPABILITY_CAPTURE_DISPLAY
                     | CAPABILITY_INJECT_EVENTS
-                    | CAPABILITY_TOGGLE_ACCESSIBILITY;
+                    | CAPABILITY_TOGGLE_ACCESSIBILITY
+                    | CAPABILITY_VIRTUAL_DISPLAY
+                    | CAPABILITY_PER_DISPLAY_INPUT;
         }
 
         @Override
         public ParcelFileDescriptor captureDisplay(int displayId, int maxWidth, int jpegQuality) {
             enforceAlphaCaller();
-            if (displayId != Display.DEFAULT_DISPLAY || maxWidth <= 0 || jpegQuality <= 0) {
+            if (!isTargetDisplayAllowed(displayId, virtualDisplays.keySet())
+                    || maxWidth <= 0
+                    || jpegQuality <= 0) {
                 return null;
             }
             final int boundedWidth = clampMaxWidth(maxWidth);
@@ -132,8 +250,116 @@ public final class AlphaControlBridgeService extends Service {
 
         @Override
         public boolean injectKeyEvent(int keyCode, int metaState, int action) {
+            return injectKeyEventOnDisplay(Display.DEFAULT_DISPLAY, keyCode, metaState, action);
+        }
+
+        @Override
+        public boolean injectMotionEvent(
+                int action, float x, float y, long downTime, long eventTime) {
+            return injectMotionEventOnDisplay(
+                    Display.DEFAULT_DISPLAY, action, x, y, downTime, eventTime);
+        }
+
+        @Override
+        public boolean setAlphaAccessibilityEnabled(boolean enabled) {
             enforceAlphaCaller();
-            if (!isAllowedKeyCode(keyCode) || !isAllowedKeyAction(action)) {
+            final long token = Binder.clearCallingIdentity();
+            try {
+                final ContentResolver resolver = getContentResolver();
+                final String current = Settings.Secure.getString(
+                        resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                final String updated = updateEnabledAccessibilityServices(current, enabled);
+                final boolean wroteServices = Settings.Secure.putString(
+                        resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
+                if (!wroteServices) {
+                    return false;
+                }
+                final int accessibilityEnabled = updated.isEmpty() ? 0 : 1;
+                return Settings.Secure.putInt(
+                        resolver, Settings.Secure.ACCESSIBILITY_ENABLED, accessibilityEnabled);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        }
+
+        @Override
+        public int createVirtualDisplay(String name, int width, int height, int densityDpi) {
+            enforceAlphaCaller();
+            if (!isValidVirtualDisplayName(name)
+                    || !isValidVirtualDisplayGeometry(width, height, densityDpi)) {
+                return Display.INVALID_DISPLAY;
+            }
+            final long token = Binder.clearCallingIdentity();
+            try {
+                if (!isDeviceUnlocked()) {
+                    return Display.INVALID_DISPLAY;
+                }
+                return createVirtualDisplayUnlocked(name.trim(), width, height, densityDpi);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        }
+
+        @Override
+        public boolean releaseVirtualDisplay(int displayId) {
+            enforceAlphaCaller();
+            if (displayId <= Display.DEFAULT_DISPLAY) {
+                return false;
+            }
+            final long token = Binder.clearCallingIdentity();
+            try {
+                final ManagedVirtualDisplay removed;
+                synchronized (virtualDisplayLock) {
+                    removed = virtualDisplays.remove(displayId);
+                }
+                if (removed == null) {
+                    return false;
+                }
+                removed.release();
+                return true;
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        }
+
+        @Override
+        public boolean launchPackageOnDisplay(
+                int displayId, String packageName, String activityName) {
+            enforceAlphaCaller();
+            if (!isTargetDisplayAllowed(displayId, virtualDisplays.keySet())
+                    || !isValidPackageName(packageName)
+                    || isBlockedLaunchTarget(packageName, activityName)) {
+                return false;
+            }
+            final String trimmedActivity = activityName == null ? "" : activityName.trim();
+            if (!trimmedActivity.isEmpty() && !isValidActivityClassName(trimmedActivity)) {
+                return false;
+            }
+            final long token = Binder.clearCallingIdentity();
+            try {
+                if (!isDeviceUnlocked()) {
+                    return false;
+                }
+                return launchPackageOnDisplayUnlocked(
+                        displayId, packageName.trim(), trimmedActivity);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        }
+
+        @Override
+        public int[] listVirtualDisplays() {
+            enforceAlphaCaller();
+            return sortedDisplayIds(virtualDisplays.keySet());
+        }
+
+        @Override
+        public boolean injectKeyEventOnDisplay(
+                int displayId, int keyCode, int metaState, int action) {
+            enforceAlphaCaller();
+            if (!isTargetDisplayAllowed(displayId, virtualDisplays.keySet())
+                    || !isAllowedKeyCode(keyCode)
+                    || !isAllowedKeyAction(action)) {
                 return false;
             }
             final int normalizedMeta = KeyEvent.normalizeMetaState(metaState);
@@ -158,6 +384,9 @@ public final class AlphaControlBridgeService extends Service {
                         0,
                         0,
                         InputDevice.SOURCE_KEYBOARD);
+                if (displayId != Display.DEFAULT_DISPLAY && !applyEventDisplayId(event, displayId)) {
+                    return false;
+                }
                 return inputManager.injectInputEvent(
                         event, InputEventInjectionSync.WAIT_FOR_FINISHED);
             } finally {
@@ -166,10 +395,11 @@ public final class AlphaControlBridgeService extends Service {
         }
 
         @Override
-        public boolean injectMotionEvent(
-                int action, float x, float y, long downTime, long eventTime) {
+        public boolean injectMotionEventOnDisplay(
+                int displayId, int action, float x, float y, long downTime, long eventTime) {
             enforceAlphaCaller();
-            if (!isAllowedMotionAction(action)
+            if (!isTargetDisplayAllowed(displayId, virtualDisplays.keySet())
+                    || !isAllowedMotionAction(action)
                     || !isValidCoordinate(x, y)
                     || downTime <= 0L
                     || eventTime < downTime) {
@@ -187,33 +417,15 @@ public final class AlphaControlBridgeService extends Service {
                 final MotionEvent event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0);
                 try {
                     event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                    if (displayId != Display.DEFAULT_DISPLAY
+                            && !applyEventDisplayId(event, displayId)) {
+                        return false;
+                    }
                     return inputManager.injectInputEvent(
                             event, InputEventInjectionSync.WAIT_FOR_FINISHED);
                 } finally {
                     event.recycle();
                 }
-            } finally {
-                Binder.restoreCallingIdentity(token);
-            }
-        }
-
-        @Override
-        public boolean setAlphaAccessibilityEnabled(boolean enabled) {
-            enforceAlphaCaller();
-            final long token = Binder.clearCallingIdentity();
-            try {
-                final ContentResolver resolver = getContentResolver();
-                final String current = Settings.Secure.getString(
-                        resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-                final String updated = updateEnabledAccessibilityServices(current, enabled);
-                final boolean wroteServices = Settings.Secure.putString(
-                        resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
-                if (!wroteServices) {
-                    return false;
-                }
-                final int accessibilityEnabled = updated.isEmpty() ? 0 : 1;
-                return Settings.Secure.putInt(
-                        resolver, Settings.Secure.ACCESSIBILITY_ENABLED, accessibilityEnabled);
             } finally {
                 Binder.restoreCallingIdentity(token);
             }
@@ -231,8 +443,104 @@ public final class AlphaControlBridgeService extends Service {
 
     @Override
     public void onDestroy() {
+        releaseAllVirtualDisplays();
         pipeWriter.shutdownNow();
         super.onDestroy();
+    }
+
+    /** Releases every managed virtual display owned by this bridge service. */
+    private void releaseAllVirtualDisplays() {
+        final List<ManagedVirtualDisplay> snapshot;
+        synchronized (virtualDisplayLock) {
+            snapshot = new ArrayList<>(virtualDisplays.values());
+            virtualDisplays.clear();
+        }
+        for (ManagedVirtualDisplay managed : snapshot) {
+            try {
+                managed.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    /** Creates and registers a trusted non-secure VirtualDisplay for background control. */
+    private int createVirtualDisplayUnlocked(
+            String sanitizedName, int width, int height, int densityDpi) {
+        final DisplayManager displayManager = getSystemService(DisplayManager.class);
+        if (displayManager == null) {
+            return Display.INVALID_DISPLAY;
+        }
+        synchronized (virtualDisplayLock) {
+            if (virtualDisplays.size() >= MAX_VIRTUAL_DISPLAYS) {
+                return Display.INVALID_DISPLAY;
+            }
+            final ImageReader imageReader = ImageReader.newInstance(
+                    width, height, PixelFormat.RGBA_8888, 2);
+            final VirtualDisplay virtualDisplay;
+            try {
+                virtualDisplay = displayManager.createVirtualDisplay(
+                        "alpha-vd-" + sanitizedName,
+                        width,
+                        height,
+                        densityDpi,
+                        imageReader.getSurface(),
+                        virtualDisplayFlags());
+            } catch (RuntimeException creationFailure) {
+                imageReader.close();
+                return Display.INVALID_DISPLAY;
+            }
+            if (virtualDisplay == null || virtualDisplay.getDisplay() == null) {
+                if (virtualDisplay != null) {
+                    virtualDisplay.release();
+                }
+                imageReader.close();
+                return Display.INVALID_DISPLAY;
+            }
+            final int displayId = virtualDisplay.getDisplay().getDisplayId();
+            if (displayId <= Display.DEFAULT_DISPLAY || virtualDisplays.containsKey(displayId)) {
+                virtualDisplay.release();
+                imageReader.close();
+                return Display.INVALID_DISPLAY;
+            }
+            virtualDisplays.put(
+                    displayId,
+                    new ManagedVirtualDisplay(displayId, sanitizedName, virtualDisplay, imageReader));
+            return displayId;
+        }
+    }
+
+    /** Launches an allowlisted package or activity onto {@code displayId}. */
+    private boolean launchPackageOnDisplayUnlocked(
+            int displayId, String packageName, String activityName) {
+        final Intent intent;
+        if (!activityName.isEmpty()) {
+            final String resolvedClass = activityName.startsWith(".")
+                    ? packageName + activityName
+                    : activityName;
+            intent = new Intent(Intent.ACTION_MAIN);
+            intent.setComponent(new ComponentName(packageName, resolvedClass));
+        } else {
+            final PackageManager pm = getPackageManager();
+            if (pm == null) {
+                return false;
+            }
+            intent = pm.getLaunchIntentForPackage(packageName);
+            if (intent == null) {
+                return false;
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+        }
+        final ActivityOptions options = ActivityOptions.makeBasic();
+        options.setLaunchDisplayId(displayId);
+        try {
+            startActivity(intent, options.toBundle());
+            return true;
+        } catch (ActivityNotFoundException | SecurityException | IllegalArgumentException failed) {
+            return false;
+        }
     }
 
     /**
@@ -418,6 +726,117 @@ public final class AlphaControlBridgeService extends Service {
         }
         final int targetHeight = Math.max(1, Math.round((float) height * maxWidth / width));
         return Bitmap.createScaledBitmap(source, maxWidth, targetHeight, true);
+    }
+
+    /** Returns the platform VirtualDisplay flags for a trusted, private, non-secure display. */
+    static int virtualDisplayFlags() {
+        return DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                | VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
+                | VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
+                | VIRTUAL_DISPLAY_FLAG_TRUSTED;
+    }
+
+    /** Returns true only when {@code displayId} is DEFAULT_DISPLAY or an owned virtual display. */
+    static boolean isTargetDisplayAllowed(int displayId, Collection<Integer> ownedDisplayIds) {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            return true;
+        }
+        return displayId > Display.DEFAULT_DISPLAY
+                && ownedDisplayIds != null
+                && ownedDisplayIds.contains(displayId);
+    }
+
+    /** Returns a deterministically sorted array of owned virtual display ids. */
+    static int[] sortedDisplayIds(Collection<Integer> ownedDisplayIds) {
+        if (ownedDisplayIds == null || ownedDisplayIds.isEmpty()) {
+            return new int[0];
+        }
+        final int[] ids = new int[ownedDisplayIds.size()];
+        int idx = 0;
+        for (Integer id : ownedDisplayIds) {
+            if (id != null && id > Display.DEFAULT_DISPLAY) {
+                ids[idx++] = id;
+            }
+        }
+        final int[] trimmed = idx == ids.length ? ids : Arrays.copyOf(ids, idx);
+        Arrays.sort(trimmed);
+        return trimmed;
+    }
+
+    /** Validates virtual display names as short alphanumeric/slug identifiers. */
+    static boolean isValidVirtualDisplayName(String name) {
+        return name != null && VIRTUAL_DISPLAY_NAME_PATTERN.matcher(name.trim()).matches();
+    }
+
+    /** Validates virtual display geometry within safe display memory bounds. */
+    static boolean isValidVirtualDisplayGeometry(int width, int height, int densityDpi) {
+        return width >= MIN_VIRTUAL_WIDTH
+                && width <= MAX_VIRTUAL_WIDTH
+                && height >= MIN_VIRTUAL_HEIGHT
+                && height <= MAX_VIRTUAL_HEIGHT
+                && densityDpi >= MIN_VIRTUAL_DENSITY_DPI
+                && densityDpi <= MAX_VIRTUAL_DENSITY_DPI;
+    }
+
+    /** Validates an Android application package name. */
+    static boolean isValidPackageName(String packageName) {
+        if (packageName == null) {
+            return false;
+        }
+        final String trimmed = packageName.trim();
+        return trimmed.length() <= 160 && PACKAGE_NAME_PATTERN.matcher(trimmed).matches();
+    }
+
+    /** Validates an optional activity class name for explicit display launch. */
+    static boolean isValidActivityClassName(String activityName) {
+        return activityName != null && ACTIVITY_NAME_PATTERN.matcher(activityName.trim()).matches();
+    }
+
+    /** Returns true when {@code packageName} or {@code activityName} is blocked from bridge launch. */
+    static boolean isBlockedLaunchTarget(String packageName, String activityName) {
+        if (packageName == null) {
+            return true;
+        }
+        final String pkg = packageName.trim();
+        if (pkg.isEmpty() || BLOCKED_LAUNCH_PACKAGES.contains(pkg)) {
+            return true;
+        }
+        final List<String> markers = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
+        if (markers == null || activityName == null) {
+            return false;
+        }
+        final String activity = activityName.trim();
+        if (activity.isEmpty()) {
+            return false;
+        }
+        for (String marker : markers) {
+            if (activity.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Resolves hidden platform {@code InputEvent.setDisplayId(int)} for per-display injection. */
+    private static Method resolveSetDisplayIdMethod() {
+        try {
+            return InputEvent.class.getMethod("setDisplayId", int.class);
+        } catch (NoSuchMethodException unavailable) {
+            return null;
+        }
+    }
+
+    /** Sets the target display id on an {@link InputEvent} when targeting a virtual display. */
+    private static boolean applyEventDisplayId(InputEvent event, int displayId) {
+        if (SET_DISPLAY_ID_METHOD == null) {
+            return false;
+        }
+        try {
+            SET_DISPLAY_ID_METHOD.invoke(event, displayId);
+            return true;
+        } catch (ReflectiveOperationException failed) {
+            return false;
+        }
     }
 
     /** Clamps requested capture width to the permitted range. */

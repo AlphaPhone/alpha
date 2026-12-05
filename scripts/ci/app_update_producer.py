@@ -448,6 +448,29 @@ def automatic_runs(ci):
     return github_rows("actions/workflows/release.yml/runs?" + query, "workflow_runs")
 
 
+def pixel_identity_pending(run, run_id, title):
+    require(isinstance(run, dict), f"GitHub returned invalid metadata for Pixel workflow {run_id}")
+    expected = {"id": run_id, "event": "workflow_dispatch", "path": ".github/workflows/release-pixel.yml",
+                "head_branch": "main", "repository": REPOSITORY_ID, "head_repository": REPOSITORY_ID}
+    pending = [] if run.get("status") else ["status"]
+    for key, wanted in expected.items():
+        value = run.get(key)
+        if key in ("repository", "head_repository") and value is not None:
+            require(isinstance(value, dict), f"Pixel workflow {run_id} has an invalid {key}")
+            value = value.get("id")
+        if value is None or value == "":
+            pending.append(key)
+        else:
+            require(type(value) is type(wanted) and value == wanted, f"Pixel workflow {run_id} has a different {key}")
+    observed = run.get("display_title")
+    if observed != title:
+        require(observed is None or isinstance(observed, str) and
+                not re.fullmatch(r"Pixel 10a .+ for launcher publication [0-9]+\.[0-9]+", observed),
+                f"Pixel workflow {run_id} names another launcher or purpose")
+        pending.append("display_title")
+    return pending
+
+
 def queue_pixel(publication):
     require(positive_id(publication), "Invalid launcher publication run")
     release = gh_json(f"repos/{REPOSITORY}/actions/runs/{publication}")
@@ -474,12 +497,20 @@ def queue_pixel(publication):
     require(type(run_id) is int and run_id > 0, "GitHub returned no Pixel workflow identity")
     endpoint = f"actions/runs/{run_id}"
     print(f"Waiting for Pixel admission: https://github.com/{REPOSITORY}/{endpoint}", flush=True)
-    while True:
-        run = gh_json(f"repos/{REPOSITORY}/{endpoint}")
-        require(run["id"] == run_id and run["display_title"] == title and run["event"] == "workflow_dispatch"
-                and run["path"] == ".github/workflows/release-pixel.yml" and run["head_branch"] == "main"
-                and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
-                "Pixel workflow does not match the queued launcher")
+    started = time.monotonic()
+    while time.monotonic() - started < 6 * 60 * 60:
+        try:
+            run = gh_json(f"repos/{REPOSITORY}/{endpoint}")
+        except subprocess.CalledProcessError as error:
+            if b"HTTP 404" not in (error.stderr or b""):
+                raise
+            run = {}
+        pending = pixel_identity_pending(run, run_id, title)
+        if pending:
+            require(run.get("status") != "completed" and time.monotonic() - started < 120,
+                    f"GitHub did not confirm Pixel workflow {run_id} identity: {', '.join(pending)}")
+            time.sleep(2)
+            continue
         jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs")
         admitted = [j for j in jobs if j["name"] == "admit" and j["conclusion"] == "success"]
         require(len(admitted) <= 1, "Ambiguous Pixel admission")
@@ -488,6 +519,7 @@ def queue_pixel(publication):
             return
         require(run["status"] != "completed", "Pixel workflow ended before admitting the launcher")
         time.sleep(15)
+    raise ValueError(f"Timed out waiting for Pixel workflow {run_id} to admit the launcher")
 
 
 def dispatch_stage(stage, source, inputs):

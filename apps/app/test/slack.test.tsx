@@ -687,4 +687,27 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
       threadTs: "1700000002.000100",
     });
   });
+
+  // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+  it("preserves thread replies when history finishes after replies on a cold-start thread deep-link", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const world = { ...scene(), phone: true };
+    const slowHistory = Promise.withResolvers<void>();
+    onTestFinished(() => slowHistory.resolve());
+    world.slack.holdHistory = slowHistory.promise;
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000003.000100", "Deep-linked thread reply stays intact", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Starter message for deep link", { replyCount: 1, latestReply: "1700000003.000100" }),
+    ]);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/C1/1700000002.000100");
+    const { alpha } = await open(world, only("home", "view:Slack"));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect(shownText()).toContain("Deep-linked thread reply stays intact"));
+    await drawn(() => slowHistory.resolve());
+    await vi.waitFor(() => expect(world.slack.marked).toEqual(["C1@1700000002.000100"]));
+    expect(shownText()).toContain("Deep-linked thread reply stays intact");
+  });
 });

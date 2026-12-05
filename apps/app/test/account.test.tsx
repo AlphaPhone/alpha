@@ -2312,4 +2312,21 @@ describe("Account", () => {
     await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
     expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true });
   });
+
+  it('does not fetch referrals on fresh boot while signed out or before opening Billing, and loads referrals on demand in Billing when signed in (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
+    const signedOut = await bootAccount({ signedIn: false });
+    await waitFor(signedOut.runtime, Session.Machine, (s) => s.known && s.account === 0);
+    const signedOutCodes = await signedOut.runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    expect(signedOutCodes.referral.status).toBe("Idle");
+    await closeAll();
+
+    const { alpha, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0);
+    const beforeBilling = await runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    expect(beforeBilling.referral.status).toBe("Idle");
+
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Codes.Machine, (state) => state.referral.status === "Loaded");
+    expect(runtime.runSync(AccountShelf).snapshot().referral).toMatchObject({ code: "ALPHA-REF" });
+  });
 });

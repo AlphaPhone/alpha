@@ -76,6 +76,7 @@ import {
   type TelegramShown,
   isDownloadableMedia,
   isInlineImageMedia,
+  knownChatOf,
   mediaKey,
   photoVersionOf,
   telegramMediaLabel,
@@ -121,7 +122,7 @@ const TROUBLE: Partial<Record<Status["auth"]["trouble"], string>> = {
 };
 
 const kinds: Readonly<Record<ChatKind, ConversationKind>> = {
-  DirectMessage: "direct", GroupChat: "group", Supergroup: "group", BroadcastChannel: "channel-public",
+  DirectMessage: "direct", GroupChat: "group", Supergroup: "group", BroadcastChannel: "group",
 };
 
 const QUICK_REACTION = "👍";
@@ -143,7 +144,7 @@ function isSavedMessages(chatId: string, selfUserId: number | undefined): boolea
 
 function chatTitle(chat: Pick<TelegramChat, "title"> | undefined, chatId: string, selfUserId: number | undefined, fallback?: string): string {
   if (isSavedMessages(chatId, selfUserId)) return "Saved Messages";
-  return chat?.title ?? fallback ?? chatId;
+  return chat?.title || fallback || chatId;
 }
 
 function chatHandle(chat: Pick<TelegramChat, "chat" | "username"> | undefined, selfUserId: number | undefined): string | undefined {
@@ -436,11 +437,12 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
     const tab = PRIMARY_FILTERS.find((one) => one.value === next);
     if (tab !== undefined) choose(tab.value, 0);
   };
+  const pillClass = "min-h-9 min-w-0 flex-none shrink-0 snap-start rounded-full bg-secondary/80 px-3.5 text-sm font-medium whitespace-nowrap text-muted-foreground hover:text-foreground data-[state=active]:bg-foreground data-[state=active]:text-background";
   return (
     <Tabs value={activeValue} onValueChange={selectValue}>
       <TabsList
         aria-label="Chat filters"
-        className="w-full touch-pan-x snap-x snap-proximity flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="-mx-4 w-[calc(100%+2rem)] touch-pan-x snap-x snap-proximity flex-nowrap gap-1.5 overflow-x-auto rounded-none bg-transparent px-3 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {PRIMARY_FILTERS.map((tab) => (
           <TabsTrigger
@@ -451,7 +453,7 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
               const current = desk.shown.get().list.state.selected;
               if (current.tab !== tab.value || current.folderId !== 0) choose(tab.value, 0);
             }}
-            className="flex-none shrink-0 snap-start px-3.5 whitespace-nowrap"
+            className={pillClass}
           >
             {tab.label}
           </TabsTrigger>
@@ -468,7 +470,7 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
                 if (active) choose("AllChats", 0);
                 else choose("FolderChats", folder.id);
               }}
-              className="flex-none shrink-0 snap-start px-3.5 whitespace-nowrap"
+              className={pillClass}
             >
               {folder.title}
             </TabsTrigger>
@@ -481,7 +483,7 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
             if (selected.tab === "ArchivedChats") choose("AllChats", 0);
             else choose("ArchivedChats", 0);
           }}
-          className="flex-none shrink-0 snap-start px-3.5 whitespace-nowrap"
+          className={pillClass}
         >
           Archived
         </TabsTrigger>
@@ -519,7 +521,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
       id: chat.chat,
       title: chatTitle(chat, chat.chat, selfUserId),
       kind: kinds[chat.kind],
-      avatar: saved ? <SavedMessagesBadge /> : undefined,
+      avatar: saved ? <SavedMessagesBadge size="chat" /> : undefined,
       avatarSrc: saved ? undefined : photoSrc(photos, chat.chat, chat.photoVersion),
       time: chat.lastMessage ? listTimeOf(chat.lastMessage.date, now) : undefined,
       previewSender: previewSenderOf(chat, saved),
@@ -567,6 +569,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
         placeholder="Search"
         value={query}
         clearLabel="Clear search"
+        className="-mx-1 [&_input]:h-10"
         onValueChange={(next) => {
           setQuery(next);
           run(runtime, (d) => d.search(next));
@@ -591,10 +594,10 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
       ) : list.chats.length === 0 && searching && (shown.found?.messages.length ?? 0) === 0 ? (
         <EmptyState title="No results" icon={<MessageSquare />} />
       ) : (
-        <ChatList aria-label="Telegram chats" dividers entries={entries} onSelect={openChat} />
+        <ChatList aria-label="Telegram chats" dividers edgeToEdge avatarSize="large" className="-mx-4" entries={entries} onSelect={openChat} />
       )}
       {searching && (shown.found?.messages.length ?? 0) > 0 ? (
-        <ul aria-label="Messages" className="flex flex-col divide-y divide-border/50">
+        <ul aria-label="Messages" className="-mx-4 flex flex-col divide-y divide-border/50">
           {shown.found?.messages.map((message) => {
             const chat = shown.found?.chats.find((one) => one.chat === message.chat);
             const saved = isSavedMessages(message.chat, selfUserId);
@@ -604,8 +607,10 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
                 <ConversationRow
                   title={chatTitle(chat, message.chat, selfUserId, message.fromName)}
                   kind={kinds[opens.kind]}
-                  avatar={saved ? <SavedMessagesBadge /> : undefined}
+                  avatar={saved ? <SavedMessagesBadge size="chat" /> : undefined}
                   avatarSrc={saved ? undefined : photoSrc(photos, message.chat, photoVersionOf(shown, message.chat))}
+                  edgeToEdge
+                  avatarSize="large"
                   preview={messagePreview(message)}
                   time={listTimeOf(message.date, now)}
                   onSelect={desk.chatCan(opens) ? () => run(runtime, (d) => d.chat(opens)) : undefined}
@@ -661,9 +666,10 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
   );
 }
 
-function MessageMediaView({ media, entry, onRetry, onOpenPhoto, onOpenDocument }: {
+function MessageMediaView({ media, entry, own, onRetry, onOpenPhoto, onOpenDocument }: {
   media: TelegramMessageMedia;
   entry: TelegramMediaEntry | undefined;
+  own: boolean;
   onRetry: () => void;
   onOpenPhoto: (src: string, name: string) => void;
   onOpenDocument: () => void;
@@ -678,9 +684,9 @@ function MessageMediaView({ media, entry, onRetry, onOpenPhoto, onOpenDocument }
           type="button"
           aria-label={`Open ${label}`}
           onClick={() => onOpenPhoto(current.src, label)}
-          className={cn(focusRing, "block overflow-hidden rounded-md bg-muted/40 text-left")}
+          className={cn(focusRing, "block w-full overflow-hidden bg-muted/30 text-left")}
         >
-          <img src={current.src} alt={label} className="block max-h-72 max-w-full rounded-md object-contain" />
+          <img src={current.src} alt={label} className="block max-h-80 w-full object-cover" />
         </button>
       );
     }
@@ -689,7 +695,11 @@ function MessageMediaView({ media, entry, onRetry, onOpenPhoto, onOpenDocument }
         <button
           type="button"
           onClick={onRetry}
-          className={cn(focusRing, "flex items-center gap-2.5 rounded-md bg-muted/60 px-3 py-2 text-left text-xs text-muted-foreground")}
+          className={cn(
+            focusRing,
+            "flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs",
+            own ? "bg-primary-foreground/15 text-primary-foreground" : "bg-background/60 text-muted-foreground",
+          )}
         >
           <Image aria-hidden className="size-4 shrink-0" />
           <span>{label} unavailable - Tap to retry</span>
@@ -697,7 +707,7 @@ function MessageMediaView({ media, entry, onRetry, onOpenPhoto, onOpenDocument }
       );
     }
     return (
-      <div className="flex items-center gap-2.5 rounded-md bg-muted/60 px-3 py-2.5 text-xs text-muted-foreground">
+      <div className={cn("flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs", own ? "bg-primary-foreground/15 text-primary-foreground/90" : "bg-background/60 text-muted-foreground")}>
         <Spinner size="sm" label={`Loading ${label}`} />
         <span className="truncate">{[label, sizeText].filter(Boolean).join(" / ")}</span>
       </div>
@@ -708,24 +718,26 @@ function MessageMediaView({ media, entry, onRetry, onOpenPhoto, onOpenDocument }
     ? (media.size !== undefined && media.size > telegramMediaMaxBytes ? "Over 4 MB" : "Unsupported type")
     : current?.status === "loading" ? "Loading..." : current?.status === "unavailable" ? "Unavailable - Tap to retry" : "Tap to open";
   const subtitle = [sizeText, detail].filter(Boolean).join(" / ");
-  const icon = media.kind === "photo" ? <Image aria-hidden className="size-4 shrink-0 text-primary" /> : <FileText aria-hidden className="size-4 shrink-0 text-primary" />;
+  const icon = media.kind === "photo"
+    ? <Image aria-hidden className={cn("size-4.5 shrink-0", own ? "text-primary-foreground" : "text-primary")} />
+    : <FileText aria-hidden className={cn("size-4.5 shrink-0", own ? "text-primary-foreground" : "text-primary")} />;
   const tile = (
     <>
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-background">{icon}</span>
+      <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-full", own ? "bg-primary-foreground/20" : "bg-primary/12")}>{icon}</span>
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-sm font-medium text-foreground">{label}</span>
-        <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
+        <span className={cn("truncate text-sm leading-snug font-medium", own ? "text-primary-foreground" : "text-foreground")}>{label}</span>
+        <span className={cn("truncate text-xs leading-snug", own ? "text-primary-foreground/80" : "text-muted-foreground")}>{subtitle}</span>
       </span>
     </>
   );
   if (!downloadable) {
-    return <div data-telegram-media-unsupported="" className="flex max-w-full min-w-0 items-center gap-2.5 rounded-md bg-muted/60 px-2.5 py-2">{tile}</div>;
+    return <div data-telegram-media-unsupported="" className="flex max-w-full min-w-0 items-center gap-2.5 py-0.5">{tile}</div>;
   }
   return (
     <button
       type="button"
       onClick={onOpenDocument}
-      className={cn(focusRing, "flex max-w-full min-w-0 items-center gap-2.5 rounded-md bg-muted/60 px-2.5 py-2 text-left transition-colors duration-fast ease-standard hover:bg-accent")}
+      className={cn(focusRing, "flex max-w-full min-w-0 items-center gap-2.5 rounded-xl py-0.5 pr-1 text-left transition-opacity duration-fast ease-standard hover:opacity-85")}
     >
       {tile}
     </button>
@@ -866,12 +878,18 @@ const Timeline = memo(function Timeline({
 }) {
   const byId = new Map(messages.map((message) => [message.id, message]));
   const isGroup = state.kind === "GroupChat" || state.kind === "Supergroup";
+  const isChannel = state.kind === "BroadcastChannel";
   const nowMs = shown.status?.now ?? messagingClockNow(runtime, messages.reduce((max, one) => Math.max(max, one.date * 1000), 0));
   const dateLabels = messages.map((message) => formatDateDivider(message.date * 1000, nowMs));
   const sender = (one: TelegramMessage) => one.out ? "You" : one.fromName ?? title;
   const rows = messages.map((message, index): ChatTimelineMessage => {
     const quoted = message.replyTo === undefined ? undefined : byId.get(message.replyTo);
     const attachment = message.media;
+    const mediaEntry = attachment === undefined ? undefined : media.get(mediaKey(state.chat, message.id));
+    const mediaBleed = attachment !== undefined
+      && isInlineImageMedia(attachment)
+      && mediaEntry?.id === attachment.id
+      && mediaEntry.status === "ready";
     const dateLabel = dateLabels[index] ?? "";
     const previous = index > 0 ? messages[index - 1] : undefined;
     const next = index + 1 < messages.length ? messages[index + 1] : undefined;
@@ -885,8 +903,8 @@ const Timeline = memo(function Timeline({
       id: message.id,
       sender: sender(message),
       avatarSrc: senderAvatar,
-      grouped: canGroupTelegram(previous, message, prevDate, dateLabel),
-      groupedAfter: canGroupTelegram(message, next, dateLabel, nextDate),
+      grouped: !isChannel && canGroupTelegram(previous, message, prevDate, dateLabel),
+      groupedAfter: !isChannel && canGroupTelegram(message, next, dateLabel, nextDate),
       showAvatar: showGroupIdentity,
       showSender: showGroupIdentity,
       dateLabel: dateLabel || undefined,
@@ -894,10 +912,12 @@ const Timeline = memo(function Timeline({
       status: message.out ? "sent" : undefined,
       time: timeOf(message.date),
       body: message.text,
+      mediaBleed,
       media: attachment === undefined ? undefined : (
         <MessageMediaView
           media={attachment}
-          entry={media.get(mediaKey(state.chat, message.id))}
+          entry={mediaEntry}
+          own={message.out}
           onRetry={() => run(runtime, (d) => d.readMedia(state.chat, message.id, attachment.id))}
           onOpenPhoto={onOpenPhoto}
           onOpenDocument={() => onOpenDocument(message)}
@@ -947,7 +967,7 @@ const Timeline = memo(function Timeline({
     <ChatTimeline
       role="log"
       aria-label="Telegram messages"
-      layout="bubble"
+      layout={isChannel ? "channel" : "bubble"}
       actionPresentation="sheet"
       messages={rows}
       onReply={reply}
@@ -1026,12 +1046,12 @@ function ChatHeaderTitle({
       onClick={onOpenProfile}
       className={cn(
         focusRing,
-        "inline-flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors duration-fast ease-standard hover:bg-accent/60 active:bg-accent",
+        "-ml-1 inline-flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors duration-fast ease-standard hover:bg-accent/60 active:bg-accent",
       )}
     >
-      {saved ? <SavedMessagesBadge size="sm" /> : <Avatar size="sm" name={title} src={avatarSrc} aria-hidden />}
+      {saved ? <SavedMessagesBadge size="sm" /> : <Avatar size="sm" name={title} src={avatarSrc} className="size-9 text-sm" aria-hidden />}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-base leading-snug font-semibold text-foreground">{title}</span>
+        <span className="truncate text-base leading-tight font-semibold text-foreground">{title}</span>
         {subtitle ? <span className="truncate text-xs leading-tight text-muted-foreground">{subtitle}</span> : null}
       </span>
     </button>
@@ -1078,9 +1098,9 @@ function senderProfileTarget(
 ): TelegramProfileTarget | undefined {
   const peer = message.from;
   if (peer === undefined) return undefined;
-  const knownChat = shown.list.chats.find((one) => one.chat === peer) ?? shown.found?.chats.find((one) => one.chat === peer);
+  const knownChat = knownChatOf(shown, peer);
   const senderSaved = isSavedMessages(peer, selfUserId);
-  const senderName = message.fromName ?? knownChat?.title ?? peer;
+  const senderName = message.fromName || knownChat?.title || peer;
   const senderHandle = messageFromUsername(message) ?? chatHandle(knownChat, selfUserId);
   return {
     kind: "sender",
@@ -1367,6 +1387,16 @@ function useChatStage2Actions({
   return { pinBusy, pinNotice, openPeerDm, handlePinMessage, handleForwardTo, handleSendMedia };
 }
 
+function resolveChatTitle(shown: TelegramShown, row: TelegramChat | undefined, selfUserId: number | undefined): string {
+  const { state, messages } = shown.conversation;
+  const person = shown.person;
+  const profileTitle = shown.profile?.chat === state.chat ? shown.profile.title : undefined;
+  const broadcastTitle = state.kind === "BroadcastChannel"
+    ? messages.find((one) => one.from === state.chat && one.fromName !== undefined && one.fromName !== "")?.fromName
+    : undefined;
+  return chatTitle(row, state.chat, selfUserId, profileTitle || (person !== undefined && state.chat === `user:${person.id}` ? personName(person) : broadcastTitle));
+}
+
 function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
@@ -1383,9 +1413,8 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
   const selfUserId = shown.status?.user?.id;
   const ownerPeer = selfUserId === undefined ? "" : `user:${selfUserId}`;
   const saved = isSavedMessages(state.chat, selfUserId);
-  const row = list.chats.find((one) => one.chat === state.chat) ?? shown.found?.chats.find((one) => one.chat === state.chat);
-  const person = shown.person;
-  const title = chatTitle(row, state.chat, selfUserId, person !== undefined && state.chat === `user:${person.id}` ? personName(person) : undefined);
+  const row = knownChatOf(shown, state.chat);
+  const title = resolveChatTitle(shown, row, selfUserId);
   const handle = chatHandle(row, selfUserId);
   const avatarSrc = saved ? undefined : photoSrc(photos, state.chat, photoVersionOf(shown, state.chat));
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
@@ -1528,8 +1557,8 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
       >
         <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-1 pb-12">
           {desk.chatCan({ type: "loadOlder" }) ? (
-            <div className="flex justify-center px-2.5">
-              <Button size="sm" variant="secondary" onClick={() => run(runtime, (d) => d.chat({ type: "loadOlder" }))}>Load older messages</Button>
+            <div className="flex justify-center px-2.5 pt-1 pb-0.5">
+              <Button size="sm" variant="secondary" className="h-8 rounded-full px-3.5 text-xs font-medium text-muted-foreground hover:text-foreground" onClick={() => run(runtime, (d) => d.chat({ type: "loadOlder" }))}>Load older messages</Button>
             </div>
           ) : null}
           {state.read.status === "Loading" && messages.length === 0 ? <div className="flex justify-center py-6"><Spinner label="Loading messages" /></div> : null}

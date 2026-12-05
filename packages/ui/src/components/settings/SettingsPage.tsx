@@ -35,7 +35,7 @@ const focusOnEntry = (back: HTMLButtonElement | null) => {
 };
 
 const pageBase = [
-  "[&>main]:touch-pan-y [&>main]:pb-[calc(--spacing(4)+max(--spacing(28.5),var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] [&>main]:scroll-pb-[calc(--spacing(4)+max(--spacing(28.5),var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] not-in-data-[alpha-title-row]:not-in-data-[alpha-launcher]:[&>header>h1]:truncate",
+  "[&>main]:touch-pan-y [&>main]:pb-[calc(--spacing(6)+max(--spacing(28.5),var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] [&>main]:scroll-pb-[calc(--spacing(6)+max(--spacing(28.5),var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] not-in-data-[alpha-title-row]:not-in-data-[alpha-launcher]:[&>header>h1]:truncate",
   "in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))] in-data-[alpha-launcher]:[&>header]:min-h-14",
 ];
 const pages = {

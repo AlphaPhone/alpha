@@ -6,6 +6,7 @@ import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes
 import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import https from "node:https";
 import { homedir, tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
 import { gunzipSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -277,17 +278,20 @@ const anonymous = (url: string) => {
   return at !== undefined && at.protocol === "https:" && at.username === "" && at.password === "";
 };
 
-function singleAnonymousHop(
-  url: string,
+function singleHttpsHop(
+  target: string | Lock,
   bound: number,
   destination?: string,
 ): Promise<{ readonly statusCode: number; readonly location: string | null; readonly served?: Served }> {
+  const url = typeof target === "string" ? target : compareUrl(target);
+  const headers: Record<string, string> = { "user-agent": "AlphaPhone-release", "cache-control": "no-cache, no-store", "accept-encoding": "identity" };
+  if (typeof target !== "string" && process.env.GH_TOKEN) headers.authorization = `Bearer ${process.env.GH_TOKEN}`;
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     let sink: ReturnType<typeof createWriteStream> | undefined;
     const req = https.request(
       url,
-      { method: "GET", headers: { "user-agent": "AlphaPhone-release", "cache-control": "no-cache, no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
+      { method: "GET", headers, timeout: IDLE_TIMEOUT_MS },
       (res) => {
         const statusCode = res.statusCode ?? 0;
         const location = typeof res.headers.location === "string" ? res.headers.location : null;
@@ -377,7 +381,7 @@ const anonymousRead = (
       if (options.allowedHosts !== undefined && !options.allowedHosts.has(parsed.hostname.toLowerCase())) {
         throw new Error(`${parsed.hostname} is outside the allowed channel host set`);
       }
-      const answer = await singleAnonymousHop(at, bound, options.destination);
+      const answer = await singleHttpsHop(at, bound, options.destination);
       if (answer.statusCode >= 300 && answer.statusCode < 400 && answer.location !== null) {
         if (hop === maxHops) throw new Error(`${url} redirects more than ${maxHops} times`);
         at = new URL(answer.location, at).href;
@@ -994,10 +998,12 @@ const commands = {
     yield* attempt(() => writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" }));
     return manifest;
   }),
-  upstream: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
+  upstream: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [out = ""] = yield* attempt(() => flags(argv, ["out"]).need("out"));
     const lock = yield* attempt(() => elizaLock());
-    const answer = JSON.parse(text(yield* port.read(compareUrl(lock), MANIFEST_BYTES))) as { readonly status?: string; readonly merge_base_commit?: { readonly sha?: string } };
+    const { served } = yield* Effect.tryPromise({ try: () => singleHttpsHop(lock, MANIFEST_BYTES), catch: (cause) => cause instanceof ReleaseRefused ? cause : refused(cause) });
+    if (!served) return yield* new ReleaseRefused({ message: "GitHub redirected the source comparison" });
+    const answer = yield* attempt(() => JSON.parse(text(served)) as { readonly status?: string; readonly merge_base_commit?: { readonly sha?: string } });
     const record: UpstreamRecord = { ...lock, status: answer.status ?? "", mergeBase: answer.merge_base_commit?.sha ?? "" };
     yield* attempt(() => writeFileSync(out, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" }));
     if (upstreamBlocks(compared(record, lock))) return yield* new ReleaseRefused({ message: `${lock.branch} does not reach the eliza pin ${lock.commit}; the compare is ${out}` });
@@ -1833,16 +1839,52 @@ export function withPixelSigningKeys<T>(input: CustodyInput, sign: (directory: s
   }
 }
 
-/** Reads the exact protected packet from the pipe after the signing process is isolated. */
-function pixelSigningSecrets() {
-  const packet = Buffer.alloc(256 * 1024 + 1);
-  try {
-    let size = 0;
-    while (size < packet.length) {
-      const count = readSync(0, packet, size, packet.length - size, null);
-      if (count === 0) break;
-      size += count;
+const PIXEL_KEY_PACKET_LIMIT = 256 * 1024;
+const PIXEL_KEY_RETRY_MS = 25;
+const PIXEL_KEY_WAIT_MS = 5 * 60_000;
+
+const errnoCode = (cause: unknown): string | undefined =>
+  typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string" ? cause.code : undefined;
+
+function readPacketFromFd(
+  fd: number,
+  packet: Buffer,
+  options: { readonly retryMs?: number; readonly timeoutMs?: number } = {},
+) {
+  const retryMs = options.retryMs ?? PIXEL_KEY_RETRY_MS;
+  const timeoutMs = options.timeoutMs ?? PIXEL_KEY_WAIT_MS;
+  const deadline = performance.now() + timeoutMs;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let size = 0;
+  while (size < packet.length) {
+    let count: number;
+    try {
+      count = readSync(fd, packet, size, packet.length - size, null);
+    } catch (cause) {
+      const code = errnoCode(cause);
+      if (code === "EINTR") continue;
+      if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) return refuse("timed out waiting for the Pixel signing key packet");
+        Atomics.wait(pause, 0, 0, Math.max(1, Math.min(retryMs, remaining)));
+        continue;
+      }
+      throw cause;
     }
+    if (count === 0) break;
+    size += count;
+  }
+  return size;
+}
+
+/** Reads the exact protected packet from the pipe after the signing process is isolated. */
+export function pixelSigningSecrets(
+  fd = 0,
+  options?: { readonly retryMs?: number; readonly timeoutMs?: number },
+) {
+  const packet = Buffer.alloc(PIXEL_KEY_PACKET_LIMIT + 1);
+  try {
+    const size = readPacketFromFd(fd, packet, options);
     if (size === packet.length) return refuse("the Pixel signing key packet is too large");
     let input: unknown;
     try { input = JSON.parse(packet.toString("utf8", 0, size)); }

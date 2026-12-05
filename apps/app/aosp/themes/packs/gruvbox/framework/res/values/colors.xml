@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (gruvbox -> framework) -->
+<resources>
+  <color name="accent_device_default_dark">#F1BA44</color>
+  <color name="accent_device_default_light">#F1BA44</color>
+  <color name="background_device_default_dark">#23201C</color>
+  <color name="background_device_default_light">#23201C</color>
+  <color name="config_defaultNotificationColor">#FFF1BA44</color>
+  <color name="primary_dark_device_default_settings">#23201C</color>
+  <color name="primary_device_default_dark">#23201C</color>
+  <color name="primary_device_default_light">#23201C</color>
+  <color name="primary_device_default_settings">#23201C</color>
+  <color name="surface_dark">#2D2925</color>
+  <color name="surface_header_dark">#3B3631</color>
+  <color name="surface_variant_dark">#4A443D</color>
+  <color name="system_on_primary_container_dark">#1B1814</color>
+  <color name="system_on_primary_dark">#1B1814</color>
+  <color name="system_on_surface_dark">#EADBBE</color>
+  <color name="system_on_surface_variant_dark">#BAAE9C</color>
+  <color name="system_outline_dark">#7C7368</color>
+  <color name="system_outline_variant_dark">#504942</color>
+  <color name="system_primary_container_dark">#F1BA44</color>
+  <color name="system_primary_dark">#F1BA44</color>
+  <color name="system_primary_dim_dark">#F1BA44</color>
+  <color name="system_surface_bright_dark">#4A443D</color>
+  <color name="system_surface_container_dark">#2D2925</color>
+  <color name="system_surface_container_high_dark">#3B3631</color>
+  <color name="system_surface_container_highest_dark">#4A443D</color>
+  <color name="system_surface_container_low_dark">#2D2925</color>
+  <color name="system_surface_container_lowest_dark">#23201C</color>
+  <color name="system_surface_dark">#23201C</color>
+  <color name="system_surface_dim_dark">#23201C</color>
+  <color name="system_surface_tint_dark">#F1BA44</color>
+  <color name="system_surface_variant_dark">#4A443D</color>
+  <color name="system_under_surface_dark">#23201C</color>
+</resources>
