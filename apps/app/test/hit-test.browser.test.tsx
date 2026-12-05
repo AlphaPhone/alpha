@@ -1046,6 +1046,7 @@ describe("Browser hit-test", () => {
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
     const opener = page.getByRole("button", { name: "New event", exact: true });
     await expect.element(opener).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ view: "calendar", layer: "calendar-day" });
     await actThin("New event");
 
     const draft = page.getByRole("group", { name: "Calendar draft", exact: true });
@@ -1068,6 +1069,7 @@ describe("Browser hit-test", () => {
     expect(staleTitle).not.toBe("");
     await actThin("Back to calendar");
     await expect.element(draft).not.toBeInTheDocument();
+    expect(thinOffer()).toMatchObject({ view: "calendar", layer: "calendar-day" });
     await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
     await expect.element(title).toHaveValue("Private calendar fixture");
     expect(thinBridge()?.perform(staleTitle, "Stale title")).toBe("refused");

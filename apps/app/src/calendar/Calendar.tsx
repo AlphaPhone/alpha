@@ -426,7 +426,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const count = !listing && !largeAgenda && s.wide ? daysFor(room, layout?.textScale ?? 100) : 1;
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
   return (
-    <div ref={surface} data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
+    <div ref={surface} data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
       <div className="relative shrink-0">
         <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} titleLayer={month ? undefined : "calendar-date"} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
@@ -683,7 +683,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus }: CalendarP
   };
   const selected = s.layout === "Columns" ? "Timeline" : s.layout;
   return (
-    <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} data-alpha-thin-layer="calendar-date" closeLayer="calendar"
+    <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} data-alpha-thin-layer="calendar-date" closeLayer="calendar-day"
       months={monthChoices}
       years={Array.from({ length: lastYear - firstYear + 1 }, (_, at) => firstYear + at).map((option) => ({ value: option, label: String(option) }))}
       onMonth={(month) => toMonth(year, month)} onYear={(nextYear) => toMonth(nextYear, firstDate.getMonth())}
@@ -969,7 +969,7 @@ function Searching({ runtime, rows, from, until, disconnected }: CalendarProps &
   if (s === undefined || open === undefined) return null;
   return (
     <>
-      <CalendarSearchBar aria-label="Search events" data-alpha-thin-control="" closeLayer="calendar" placeholder="Search events" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
+      <CalendarSearchBar aria-label="Search events" data-alpha-thin-control="" closeLayer="calendar-day" placeholder="Search events" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
         onClose={() => void send({ type: "closeOverlay" })} />
       <CalendarList aria-label="Search results" className={dockClearance} range={`Searching ${monthDayYear.format(from)} – ${monthDayYear.format(until - 1)}`}>
         <Days rows={found} today={s.today} from={from} open={open} empty={disconnected ? "Not connected" : typed.length > 0 ? "No matching events" : "No events"} />
@@ -1379,7 +1379,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   return (
     <CalendarFormPage className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
       data-alpha-thin-layer={thinDraft ? "calendar-new-event" : undefined}
-      backLayer={thinDraft ? view.state?.overlay === "Search" ? "calendar-search" : "calendar" : undefined}
+      backLayer={thinDraft ? view.state?.overlay === "Search" ? "calendar-search" : "calendar-day" : undefined}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
       {noAccess ? (
         <CalendarNotice tone="caution" className="mx-6" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>

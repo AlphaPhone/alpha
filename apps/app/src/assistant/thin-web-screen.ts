@@ -56,7 +56,7 @@ export interface ThinWebScreenBridge {
   commit(nonce: string): Outcome;
 }
 
-function shown(node: HTMLElement): Displayed | undefined {
+function shown(node: HTMLElement, view: string): Displayed | undefined {
   const seen = seeScreen(node.ownerDocument);
   const root = seen?.root;
   if (!seen || !root || !node.contains(root)) return undefined;
@@ -64,7 +64,7 @@ function shown(node: HTMLElement): Displayed | undefined {
     .filter((entry) => entry.closest("[hidden],[inert],[aria-hidden='true'],[data-state='closed']") === null
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;
   const layer = anchor?.getAttribute(layerMarker);
-  if (!anchor || !layer || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
+  if (!anchor || !layer || !layer.startsWith(`${view}-`) || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
   const controls = seen.controls.filter(({ element, near }) => near && anchor.contains(element) && element.hasAttribute(controlMarker)
@@ -119,7 +119,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   const wireView = view.toLowerCase();
   if (!host || screenWithheld(wireView)) return undefined;
   const surface: Window & { alphaThinScreen?: ThinWebScreenBridge } = host;
-  const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node) : undefined;
+  const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node, wireView) : undefined;
   let revision = 0;
   type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
   type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>; readonly review: ReadonlyMap<string, ReviewTarget> };
