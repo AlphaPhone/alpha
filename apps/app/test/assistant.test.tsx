@@ -2433,6 +2433,8 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
 
     await press("Open");
     await vi.waitFor(() => expect(review.decisions).toEqual(["chase-1"]));
+    // spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored": the approved page comes forward before the owner writes again.
+    await until(opened.alpha, opened.runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Browser");
     await drawn(() => vi.waitFor(() => expect(openButtons()).toHaveLength(0)));
 
     world.ask.nextReplyChunks = ["You said: Open chase.com again"];
