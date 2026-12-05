@@ -231,33 +231,38 @@ describe("the eliza harness", () => {
     }
   }, 300_000);
 
-  it("logs each call it forwards to a real model once, as it ends: answered whole, cut off by the model, left by its caller, or dropped before an answer", async () => {
+  it("logs each call it forwards to a real model once, as it ends: answered whole, rate limited and retried, cut off by the model, left by its caller, or dropped before an answer", async () => {
     const upstream = await startUpstream();
     const state = scratch();
     const log = path.join(state, "model.jsonl");
     const key = `test-provider-${randomBytes(12).toString("hex")}`;
     const provider = await startProvider(key, { baseUrl: upstream.baseUrl, model: "qwen-3.8-27b", defaultMaxTokens: 40_960, key: "test-upstream" }, undefined, undefined);
+    const before = process.env.ALPHA_MODEL_TIMING_LOG;
     process.env.ALPHA_MODEL_TIMING_LOG = log;
     try {
       const url = `${provider.origin}/v1/chat/completions`;
       const asked = (stream: boolean, said: string, leaves = false) => ask(url, key, question("qwen-3.8-27b", [strictTool], stream, said), leaves);
       const whole = [(await asked(false, "what's 17 times 24")).status, (await asked(true, "what's 17 times 24")).status];
+      const busy = (await asked(false, "busy")).status;
       const cut = await asked(true, "cut").then(({ status }) => status, () => "reset");
       const held = (await asked(true, "held", true)).status;
       await upstream.left;
       const dropped = (await asked(false, "refuse")).status;
       const rows = fs.readFileSync(log, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line) as { status?: number; complete: boolean; said: string; called: string[] });
-      expect({ whole, held, dropped }).toEqual({ whole: [200, 200], held: 200, dropped: 502 });
+      expect({ whole, busy, held, dropped }).toEqual({ whole: [200, 200], busy: 429, held: 200, dropped: 502 });
       expect([200, "reset"]).toContain(cut);
       expect(rows.map(({ status, complete, said, called }) => ({ status, complete, said, called }))).toEqual([
         { status: 200, complete: true, said: "", called: ["CALCULATE"] },
         { status: 200, complete: true, said: "", called: ["CALCULATE"] },
+        { status: 429, complete: true, said: "", called: [] },
+        { status: 429, complete: true, said: "", called: [] },
         { status: 200, complete: false, said: "17", called: [] },
         { status: 200, complete: false, said: "17", called: [] },
         { status: undefined, complete: false, said: "", called: [] },
       ]);
     } finally {
-      delete process.env.ALPHA_MODEL_TIMING_LOG;
+      if (before === undefined) delete process.env.ALPHA_MODEL_TIMING_LOG;
+      else process.env.ALPHA_MODEL_TIMING_LOG = before;
       await provider.stop();
       await upstream.stop();
       fs.rmSync(state, { recursive: true, force: true });
