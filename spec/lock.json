@@ -11676,44 +11676,44 @@
         "81448e35960e"
       ],
       "Story: Enrol the image's updater / The channel is pinned to its manifest, hosts, product, device, OTA certificate and AVB key, with no key rotation, no data wipe and no downgrade": [
-        "6ebbc200a3c3",
-        "746903695905",
-        "689e172f3ecf"
+        "9993e5d8918f",
+        "cb98ec1a8c3f",
+        "b9c5b949bc33"
       ],
       "Story: Enrol the image's updater / Enrolment is staged only with exactly the pinned profile, and staged disabled": [
         "e3b0c44298fc",
         "cd33d056802b",
-        "76650754178a"
+        "fb1864e49113"
       ],
       "Story: Enrol the image's updater / A gate passes once, and physical recovery only after all four drills passed": [
         "e3b0c44298fc",
         "fcd387634269",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Enrol the image's updater / The updater is enabled only when every gate has passed": [
         "e3b0c44298fc",
         "1f3a0ec7f2fb",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Enrol the image's updater / A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release": [
         "d063e02ba95f",
         "d8ec9bd2b4ab",
-        "576d5ebb3c76"
+        "f8ec2b1f1039"
       ],
       "Story: Enrol the image's updater / A private Pixel qualification image requires every disabled-device drill and an applied published release": [
         "41133d329b3c",
         "6a38c8c01f16",
-        "576d5ebb3c76"
+        "f8ec2b1f1039"
       ],
       "Story: Enrol the image's updater / Physical recovery has passed only with all four drills passed": [
         "e3b0c44298fc",
         "ee78a9b90219",
-        "576d5ebb3c76"
+        "f8ec2b1f1039"
       ],
       "Story: Enrol the image's updater / Enrolment can be staged and still disabled": [
         "e3b0c44298fc",
         "f79e86f14af2",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "## Story: Update an image by hand": [
         "5bd9350024ce"
@@ -11721,27 +11721,27 @@
       "Story: Update an image by hand / Two release records are compatible only from the installed build to a newer one of the pinned product, device and keys that wipes nothing": [
         "e3b0c44298fc",
         "8fe0f4a8371f",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Update an image by hand / A checked update is applied with a journal, can be interrupted, and resumes from the journal": [
         "e3b0c44298fc",
         "085057149ca2",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Update an image by hand / A finished update installs its target; a signed update has then been run, and an interrupted one recovered": [
         "e3b0c44298fc",
         "580517cbfda5",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Update an image by hand / An update in progress always targets a newer compatible release with the pinned keys and no wipe": [
         "e3b0c44298fc",
         "9cc7fa23b41f",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Update an image by hand / A build is installed only by finishing an update or by falling back": [
         "e3b0c44298fc",
         "6be401db6471",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "## Story: Recover an image": [
         "301612f12ddb"
@@ -11749,22 +11749,22 @@
       "Story: Recover an image / A release is kept as known-good only once it has been installed": [
         "e3b0c44298fc",
         "6885ee1f03ca",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Recover an image / The phone runs the stock image or a release that was applied to it": [
         "cb897cc848f5",
         "39ddee5c6b1f",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Recover an image / A phone falls back, when steady or interrupted, to the pinned stock factory image or to the known-good release": [
         "96699492c5ec",
         "b84a6cf6113a",
-        "4a774250ebb8"
+        "e9df6a4e11b0"
       ],
       "Story: Recover an image / A phone can fall back from an interrupted update": [
         "e3b0c44298fc",
         "9c8dbdb6447f",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "## Story: Run the drills": [
         "ed397c2cc00c"
@@ -11772,22 +11772,22 @@
       "Story: Run the drills / A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off": [
         "e3b0c44298fc",
         "fb6d6db8bce0",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Run the drills / A drill that has not been run says \"not run\"": [
         "e3b0c44298fc",
         "c953d1c74958",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Run the drills / Every drill can pass": [
         "e3b0c44298fc",
         "ba5493ecd208",
-        "576d5ebb3c76"
+        "f8ec2b1f1039"
       ],
       "Story: Run the drills / The updater can be enabled": [
         "e3b0c44298fc",
         "ce5a7a140f89",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "## Story: Sign a preserving OS update": [
         "d4353516217a"
@@ -11807,64 +11807,64 @@
       "## Story: Publish a signed OS update": [
         "e37944489677"
       ],
-      "Story: Publish a signed OS update / The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid": [
-        "5c0c42cb22b9",
-        "90183beac4cf"
+      "Story: Publish a signed OS update / Alpha keeps test-key pilots on os-pilot and publishes production releases on os-stable": [
+        "d90bddcc3b7f",
+        "f852f9936f9e"
       ],
       "Story: Publish a signed OS update / An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade": [
         "e3b0c44298fc",
         "6e24b57bfc0c",
-        "c0bb377b0d15"
+        "5c001aa4705c"
       ],
       "Story: Publish a signed OS update / Observing the live OS manifest raises the channel's pointer timestamp and never lowers it": [
         "e3b0c44298fc",
         "9202bab1d975",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / An admitted OS archive is uploaded immutably above the channel's current timestamp; an existing object of the same name is reused, never overwritten": [
         "33c0f3041074",
         "597ccb5e2a77",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / The anonymous OS download must verify exact size, digest and enrolled certificate before the manifest pointer moves, and an unverified upload can be abandoned": [
         "e3b0c44298fc",
         "d41d924eab69",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / The OS manifest moves only after the download verified, with the archive present, the channel unchanged and the candidate newer than the pointer; reading the manifest back settles, repairs or abandons it": [
         "e3b0c44298fc",
         "95bb08220c60",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / The OS manifest pointer only moves after its archive verified anonymously": [
         "e3b0c44298fc",
         "cc3107cef156",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / An OS manifest read back as naming this release matches its candidate timestamp": [
         "e3b0c44298fc",
         "9eaa58dc5cfc",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / The published OS timestamp never falls, and moves only from a verified newer candidate": [
         "e3b0c44298fc",
         "55c3c9bfdaab",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / The OS channel is healthy only when its live manifest is valid and at least the last observed timestamp": [
         "e3b0c44298fc",
         "8d70f8dfda34",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Publish a signed OS update / An OS update can be published, abandoned or repaired": [
         "e3b0c44298fc",
         "3b574d88a3c7",
-        "27d44e2a3e8b"
+        "646f8dd75004"
       ],
       "Story: Publish a signed OS update / What the simulator tries": [
         "e3b0c44298fc",
         "fb971a529586",
-        "454692eb0e26"
+        "e98fd346f485"
       ]
     },
     "spec/release/pilot.md": {
@@ -12172,9 +12172,9 @@
         "0d8b8227d169"
       ],
       "Story: Download the launcher and Pixel image for a version / The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies": [
-        "1a5863db2243",
+        "8c0983a153d1",
         "f4125c717718",
-        "7d3a45c49bce"
+        "d01909c1c43f"
       ],
       "## Story: Read back a phone that updated itself": [
         "eb3a9defc058"
@@ -12272,7 +12272,7 @@
       "Story: Update an Alpha Pixel by cable, and get back / Alpha has one update channel, stable, for alpha_stallion_phone on stallion, and refuses downgrades": [
         "f7d302d0a271",
         "40a5955fc46d",
-        "7064e8abe158"
+        "60ee128a99e9"
       ],
       "Story: Update an Alpha Pixel by cable, and get back / A launcher replaced by cable on a pilot phone passes only as Pilot says: the run recorded, and the agent back": [
         "89abab824d21",

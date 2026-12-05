@@ -16,7 +16,7 @@ export type PixelPublication = {
 type Claim = { readonly schema: 1; readonly parent: string; readonly publication: PixelPublication };
 type Pointer = { readonly ota: string; readonly manifest: Readonly<Record<string, unknown>> };
 type Receipts = {
-  readonly read: (name: string) => Promise<unknown | undefined>;
+  readonly read: (name: string) => Promise<unknown>;
   readonly create: (name: string, value: unknown) => Promise<void>;
 };
 type Port = {

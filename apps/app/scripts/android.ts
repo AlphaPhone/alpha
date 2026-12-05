@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { generateAndroidHost, stageRuntimePayload } from "@elizaos/os";
-import { packagedWorkflowWorker, prepared } from "@repo/eliza-harness";
+import { packagedWorkflowWorker, pinBranchMembership, prepared } from "@repo/eliza-harness";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
@@ -135,11 +135,9 @@ export function pinProblems(): Problem[] {
   if (unexpectedDirtyLines(checkout, /^\?\? (?:\.alpha\/|.*\/\.cxx\/)/).length > 0) {
     problems.push({ input: ".eliza", problem: "the pinned checkout has edits or untracked files", fix: "Never edit the pinned checkout; land the change upstream and repin" });
   }
-  try {
-    git(checkout, "merge-base", "--is-ancestor", commit, "refs/remotes/origin/develop");
-  } catch {
-    problems.push({ input: "eliza.lock.json", problem: `${commit} is not on eliza's origin/develop in ${checkout}`, fix: `git -C ${checkout} fetch origin develop, then pin a commit it holds` });
-  }
+  const membership = pinBranchMembership({ root: checkout, commit });
+  if (membership === "absent") problems.push({ input: "eliza.lock.json", problem: `${commit} is not on eliza's upstream develop`, fix: "Pin a reviewed commit reached by eliza develop" });
+  if (membership === "unavailable") problems.push({ input: "eliza.lock.json", problem: `Cannot verify the upstream develop history for ${commit}`, fix: "Restore access to the upstream in eliza.lock.json and retry" });
   return problems;
 }
 

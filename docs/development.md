@@ -214,6 +214,32 @@ off (`os_update_enabled = false`, every image until the
 [OS enrollment](#os-updater-enrollment-on-gcp) is recorded) reads no OS channel, and `ota device`
 reports `updater-disabled`.
 
+To verify an unattended launcher update on a physical Pixel, use the workstation
+that has the phone on ADB. Set `ANDROID_SERIAL` to that Pixel's serial from
+`adb devices -l`. After the one-time Settings update on v1174, capture a baseline
+while the phone still runs the earlier version. Keep the receipts private.
+
+```sh
+evidence=$(mktemp -d)
+pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended --record "$evidence/before.json"
+```
+
+Leave the phone on unmetered Wi-Fi and use Home normally. Leave the Update
+control untouched. Once the installed version advances, collect Android's
+completed installer session on the same phone and Android user.
+
+```sh
+pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended \
+  --before "$evidence/before.json" --record "$evidence/after.json"
+jq -e '.observed.installerWindow.deviceClass == "Device" and .passed == true
+  and .unattended.method == "Automatic" and .unattended.confirmation == "WithoutConfirmation"
+  and .unattended.requireUserAction == "NOT_REQUIRED"' "$evidence/after.json"
+```
+
+The second receipt checks the signed public APK and the install session's
+record of an automatic Alpha request with zero user confirmation. The
+[physical recovery procedure](#os-updater-enrollment-on-gcp) covers system updates.
+
 `emulator-e2e` needs two debuggable builds signed with one key, the newer with the higher version
 code; it serves them from a local HTTPS channel and checks four paths on an emulator: a silent
 update in front, a screen-off worker that resumes a broken download and updates, a worker that
@@ -274,9 +300,12 @@ The versioned release stays a draft while the Pixel assets are outstanding.
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
 service-account and workload identity administration, project and artifact-bucket IAM, and
 network provisioning access in `alpha-aosp-lab-20261024` (project number `484320254111`).
-Use a project-authorized Google session and authenticated Terraform Application Default
-Credentials, for example `gcloud auth application-default login` on an administrator's
-workstation. Runtime authentication uses GitHub OIDC. The existing five secrets in the
+Use a project-authorized Google session and Terraform Application Default Credentials.
+For a new release administrator session, use `gcloud auth application-default login --disable-quota-project`.
+Terraform reads the administrator's email for Compute quota
+requests. A quota-project override on Google's identity endpoint can leave that
+contact empty and cause Google to reject the increase. Runtime authentication uses
+GitHub OIDC. The existing five secrets in the
 protected GitHub `release` environment supply both enrolled identities. They stay out of
 Terraform, service-account JSON files, VM metadata, and the host images.
 Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
@@ -391,7 +420,8 @@ gh workflow run pixel-host.yml --repo AlphaPhone/alpha --ref main \
 Apply the module with:
 
 ```bash
-export TF_WORKSPACE=default GOOGLE_CLOUD_QUOTA_PROJECT=alpha-aosp-lab-20261024
+export TF_WORKSPACE=default
+unset GOOGLE_CLOUD_QUOTA_PROJECT
 terraform -chdir=infra/pixel-release init -reconfigure -backend-config=bucket=alpha-aosp-lab-20261024-pixel-tfstate
 terraform -chdir=infra/pixel-release state list
 terraform -chdir=infra/pixel-release plan -out=pixel.tfplan
@@ -445,13 +475,15 @@ gone. Repeating it on an already-cleaned bake succeeds.
 )
 ```
 
-The Pixel project has the build, signing and read-only download publisher
-identities from [the GCP bootstrap](https://github.com/AlphaPhone/alpha/issues/672).
-On a handoff workstation, run `terraform plan` against the existing backend to see
-any outstanding changes. The publisher's
-GitHub identity is restricted to the main OS publication workflow in the
-protected `release` environment. Its storage grant permits reads of the
-delivered APK, signed OTA, fastboot image and public AVB key.
+The Pixel project has separate build, signing and publication identities from
+[the GCP bootstrap](https://github.com/AlphaPhone/alpha/issues/672). On a handoff
+workstation, run `terraform plan` against the existing backend to see outstanding
+changes. The publisher's GitHub identity is restricted to the main OS publication
+workflow in the protected `release` environment. It reads the delivered APK,
+signed OTA, fastboot image, public AVB key and signed release record. Its separate
+history grant permits creating and reading JSON receipts under
+`pixel-stable-publications/v1/` in the private artifact bucket. Each receipt binds
+a stable publication to its predecessor and lets an interrupted run resume.
 
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
