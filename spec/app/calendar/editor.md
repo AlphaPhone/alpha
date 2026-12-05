@@ -28,6 +28,12 @@ title, dates, times, location or notes, toggle All day and return to the
 calendar. The app keeps draft values on the phone and the owner saves in
 Calendar.
 
+The owner can open an existing event and use Ask Alpha to enter its
+ordinary local editor. Fields the form can change carry their fixed
+labels. Back returns to the same event and keeps any draft as Calendar
+normally does. Calendar keeps the stored and typed values on the phone.
+The owner controls Save, recurrence scope, and any conflict.
+
 ### The editor holds the form and the event it edits, the form's draft and recovery banner, the one write in flight, and what is in doubt
 
 A form is for a new event or for an existing one, on screen or kept aside.

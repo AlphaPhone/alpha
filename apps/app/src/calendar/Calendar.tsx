@@ -816,15 +816,20 @@ function Access({ runtime }: CalendarProps) {
 function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; today: number; inert?: boolean }) {
   const view = useView(runtime);
   const asks = useMemo(() => eventAsks(row), [row]);
-  const editor = useEditor(runtime, useMemo(() => enabledOf(asks.all), [asks]), shallow);
+  const editor = useEditor(runtime, useMemo(() => {
+    const permitted = enabledOf(asks.all);
+    return (state: Editor.Editor | undefined) => [state?.owner, ...permitted(state)] as const;
+  }, [asks]), shallow);
   const uncertain = useEditor(runtime, useMemo(() => latchedOn(row.id), [row.id])).state;
   const held = useHeld(runtime);
   const shown = useShown(runtime);
   const s = view.state;
   if (!s || uncertain === undefined || !held.state) return null;
-  const close = () => void view.send({ type: "closeEvent" });
+  const closing = { type: "closeEvent" } as const;
+  const close = () => void view.send(closing);
   const { edit, going, maybe } = asks;
-  const allowed = (event: Editor.Event) => editor.state[asks.all.indexOf(event)] === true;
+  const [editorOwner, ...allowedActions] = editor.state;
+  const allowed = (event: Editor.Event) => allowedActions[asks.all.indexOf(event)] === true;
   const deletable = row.editable && managedDeleteOffered(row.managed) && row.cancel !== "NoCancellation";
   const remove = (reach: Reach) => {
     const asked = { type: "askDelete", id: row.id, reach, revision: row.revision } as const;
@@ -837,6 +842,8 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
   const androidView = { type: "openInAndroidCalendar" } as const;
   const editingInAndroid = row.source === "Phone" && deviceRoute(true, false, false, false, row.allDay, false, row.recurring) !== "DirectSave";
   const editing = row.editable && !editingInAndroid && allowed(edit);
+  const thinDetail = !inert && view.can(closing);
+  const thinEdit = thinDetail && s.detail === "Showing" && editing && !row.recurring && editorOwner === s.owner;
   const deletes: ReadonlyArray<{ label: string; act: (() => void) | undefined }> = row.cancel === "DeclineInvitation" ? [] : [
     { label: row.recurring ? "Delete this one" : "Delete", act: one },
     { label: "Delete this and following", act: following },
@@ -849,11 +856,14 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
     !row.editable ? "Read-only calendar" : null,
   ].filter((text) => text !== null).map((text) => <div key={text} className="mt-3 text-sm leading-plain text-muted-foreground">{text}</div>);
   return (
-    <CalendarEventPage className={launcherTop} inert={inert} title={row.title || "Untitled event"} onBack={close} when={interval(row)} day={dayName(civilDay(row.begin), today)}
+    <CalendarEventPage className={launcherTop} inert={inert} title={row.title || "Untitled event"} onBack={close}
+      data-alpha-thin-layer={thinDetail ? "calendar-event-detail" : undefined}
+      data-alpha-thin-ready={thinDetail ? JSON.stringify([s.owner, row.source, row.id, row.revision]) : undefined}
+      backLayer={thinDetail ? "calendar-day" : undefined} when={interval(row)} day={dayName(civilDay(row.begin), today)}
       source={row.source === "Phone" ? "Phone calendar" : calendarName(shown.calendarLabel(row.calendarId, row.grantId, row.accountEmail, row.calendarSummary))} repeat={row.repeat} dot={stripe(row)} notes={row.notes}
       actions={menu ? (
-        <CalendarEventMenu items={[
-          ...(editing ? [{ label: "Edit", name: "Edit event", onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
+        <CalendarEventMenu thinLayer={thinEdit ? "calendar-event-actions" : undefined} items={[
+          ...(editing ? [{ label: "Edit", name: "Edit event", thinDestination: thinEdit ? "calendar-edit-event" : undefined, onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
           ...deletes.flatMap(({ label, act }) => (act ? [{ label, onSelect: act }] : [])),
         ]} />
       ) : null}>
@@ -1260,12 +1270,16 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const blank = fields.title.trim() === "";
   const plain: Editor.Event = { type: "editTitle", blank };
   const canEdit = editor.can(plain);
-  const thinDraft = e.form === "NewEvent" && !reminder && canEdit && editor.can({ type: "close" });
+  const thinNew = e.form === "NewEvent" && !reminder && canEdit && editor.can({ type: "close" });
   const change = (next: Fields, edit: Editor.Event) => {
     setFields(next);
     void runtime.runPromise(typed(next, edit));
   };
   const editingRow = e.form === "EditEvent" && e.target > 0 ? (shown.find(e.target) ?? shown.lastSeen(e.target)) : undefined;
+  const returnsToEvent = editingRow !== undefined && view.state?.open === editingRow.id && shown.find(editingRow.id) !== undefined;
+  const thinEdit = returnsToEvent && e.owner === viewOwner && editingRow?.revision === e.revision
+    && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
+  const thinDraft = thinNew || thinEdit;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
   const timing = (begin: number, end: number): Editor.Event => ({ type: "setTiming", start: begin, end });
   const retime = (begin: number, end: number) => {
@@ -1378,8 +1392,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   };
   return (
     <CalendarFormPage className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
-      data-alpha-thin-layer={thinDraft ? "calendar-new-event" : undefined}
-      backLayer={thinDraft ? view.state?.overlay === "Search" ? "calendar-search" : "calendar-day" : undefined}
+      data-alpha-thin-layer={thinEdit ? "calendar-edit-event" : thinNew ? "calendar-new-event" : undefined}
+      backLayer={thinEdit ? "calendar-event-detail" : thinNew ? view.state?.overlay === "Search" ? "calendar-search" : "calendar-day" : undefined}
+      backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
       {noAccess ? (
         <CalendarNotice tone="caution" className="mx-6" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>
@@ -1419,10 +1434,10 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         </>
       ) : null}
       <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
-      <CalendarFormTitle value={fields.title} data-alpha-thin-control="" disabled={!editor.can({ type: "editTitle", blank: false })}
+      <CalendarFormTitle value={fields.title} data-alpha-thin-control={thinDraft ? "" : undefined} disabled={!editor.can({ type: "editTitle", blank: false })}
         onChange={(input) => change({ ...fields, title: input.target.value }, { type: "editTitle", blank: input.target.value.trim() === "" })} />
       {reminder && e.form === "NewEvent" ? <div aria-label="Selected event date" aria-live="polite" className="px-6 pt-2 text-sm text-muted-foreground">{fullDate.format(dateOf(startDay))}</div> : null}
-      <CalendarFormDate label="Date" aria-label="Calendar date" data-alpha-thin-control="" value={dateValue(fields.begin)} disabled={locked || !canEdit}
+      <CalendarFormDate label="Date" aria-label="Calendar date" data-alpha-thin-control={thinDraft ? "" : undefined} value={dateValue(fields.begin)} disabled={locked || !canEdit}
         onChange={(input) => moveStartTo(toDay(input.target.value))} />
       <CalendarDayChips days={chips} />
       {locked && editingRow ? <CalendarNotice className="mx-6">{`${interval(editingRow)} · Time locked (DST)`}</CalendarNotice> : null}
@@ -1432,12 +1447,12 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
             length={length} lengthMinutes={lengthMinutes} setWall={setWall} setWallError={setWallError} retime={retime} startAt={startAt} lasting={lasting} />
         )}
         {!reminder ? <>
-        <CalendarFieldRow icon={<MapPin />} aria-label="Location" data-alpha-thin-control="" placeholder="Location" value={fields.place} disabled={!canEdit}
+        <CalendarFieldRow icon={<MapPin />} aria-label="Location" data-alpha-thin-control={thinDraft ? "" : undefined} placeholder="Location" value={fields.place} disabled={!canEdit}
           onChange={(input) => change({ ...fields, place: input.target.value }, plain)} />
         <CalendarFormCard className="h-14 flex-row items-center gap-3.5 pr-3 pl-4">
           <CalendarIcon aria-hidden className="size-5.5 shrink-0 text-muted-foreground" />
           <span className="grow text-body leading-plain">All day</span>
-          <CalendarSwitch aria-label="All day" data-alpha-thin-control="" checked={fields.allDay} disabled={locked || editingPhone || !editor.can(toggleAllDayEvent)} onCheckedChange={toggleAllDay} />
+          <CalendarSwitch aria-label="All day" data-alpha-thin-control={thinNew ? "" : undefined} checked={fields.allDay} disabled={locked || editingPhone || !editor.can(toggleAllDayEvent)} onCheckedChange={toggleAllDay} />
         </CalendarFormCard>
         {offersVideo ? (
           <CalendarFormCard className="h-14 flex-row items-center gap-3.5 pr-3 pl-4">
@@ -1462,7 +1477,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
             <CalendarIcon aria-hidden className="size-4.5" />Calendar<ChevronRight aria-hidden className="size-4 text-muted-foreground" />
           </button>
         ) : null}
-        <CalendarNotesField icon={<TextAlignStart />} aria-label="Notes" data-alpha-thin-control="" placeholder="Notes" value={fields.notes} disabled={!canEdit}
+        <CalendarNotesField icon={<TextAlignStart />} aria-label="Notes" data-alpha-thin-control={thinDraft ? "" : undefined} placeholder="Notes" value={fields.notes} disabled={!canEdit}
           onChange={(input) => change({ ...fields, notes: input.target.value }, plain)} />
       </div>
     </CalendarFormPage>

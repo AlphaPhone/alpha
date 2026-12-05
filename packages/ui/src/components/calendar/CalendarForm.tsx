@@ -11,6 +11,10 @@ export type CalendarFormPageProps = ComponentProps<"div"> & {
   onBack: () => void;
   /** The standalone view reached by Back. */
   backLayer?: string;
+  /** The page Back returns to. */
+  backLabel?: string;
+  /** Whether to describe Save as consequential in an app-owned screen offer. */
+  thinSave?: boolean;
   /** Saves; left out while Save is off, which the button then says. */
   onSave?: () => void;
   /** The form's other actions in the header, such as Finish in Android Calendar in place of Save. */
@@ -20,14 +24,14 @@ export type CalendarFormPageProps = ComponentProps<"div"> & {
 };
 
 /** A new or changed event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1362 `class="enter"`): Back and Save, then its fields. */
-export function CalendarFormPage({ onBack, backLayer, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
+export function CalendarFormPage({ onBack, backLayer, backLabel = "Back to calendar", thinSave = false, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
   return (
     <div role="group" aria-label="Calendar draft" data-alpha-subview="calendar-form" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
       <div data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 pr-4 pl-2">
-        <CalendarHeaderAction aria-label="Back to calendar" data-alpha-thin-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
+        <CalendarHeaderAction aria-label={backLabel} data-alpha-thin-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
         <span className="grow" />
         {actions ?? (
-          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} data-consequence="outward" data-alpha-thin-control={backLayer === undefined ? undefined : ""} onClick={saving ? undefined : onSave}
+          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} data-consequence="outward" data-alpha-thin-control={thinSave ? "" : undefined} onClick={saving ? undefined : onSave}
             className={cn(focusRing, "h-13 min-w-13 rounded-action px-4.5 text-base leading-plain font-semibold transition-colors duration-base motion-reduce:transition-none",
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
