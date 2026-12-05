@@ -687,6 +687,9 @@ pure val fair_captured = "weak"
 
 ### A recording starts in Video mode over a ready preview, with sound only when the microphone is allowed
 
+If the owner asks Alpha to press Record without sound in the microphone
+prompt, the recording starts only after the owner reviews that press.
+
 ```quint
 pure def canStartRecording(s: Camera, sound: bool, by: Actor): bool =
   by == Owner and ready(s) and s.mode == Video and free(s) and F::canStart(s.film)
