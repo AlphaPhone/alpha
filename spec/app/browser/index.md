@@ -171,8 +171,10 @@ and leaving the Browser come after, in [Address](./address.md) and the
 
 For a normal Android tab that has committed a secure page, Ask Alpha can
 press Tabs and return with Back to page while the same tab and page visit
-remain current. Those controls have fixed labels. The offer withholds the
-tab count, card titles, addresses and page content.
+remain current. The switcher offers New tab when a normal tab can be
+opened. It opens the new tab's blank address editor and keeps the existing
+tabs and their pages. Those controls have fixed labels. The offer
+withholds the tab count, card titles, addresses and page content.
 
 On that same loaded tab the standalone Browser offers Edit address. The
 owner's address editor offers Address, Clear address and Cancel editing for

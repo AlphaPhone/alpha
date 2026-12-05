@@ -205,6 +205,26 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, offered.replace("\"label\":\"Address\"", "\"label\":\"Address\",\"value\":\"https://example.test/private\"")));
     }
 
+    @Test public void admitsOnlyThePublicBrowserSwitcherControls() {
+        var policy = AlphaSuitePolicy.defaults();
+        var browser = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(browser.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-switcher","revision":8,
+             "controls":[{"role":"button","label":"Back to page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"New tab","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var switcher = ThinNotesObservation.offer(browser, offered);
+        assertNotNull(switcher);
+        assertEquals("Tabs", switcher.publicTitle());
+        assertEquals(List.of("Back to page", "New tab"), switcher.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(browser, offered.replace("New tab", "New private tab")));
+        assertNull(ThinNotesObservation.offer(browser, offered.replace("New tab", "Close current tab")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """
