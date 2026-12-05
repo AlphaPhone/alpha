@@ -40,7 +40,7 @@ export function ListEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha>
+      <DialogContent closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha data-alpha-thin-layer="reminders-list-draft">
         <DialogTitle>{initial ? "Edit list" : "New list"}</DialogTitle>
         <div className="flex flex-col gap-4">
           <div className="flex justify-center">
@@ -52,6 +52,7 @@ export function ListEditorDialog({
             <Label htmlFor="reminder-list-name">Name</Label>
             <Input
               id="reminder-list-name"
+              data-alpha-thin-control=""
               value={name}
               placeholder="List name"
               onChange={(event) => setName(event.target.value)}
@@ -66,6 +67,7 @@ export function ListEditorDialog({
                   key={swatch}
                   type="button"
                   aria-label={listColorLabel(swatch)}
+                  data-alpha-thin-control=""
                   aria-pressed={color === swatch}
                   onClick={() => setColor(swatch)}
                   className={cn(
@@ -95,6 +97,7 @@ export function ListEditorDialog({
                   size="sm"
                   className="min-h-11"
                   aria-label={listIconLabel(choice)}
+                  data-alpha-thin-control=""
                   aria-pressed={icon === choice}
                   onClick={() => setIcon(choice)}
                 >
@@ -104,8 +107,8 @@ export function ListEditorDialog({
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="button" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" variant="secondary" data-alpha-thin-control="reminders-lists" onClick={onClose}>Cancel</Button>
+            <Button type="button" data-alpha-thin-control="" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
           </div>
         </div>
       </DialogContent>

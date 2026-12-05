@@ -547,10 +547,15 @@ which mailbox folder to show. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
-content. The native Alpha OS Settings hub offers its visible Phone Use &
-APK Control, Notification summaries, Sandboxed Google Play, and Themes &
+content.
+The native Alpha OS Settings hub offers its visible Phone Use & APK
+Control, Notification summaries, Sandboxed Google Play, and Themes &
 navigation links as navigation buttons. Settings authorization stays at
 the owner surface.
+The Files naming cards can offer their name field and cancellation.
+Creating a folder or confirming a rename is consequential. Reminders
+can open a new-list draft and fill its name or choose its color or icon.
+Creating or saving the list is consequential.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. The same

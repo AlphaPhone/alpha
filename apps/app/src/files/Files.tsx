@@ -297,17 +297,17 @@ export function Files({ runtime, alpha }: FilesProps) {
   const canDetails = firstPicked !== undefined && picked.length === 1 && owner({ type: "showDetails", target: firstPicked.id });
   return (
     <section aria-label="Files" className={frame}>
-      <div key={atTop ? "top" : "folder"} inert={previewing} className={cn("flex min-h-0 flex-1 flex-col", !atTop && "motion-safe:animate-rise")}>
+      <div key={atTop ? "top" : "folder"} inert={previewing} data-alpha-thin-layer="files-library" className={cn("flex min-h-0 flex-1 flex-col", !atTop && "motion-safe:animate-rise")}>
         <AppHeader title={title} detail={selecting || !atTop} className={cn(selecting || !atTop ? cn("[&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0", launcherInnerHeader) : launcherFirstHeader, selecting && "[&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light")} leading={selecting && (choosing || owner({ type: "cancelSelection" })) ? <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}><X /></Button> : atTop ? firstBack : back}>
           {selecting && canDetails && <Button variant="ghost" size="icon" aria-label="Details" onClick={() => tell({ type: "showDetails", target: firstPicked.id })}><Info /></Button>}
           {selecting && owner({ type: "selectAll" }) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell({ type: "selectAll" })}>Select all</Button>}
           {!selecting && showTools && (
             <Menu>
-              <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
-              <MenuContent {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
+              <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
+              <MenuContent data-alpha-thin-layer="files-options" {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
                 {canScan && <MenuItem className={topRow} onSelect={() => void runtime.runPromise(startScan())}>Scan document</MenuItem>}
                 {canPick && <MenuItem className={topRow} onSelect={() => void recent.send(pickFile, From.owner)}>Open and remember a file</MenuItem>}
-                {makeFolder && <MenuItem className={atTop ? topRow : optionRow} onSelect={newFolder}>{!atTop && <Plus />}New folder</MenuItem>}
+                {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-thin-control="files-new-folder" onSelect={newFolder}>{!atTop && <Plus />}New folder</MenuItem>}
                 {!atTop && owner(changeLayout) && <MenuItem className={optionRow} onSelect={() => tell(changeLayout)}>{grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}</MenuItem>}
                 {!atTop && sorts.map(([order, reversed, name, Icon]) => owner({ type: "sortBy", order }) && (
                   <MenuItem key={name} aria-checked={state.order === order && state.reversed === reversed} className={sortRow} onSelect={() => sortTo(order, reversed)}>
@@ -412,7 +412,7 @@ function actionsOf({ owner, tell, chosenCount, setDestination, rename }: {
     { label: "Share", icon: <Share2 />, onPress: owner({ type: "openShare", mail: false }) ? () => tell({ type: "openShare", mail: false }) : undefined },
     { label: "Move", icon: <FolderInput />, onPress: moveOrCopy("move") },
     { label: "Copy", icon: <Copy />, onPress: moveOrCopy("copy") },
-    { label: "Rename", icon: <Pencil />, onPress: owner({ type: "begin", work: "Rename", name: unnamed }) ? rename : undefined },
+    { label: "Rename", icon: <Pencil />, thinLayer: "files-rename", onPress: owner({ type: "begin", work: "Rename", name: unnamed }) ? rename : undefined },
     { label: "Delete", icon: <Trash2 />, onPress: owner({ type: "askToDelete" }) ? () => tell({ type: "askToDelete" }) : undefined },
   ].filter((action) => action.onPress !== undefined || (chosenCount === 0 && action.label !== "Rename"));
 }
@@ -506,6 +506,7 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
       </FilesCard>
       <FilesCard
         screen="draft"
+        thinDraft={naming?.destinationRead === undefined ? { layer: naming?.work === "Rename" ? "files-rename" : "files-new-folder", back: "files-library" } : undefined}
         open={naming !== undefined}
         onOpenChange={(open) => { if (!open) setNaming(undefined); }}
         title={naming?.work === "Rename" ? "Rename" : "New folder"}
@@ -517,6 +518,7 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
         <form onSubmit={(event) => { event.preventDefault(); submitName(); }}>
           <Input
             aria-label="Name"
+            data-alpha-thin-control=""
             maxLength={255}
             value={naming?.name ?? ""}
             invalid={namingEvent !== undefined && namingEvent.name !== "" && namingEvent.name !== renamedFrom && (validFileName(namingEvent.name) === undefined || !owner(namingEvent))}

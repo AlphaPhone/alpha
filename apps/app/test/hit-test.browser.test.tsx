@@ -17,6 +17,24 @@ import "../src/main.css";
 
 afterEach(closeAll);
 
+function thinBridge(): ThinWebScreenBridge | undefined {
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  return host.alphaThinScreen;
+}
+
+function thinOffer() {
+  return thinBridge()?.read()?.offer;
+}
+
+async function actThin(label: string, value?: string) {
+  const requested = thinOffer()?.controls.find((control) => control.label === label && (control.role === "field") === (value !== undefined));
+  expect(requested?.id).toBeDefined();
+  const id = requested?.id ?? "";
+  const outcome = thinBridge()?.perform(id, value);
+  await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome).toBe("applied");
+  return id;
+}
+
 function centerOf(element: Element): { x: number; y: number } {
   const rect = element.getBoundingClientRect();
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -210,28 +228,23 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
-    const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-    const read = () => host.alphaThinScreen?.read()?.offer;
     const add = page.getByRole("button", { name: "Add city", exact: true });
     await expect.element(add).toBeVisible();
-    await expect.poll(() => read()?.layer).toBe("clock-world");
-    const opening = read()?.controls.find(({ role, label }) => role === "button" && label === "Add city")?.id ?? "";
-    const outcome = host.alphaThinScreen?.perform(opening);
-    await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(opening) : outcome).toBe("applied");
+    await expect.poll(() => thinOffer()?.layer).toBe("clock-world");
+    await actThin("Add city");
 
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
     await expect.element(search).toBeVisible();
-    const picker = read();
+    const picker = thinOffer();
     expect(picker).toMatchObject({ view: "clock", layer: "clock-add-city", controls: [
       { id: expect.any(String), role: "field", label: "Search cities" },
     ] });
-    const field = picker?.controls[0]?.id ?? "";
-    expect(host.alphaThinScreen?.perform(field, "Tokyo")).toBe("applied");
+    const field = await actThin("Search cities", "Tokyo");
     await expect.element(search).toHaveValue("Tokyo");
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
-    expect(JSON.stringify(read())).not.toContain("Tokyo");
-    expect(host.alphaThinScreen?.perform(field, "London")).toBe("refused");
+    expect(JSON.stringify(thinOffer())).not.toContain("Tokyo");
+    expect(thinBridge()?.perform(field, "London")).toBe("refused");
 
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
@@ -242,16 +255,6 @@ describe("Browser hit-test", () => {
   // spec/app/inbox/index.md, "Story: See my mail"
   it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     await page.viewport(390, 844);
-    const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-    const read = () => host.alphaThinScreen?.read()?.offer;
-    const act = async (label: string) => {
-      const target = read()?.controls.find((control) => control.label === label);
-      expect(target?.id).toBeDefined();
-      const id = target?.id ?? "";
-      const outcome = host.alphaThinScreen?.perform(id);
-      await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
-    };
-
     const workflows = { ...scene(), phone: true };
     const opened = await openOver(fakeWorld(workflows), only("view:Workflows", "notice"), {
       world: workflows, surface: { mode: "app", view: "Workflows" },
@@ -259,33 +262,33 @@ describe("Browser hit-test", () => {
     const rows = page.getByRole("list", { name: "Workflows", exact: true });
     const monthly = rows.getByText("Monthly statement", { exact: true });
     await expect.element(monthly).toBeVisible();
-    await act("Filter workflows");
+    await actThin("Filter workflows");
     const filters = page.getByRole("dialog", { name: "Filter workflows", exact: true });
     await expect.element(filters).toBeVisible();
-    expect(read()).toMatchObject({ view: "workflows", layer: "workflows-filters", controls: expect.arrayContaining([
+    expect(thinOffer()).toMatchObject({ view: "workflows", layer: "workflows-filters", controls: expect.arrayContaining([
       expect.objectContaining({ role: "option", label: "Prompts" }),
     ]) });
-    await act("Prompts");
-    await act("Done");
+    await actThin("Prompts");
+    await actThin("Done");
     await expect.element(filters).not.toBeInTheDocument();
     await expect.element(monthly).not.toBeInTheDocument();
     await expect.element(rows.getByText("Desk check", { exact: true })).toBeVisible();
-    await act("Filter workflows");
-    await act("All types");
-    await act("Done");
+    await actThin("Filter workflows");
+    await actThin("All types");
+    await actThin("Done");
 
     await monthly.click();
     await page.getByRole("button", { name: "Workflow actions", exact: true }).click();
     const remove = page.getByRole("menuitem", { name: "Remove workflow", exact: true });
     await expect.element(remove).toBeVisible();
-    expect(read()).toMatchObject({ layer: "workflows-actions", controls: [
+    expect(thinOffer()).toMatchObject({ layer: "workflows-actions", controls: [
       { role: "button", label: "Remove workflow", consequence: "destructive" },
     ] });
-    expect(read()?.controls[0]?.id).toBeUndefined();
+    expect(thinOffer()?.controls[0]?.id).toBeUndefined();
     await remove.click();
     const review = page.getByRole("group", { name: "Review workflow change", exact: true });
     await expect.element(review).toBeVisible();
-    expect(read()).toBeUndefined();
+    expect(thinOffer()).toBeUndefined();
     expect(workflows.workflows.changes).toEqual([]);
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
     await opened.close();
@@ -296,17 +299,66 @@ describe("Browser hit-test", () => {
     await expect.element(more).toBeEnabled();
     const privateMail = inbox.inbox.mail[0]?.card.subject;
     expect(privateMail).toBeDefined();
-    expect(JSON.stringify(read())).not.toContain(privateMail);
-    await act("More folders");
+    expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
+    await actThin("More folders");
     const draft = page.getByRole("menuitemradio", { name: "Drafts", exact: true });
     await expect.element(draft).toBeVisible();
-    expect(read()).toMatchObject({ view: "inbox", layer: "inbox-folders", controls: expect.arrayContaining([
+    expect(thinOffer()).toMatchObject({ view: "inbox", layer: "inbox-folders", controls: expect.arrayContaining([
       expect.objectContaining({ role: "option", label: "Drafts" }),
     ]) });
-    await act("Drafts");
+    await actThin("Drafts");
     await expect.element(page.getByRole("button", { name: "Drafts, more folders", exact: true })).toBeVisible();
     expect(inbox.inbox.changes).toEqual([]);
-    expect(JSON.stringify(read())).not.toContain(privateMail);
+    expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
+  });
+
+  // spec/app/files/index.md, "Story: Change my files"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+  it('Works standalone naming drafts (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    await page.viewport(390, 844);
+    const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
+      const dialog = page.getByRole("dialog", { name: heading, exact: true });
+      const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+      await expect.element(name).toBeVisible();
+      expect(thinOffer()).toMatchObject({ layer });
+      await actThin("Name", value);
+      await expect.element(name).toHaveValue(value);
+      if (choice) {
+        await actThin(choice);
+        await expect.element(dialog.getByRole("button", { name: choice, exact: true })).toHaveAttribute("aria-pressed", "true");
+      }
+      const offer = thinOffer();
+      expect(JSON.stringify(offer)).not.toContain(value);
+      expect(offer?.controls.find((control) => control.label === label)).toEqual({ role: "button", label, consequence: "outward" });
+      await actThin("Cancel");
+      await expect.element(dialog).not.toBeInTheDocument();
+    };
+
+    const library = { ...scene(), phone: true };
+    const paths = () => library.files.stored.map(({ volume, path }) => [volume, path]);
+    const original = paths();
+    const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
+    await expect.element(page.getByRole("button", { name: "Files tools", exact: true })).toBeVisible();
+    await actThin("Files tools");
+    await actThin("New folder");
+    await checkDraft("New folder", "files-new-folder", "Create", "Weekend plans");
+
+    for (const label of ["Internal storage", "Download", "beach.jpg"]) {
+      await page.getByRole("button", { name: label, exact: true }).click();
+    }
+    await expect.element(page.getByRole("button", { name: "Rename beach.jpg", exact: true })).toBeVisible();
+    await actThin("Rename beach.jpg");
+    await checkDraft("Rename", "files-rename", "Rename", "dunes.jpg");
+    expect(paths()).toEqual(original);
+    await filesApp.close();
+
+    const reminder = { ...scene(), phone: true };
+    const reminderLists = () => reminder.reminders.lists.map(({ id, name }) => [id, name]);
+    const originals = reminderLists();
+    await openOver(fakeWorld(reminder), only("view:Reminders", "notice"), { world: reminder, surface: { mode: "app", view: "Reminders" } });
+    await expect.element(page.getByRole("button", { name: "New list", exact: true })).toBeVisible();
+    await actThin("New list");
+    await checkDraft("New list", "reminders-list-draft", "Create list", "Weekend errands", "Rose");
+    expect(reminderLists()).toEqual(originals);
   });
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
