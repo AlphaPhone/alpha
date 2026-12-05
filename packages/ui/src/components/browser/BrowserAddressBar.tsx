@@ -14,7 +14,7 @@ export type BrowserAddressBarProps = {
   /** Stops editing and uncovers the page. */
   onCancel?: () => void;
   /** The standalone control that returns from this address draft. */
-  thinAddress?: { readonly returnTo: "browser-blank" }
+  thinAddress?: { readonly returnTo: "browser-blank"; readonly tab: number }
     | { readonly returnTo: "browser-page"; readonly visit: string; readonly revision: number;
       readonly fieldRef: RefCallback<HTMLInputElement>; readonly clearRef: RefCallback<HTMLButtonElement>;
       readonly cancelRef: RefCallback<HTMLButtonElement> };
@@ -37,6 +37,7 @@ export function BrowserAddressBar({ leading, value, onValueChange, onSubmit, onC
   }, [fieldRef]);
   return (
     <header data-host-chrome="" data-alpha-thin-layer={thinAddress?.returnTo === "browser-blank" ? "browser-address" : undefined}
+      data-alpha-browser-address-tab={thinAddress?.returnTo === "browser-blank" ? thinAddress.tab : undefined}
       data-alpha-draft-revision={loaded?.revision} className="relative z-10 flex h-13 shrink-0 items-center bg-background pr-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:h-14 in-data-[alpha-launcher]:gap-0.5 in-data-[alpha-launcher]:px-1.5">
       <div className="flex shrink-0 in-data-[alpha-launcher]:hidden [&>button]:size-13 [&>button]:rounded-lg">{leading}</div>
       <form role="search" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}

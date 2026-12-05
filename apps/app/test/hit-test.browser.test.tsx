@@ -2313,7 +2313,7 @@ describe("Browser hit-test", () => {
   it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    const loadedUrl = "https://example.com/browser-fixture";
+    const loadedUrl = "https://example.com/browser-fixture?search=retained-search";
     const loadedTitle = "Fixture article title";
     const loadedContent = "Fixture article content";
     const privateUrl = "https://private.example.com/private-fixture";
@@ -2420,7 +2420,8 @@ describe("Browser hit-test", () => {
 
     const loadedControls = (layer: string, label: string) => {
       const offered = thinOffer();
-      const labels = layer === "browser-page" ? ["Edit address", label, "Menu"] : [label];
+      const labels = layer === "browser-page" ? ["Edit address", label, "Menu"]
+        : layer === "browser-switcher" ? [label, "New tab"] : [label];
       expect(offered).toMatchObject({ view: "browser", layer });
       expect(offered?.controls.map(({ role, label }) => ({ role, label }))).toEqual(labels.map((label) => ({ role: "button", label })));
       expect(offered?.controls.every(({ id }) => typeof id === "string")).toBe(true);
@@ -2431,12 +2432,43 @@ describe("Browser hit-test", () => {
     };
     const menu = page.getByRole("button", { name: "Menu", exact: true });
     const menuPanel = page.getByRole("dialog", { name: "Browser menu", exact: true });
+    const tabsButton = page.getByRole("button", { name: /^Tabs, [0-9]+ open$/u });
+    const newTab = () => {
+      const control = document.querySelector('button[aria-label="New tab"]');
+      if (!control) throw new Error("The switcher's New tab button is missing");
+      return page.elementLocator(control);
+    };
+    const backToPage = page.getByRole("button", { name: "Back to page", exact: true });
+    const returnToLoaded = async () => {
+      await cancelAddress.click();
+      await expect.element(tabsButton).toHaveAttribute("aria-label", "Tabs, 3 open");
+      await tabsButton.click();
+      await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Close current tab", exact: true }).click();
+      await backToPage.click();
+      await expect.element(editAddress).toBeVisible();
+      await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+      expect(visits()).toEqual(before);
+    };
     const libraryLabel = "Library, bookmarks and history";
     await expect.element(menu).toBeVisible();
     loadedControls("browser-page", "Tabs");
     await actThin("Tabs");
     await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
     loadedControls("browser-switcher", "Back to page");
+    const priorNew = thinOffer()?.controls.find(({ label }) => label === "New tab")?.id;
+    await newTab().click();
+    await expect.element(address).toHaveValue("");
+    await returnToLoaded();
+    expect(priorNew).toBeTypeOf("string");
+    await tabsButton.click();
+    expect(thinBridge()?.perform(priorNew ?? "")).toBe("refused");
+    await actThin("New tab");
+    await expect.element(address).toHaveValue("");
+    expect(thinOffer()).toMatchObject({ view: "browser", layer: "browser-address" });
+    await returnToLoaded();
+
+    await actThin("Tabs");
     await actThin("Back to page");
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
     expect(visits()).toEqual(before);
@@ -2444,7 +2476,6 @@ describe("Browser hit-test", () => {
 
     const bookmarks = page.getByRole("tab", { name: "Bookmarks", exact: true });
     const history = page.getByRole("tab", { name: "History", exact: true });
-    const backToPage = page.getByRole("button", { name: "Back to page", exact: true });
     const libraryShown = async () => {
       await expect.element(bookmarks).toHaveAttribute("aria-selected", "true");
       await expect.element(backToPage).toBeEnabled();
@@ -2575,6 +2606,11 @@ describe("Browser hit-test", () => {
     await backToPage.click();
     await page.getByRole("button", { name: /^Edit address .*account\.example\.test/u }).click();
     await expect.element(address).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await cancelAddress.click();
+    await tabsButton.click();
+    await expect.element(backToPage).toBeVisible();
+    await expect.element(newTab()).toBeEnabled();
     expect(thinOffer()).toBeUndefined();
   }, 30_000);
 

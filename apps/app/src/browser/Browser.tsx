@@ -4,7 +4,7 @@ import { type BrowserPageBinding, sensitiveReadingUrl } from "@elizaos/os-bridge
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
 import { use, useCallback, useRef, useState, useSyncExternalStore } from "react";
-import { canCancelErase, canConfirmErase, canOpenTab } from "../../gen/app__browser.ts";
+import { canCancelErase, canConfirmErase, canOpenTab, openTab } from "../../gen/app__browser.ts";
 import type { Browser as State } from "../../gen/app__browser.ts";
 import { useMachine } from "../../gen/app__browser.react.ts";
 import { Machine } from "../../gen/app__browser.effect.vibe";
@@ -275,33 +275,34 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       return current() ? (anchor) => current() && root.contains(anchor) : undefined;
     });
   };
-  const currentAddressPage = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address") => {
-    if (browserRoot.current !== root || root.dataset.alphaThinReady !== loadedVisit) return false;
+  const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address" | "Switcher") => {
+    if (browserRoot.current !== root || root.dataset.alphaThinReady !== loadedVisit) return undefined;
     const [current, sharing] = runtime.runSync(Effect.all([
       Effect.flatMap(Machine, (tabs) => tabs.get()), Effect.flatMap(ShareMachine, (share) => share.get()),
     ]));
     const shown = page.runSync(Effect.flatMap(PageMachine, (model) => model.get()));
-    return !sharing.handoff.showing && review.held === undefined && current.selected === tab && current.layer === layer && current.erasing === "Kept"
+    const ready = !sharing.handoff.showing && review.held === undefined && current.selected === tab && current.layer === layer && current.erasing === "Kept"
       && shown.load === state.load && shown.phase === "Shown" && shown.secure && !shown.finding
       && tabHost.session.current(captured, idOf(current.selected));
+    return ready ? current : undefined;
   };
   const bindAddressDestination = (element: HTMLButtonElement | null, captured: BrowserPageBinding, from: "Uncovered" | "Address") => {
     if (element === null) return;
     return thinScreenDestination(element, () => {
       const root = browserRoot.current;
-      if (root === null || !currentAddressPage(root, captured, from)) return undefined;
+      if (root === null || currentLoadedVisit(root, captured, from) === undefined) return undefined;
       const to = from === "Uncovered" ? "Address" : "Uncovered";
-      return (anchor) => anchor === root && currentAddressPage(root, captured, to);
+      return (anchor) => anchor === root && currentLoadedVisit(root, captured, to) !== undefined;
     });
   };
   const bindAddressField = (input: HTMLInputElement | null) => {
     if (input === null || addressPage === undefined) return;
     return bindScreenFill(input, (text) => {
       const root = browserRoot.current;
-      if (root === null || input.value !== draft.text || !currentAddressPage(root, addressPage, "Address")) return undefined;
+      if (root === null || input.value !== draft.text || currentLoadedVisit(root, addressPage, "Address") === undefined) return undefined;
       return {
         apply: () => changeDraft(text),
-        confirmed: () => input.value === text && currentAddressPage(root, addressPage, "Address"),
+        confirmed: () => input.value === text && currentLoadedVisit(root, addressPage, "Address") !== undefined,
       };
     });
   };
@@ -314,9 +315,29 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       if (root === null || !input || editor === null) return undefined;
       const rendered = (revision: number, text: string) => root.contains(editor) && editor.contains(button)
         && button.form?.contains(input) === true && editor.dataset.alphaDraftRevision === String(revision)
-        && input.value === text && currentAddressPage(root, addressPage, "Address");
+        && input.value === text && currentLoadedVisit(root, addressPage, "Address") !== undefined;
       return rendered(draft.revision, draft.text)
         ? (anchor) => anchor === root && rendered(draft.revision + 1, "") : undefined;
+    });
+  };
+  const bindNewTab = (button: HTMLButtonElement | null) => {
+    if (button === null || loadedPage === undefined) return;
+    return thinScreenDestination(button, () => {
+      const root = browserRoot.current;
+      const before = root === null ? undefined : currentLoadedVisit(root, loadedPage, "Switcher");
+      if (before === undefined || !canOpenTab(before, "Normal")) return undefined;
+      const started = openTab(before, "Normal");
+      return (anchor) => {
+        if (anchor.getAttribute("data-alpha-browser-address-tab") !== String(started.selected)
+          || anchor.querySelector<HTMLInputElement>("input[data-alpha-thin-control]")?.value !== "") return false;
+        const current = runtime.runSync(Effect.flatMap(Machine, (tabs) => tabs.get()));
+        const retained = tabHost.session.pageBinding(tabId, { https: true });
+        const keepsOpen = current.open.length === started.open.length && started.open.every((tab) => current.open.includes(tab));
+        const keepsPrivate = current.privates.length === started.privates.length && started.privates.every((tab) => current.privates.includes(tab));
+        return current.layer === started.layer && current.selected === started.selected && current.issued === started.issued
+          && current.erasing === "Kept" && keepsOpen && keepsPrivate && retained?.revision === loadedPage.revision
+          && retained.navigation === loadedPage.navigation && retained.url === loadedPage.url;
+      };
     });
   };
   const offered: (BrowserMenuItem | false)[] = [
@@ -337,7 +358,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
           ? <BrowserAddressBar leading={leading} value={draft.text}
-              thinAddress={thinBlank ? { returnTo: "browser-blank" }
+              thinAddress={thinBlank ? { returnTo: "browser-blank", tab }
                 : addressPage !== undefined && loadedVisit !== undefined ? {
                     returnTo: "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField, clearRef: bindAddressClear,
                     cancelRef: (element) => bindAddressDestination(element, addressPage, "Address"),
@@ -407,6 +428,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
             data-alpha-thin-ready={loadedVisit} disabled={!browser.can({ type: "uncover" })} onClick={uncover}><ChevronLeft /></Button>}
           tabs={cards}
           thinTabs={thinBlank}
+          thinNew={loadedPage !== undefined && loadedLayer === "browser-switcher" ? bindNewTab : undefined}
           onPick={(one) => tell(one === tab ? { type: "uncover" } : { type: "pick", tab: one })?.()}
           onClose={(one) => tell({ type: "closeTab", tab: one, instead: one === tab ? (others.at(-1) ?? one) : tab })?.()}
           onNew={opening("Normal")}
