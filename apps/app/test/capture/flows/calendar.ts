@@ -1,12 +1,11 @@
-import { workflowSha } from "@elizaos/plugin-workflow-client";
-import { Effect } from "effect";
 import type { Page } from "playwright";
 import { agentEvent, agentRequest } from "../../fakes/calendar.ts";
 import { account } from "../../fakes/cloud.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
-import { nativeApprovalNotices, workflowNoteOffer } from "../../fakes/workflows.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import { behind } from "./shell.ts";
+import { deviceNoteWorld, deviceNoticesPhone, servePhoneRead, startStatementDeviceReview, storageFull } from "./workflows.ts";
 
 const hour = 3_600_000;
 const wide = { width: 1024, height: 768 };
@@ -343,11 +342,97 @@ function givenWords(world: Scene, { view, calendarDay, selectedObject }: Given):
   return calendarDay === undefined ? `no event and no day, in ${view ?? "Alpha"}` : `no event, only the day ${calendarDay.date}`;
 }
 
-/** Android puts Alpha behind another app, or brings it back: the WebView's page turns hidden or visible, which a headless browser's never does. */
-const behind = (page: Page, hidden: boolean) => page.evaluate((now) => {
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (now ? "hidden" : "visible") });
-  document.dispatchEvent(new Event("visibilitychange"));
-}, hidden);
+async function limitPhoneCalendar({ page, onPhone }: Capture) {
+  await onPhone((world) => { world.calendar.truncated = true; });
+  await page.addInitScript(() => {
+    const start = globalThis as { alphaCapturePrepare?: (phone: PhoneWorld) => void };
+    const before = start.alphaCapturePrepare;
+    start.alphaCapturePrepare = (phone) => {
+      before?.(phone);
+      phone.calendar.truncated = true;
+    };
+  });
+}
+
+async function dismissUndo(page: Page, after?: () => Promise<void>) {
+  for (let stale = 0; stale < 3 && (await button(page, "Undo").isVisible()); stale += 1) {
+    await button(page, "Undo").click();
+    await page.waitForTimeout(300);
+    await after?.();
+  }
+}
+
+async function askDelete(capture: Capture, title: string) {
+  await calendarOpen(capture);
+  await openEvent(capture.page, title);
+  await act(capture.page, "Delete");
+  await capture.page.getByRole("alertdialog").waitFor();
+}
+
+async function startReminder(page: Page, title: string, time: string) {
+  await newEvent(page);
+  await button(page, "Reminders").click();
+  await page.getByRole("textbox", { name: "Title" }).fill(title);
+  await page.getByLabel("Reminder time").fill(time);
+}
+
+async function openNewReminder(page: Page, title: string, time: string) {
+  await startReminder(page, title, time);
+  await save(page);
+  await scroll(page, "Calendar timeline", 3000);
+  await page.waitForTimeout(500);
+  await page.locator('[data-alpha-subview="calendar-list"]').getByRole("button", { name: new RegExp(`^${title}`) }).first().click();
+  await page.waitForTimeout(1000);
+}
+
+async function calendarsSheet(page: Page, pause = 1200) {
+  await month(page);
+  await button(page, "Calendars").click();
+  await page.getByRole("dialog", { name: "Calendars" }).waitFor();
+  await page.waitForTimeout(pause);
+}
+
+async function minimizeChat(page: Page) {
+  await button(page, "Minimize chat").click();
+  await page.waitForTimeout(800);
+}
+
+async function leaveForm(capture: Capture, pause = 800) {
+  await capture.press("back");
+  await capture.page.waitForTimeout(800);
+  if (await button(capture.page, "Back to calendar").isVisible()) await button(capture.page, "Back to calendar").click();
+  if (pause > 0) await capture.page.waitForTimeout(pause);
+}
+
+async function discardDraft(capture: Capture) {
+  await leaveForm(capture, 0);
+  await button(capture.page, "Discard event draft").click();
+  await button(capture.page, "Discard it").click();
+}
+
+async function declineInvitation(capture: Capture) {
+  const { page } = capture;
+  await pick(page, 3);
+  await openEvent(page, "Northpoint partner dinner");
+  await button(page, "No").click();
+  await page.getByRole("alertdialog").waitFor();
+  await button(page, "Decline").click();
+  await button(page, "Undo").waitFor();
+  const release = await hold(page, oneEvent, "DELETE");
+  await away(capture);
+  return release;
+}
+
+async function approveInFlight(capture: Capture, id: string) {
+  const { page, shot } = capture;
+  await card(capture, proposed(id, "Planning block", { timeZone: zone }));
+  const release = await hold(page, "**/api/approvals/*/resolve", "POST");
+  await button(page, "Approve").click();
+  await page.waitForTimeout(1500);
+  await shot("approved: on its way to the agent");
+  const firstBack = await samSignsIn(capture);
+  return { release, firstBack };
+}
 
 /** A poster as an image of it, drawn in a page of its own. */
 async function poster(page: Page, lines: readonly string[]) {
@@ -443,29 +528,15 @@ async function offersItself(capture: Capture, device: "phone" | "browser") {
 }
 
 /** A workflow's step on this phone turned into a read of its calendar for two days, as eliza's workflow reads one, opened for my review and approved. */
-async function rangeStep({ open, page, shot, world }: Capture, { maximumEvents, card, ended }: { readonly maximumEvents: number; readonly card: string; readonly ended: string }) {
+async function rangeStep(capture: Capture, { maximumEvents, card: cardLabel, ended, seedPhone = false }: { readonly maximumEvents: number; readonly card: string; readonly ended: string; readonly seedPhone?: boolean }) {
+  const { open, page, shot } = capture;
+  if (seedPhone) await capture.onPhone(twoPhoneEvents);
   const range = { calendarIds: ["1"], start: utc(at(0, 0)), end: utc(at(2, 0)), timeZone: zone, maximumEvents };
-  await page.route((url) => url.pathname === "/agent/api/client-devices/proposals" || url.pathname.endsWith("/phone-review"), async (route) => {
-    const step = world.workflows.phoneReview;
-    if (step === undefined || route.request().method() !== "GET") return route.fallback();
-    const spec = { ...step.spec, steps: [{ id: "preview", kind: "Read", operation: "calendar_range", range }, { id: "saved", kind: "Write", operation: "save_note", source: "preview", title: "What was read" }] };
-    const specDigest = await Effect.runPromise(workflowSha(spec));
-    if (route.request().url().endsWith("/phone-review")) return route.fulfill({ json: { ...step, spec, specDigest } });
-    const response = await route.fetch();
-    const { proposals = [] } = (await response.json()) as { proposals?: { payload: Record<string, unknown> }[] };
-    return route.fulfill({ response, json: { proposals: proposals.map((one) => ({ ...one, payload: { ...one.payload, operation: { type: "read_calendar_range", ...range }, workflow: { ...(one.payload["workflow"] as object), specDigest } } })) } });
-  });
-  await open("Workflows");
-  await page.getByRole("list", { name: "Workflows" }).getByRole("button", { name: /^Monthly statement/ }).click();
-  await page.getByRole("heading", { name: "Monthly statement", exact: true }).first().waitFor();
-  await button(page, "Run now").click();
-  await button(page, "Confirm run").click();
-  await page.getByRole("region", { name: "Run history" }).getByRole("button").first().click();
-  const review = page.getByRole("region", { name: "Review device action" });
-  await review.waitFor({ timeout: 60_000 });
-  await review.locator("summary").click();
+  await servePhoneRead(capture, { type: "read_calendar_range", ...range }, { id: "preview", kind: "Read", operation: "calendar_range", range });
+  await startStatementDeviceReview(capture, () => open("Workflows"));
+  await page.getByRole("region", { name: "Review device action" }).locator("summary").click();
   await page.waitForTimeout(800);
-  await shot(card);
+  await shot(cardLabel);
   await button(page, "Approve device action").click();
   await button(page, "Approve device action").waitFor({ state: "detached" });
   await page.getByText("Waiting for your phone…").waitFor({ state: "detached", timeout: 12_000 }).catch(() => undefined);
@@ -564,15 +635,10 @@ export const calendar: AreaFlows = {
       id: "phone-limited",
       title: "The phone's read cut short",
       stories: ['spec/app/calendar/index.md, "Story: See my days"', 'spec/app/calendar/presentation.md, "Story: Read the presentation of times"'],
-      phone: (world) => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        world.calendar.granted = true;
-        world.calendar.truncated = true;
-        world.calendar.phoneEvents.push({ id: "p1", calendarId: "local", title: "School run", begin: today.getTime() + 8 * 3_600_000, end: today.getTime() + 8.75 * 3_600_000, allDay: false, recurring: false });
-      },
+      phone: morningPhone,
       async run(capture) {
         const { page, shot, world } = capture;
+        await limitPhoneCalendar(capture);
         await calendarOpen(capture);
         await shot("the phone cut its read short: shown as limited");
         await pick(page, freeDay(world));
@@ -1169,10 +1235,7 @@ export const calendar: AreaFlows = {
         await confirmDelete(page);
         await button(page, "Undo").waitFor();
         await away(capture);
-        for (let stale = 0; stale < 3 && (await button(page, "Undo").isVisible()); stale += 1) {
-          await button(page, "Undo").click();
-          await page.waitForTimeout(300);
-        }
+        await dismissUndo(page);
         await shot("deleted there, the agent refuses it for Google: what Alpha says");
         await page.waitForTimeout(6000);
         await pick(page, 2);
@@ -1211,10 +1274,7 @@ export const calendar: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        await calendarOpen(capture);
-        await openEvent(page, "Gym");
-        await act(page, "Delete");
-        await page.getByRole("alertdialog").waitFor();
+        await askDelete(capture, "Gym");
         await shot("Delete asks first");
         await button(page, "No").click();
         await shot("No keeps the event");
@@ -1312,15 +1372,7 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(1000);
         await shot("that blank form closed: no draft offered");
         await newEvent(page);
-        await page.evaluate(() => {
-          const flags = globalThis as { alphaStorageFull?: boolean };
-          const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")?.value as (this: Storage, key: string, value: string) => void;
-          flags.alphaStorageFull = true;
-          Storage.prototype.setItem = function refuse(this: Storage, key: string, value: string) {
-            if (flags.alphaStorageFull === true && key.startsWith("alpha.calendar.form.")) throw new DOMException("The phone's storage is full", "QuotaExceededError");
-            write.call(this, key, value);
-          };
-        });
+        const freed = await storageFull(page, "alpha.calendar.form.");
         await page.getByRole("textbox", { name: "Title" }).fill("Dinner with Sam and Ana");
         await page.waitForTimeout(1500);
         await scroll(page, "Event details", -3000);
@@ -1328,9 +1380,7 @@ export const calendar: AreaFlows = {
         await button(page, "Retry").click();
         await page.waitForTimeout(1000);
         await shot("Retry while the phone is still full: still not saved");
-        await page.evaluate(() => {
-          (globalThis as { alphaStorageFull?: boolean }).alphaStorageFull = false;
-        });
+        await freed();
         if (await button(page, "Retry").isVisible()) await button(page, "Retry").click();
         await page.waitForTimeout(1500);
         await shot("Retry kept the draft on the phone");
@@ -1433,10 +1483,7 @@ export const calendar: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await calendarOpen(capture);
-        await newEvent(page);
-        await button(page, "Reminders").click();
-        await page.getByRole("textbox", { name: "Title" }).fill("Bring the blue notebook");
-        await page.getByLabel("Reminder time").fill("21:30");
+        await startReminder(page, "Bring the blue notebook", "21:30");
         await button(page, "At start").click();
         await page.getByRole("textbox", { name: "Notes" }).fill("The first draft is inside.");
         await shot("a reminder written in Calendar");
@@ -1780,22 +1827,9 @@ export const calendar: AreaFlows = {
         'spec/app/calendar/sharing.md, "Story: Let a reviewed step read my phone\'s calendars for the range I approved"',
         'spec/app/calendar/index.md, "Story: Let Calendar read my phone\'s calendar"',
       ],
-      world(world) {
-        world.workflows.stage = "Device";
-        world.workflows.nativeNotices = nativeApprovalNotices();
-        void workflowNoteOffer(world.workflows, world.notes.owner).then((offer) => { world.telephony.textReview = offer; });
-      },
-      phone: (world) => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        world.workflows.nativeNotices = { posted: [], results: [], consumed: [], withdrawn: [], tap() {}, tapResult() {} };
-        world.calendar.granted = true;
-        world.calendar.phoneEvents.push(
-          { id: "p1", calendarId: "local", title: "Piano lesson", begin: today.getTime() + 17.5 * 3_600_000, end: today.getTime() + 18.5 * 3_600_000, allDay: false, recurring: false },
-          { id: "p2", calendarId: "local", title: "Dentist", begin: today.getTime() + 33 * 3_600_000, end: today.getTime() + 34 * 3_600_000, allDay: false, recurring: false },
-        );
-      },
-      run: (capture) => rangeStep(capture, { maximumEvents: 5, card: "a range read, waiting for my review", ended: "approved: the whole range shared" }),
+      world: deviceNoteWorld,
+      phone: deviceNoticesPhone,
+      run: (capture) => rangeStep(capture, { maximumEvents: 5, card: "a range read, waiting for my review", ended: "approved: the whole range shared", seedPhone: true }),
     },
     {
       id: "agent-range-more",
@@ -1803,22 +1837,9 @@ export const calendar: AreaFlows = {
       stories: [
         'spec/app/calendar/sharing.md, "Story: Let a reviewed step read my phone\'s calendars for the range I approved"',
       ],
-      world(world) {
-        world.workflows.stage = "Device";
-        world.workflows.nativeNotices = nativeApprovalNotices();
-        void workflowNoteOffer(world.workflows, world.notes.owner).then((offer) => { world.telephony.textReview = offer; });
-      },
-      phone: (world) => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        world.workflows.nativeNotices = { posted: [], results: [], consumed: [], withdrawn: [], tap() {}, tapResult() {} };
-        world.calendar.granted = true;
-        world.calendar.phoneEvents.push(
-          { id: "p1", calendarId: "local", title: "Piano lesson", begin: today.getTime() + 17.5 * 3_600_000, end: today.getTime() + 18.5 * 3_600_000, allDay: false, recurring: false },
-          { id: "p2", calendarId: "local", title: "Dentist", begin: today.getTime() + 33 * 3_600_000, end: today.getTime() + 34 * 3_600_000, allDay: false, recurring: false },
-        );
-      },
-      run: (capture) => rangeStep(capture, { maximumEvents: 1, card: "a read of one event at most", ended: "more events than the step allows: nothing shared" }),
+      world: deviceNoteWorld,
+      phone: deviceNoticesPhone,
+      run: (capture) => rangeStep(capture, { maximumEvents: 1, card: "a read of one event at most", ended: "more events than the step allows: nothing shared", seedPhone: true }),
     },
     {
       id: "agent-range-denied",
@@ -1827,14 +1848,8 @@ export const calendar: AreaFlows = {
         'spec/app/calendar/sharing.md, "Story: Let a reviewed step read my phone\'s calendars for the range I approved"',
         'spec/app/calendar/index.md, "Story: Let Calendar read my phone\'s calendar"',
       ],
-      world(world) {
-        world.workflows.stage = "Device";
-        world.workflows.nativeNotices = nativeApprovalNotices();
-        void workflowNoteOffer(world.workflows, world.notes.owner).then((offer) => { world.telephony.textReview = offer; });
-      },
-      phone: (world) => {
-        world.workflows.nativeNotices = { posted: [], results: [], consumed: [], withdrawn: [], tap() {}, tapResult() {} };
-      },
+      world: deviceNoteWorld,
+      phone: deviceNoticesPhone,
       async run(capture) {
         await capture.onPhone(() => {
           const native = (globalThis as unknown as { Capacitor: { nativePromise: (plugin: string, method: string, options: unknown) => Promise<unknown> } }).Capacitor;
@@ -1871,15 +1886,7 @@ export const calendar: AreaFlows = {
         await shot("the first owner's late answer came: refused, still only Sam's events");
         await firstBack();
         await away(capture);
-        await newEvent(page);
-        await button(page, "Reminders").click();
-        await page.getByRole("textbox", { name: "Title" }).fill("Bring the blue notebook");
-        await page.getByLabel("Reminder time").fill("23:45");
-        await save(page);
-        await scroll(page, "Calendar timeline", 3000);
-        await page.waitForTimeout(500);
-        await page.locator('[data-alpha-subview="calendar-list"]').getByRole("button", { name: /^Bring the blue notebook/ }).first().click();
-        await page.waitForTimeout(1000);
+        await openNewReminder(page, "Bring the blue notebook", "23:45");
         await shot("a reminder open");
         firstBack = await samSignsIn(capture);
         await away(capture);
@@ -1895,25 +1902,19 @@ export const calendar: AreaFlows = {
       phone: morningPhone,
       async run(capture) {
         const { page, shot } = capture;
-        const sheet = async () => {
-          await month(page);
-          await button(page, "Calendars").click();
-          await page.getByRole("dialog", { name: "Calendars" }).waitFor();
-          await page.waitForTimeout(1200);
-        };
         await calendarOpen(capture);
-        await sheet();
+        await calendarsSheet(page);
         await page.getByRole("dialog", { name: "Calendars" }).getByRole("switch").first().click();
         await shot("the first owner hides the agent's calendar, the sheet open");
         const firstBack = await samSignsIn(capture);
         await away(capture);
         await shot("Sam signed in: the sheet closed, nothing of Sam's hidden");
-        await sheet();
+        await calendarsSheet(page);
         await shot("Sam's Calendars sheet: every calendar shown");
         await firstBack();
         await away(capture);
         await shot("the first owner back: the agent's calendar hidden again");
-        await sheet();
+        await calendarsSheet(page);
         await shot("the first owner's Calendars sheet keeps their choice");
       },
     },
@@ -1924,39 +1925,35 @@ export const calendar: AreaFlows = {
       phone: phoneCalendar,
       async run(capture) {
         const { page, shot } = capture;
-        const minimize = async () => {
-          await button(page, "Minimize chat").click();
-          await page.waitForTimeout(800);
-        };
         await saysWhatItIsGiven(capture);
         await calendarOpen(capture);
         await openEvent(page, "Design review");
         await askOver(page, "over the open event");
         await shot("the open event given");
-        await minimize();
+        await minimizeChat(page);
         await button(page, "Back to calendar").click();
         await page.waitForTimeout(1500);
         await askOver(page, "after closing it");
         await shot("the closed event no longer given, only the day");
-        await minimize();
+        await minimizeChat(page);
         await openEvent(page, "Lunch · Priya");
         await button(page, /^Open .* in Maps$/).click();
         await page.waitForTimeout(3000);
         await askOver(page, "with its place in Maps");
         await shot("the event away in Maps not given");
-        await minimize();
+        await minimizeChat(page);
         const release = await hold(page, feed, "GET");
         await capture.press("back");
         await page.waitForTimeout(2000);
         await shot("back from Maps, the event being read again");
         await askOver(page, "while it is read again");
         await shot("the event being read again not given");
-        await minimize();
+        await minimizeChat(page);
         await release();
         await page.waitForTimeout(2500);
         await askOver(page, "once it was found");
         await shot("the event found again is given again");
-        await minimize();
+        await minimizeChat(page);
         await capture.press("back");
         await page.waitForTimeout(800);
         if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
@@ -1968,12 +1965,12 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(1500);
         await askOver(page, "over the phone's event");
         await shot("the phone's event given at the revision the phone named");
-        await minimize();
+        await minimizeChat(page);
         await button(page, "Open in Android Calendar").click();
         await page.waitForTimeout(1500);
         await askOver(page, "with it in Android Calendar");
         await shot("the event away in Android Calendar not given");
-        await minimize();
+        await minimizeChat(page);
       },
     },
     {
@@ -1983,38 +1980,26 @@ export const calendar: AreaFlows = {
       phone: phoneCalendar,
       async run(capture) {
         const { page, shot, world } = capture;
-        const minimize = async () => {
-          await button(page, "Minimize chat").click();
-          await page.waitForTimeout(800);
-        };
         await saysWhatItIsGiven(capture);
         await calendarOpen(capture);
         await newEvent(page);
         await page.waitForTimeout(1500);
         await askOver(page, "over a new event's form");
         await shot("a new event's form gives the phone's own calendar");
-        await minimize();
+        await minimizeChat(page);
         await capture.press("back");
         await page.waitForTimeout(1000);
         await month(page);
         if (await button(page, "Open conversation").isVisible()) {
           await askOver(page, "over the month dialog");
           await shot("over the month dialog no day is given");
-          await minimize();
+          await minimizeChat(page);
         } else await shot("over the month dialog Ask Alpha is not offered");
         await button(page, "Close month").click();
-        await newEvent(page);
-        await button(page, "Reminders").click();
-        await page.getByRole("textbox", { name: "Title" }).fill("Bring the blue notebook");
-        await page.getByLabel("Reminder time").fill("23:45");
-        await save(page);
-        await scroll(page, "Calendar timeline", 3000);
-        await page.waitForTimeout(500);
-        await page.locator('[data-alpha-subview="calendar-list"]').getByRole("button", { name: /^Bring the blue notebook/ }).first().click();
-        await page.waitForTimeout(1000);
+        await openNewReminder(page, "Bring the blue notebook", "23:45");
         await askOver(page, "over a reminder");
         await shot("over a reminder neither it nor the day is given");
-        await minimize();
+        await minimizeChat(page);
         await button(page, "Back to calendar").click();
         await page.waitForTimeout(800);
         await scroll(page, "Calendar timeline", -3000);
@@ -2030,16 +2015,16 @@ export const calendar: AreaFlows = {
         world.ask.nextActions = () => [];
         await page.getByRole("button", { name: "Approve", exact: true }).last().click();
         await page.waitForTimeout(3500);
-        await minimize();
+        await minimizeChat(page);
         await shot("the event still open, read again and shown changed");
         await askOver(page, "after a read showed it changed");
         await shot("over the event a read showed changed: what is given");
-        await minimize();
+        await minimizeChat(page);
         const firstBack = await samSignsIn(capture);
         await away(capture);
         await askOver(page, "as another owner");
         await shot("another owner signed in: the first owner's event retired");
-        await minimize();
+        await minimizeChat(page);
         await firstBack();
       },
     },
@@ -2049,16 +2034,12 @@ export const calendar: AreaFlows = {
       stories: ['spec/app/calendar/index.md, "Story: Let the assistant act only on what I have open"'],
       async run(capture) {
         const { page, shot } = capture;
-        const minimize = async () => {
-          await button(page, "Minimize chat").click();
-          await page.waitForTimeout(800);
-        };
         await saysWhatItIsGiven(capture);
         await calendarOpen(capture);
         await edit(page, "Design review");
         await askOver(page, "over the event's own form");
         await shot("the form over the open event: the event is not given");
-        await minimize();
+        await minimizeChat(page);
         await capture.press("back");
         await page.waitForTimeout(800);
         await button(page, "Back to calendar").click();
@@ -2066,7 +2047,7 @@ export const calendar: AreaFlows = {
         await away(capture);
         await askOver(page, "over a day it could not read");
         await shot("a day that could not be read is not given");
-        await minimize();
+        await minimizeChat(page);
         await read();
         await away(capture);
         await deleted(page, "Deep work");
@@ -2074,7 +2055,7 @@ export const calendar: AreaFlows = {
         await away(capture);
         await askOver(page, "while the deletion is sent");
         await shot("a write under way: the day is not given");
-        await minimize();
+        await minimizeChat(page);
         await release();
       },
     },
@@ -2238,10 +2219,7 @@ export const calendar: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await calendarOpen(capture);
-        await newEvent(page);
-        await button(page, "Reminders").click();
-        await page.getByRole("textbox", { name: "Title" }).fill("Bring the blue notebook");
-        await page.getByLabel("Reminder time").fill("20:15");
+        await startReminder(page, "Bring the blue notebook", "20:15");
         await save(page);
         const open = async () => {
           await scroll(page, "Calendar timeline", 1200);
@@ -2325,10 +2303,7 @@ export const calendar: AreaFlows = {
         await button(page, "Use the saved event").click();
         await page.waitForTimeout(1200);
         await shot("the saved event taken");
-        await capture.press("back");
-        await page.waitForTimeout(800);
-        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-        await page.waitForTimeout(800);
+        await leaveForm(capture);
         answered = await unanswered("Design review", "Design review, last one");
         world.calendar.events = world.calendar.events.filter((event) => event.title !== "Design review");
         await answered();
@@ -2343,15 +2318,10 @@ export const calendar: AreaFlows = {
       id: "change-unconfirmed",
       title: "A change the phone could not confirm, across a restart",
       stories: ['spec/app/calendar/editor.md, "Story: Know what happened to a change in doubt"', 'spec/app/calendar/editor.md, "Story: Keep my draft through a restart"'],
-      phone: (world) => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        world.calendar.granted = true;
-        world.calendar.truncated = true;
-        world.calendar.phoneEvents.push({ id: "p1", calendarId: "local", title: "School run", begin: today.getTime() + 8 * 3_600_000, end: today.getTime() + 8.75 * 3_600_000, allDay: false, recurring: false });
-      },
+      phone: morningPhone,
       async run(capture) {
         const { page, shot, onPhone } = capture;
+        await limitPhoneCalendar(capture);
         await calendarOpen(capture);
         await onPhone((world) => { world.calendar.lost = true; });
         await edit(page, "School run");
@@ -2368,11 +2338,7 @@ export const calendar: AreaFlows = {
         await page.getByRole("textbox", { name: "Title" }).fill("School run, the twins");
         await page.waitForTimeout(600);
         await shot("while in doubt an edit of it cannot be saved");
-        await capture.press("back");
-        await page.waitForTimeout(800);
-        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-        await button(page, "Discard event draft").click();
-        await button(page, "Discard it").click();
+        await discardDraft(capture);
         await openEvent(page, "Deep work");
         await button(page, "Event actions").click();
         await shot("another event can still be changed and deleted");
@@ -2657,11 +2623,7 @@ export const calendar: AreaFlows = {
         await scroll(page, "Event details", 3000);
         await page.waitForTimeout(500);
         await shot("with a guest it goes to Android Calendar");
-        await capture.press("back");
-        await page.waitForTimeout(800);
-        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-        await button(page, "Discard event draft").click();
-        await button(page, "Discard it").click();
+        await discardDraft(capture);
         await page.waitForTimeout(800);
         await pick(page, changeDay("back"));
         await scroll(page, "Calendar timeline", -3000);
@@ -2819,10 +2781,7 @@ export const calendar: AreaFlows = {
       stories: ['spec/app/calendar/deletions.md, "Story: Undo a deletion before it is sent"'],
       async run(capture) {
         const { page, shot } = capture;
-        await calendarOpen(capture);
-        await openEvent(page, "Gym");
-        await act(page, "Delete");
-        await page.getByRole("alertdialog").waitFor();
+        await askDelete(capture, "Gym");
         await away(capture);
         await shot("left with the review open: closed, nothing sent");
         if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
@@ -2842,14 +2801,7 @@ export const calendar: AreaFlows = {
         await release();
         await page.waitForTimeout(3000);
         await shot("the deletion made, the event gone");
-        await pick(page, 3);
-        await openEvent(page, "Northpoint partner dinner");
-        await button(page, "No").click();
-        await page.getByRole("alertdialog").waitFor();
-        await button(page, "Decline").click();
-        await button(page, "Undo").waitFor();
-        const answer = await hold(page, oneEvent, "DELETE");
-        await away(capture);
+        const answer = await declineInvitation(capture);
         await shot("leaving sent the decline: Declining");
         await answer();
         await page.waitForTimeout(3000);
@@ -2954,14 +2906,7 @@ export const calendar: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await calendarOpen(capture);
-        await pick(page, 3);
-        await openEvent(page, "Northpoint partner dinner");
-        await button(page, "No").click();
-        await page.getByRole("alertdialog").waitFor();
-        await button(page, "Decline").click();
-        await button(page, "Undo").waitFor();
-        const release = await hold(page, oneEvent, "DELETE");
-        await away(capture);
+        const release = await declineInvitation(capture);
         await button(page, "Undo").click();
         await page.waitForTimeout(800);
         await shot("the decline on its way: Declining");
@@ -2981,11 +2926,7 @@ export const calendar: AreaFlows = {
         const { page, shot, world } = capture;
         const told = async (label: string) => {
           await shot(label);
-          for (let stale = 0; stale < 3 && (await button(page, "Undo").isVisible()); stale += 1) {
-            await button(page, "Undo").click();
-            await page.waitForTimeout(300);
-            await shot(`${label}, once the spent Undo is tapped away`);
-          }
+          await dismissUndo(page, () => shot(`${label}, once the spent Undo is tapped away`));
         };
         await calendarOpen(capture);
         await deleted(page, "Design review");
@@ -3006,21 +2947,13 @@ export const calendar: AreaFlows = {
       id: "delete-unimplemented",
       title: "A deletion of the phone's event, where eliza's plugin has no inspection to ask",
       stories: ['spec/app/calendar/deletions.md, "Story: Undo a deletion before it is sent"'],
-      phone: (world) => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        world.calendar.granted = true;
-        world.calendar.phoneEvents.push({ id: "p1", calendarId: "local", title: "School run", begin: today.getTime() + 8 * 3_600_000, end: today.getTime() + 8.75 * 3_600_000, allDay: false, recurring: false });
-      },
+      phone: morningPhone,
       async run(capture) {
         const { page, shot } = capture;
         await calendarOpen(capture);
         await deleted(page, "School run");
         await away(capture);
-        for (let stale = 0; stale < 3 && (await button(page, "Undo").isVisible()); stale += 1) {
-          await button(page, "Undo").click();
-          await page.waitForTimeout(300);
-        }
+        await dismissUndo(page);
         await shot("as on the phone at eliza's pin: the event of the phone couldn't be deleted");
       },
     },
@@ -3121,12 +3054,7 @@ export const calendar: AreaFlows = {
         await shot("expired while it showed: no Approve");
         await button(page, "Decline").click();
         await page.waitForTimeout(1500);
-        await card(capture, proposed("approval-sending", "Planning block", { timeZone: zone }));
-        const release = await hold(page, "**/api/approvals/*/resolve", "POST");
-        await button(page, "Approve").click();
-        await page.waitForTimeout(1500);
-        await shot("approved: on its way to the agent");
-        const firstBack = await samSignsIn(capture);
+        const { release, firstBack } = await approveInFlight(capture, "approval-sending");
         await away(capture);
         await shot("another owner while it is sent: its request can't be found, Unavailable");
         await firstBack();
@@ -3142,12 +3070,7 @@ export const calendar: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await calendarOpen(capture);
-        await card(capture, proposed("approval-owner", "Planning block", { timeZone: zone }));
-        const release = await hold(page, "**/api/approvals/*/resolve", "POST");
-        await button(page, "Approve").click();
-        await page.waitForTimeout(1500);
-        await shot("approved: on its way to the agent");
-        const firstBack = await samSignsIn(capture);
+        const { release, firstBack } = await approveInFlight(capture, "approval-owner");
         await capture.press("home");
         await page.waitForTimeout(1000);
         await capture.open("Calendar");
@@ -3171,14 +3094,8 @@ export const calendar: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, world } = capture;
-        const sheet = async () => {
-          await month(page);
-          await button(page, "Calendars").click();
-          await page.getByRole("dialog", { name: "Calendars" }).waitFor();
-          await page.waitForTimeout(2500);
-        };
         await calendarOpen(capture);
-        await sheet();
+        await calendarsSheet(page, 2500);
         await button(page, "Pause sync").click();
         await page.waitForTimeout(1500);
         await shot("sync never checked: Alpha couldn't confirm it paused");
@@ -3207,7 +3124,7 @@ export const calendar: AreaFlows = {
         world.inbox.google = undefined;
         await capture.press("back");
         await away(capture);
-        await sheet();
+        await calendarsSheet(page, 2500);
         await shot(`Google disconnected elsewhere, the agent's sync ${world.calendar.control.paused ? "paused" : "still running"}`);
       },
     },
@@ -3431,10 +3348,7 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(600);
         await capture.open("Calendar");
         await page.waitForTimeout(1200);
-        for (let stale = 0; stale < 3 && (await button(page, "Undo").isVisible()); stale += 1) {
-          await button(page, "Undo").click();
-          await page.waitForTimeout(300);
-        }
+        await dismissUndo(page);
         await shot("the connection dropped after the deletion was sent: what Alpha says");
         await page.waitForTimeout(7000);
         await shot("the day while it cannot be read");
@@ -3466,10 +3380,7 @@ export const calendar: AreaFlows = {
           await page.waitForTimeout(800);
         };
         const written = async (title: string, time: string) => {
-          await newEvent(page);
-          await button(page, "Reminders").click();
-          await page.getByRole("textbox", { name: "Title" }).fill(title);
-          await page.getByLabel("Reminder time").fill(time);
+          await startReminder(page, title, time);
           await save(page);
         };
         await calendarOpen(capture);
@@ -3526,10 +3437,7 @@ export const calendar: AreaFlows = {
         await calendarOpen(capture);
         await edit(page, "Deep work");
         await page.getByRole("textbox", { name: "Title" }).fill("Deep work: onboarding");
-        await capture.press("back");
-        await page.waitForTimeout(800);
-        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-        await page.waitForTimeout(800);
+        await leaveForm(capture);
         await shot("a change of an event set aside, offered back");
         world.calendar.events = world.calendar.events.filter((event) => event.title !== "Deep work");
         await away(capture);
