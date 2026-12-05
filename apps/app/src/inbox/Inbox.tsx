@@ -38,7 +38,7 @@ import { shallow, useTimed } from "../runtime/ui.tsx";
 import type { Cloud } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { Time } from "../runtime/index.vibe";
-import { Compose, FileOffer, Suggested } from "./Compose.tsx";
+import { Compose, FileOffer, Suggested, inboxComposeLayer } from "./Compose.tsx";
 import type { Offers } from "./suggestion.vibe";
 import type { Machine as Offering } from "../../gen/app__inbox__suggestion.effect.vibe";
 import type { ContactAddresses, Incoming } from "./adding.vibe";
@@ -704,6 +704,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onMarkUnread={chosenChange("MarkUnread")}
           onRefresh={refresh}
           onCompose={selectingDrafts ? undefined : onBegin({ kind: "Fresh", account })}
+          composeLayer={readable(state) && !readerOpen && !selecting && !selectingDrafts ? inboxComposeLayer : undefined}
           accounts={accounts}
           onChooseAccount={chooseAccount}
           onAddAccount={addGoogleAccount}
@@ -720,7 +721,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onFocusCapture={() => { lastPaneRef.current = "reader"; }} className="min-h-0 min-w-0 flex-1">
           <Opened runtime={runtime} list={state} onRefresh={refresh} onBegin={onBegin} />
         </div> : null}
-        {composingNow ? <Compose runtime={runtime} list={state} /> : null}
+        {composingNow ? <Compose runtime={runtime} list={state} backLayer={openMessage === 0 ? "inbox-list" : undefined} /> : null}
       </div>
       <InboxDiscardDialog open={selectingDrafts && shelf.reviewing}
         drafts={shelf.picks.map(({ draft }) => ({ id: draft, subject: localLetters.words(draft).subject || "(No subject)" }))}

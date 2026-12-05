@@ -141,7 +141,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     return "pending";
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-sensitive", layerMarker, controlMarker, readinessMarker,
+    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
+      "data-alpha-sensitive", layerMarker, controlMarker, readinessMarker,
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 

@@ -468,6 +468,81 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
   });
 
+  // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
+  it('Works a standalone local draft (spec/app/inbox/drafts.md, "Story: Write a message")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    const { alpha } = await openOver(fakeWorld(world), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
+    const compose = page.getByRole("button", { name: "Compose", exact: true });
+    const subject = page.getByRole("textbox", { name: "Subject", exact: true });
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    const back = page.getByRole("button", { name: "Back from draft", exact: true });
+    const words = { subject: "Studio booking", message: "Could we meet on Tuesday?" };
+
+    await expect.element(compose).toBeEnabled();
+    await actThin("Compose");
+    await expect.element(subject).toBeVisible();
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ view: "inbox", layer: "inbox-compose", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "field", label: "Subject" }),
+      expect.objectContaining({ role: "field", label: "Message" }),
+    ]) });
+    expect(offer?.controls.map(({ label }) => label).sort()).toEqual(["Back from draft", "Message", "Subject"]);
+    const beforeEdit = offer?.controls.find(({ label }) => label === "Message")?.id ?? "";
+    expect(beforeEdit).not.toBe("");
+    await subject.fill("Owner's wording");
+    await expect.element(subject).toHaveValue("Owner's wording");
+    expect(thinBridge()?.perform(beforeEdit, "From before the edit")).toBe("refused");
+    await expect.element(message).toHaveValue("");
+    await actThin("Subject", words.subject);
+    await actThin("Message", words.message);
+    await expect.element(subject).toHaveValue(words.subject);
+    await expect.element(message).toHaveValue(words.message);
+    const draft = JSON.stringify(thinOffer());
+    expect(draft).not.toContain(words.subject);
+    expect(draft).not.toContain(words.message);
+    expect(draft).not.toContain(world.inbox.google?.email);
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    await expect.element(page.getByRole("button", { name: "Send email", exact: true })).toBeDisabled();
+
+    const contacts = page.getByRole("button", { name: "Choose contacts", exact: true });
+    await contacts.click();
+    await expect.element(contacts).toHaveAttribute("aria-expanded", "true");
+    expect(thinOffer()).toBeUndefined();
+    await contacts.click();
+    await expect.element(contacts).toHaveAttribute("aria-expanded", "false");
+    await later(alpha, 2_000);
+    const actions = page.getByRole("button", { name: "Draft actions", exact: true });
+    await actions.click();
+    const save = page.getByRole("menuitem", { name: "Save to Gmail", exact: true });
+    await expect.element(save).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await save.click();
+    const review = page.getByRole("dialog", { name: "Save to Gmail Drafts?", exact: true });
+    await expect.element(review).toBeVisible();
+    expect(thinBridge()?.read()).toBeNull();
+    await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(review).not.toBeInTheDocument();
+    await expect.element(back).toBeEnabled();
+    const staleMessage = thinOffer()?.controls.find(({ label }) => label === "Message")?.id ?? "";
+    expect(staleMessage).not.toBe("");
+    await back.click();
+    await expect.element(compose).toBeEnabled();
+    await compose.click();
+    await expect.element(message).toHaveValue("");
+    expect(thinBridge()?.perform(staleMessage, "From the last draft")).toBe("refused");
+    await expect.element(message).toHaveValue("");
+    await actThin("Back from draft");
+    await expect.element(compose).toBeEnabled();
+
+    await actThin("More folders");
+    await actThin("Drafts");
+    await page.getByText(words.subject, { exact: true }).click();
+    await expect.element(subject).toHaveValue(words.subject);
+    await expect.element(message).toHaveValue(words.message);
+    expect([world.inbox.drafts.size, world.inbox.changes, world.inbox.attached]).toEqual([0, [], []]);
+  }, 30_000);
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
   it('Works thin naming drafts (spec/app/files/index.md, "Story: Change my files")', async () => {
     await page.viewport(390, 844);
