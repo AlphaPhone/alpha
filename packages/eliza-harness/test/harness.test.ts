@@ -140,13 +140,17 @@ describe("the eliza harness", () => {
       git(source, "-c", "user.name=Alpha", "-c", "user.email=alpha@example.test", "commit", "-qm", "SDK");
       const commit = git(source, "rev-parse", "HEAD");
       git(dir, "clone", "-q", "--filter=blob:none", "--no-checkout", pathToFileURL(source).href, root);
-      git(root, "remote", "remove", "origin");
+      git(root, "remote", "set-url", "origin", path.join(dir, "unavailable"));
       expect(spawnSync("git", ["checkout", "-q", "--detach", commit], { cwd: root }).status).not.toBe(0);
       await checkoutSource({ root, commit }, source);
       expect(fs.readFileSync(path.join(root, "sdk"), "utf8")).toBe("pinned SDK");
       fs.renameSync(source, path.join(dir, "disconnected"));
       await checkoutSource({ root, commit }, source);
       expect(git(root, "rev-parse", "HEAD")).toBe(commit);
+      const pack = path.join(dir, "pack");
+      await checkoutSource({ root: pack, commit }, root);
+      expect(fs.readFileSync(path.join(pack, "sdk"), "utf8")).toBe("pinned SDK");
+      expect(git(pack, "rev-parse", "HEAD")).toBe(commit);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

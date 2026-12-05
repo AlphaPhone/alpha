@@ -237,7 +237,7 @@ async function build(at: Checkout) {
   fs.writeFileSync(stamp(at), JSON.stringify({ commit: at.commit, clients: preparedPackages.map(({ name }) => name) }));
 }
 
-/** The checkout of another pin built last beside `at`: a new pin's clone takes its objects from there, and fetches only what is new. */
+/** The checkout of another pin built last beside `at`: its pinned source can be used without contacting the remote. */
 function lastBuilt(at: Pick<Checkout, "root">): string | undefined {
   const parent = path.dirname(at.root);
   const built = (root: string) => fs.statSync(path.join(root, ".alpha/ready.json"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
@@ -249,25 +249,34 @@ function lastBuilt(at: Pick<Checkout, "root">): string | undefined {
 }
 
 /** Materialize the exact SDK pin, including blobs omitted by an earlier partial clone. */
-export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, source: string) {
-  if (!fs.existsSync(path.join(at.root, ".git"))) {
-    fs.mkdirSync(path.dirname(at.root), { recursive: true });
-    const local = fs.existsSync(source);
-    const seed = source === lock.remote ? lastBuilt(at) : undefined;
-    if (seed !== undefined && hasCommit(seed, at.commit)) {
-      await run(path.dirname(at.root), "git", "clone", "-q", "--local", "--no-checkout", seed, at.root);
-      await run(at.root, "git", "remote", "set-url", "origin", source);
-    } else {
-      await run(path.dirname(at.root), "git", "clone", "-q", "--no-checkout", ...(local ? ["--local"] : ["--filter=blob:none", "--branch", lock.branch]), source, at.root);
-    }
-  }
+export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, source = process.env.ALPHA_ELIZA_SOURCE ?? lock.remote) {
+  const fetchExact = (from: string) => run(at.root, "git", "fetch", "-q", "--refetch", "--no-filter", "--no-tags", "--depth=1", from, at.commit);
   const fetchPin = async () => {
     try {
-      await run(at.root, "git", "fetch", "-q", "--refetch", "--no-filter", "--no-tags", "--depth=1", source, at.commit);
+      await fetchExact(source);
     } catch {
       await run(at.root, "git", "fetch", "-q", "--refetch", "--no-tags", source, lock.branch);
     }
   };
+  if (!fs.existsSync(path.join(at.root, ".git"))) {
+    const parent = path.dirname(at.root);
+    fs.mkdirSync(parent, { recursive: true });
+    const local = fs.existsSync(source);
+    const seed = source === lock.remote ? lastBuilt(at) : undefined;
+    if (local || (seed !== undefined && hasCommit(seed, at.commit))) {
+      await run(parent, "git", "init", "-q", at.root);
+      await run(at.root, "git", "remote", "add", "origin", local ? path.resolve(source) : source);
+      if (!local && seed !== undefined) {
+        try {
+          await fetchExact(seed);
+        } catch {
+          await fetchPin();
+        }
+      }
+    } else {
+      await run(parent, "git", "clone", "-q", "--no-checkout", "--filter=blob:none", "--branch", lock.branch, source, at.root);
+    }
+  }
   const detach = () => run(at.root, "git", "checkout", "-q", "--detach", at.commit);
   if (!hasCommit(at.root, at.commit)) await fetchPin();
   try {
@@ -279,7 +288,7 @@ export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, sour
 }
 
 async function buildBase(at: Checkout) {
-  await checkoutSource(at, process.env.ALPHA_ELIZA_SOURCE ?? lock.remote);
+  await checkoutSource(at);
   await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
   const basePackages = ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"];
   await run(at.root, "pnpm", "-r", ...basePackages.flatMap((name) => ["--filter", `@elizaos/${name}`]), "run", "build");
