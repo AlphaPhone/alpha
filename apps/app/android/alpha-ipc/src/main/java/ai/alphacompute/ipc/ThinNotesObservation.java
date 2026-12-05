@@ -130,6 +130,7 @@ public final class ThinNotesObservation {
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
                 case "browser-find" -> "Find in page";
+                case "clock-alarm-edit" -> "Edit alarm";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "photos-album-grid" -> "Photo album";

@@ -659,10 +659,32 @@ const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:this|the|my) screen
 const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["browser", new Map([
+    ["browser-address", "Edit address"],
+    ["browser-loaded-address", "Edit address"],
+    ["browser-switcher", "Tabs"],
+    ["browser-menu", "Browser menu"],
+    ["browser-find", "Find in page"],
+  ])],
+  ["clock", new Map([["clock-alarm-edit", "Edit alarm"]])],
+  ["files", new Map([
+    ["files-preview-details", "File details"],
+    ["files-filter", "Filter files"],
+  ])],
+  ["inbox", new Map([["inbox-message", "Message details"]])],
+  ["maps", new Map([
+    ["maps-place", "Place details"],
+    ["maps-place-name", "Rename place"],
+  ])],
+  ["photos", new Map([
+    ["photos-photo-info", "Photo info"],
+    ["photos-video-info", "Video info"],
+  ])],
   ["settings", new Map([
     ["settings-sound", "Sound"],
     ["settings-battery", "Battery"],
     ["settings-notifications", "Notifications"],
+    ["settings-activity", "Agent activity"],
   ])],
   ["workflows", new Map([
     ["workflows-run-details", "Run details"],
@@ -672,14 +694,17 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
 
 function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): string {
   const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
-  const menu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
-  if (askingMenu) return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
-  const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
   const title = screen.layer === undefined ? undefined : screenPanelTitles.get(screen.view)?.get(screen.layer);
   const panel = title === screen.text ? title : undefined;
+  const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
+  if (askingMenu) {
+    const menu = panel === "Browser menu" ? panel : fileMenu;
+    return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
+  }
+  const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
   const labels = screen.controls.map(({ label, disabled }) => disabled ? `${label} (disabled)` : label);
   const scene = album ? "A photo album is open in Photos."
-    : menu === undefined ? `The current view is ${view}.` : `I can see the ${menu} menu in ${view}.`;
+    : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
   const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;
   const visible = panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
     : `${panel} is open in ${view}.${listed === undefined ? "" : ` ${listed}`}`;

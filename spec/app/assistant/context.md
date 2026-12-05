@@ -581,8 +581,10 @@ withhold the place or name offer. Returning to Calendar, applying a
 name, saving, sharing, and requesting directions stay with the owner.
 The packaged apps use the suite's exact application and view identity
 for these offers. The app marks the scope and the controls it can offer
-in that scope. The labels, roles, disabled state and consequence come
-from the drawn controls. A disabled control can be described without
+in that scope. An explicit screen question can name a panel's fixed
+public title alongside its controls when that title matches the exact
+packaged app and foreground layer. The labels, roles, disabled state and
+consequence come from the drawn controls. A disabled control can be described without
 giving the assistant an action. A consequential control can require an
 owner review. Workflows can change draft filters and apply them together,
 and Inbox can choose which mailbox folder to show. The elected Assistant carries these

@@ -26,6 +26,7 @@ public final class AlphaSuitePolicyTest {
             """.formatted(cancel);
         var parsed = ThinNotesObservation.offer(clock, offered);
         assertNotNull(parsed);
+        assertEquals("Edit alarm", parsed.publicTitle());
         assertEquals("Cancel", parsed.controls().get(0).label());
         assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("Cancel", "Save")));
