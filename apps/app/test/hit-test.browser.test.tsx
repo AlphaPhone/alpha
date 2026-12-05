@@ -1473,11 +1473,17 @@ describe("Browser hit-test", () => {
     await expect.element(sortMenu).toBeVisible();
     await expect.poll(() => thinOffer()?.layer).toBe("reminders-sort-filter");
     const firstSortOffer = thinOffer();
+    const highPriority = sortMenu.getByRole("menuitem", { name: "High priority", exact: true });
+    await expect.element(highPriority).toBeEnabled();
+    expect(firstSortOffer?.controls.find(({ label }) => label === "High priority")?.id).toBeDefined();
     expect(firstSortOffer).toMatchObject({ view: "reminders", layer: "reminders-sort-filter", controls: [
       { role: "button", label: "Sort by Due date", id: expect.any(String) },
       { role: "button", label: "Sort by Priority", id: expect.any(String) },
       { role: "button", label: "Sort by Created", id: expect.any(String) },
       { role: "button", label: "Show completed", id: expect.any(String) },
+      { role: "button", label: "High priority", id: expect.any(String) },
+      { role: "button", label: "Medium priority", id: expect.any(String) },
+      { role: "button", label: "Low priority", id: expect.any(String) },
     ] });
     const staleSort = firstSortOffer?.controls.find(({ label }) => label === "Sort by Due date")?.id ?? "";
     const sorted = thinBridge()?.perform(staleSort);
@@ -1493,6 +1499,35 @@ describe("Browser hit-test", () => {
       await expect.element(page.getByRole("heading", { name: privateList, exact: true })).toBeVisible();
       await expect.element(doneItem).not.toBeInTheDocument();
     }
+
+    await actThin("Sort and filter");
+    await actThin("High priority");
+    await expect.element(alphaItem).toBeVisible();
+    await expect.element(scheduledItem).not.toBeInTheDocument();
+    await actThin("Sort and filter");
+    const mediumOffered = () => thinOffer()?.controls.find(({ label }) => label === "Medium priority")?.id;
+    await expect.poll(mediumOffered).toBeDefined();
+    const priorityOffer = thinOffer();
+    const priorPriority = priorityOffer?.controls.find(({ label }) => label === "Medium priority")?.id;
+    expect(priorPriority).toBeDefined();
+    expect(priorityOffer?.controls.some(({ label }) => label === "High priority")).toBe(false);
+    await sortMenu.getByRole("menuitem", { name: "Low priority", exact: true }).click();
+    await expect.element(scheduledItem).toBeVisible();
+    expect(thinBridge()?.perform(priorPriority ?? "")).toBe("refused");
+    await expect.element(alphaItem).not.toBeInTheDocument();
+    await actThin("Sort and filter");
+    await actThin("Medium priority");
+    await expect.element(scheduledItem).not.toBeInTheDocument();
+    await expect.element(alphaItem).not.toBeInTheDocument();
+    await actThin("Sort and filter");
+    await actThin("Low priority");
+    await expect.element(scheduledItem).toBeVisible();
+    await actThin("Sort and filter");
+    await actThin("All priorities");
+    await expect.element(alphaItem).toBeVisible();
+    await expect.element(scheduledItem).toBeVisible();
+    await expect.poll(alphabeticalFirst).toBe(true);
+    await expect.element(doneItem).not.toBeInTheDocument();
 
     await actThin("Sort and filter");
     await expect.element(sortMenu).toBeVisible();
