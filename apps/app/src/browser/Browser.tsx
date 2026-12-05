@@ -254,7 +254,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
-          ? <BrowserAddressBar leading={leading} value={typed} onValueChange={(value) => { setTyped(value); setRefusal(undefined); }} onSubmit={() => submit(typed, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
+          ? <BrowserAddressBar leading={leading} value={typed} thinAddress={thinBlank} onValueChange={(value) => { setTyped(value); setRefusal(undefined); }} onSubmit={() => submit(typed, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
           : <BrowserBar
               leading={leading}
               host={host}
