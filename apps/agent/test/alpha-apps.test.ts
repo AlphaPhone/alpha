@@ -1547,6 +1547,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       (request) => {
         requests.push(request);
         const base = { id: request.id, ok: true, finishReason: "tool_calls" };
+        if (requests.length > 3) return { ...base, text: "Ready.", finishReason: "stop" };
         if (requests.length === 1) {
           const rejected = '<|tool_call>call:DEVICE_CONTROL{"op":{"type":"app_launch_package"}}<tool_call|>';
           return {
@@ -1621,6 +1622,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(requests[2]).not.toHaveProperty("tools");
         expect(prose).toMatchObject({ toolCalls: [], finishReason: "stop" });
         expect(deliveredCalls).toHaveLength(2);
+        await controller.generate({
+          ...turn,
+          messages: [{ role: "user", content: `${ownerRequest}\n\n${hostNote}\n\n${hostNote}` }],
+        });
+        expect(JSON.stringify(requests[3]?.messages)).not.toContain("Current owner request");
       },
     );
   });
