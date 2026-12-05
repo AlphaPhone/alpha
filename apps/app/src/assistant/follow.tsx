@@ -494,13 +494,24 @@ export function ChatScrim({ typing, field, onLower }: { typing: boolean; field: 
     const blockGhostClick = (event: TouchEvent) => {
       if (event.cancelable) event.preventDefault();
     };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const doc = element.ownerDocument;
+      const node = event.target instanceof Element ? event.target : doc.activeElement;
+      if (node instanceof Element && node.closest("[role=dialog],[role=alertdialog],[role=menu]")) return;
+      event.preventDefault();
+      if (typing && field.current !== null && doc.activeElement === field.current) return field.current.blur();
+      onLower();
+    };
     element.addEventListener("touchstart", blockGhostClick, { passive: false });
     element.addEventListener("touchend", blockGhostClick, { passive: false });
+    element.ownerDocument.addEventListener("keydown", onEscape);
     return () => {
       element.removeEventListener("touchstart", blockGhostClick);
       element.removeEventListener("touchend", blockGhostClick);
+      element.ownerDocument.removeEventListener("keydown", onEscape);
     };
-  }, []);
+  }, [field, onLower, typing]);
   return (
     <div
       ref={attachTouchGuard}

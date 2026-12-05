@@ -38,7 +38,11 @@ function AccessView({ runtime, review }: { runtime: AccessRuntime; review: boole
   const skip = { type: "skip", now: untimed } as const;
   const mayAct = can(act, "Owner");
   const stalledOrBusy = busy(state);
-  const rows: StartupAccessRowState[] = ordered.filter((key) => offered(state, key)).map((key) => {
+  const offeredKeys = ordered.filter((key) => offered(state, key));
+  const continueReady = current !== undefined && flow(state, current) === "Ready";
+  const currentIndex = current === undefined ? -1 : offeredKeys.indexOf(current);
+  const allReady = !reviewing && continueReady && currentIndex >= 0 && offeredKeys.slice(currentIndex).every((key) => flow(state, key) === "Ready");
+  const rows: StartupAccessRowState[] = offeredKeys.map((key) => {
     const step = flow(state, key);
     return {
       access: key,
@@ -59,7 +63,8 @@ function AccessView({ runtime, review }: { runtime: AccessRuntime; review: boole
       current={current}
       rows={rows}
       place={reviewing ? undefined : { step: place(state), count: count(state) }}
-      continueReady={current !== undefined && flow(state, current) === "Ready"}
+      continueReady={continueReady}
+      allReady={allReady}
       notice={state.notice === "Quiet" ? undefined : state.notice}
       onAct={(key) => {
         const event = current === undefined ? { type: "review", key, now: untimed } as const : act;
@@ -70,7 +75,7 @@ function AccessView({ runtime, review }: { runtime: AccessRuntime; review: boole
         if (can(event, "Owner")) void send(event);
       } : undefined}
       onContinue={!reviewing && can(proceed, "Owner") ? () => void send(proceed) : undefined}
-      onSkip={!reviewing && can(skip, "Owner") ? () => void send(skip) : undefined}
+      onSkip={!reviewing && !continueReady && can(skip, "Owner") ? () => void send(skip) : undefined}
       onDone={reviewing ? () => void send({ type: "leave", now: untimed }) : undefined}
     />
   );

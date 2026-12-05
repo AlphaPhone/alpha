@@ -465,4 +465,28 @@ describe("startup", () => {
       expect(document.querySelector("[data-alpha-connection-notice]")?.textContent ?? "").toContain("Alpha could not reach your assistant");
     });
   });
+
+  it('Shows Ready to continue and hides Skip once the last needed onboarding permission is allowed (spec/app/startup/access.md, "Story: Walk through each access in order")', async () => {
+    underAct();
+    const world = { ...scene(), phone: true };
+    world.settings.permissionStates.notifications = "granted";
+    world.settings.permissionStates.camera = "granted";
+    world.calendar.granted = false;
+    world.photos.access = { scope: "full", images: "full", videos: "full" };
+    const running = await openOver(fakeWorld(world), startupMounts(), { world, requireNativeSignIn: true });
+
+    await until(running.alpha, running.alpha.runtime, Access, (s) => AccessGen.panel(s) === "Walkthrough" && AccessGen.nextKey(s) === "Calendar");
+    expect(document.body.textContent).toContain("Step 5 of 7");
+    expect(button("Skip")).toBeDefined();
+
+    await press("Allow");
+    await until(running.alpha, running.alpha.runtime, Access, (s) => AccessGen.flow(s, "Calendar") === "Ready");
+    expect(document.body.textContent).toContain("Ready to continue");
+    expect(document.body.textContent).not.toContain("Step 5 of 7");
+    expect(button("Skip")).toBeUndefined();
+
+    await press("Continue");
+    await until(running.alpha, running.alpha.runtime, Access, (s) => AccessGen.completed(s));
+    await running.close();
+  });
 });
