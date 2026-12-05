@@ -10,15 +10,29 @@ import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.AgentSocketClient;
+import ai.eliza.os.agent.ChannelPolicy;
 import android.app.Application;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -48,9 +62,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> transcripts = new ArrayList<>();
 
         final List<String> assistantUpdates = new ArrayList<>();
+        final List<String> assistantReplies = new ArrayList<>();
+        final List<String> assistantErrors = new ArrayList<>();
         @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
-        @Override public void onAssistantDone(String finalText, boolean spoken) {}
-        @Override public void onAssistantError(String message) {}
+        @Override public void onAssistantDone(String finalText, boolean spoken) { assistantReplies.add(finalText); }
+        @Override public void onAssistantError(String message) { assistantErrors.add(message); }
         @Override public void onVoiceState(boolean listening, String statusText) {
             listeningStates.add(listening);
             statusTexts.add(statusText);
@@ -159,6 +175,69 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
         admitted.set(false);
         assertNull(AlphaOverlayChatClient.missingOwnedScreenReply("Tap Back", access, true));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aStalledConversationStreamAbortsAndReportsOneFailure() throws Exception {
+        stalledConversationStream("");
+        stalledConversationStream("Part of the reply.");
+    }
+
+    private void stalledConversationStream(String partial) throws Exception {
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"/api/conversations/fixture/messages/stream\",\"stream\":true}]"));
+        CountDownLatch peerReading = new CountDownLatch(1);
+        CountDownLatch peerClosed = new CountDownLatch(1);
+        AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+            private final ByteArrayOutputStream request = new ByteArrayOutputStream();
+            @Override public OutputStream output() { return request; }
+            @Override public InputStream input() throws IOException {
+                peerReading.countDown();
+                InputStream held = new InputStream() {
+                    @Override public int read() throws IOException {
+                        try {
+                            if (!peerClosed.await(5, TimeUnit.SECONDS)) throw new IOException("Stream was left open");
+                            return -1;
+                        } catch (InterruptedException stopped) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(stopped);
+                        }
+                    }
+                };
+                try {
+                    String id = new JSONObject(request.toString(StandardCharsets.UTF_8)).getString("id");
+                    String first = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n";
+                    if (!partial.isEmpty()) {
+                        String data = "data: " + new JSONObject().put("type", "delta").put("text", partial) + "\n\n";
+                        first += new JSONObject().put("id", id).put("stream", "chunk")
+                            .put("dataBase64", Base64.getEncoder().encodeToString(data.getBytes(StandardCharsets.UTF_8))) + "\n";
+                    }
+                    return new SequenceInputStream(new ByteArrayInputStream(first.getBytes(StandardCharsets.UTF_8)), held);
+                } catch (JSONException invalid) {
+                    throw new IOException(invalid);
+                }
+            }
+            @Override public void close() { peerClosed.countDown(); }
+        }, System::nanoTime);
+        AgentChannel channel = new AgentChannel(policy, socket);
+        assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/fixture.sock")));
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            byte[] request = "{\"text\":\"Hello\"}".getBytes(StandardCharsets.UTF_8);
+            client.streamTurn(channel, "fixture", request, null, false, new AlphaOverlayChatClient.StreamedReply("Hello"), 1_000);
+
+            assertEquals(0, peerReading.getCount());
+            assertEquals(0, peerClosed.getCount());
+            assertTrue(policy.pending().isEmpty());
+            assertTrue(policy.recent().stream().anyMatch(out -> out instanceof ChannelPolicy.Settled settled
+                && settled.outcome().kind() == ChannelPolicy.OutcomeKind.ABORTED));
+            assertEquals(partial.isEmpty() ? List.of() : List.of(partial), listener.assistantUpdates);
+            String failure = "Alpha could not complete that turn.";
+            assertEquals(List.of(partial.isEmpty() ? failure : partial + "\n\n" + failure), listener.assistantErrors);
+            assertTrue(listener.assistantReplies.isEmpty());
+        }
     }
 
     private static JSONObject steps(String... statuses) throws Exception {
