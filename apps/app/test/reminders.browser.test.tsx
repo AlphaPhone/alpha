@@ -81,7 +81,13 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   const confirmation = page.getByRole("dialog", { name: /^Delete .*Archived errands/ });
   await expect.element(confirmation.getByRole("button", { name: "Delete list", exact: true })).toBeVisible();
   await expect.element(confirmation.getByRole("region", { name: "Ask Alpha", exact: true })).not.toBeInTheDocument();
-  expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+  const described = seeScreen(document);
+  expect(described?.layer).toBe("Delete “Archived errands”?");
+  expect(described?.controls.map(({ control }) => control)).toEqual([
+    { role: "button", label: "Delete list", consequence: "destructive" },
+    { role: "button", label: "Cancel" },
+    { role: "button", label: "Cancel delete list" },
+  ]);
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect.element(confirmation).not.toBeInTheDocument();
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
