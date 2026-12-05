@@ -416,6 +416,9 @@ it('Let my agent see the screen in front and work its controls: a press my messa
 
 it('Works the labeled controls of foreground native Notes through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const world = { ...scene(), phone: true, image: true };
+  const fillSearch = { type: "screen_fill", label: "Search your notes", value: "planning" } as const;
+  const review = textReview(world.notes.owner, "native-notes-fill", fillSearch);
+  world.telephony.textReview = review;
   const endpoint: Faked = () => ({
     getNativeScreen: () => Promise.resolve({
       screen: {
@@ -445,8 +448,8 @@ it('Works the labeled controls of foreground native Notes through Ask Alpha (spe
   world.ask.metadata = [];
 
   const run = async (words: string, operation: { type: "screen_press"; label: string } | { type: "screen_fill"; label: string; value: string }, id: string) => {
-    const review = textReview(world.notes.owner, id, operation);
-    world.telephony.textReview = review;
+    Object.assign(review.proposal, { id, state: "pending" });
+    review.proposal.payload.operation = operation;
     world.ask.nextReplyChunks = ["I can do that."];
     world.ask.nextActions = () => {
       review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
@@ -456,9 +459,10 @@ it('Works the labeled controls of foreground native Notes through Ask Alpha (spe
     write(words);
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
     await press("Send");
-    await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: id })]), { timeout: 10_000 });
+    await vi.waitFor(() => expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes" } }));
+    await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id }), { timeout: 10_000 });
   };
-  await run("Fill Search your notes with planning", { type: "screen_fill", label: "Search your notes", value: "planning" }, "native-notes-fill");
+  await run("Fill Search your notes with planning", fillSearch, "native-notes-fill");
   await run("Press Grid view", { type: "screen_press", label: "Grid view" }, "native-notes-press");
   expect(world.ask.metadata?.map((one) => (one as { screen?: unknown }).screen)).toEqual(
     Array.from({ length: 2 }, () => expect.objectContaining({ view: "notes", controls: [
