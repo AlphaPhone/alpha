@@ -2,11 +2,13 @@ import type { Locator, Page } from "playwright";
 import type { JournalEntry } from "@elizaos/agent";
 import { prepared } from "../../fakes/notes.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
-import type { AreaFlows, Capture, Flow, Json } from "../flow.ts";
+import type { Scene } from "../../fakes/scene.ts";
+import type { AreaFlows, Capture, Flow, Json, PhoneWorld } from "../flow.ts";
+import { awayAndBack } from "../steps.ts";
 import { openChat, send } from "./assistant.ts";
 
 /** Wheel the page under the pointer until `target` is fully on screen, as a person scrolls to it. */
-async function reveal(page: Page, target: Locator) {
+export async function reveal(page: Page, target: Locator) {
   await target.waitFor();
   await page.mouse.move(195, 500);
   for (let turn = 0; turn < 16; turn += 1) {
@@ -65,22 +67,11 @@ async function withTools(capture: Capture) {
 }
 
 /** Alpha started again, which reopens where it was left, and then the phone's Home button. */
-async function reopened(capture: Capture) {
+export async function reopened(capture: Capture) {
   await capture.page.reload();
   await capture.page.locator("[data-alpha-home-layer]").first().waitFor({ state: "attached" });
   await capture.press("home");
   await capture.home();
-}
-
-/** Alpha leaves the front for another app, then comes back, as after the owner changed something in Android's own settings. */
-async function away(page: Page) {
-  for (const shown of ["hidden", "visible"] as const) {
-    await page.evaluate((now) => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }, shown);
-    await page.waitForTimeout(2_000);
-  }
 }
 
 /** How the fake phone answers one plugin call from now on: never, once it is told to answer otherwise, with Android's rejection code and the message the plugin gives with it, with an answer of its own, with its usual answer and these fields over it, or as usual again. */
@@ -147,7 +138,7 @@ export const storageRefuses = (page: Page, refused: readonly string[]) => page.e
 const showing = (page: Page) => page.locator("section[aria-label='Settings'] [data-settings-page]:not([inert]):not([aria-hidden='true'])").last();
 
 /** Each flow given time for a loaded machine: it opens at launch, waits up to ninety seconds for each control, then goes Home unless it begins at launch. */
-const patient = (flows: readonly Flow[]): readonly Flow[] => flows.map((flow) => ({
+export const patient = (flows: readonly Flow[]): readonly Flow[] => flows.map((flow) => ({
   ...flow,
   from: "launch",
   async run(capture: Capture) {
@@ -156,6 +147,39 @@ const patient = (flows: readonly Flow[]): readonly Flow[] => flows.map((flow) =>
     await flow.run(capture);
   },
 }));
+
+const twoCrashes = (world: PhoneWorld) => {
+  world.settings.crashes = [
+    { at: Date.now() - 7_200_000, source: "uncaught", errorClass: "java.lang.IllegalStateException" },
+    { at: Date.now() - 60_000, source: "renderer", kind: "render", errorClass: "TypeError" },
+  ];
+};
+
+const threeRetained = (world: PhoneWorld) => {
+  world.settings.recovery = { retained: 3, archived: 3, starts: 0, tokens: [] };
+};
+
+const draftForMaya = (world: Scene) => {
+  world.telephony.textReview = textReview(world.notes.owner, "draft-for-maya", { type: "sms_compose", query: "Maya", body: "Meet at the front door" });
+};
+
+const listeningPhone = (world: PhoneWorld) => {
+  world.settings.listener = {
+    status: { available: true, state: "LISTENING", label: "Listening", consented: true, listening: true, microphoneOpen: true },
+    pauseReply: new Promise(() => undefined),
+    openSettings: true,
+  };
+};
+
+async function brokenPrefs(capture: Capture) {
+  await capture.page.addInitScript(() => { if (sessionStorage.getItem("alpha-capture-broken") === null) { sessionStorage.setItem("alpha-capture-broken", "1"); localStorage.setItem("alpha.preferences", "{ not json"); } });
+  await withTools(capture);
+}
+
+const holdShare = (page: Page) => page.evaluate(() => {
+  Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
+  Object.defineProperty(navigator, "share", { configurable: true, value: () => new Promise(() => undefined) });
+});
 
 export const settings: AreaFlows = {
   area: "settings",
@@ -530,12 +554,7 @@ export const settings: AreaFlows = {
       id: "problem-log",
       title: "Read the problem log",
       stories: ['spec/app/settings/developer.md, "Story: Read the problem log"'],
-      phone: (world) => {
-        world.settings.crashes = [
-          { at: Date.now() - 7_200_000, source: "uncaught", errorClass: "java.lang.IllegalStateException" },
-          { at: Date.now() - 60_000, source: "renderer", kind: "render", errorClass: "TypeError" },
-        ];
-      },
+      phone: twoCrashes,
       async run(capture) {
         const { page, shot } = capture;
         await withTools(capture);
@@ -608,7 +627,7 @@ export const settings: AreaFlows = {
         'spec/app/account/records.md, "Story: Restart after a failure that kept records"',
         'spec/app/account/index.md, "Story: Have the agent running"',
       ],
-      phone: (world) => { world.settings.recovery = { retained: 3, archived: 3, starts: 0, tokens: [] }; },
+      phone: threeRetained,
       async run(capture) {
         const { page, shot } = capture;
         await openSettings(capture, "About", "Agent activity");
@@ -634,7 +653,7 @@ export const settings: AreaFlows = {
         'spec/app/settings/activity.md, "Story: Help the agent recover"',
         'spec/app/account/records.md, "Story: Restart after a failure that kept records"',
       ],
-      phone: (world) => { world.settings.recovery = { retained: 3, archived: 3, starts: 0, tokens: [] }; },
+      phone: threeRetained,
       async run(capture) {
         const { page, shot } = capture;
         await openSettings(capture, "About", "Agent activity");
@@ -669,9 +688,7 @@ export const settings: AreaFlows = {
       id: "agent-actions",
       title: "Answer for what the agent did on the phone",
       stories: ['spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone"'],
-      world: (world) => {
-        world.telephony.textReview = textReview(world.notes.owner, "draft-for-maya", { type: "sms_compose", query: "Maya", body: "Meet at the front door" });
-      },
+      world: draftForMaya,
       async run(capture) {
         const { page, shot } = capture;
         await openSettings(capture, "About", "Agent activity");
@@ -875,13 +892,7 @@ export const settings: AreaFlows = {
       id: "neighbours-more",
       title: "Notification collection, the listener and Calendar backups",
       stories: ['spec/app/settings/index.md, "Story: Reach what another area owns"'],
-      phone: (world) => {
-        world.settings.listener = {
-          status: { available: true, state: "LISTENING", label: "Listening", consented: true, listening: true, microphoneOpen: true },
-          pauseReply: new Promise(() => undefined),
-          openSettings: true,
-        };
-      },
+      phone: listeningPhone,
       async run(capture) {
         const { page, shot, press } = capture;
         await withTools(capture);
@@ -908,16 +919,15 @@ export const settings: AreaFlows = {
       id: "listener-unconfirmed",
       title: "The listener's own screen not opening, and a stop it did not confirm",
       stories: ['spec/app/settings/index.md, "Story: Reach what another area owns"'],
-      phone: (world) => {
-        world.settings.listener = {
-          status: { available: true, state: "LISTENING", label: "Listening", consented: true, listening: true, microphoneOpen: true },
-          pauseReply: new Promise(() => undefined),
-          turnOffReply: Promise.resolve({ available: false }),
-          openSettings: false,
-        };
-      },
+      phone: listeningPhone,
       async run(capture) {
         const { page, shot, press } = capture;
+        await capture.onPhone((world) => {
+          if (world.settings.listener !== undefined) {
+            world.settings.listener.turnOffReply = Promise.resolve({ available: false });
+            world.settings.listener.openSettings = false;
+          }
+        });
         await answer(capture, { "ElizaSense.openSettings": "held" });
         await openSettings(capture, "Privacy");
         await tapRow(page, "Listening settings");
@@ -1011,25 +1021,18 @@ export const settings: AreaFlows = {
       id: "problem-log-full",
       title: "A problem log with problems and saved data to recover: cleared, exported, unavailable, recovered",
       stories: ['spec/app/settings/developer.md, "Story: Read the problem log"'],
-      phone: (world) => {
-        world.settings.crashes = [
-          { at: Date.now() - 7_200_000, source: "uncaught", errorClass: "java.lang.IllegalStateException" },
-          { at: Date.now() - 3_600_000, source: "uncaught", errorClass: "TypeError" },
-          { at: Date.now() - 60_000, source: "renderer", kind: "render", errorClass: "TypeError" },
-        ];
-      },
+      phone: twoCrashes,
       async run(capture) {
         const { page, shot, press } = capture;
-        await page.addInitScript(() => { if (sessionStorage.getItem("alpha-capture-broken") === null) { sessionStorage.setItem("alpha-capture-broken", "1"); localStorage.setItem("alpha.preferences", "{ not json"); } });
-        await withTools(capture);
+        await brokenPrefs(capture);
+        await capture.onPhone((world) => {
+          world.settings.crashes.splice(1, 0, { at: Date.now() - 3_600_000, source: "uncaught", errorClass: "TypeError" });
+        });
         await openSettings(capture, "Developer", "Problem log");
         const clear = page.getByRole("button", { name: "Clear problem log" });
         await clear.waitFor();
         await shot("three problems counted, none named, and saved data that needs recovery");
-        await page.evaluate(() => {
-          Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
-          Object.defineProperty(navigator, "share", { configurable: true, value: () => new Promise(() => undefined) });
-        });
+        await holdShare(page);
         await clear.click();
         await page.getByRole("button", { name: "Cancel" }).last().click();
         await page.waitForTimeout(800);
@@ -1353,8 +1356,7 @@ export const settings: AreaFlows = {
       stories: ['spec/app/settings/developer.md, "Story: Read the problem log"'],
       async run(capture) {
         const { page, shot, press } = capture;
-        await page.addInitScript(() => { if (sessionStorage.getItem("alpha-capture-broken") === null) { sessionStorage.setItem("alpha-capture-broken", "1"); localStorage.setItem("alpha.preferences", "{ not json"); } });
-        await withTools(capture);
+        await brokenPrefs(capture);
         await answer(capture, { "ElizaSystem.crashLog": { reject: "failed" } });
         await openSettings(capture, "Developer", "Problem log");
         await page.waitForTimeout(1_500);
@@ -1369,10 +1371,7 @@ export const settings: AreaFlows = {
         await page.waitForTimeout(1_500);
         await shot("the log opened again while the phone refuses it: not read again, the last answer still shown");
         await answer(capture, { "ElizaSystem.crashLog": "usual", "AlphaDevice.shareText": "never" });
-        await page.evaluate(() => {
-          Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
-          Object.defineProperty(navigator, "share", { configurable: true, value: () => new Promise(() => undefined) });
-        });
+        await holdShare(page);
         await press("back");
         await tapRow(page, "Problem log");
         await page.waitForTimeout(1_500);
@@ -1510,9 +1509,7 @@ export const settings: AreaFlows = {
       id: "agent-actions-more",
       title: "A journal with nothing in it, one that cannot be read, and a word not confirmed",
       stories: ['spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone"'],
-      world: (world) => {
-        world.telephony.textReview = textReview(world.notes.owner, "draft-for-maya", { type: "sms_compose", query: "Maya", body: "Meet at the front door" });
-      },
+      world: draftForMaya,
       async run(capture) {
         const { page, shot, press } = capture;
         const proposals = "**/agent/api/client-devices/**/proposals*";
@@ -1594,7 +1591,7 @@ export const settings: AreaFlows = {
         await page.waitForTimeout(1_500);
         await shot("General as the phone said it: Wi-Fi on");
         await onPhone((world) => { world.settings.facts = { ...world.settings.facts, wifiEnabled: false, mobileDataEnabled: true, batteryPercent: 31, charging: false }; });
-        await away(page);
+        await awayAndBack(page, 2_000);
         await page.waitForTimeout(1_500);
         await shot("back in front: General read again, Wi-Fi off, mobile data on");
       },

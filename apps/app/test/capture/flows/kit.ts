@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import type { Scene } from "../../fakes/scene.ts";
-import type { AreaFlows, Flow } from "../flow.ts";
+import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
 import { behind } from "./shell.ts";
 
 /** The visible button named `name`. */
@@ -24,8 +24,19 @@ async function askForLocation(page: Page) {
   await page.waitForTimeout(400);
 }
 
+const keepSecrets = (world: PhoneWorld) => {
+  for (const [key, value] of JSON.parse(sessionStorage.getItem("capture.secrets") ?? "[]") as [string, string][]) world.secrets.set(key, value);
+  addEventListener("pagehide", () => { sessionStorage.setItem("capture.secrets", JSON.stringify([...world.secrets])); });
+};
+
+async function openEnclave({ page, open }: Capture) {
+  await open("Notes");
+  await button(page, "Open Enclave launch").click();
+  await page.getByLabel("Title").waitFor();
+}
+
 /** `flow`, begun only once Home has drawn Ask Alpha's bar, so that a slow first page is not taken for a missing control. */
-const steady = (flow: Flow): Flow => ({
+export const steady = (flow: Flow): Flow => ({
   ...flow,
   async run(capture) {
     capture.page.setDefaultTimeout(90_000);
@@ -211,10 +222,9 @@ export const kit: AreaFlows = {
         'spec/kit/draft.md, "Story: Keep what I am writing"',
         'spec/app/notes/editor.md, "Story: Write a note"',
       ],
-      async run({ page, shot, open, world }) {
-        await open("Notes");
-        await button(page, "Open Enclave launch").click();
-        await page.getByLabel("Title").waitFor();
+      async run(capture) {
+        const { page, shot, world } = capture;
+        await openEnclave(capture);
         await page.getByLabel("Note", { exact: true }).fill("Confirm attestation flow\nDry run Monday");
         await page.waitForTimeout(1500);
         await shot("writing: the draft kept as I type");
@@ -238,15 +248,11 @@ export const kit: AreaFlows = {
       id: "draft-restart-saving",
       title: "Alpha restarted while a save of my note is on its way",
       stories: ['spec/kit/draft.md, "Story: Keep what I am writing"'],
-      phone: (world) => {
-        for (const [key, value] of JSON.parse(sessionStorage.getItem("capture.secrets") ?? "[]") as [string, string][]) world.secrets.set(key, value);
-        addEventListener("pagehide", () => { sessionStorage.setItem("capture.secrets", JSON.stringify([...world.secrets])); });
-      },
-      async run({ page, shot, open, world }) {
+      phone: keepSecrets,
+      async run(capture) {
+        const { page, shot, world } = capture;
         const note = page.getByLabel("Note", { exact: true });
-        await open("Notes");
-        await button(page, "Open Enclave launch").click();
-        await page.getByLabel("Title").waitFor();
+        await openEnclave(capture);
         world.notes.interactGate = new Promise(() => undefined);
         await note.fill("Confirm attestation flow\nDry run Monday at nine");
         await page.getByText("Saving…").first().waitFor({ timeout: 10_000 }).catch(() => undefined);
@@ -270,16 +276,12 @@ export const kit: AreaFlows = {
       id: "draft-saving",
       title: "Edits made while a save is on its way, a save that fails, and a restart before the agent has them",
       stories: ['spec/kit/draft.md, "Story: Keep what I am writing"'],
-      phone: (world) => {
-        for (const [key, value] of JSON.parse(sessionStorage.getItem("capture.secrets") ?? "[]") as [string, string][]) world.secrets.set(key, value);
-        addEventListener("pagehide", () => { sessionStorage.setItem("capture.secrets", JSON.stringify([...world.secrets])); });
-      },
-      async run({ page, shot, open, world }) {
+      phone: keepSecrets,
+      async run(capture) {
+        const { page, shot, world } = capture;
         const note = page.getByLabel("Note", { exact: true });
         const said = () => world.notes.notes.find((one) => one.title === "Enclave launch")?.body.replaceAll("\n", " / ").slice(0, 60) ?? "gone";
-        await open("Notes");
-        await button(page, "Open Enclave launch").click();
-        await page.getByLabel("Title").waitFor();
+        await openEnclave(capture);
         await note.fill("Confirm attestation flow");
         await page.waitForTimeout(3000);
         await shot("edited and saved");
