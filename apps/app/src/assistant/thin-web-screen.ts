@@ -5,7 +5,16 @@ import { fillElement, isScreenTargetProtected, layerVisit, pressElement, screenS
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
+type ReviewOffer = Pick<Offer, "layer" | "revision"> & { readonly controls: readonly { readonly id: string; readonly label: string }[] };
 type Outcome = "applied" | "refused" | "uncertain" | "pending";
+type Prepared = { readonly status: "prepared"; readonly reviewNonce: string; readonly reviewTitle: string; readonly reviewDetail: string };
+type PrepareOutcome = Prepared | "pending" | "refused";
+type ReviewPlan = {
+  readonly title: string;
+  readonly detail: string;
+  readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending">>;
+};
+type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
 type Press = { readonly kind: "navigation"; readonly layer: string }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill" } | Press;
@@ -16,11 +25,22 @@ const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const maxOfferBytes = 8_192;
 const maxControls = 60;
+const reviews = new WeakMap<Element, ReviewBinding>();
+
+/** Binds the actual confirm control to its rendered owner draft and one existing owner action. */
+export function thinScreenReview(element: HTMLButtonElement, draft: object, prepare: ReviewBinding["prepare"]): () => void {
+  const binding: ReviewBinding = { draft, prepare };
+  reviews.set(element, binding);
+  return () => { if (reviews.get(element) === binding) reviews.delete(element); };
+}
 
 export interface ThinWebScreenBridge {
-  read(): { readonly labels?: readonly string[]; readonly offer?: Offer } | null;
+  read(): { readonly labels?: readonly string[]; readonly offer?: Offer; readonly reviewOffer?: ReviewOffer } | null;
   perform(id: string, value?: string): Outcome;
   status(id: string): Outcome;
+  prepare(id: string): PrepareOutcome;
+  reviewStatus(id: string): PrepareOutcome;
+  commit(nonce: string): Outcome;
 }
 
 function shown(node: HTMLElement): Displayed | undefined {
@@ -79,11 +99,19 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   const surface: Window & { alphaThinScreen?: ThinWebScreenBridge } = host;
   const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node) : undefined;
   let revision = 0;
-  let offered: { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target> } | undefined;
+  type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
+  type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>; readonly review: ReadonlyMap<string, ReviewTarget> };
+  let offered: Capture | undefined;
   let pressed: { readonly id: string; readonly next: Press; readonly expires: number } | undefined;
+  let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
+  let committing: { readonly nonce: string; outcome: Outcome } | undefined;
   const observer = new MutationObserver(() => { offered = undefined; });
   const retire = () => { offered = undefined; observer.takeRecords(); };
-  const leave = () => { retire(); pressed = undefined; };
+  const leave = () => { retire(); pressed = undefined; preparing = undefined; committing = undefined; };
+  const sameVisit = (screen: Displayed, capture: Capture): boolean =>
+    screen.anchor === capture.displayed.anchor && screen.layer === capture.displayed.layer
+    && screen.visit === capture.displayed.visit && screen.seen.root === capture.displayed.seen.root
+    && host.performance.now() < capture.expires;
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-sensitive", layerMarker, controlMarker,
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert"] });
@@ -96,11 +124,16 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       if (!displayed) return null;
       const labels = wireView === "notes" ? legacyNotesLabels(displayed) : undefined;
       const handles = new Map<string, Target>();
+      const review = new Map<string, ReviewTarget>();
       const controls = displayed.controls.map((seen): OfferedControl => {
         const { role, label, disabled, consequence } = seen.control;
         const action = actionOf(seen);
         const id = action ? host.crypto.randomUUID() : undefined;
         if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action });
+        const binding = wireView === "files" && displayed.layer === "files-new-folder"
+          && role === "button" && label === "Create" && consequence === "outward" && screenControlRun(seen.control, true) === "ControlRunsNow"
+          ? reviews.get(seen.element) : undefined;
+        if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
         return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
           ...(id === undefined ? {} : { id }) };
       });
@@ -110,8 +143,10 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         if (removed?.id) handles.delete(removed.id);
       }
       const offer = controls.length > 0 ? candidate : undefined;
-      if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles };
-      return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }) };
+      const reviewOffer = offer === undefined || review.size === 0 || !controls.some((control) => control.label === "Create" && !control.disabled && control.consequence === "outward")
+        ? undefined : { revision: offer.revision, layer: offer.layer, controls: Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label })) };
+      if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map() };
+      return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
     },
     perform(id, value) {
       if (observer.takeRecords().length !== 0) offered = undefined;
@@ -122,11 +157,9 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const screen = current();
       const live = screen?.controls.find(({ element }) => element === target.seen.element);
       const action = live && actionOf(live);
-      if (!screen || !live || !action || screen.anchor !== capture.displayed.anchor || screen.layer !== capture.displayed.layer
-        || screen.visit !== capture.displayed.visit || screen.seen.root !== capture.displayed.seen.root
+      if (!screen || !live || !action || !sameVisit(screen, capture)
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
-        || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot
-        || host.performance.now() >= capture.expires) return "refused";
+        || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[\p{Cc}\u2028\u2029]/u.test(value)) return "refused";
         return flushSync(() => fillElement(live.element, value)) ? "applied" : "refused";
@@ -138,6 +171,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       return "pending";
     },
     status(id) {
+      if (committing?.nonce === id) return committing.outcome;
       if (!pressed || id !== pressed.id) return "uncertain";
       if (host.performance.now() >= pressed.expires) {
         pressed = undefined;
@@ -146,6 +180,45 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       if (!pressedOn(current(), pressed.next)) return "pending";
       pressed = undefined;
       return "applied";
+    },
+    prepare(id) {
+      if (observer.takeRecords().length !== 0) offered = undefined;
+      const capture = offered;
+      const target = typeof id === "string" ? capture?.review.get(id) : undefined;
+      if (!capture || !target) return "refused";
+      retire();
+      const currentTarget = (requireEnabled = true) => {
+        const screen = current();
+        return !!screen && sameVisit(screen, capture)
+          && reviews.get(target.seen.element)?.draft === target.binding.draft
+          && screen.controls.some(({ element, control }) => element === target.seen.element && control.role === "button"
+            && control.label === target.seen.control.label && control.consequence === "outward"
+            && (!requireEnabled || screenControlRun(control, true) === "ControlRunsNow"));
+      };
+      if (!currentTarget()) return "refused";
+      const pending: NonNullable<typeof preparing> = { id, nonce: host.crypto.randomUUID(), current: currentTarget, plan: undefined };
+      preparing = pending;
+      void target.binding.prepare().then((plan) => {
+        pending.plan = plan !== undefined && pending.current() ? plan : "refused";
+      }, () => { pending.plan = "refused"; });
+      return "pending";
+    },
+    reviewStatus(id) {
+      const pending = preparing;
+      if (!pending || id !== pending.id || !pending.current() || pending.plan === "refused") return "refused";
+      if (!pending.plan) return "pending";
+      return { status: "prepared", reviewNonce: pending.nonce, reviewTitle: pending.plan.title, reviewDetail: pending.plan.detail };
+    },
+    commit(nonce) {
+      const pending = preparing;
+      if (!pending || nonce !== pending.nonce || !pending.plan || pending.plan === "refused" || !pending.current()) return "refused";
+      preparing = undefined;
+      const claimed: NonNullable<typeof committing> = { nonce, outcome: "pending" };
+      committing = claimed;
+      void pending.plan.perform(async () => committing === claimed && pending.current(false)).then(
+        (outcome) => { claimed.outcome = outcome; }, () => { claimed.outcome = "uncertain"; },
+      );
+      return "pending";
     },
   };
   surface.alphaThinScreen = bridge;

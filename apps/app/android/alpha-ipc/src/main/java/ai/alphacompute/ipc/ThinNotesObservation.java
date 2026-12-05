@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
@@ -19,6 +20,12 @@ public final class ThinNotesObservation {
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
     public static final String OFFER = "offer";
+    public static final String REVIEW_OFFER = "reviewOffer";
+    public static final String PREPARE = "prepare";
+    public static final String COMMIT = "commit";
+    public static final String REVIEW_NONCE = "reviewNonce";
+    public static final String REVIEW_TITLE = "reviewTitle";
+    public static final String REVIEW_DETAIL = "reviewDetail";
     public static final String ID = "id";
     public static final String VALUE = "value";
     public static final String STATUS = "status";
@@ -31,6 +38,7 @@ public final class ThinNotesObservation {
 
     public record Control(String id, String role, String label, String consequence, boolean disabled) {}
     public record Offer(long revision, String layer, List<Control> controls) {}
+    public record PreparedReview(String nonce, String title, String detail) {}
     public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
 
     private ThinNotesObservation() {}
@@ -101,5 +109,53 @@ public final class ThinNotesObservation {
 
     public static int inputLimit(Profile profile) {
         return VIEW.equals(profile.app().id()) ? 40 : 4_000;
+    }
+
+    public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
+        if (profile == null || !"files".equals(profile.app().id()) || offer == null
+            || !"files-new-folder".equals(offer.layer()) || encoded == null || encoded.length() > 512
+            || encoded.getBytes(StandardCharsets.UTF_8).length > 512) return Map.of();
+        try {
+            var payload = new JSONObject(encoded);
+            var controls = payload.optJSONArray("controls");
+            if (payload.length() != 3 || !offer.layer().equals(payload.opt("layer"))
+                || !(payload.opt("revision") instanceof Number revision) || revision.doubleValue() != offer.revision()
+                || controls == null || controls.length() != 1) return Map.of();
+            var control = controls.optJSONObject(0);
+            if (control == null || control.length() != 2 || !"Create".equals(control.opt("label"))
+                || !(control.opt(ID) instanceof String id) || !validHandle(id)) return Map.of();
+            boolean matches = offer.controls().stream().anyMatch(target -> "Create".equals(target.label())
+                && "button".equals(target.role()) && "outward".equals(target.consequence()) && !target.disabled());
+            return matches ? Map.of("Create", id) : Map.of();
+        } catch (JSONException invalid) {
+            return Map.of();
+        }
+    }
+
+    public static PreparedReview preparedReview(String encoded) {
+        if (encoded == null || encoded.length() > 2_400) return null;
+        try {
+            var payload = new JSONObject(encoded);
+            if (payload.length() != 4 || !"prepared".equals(payload.opt(STATUS))
+                || !(payload.opt(REVIEW_NONCE) instanceof String nonce) || !validHandle(nonce)
+                || !(payload.opt(REVIEW_TITLE) instanceof String title) || !plain(title, 80)
+                || !(payload.opt(REVIEW_DETAIL) instanceof String detail) || !plain(detail, 512)) return null;
+            return new PreparedReview(nonce, title, detail);
+        } catch (JSONException invalid) {
+            return null;
+        }
+    }
+
+    private static boolean validHandle(String value) {
+        try {
+            return value.length() == 36 && UUID.fromString(value).toString().equals(value);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean plain(String value, int limit) {
+        return !value.isBlank() && value.length() <= limit
+            && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
     }
 }

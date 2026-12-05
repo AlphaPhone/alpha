@@ -2,7 +2,7 @@
 import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
-import { Fragment, memo, useCallback, useMemo, useState } from "react";
+import { Fragment, memo, useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import type { Event as FilesEvent, Files as FilesState, Machine, Order } from "../../gen/app__files.effect.vibe";
 import { ahead, backLayer, browse, chosen, detailed, grouped, empty, filled } from "../../gen/app__files.ts";
 import { useMachine } from "../../gen/app__files.react.ts";
@@ -33,11 +33,13 @@ import { Scan } from "./Scan.tsx";
 import { fileRowHeld, selectListedFile } from "./files.vibe";
 import { type scan, startScan } from "./scan.vibe";
 import { From } from "../runtime/index.vibe";
+import { thinScreenReview } from "../assistant/thin-web-screen.ts";
+import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
 export interface FilesProps {
   /** Provides Files and its Trash, `files` of files.vibe, the numbers of the phone's storage and Alpha's time. */
   alpha: Alpha;
-  runtime: ManagedRuntime.ManagedRuntime<Machine | TrashMachine | TrashFacts | PreviewMachine | RecentMachine | Opened | Handles | CategoryGroups | Time | Shell | Layer.Success<typeof scan> | Resident, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<Machine | TrashMachine | TrashFacts | PreviewMachine | RecentMachine | Opened | Handles | CategoryGroups | Time | Shell | Answers | Layer.Success<typeof scan> | Resident, unknown>;
 }
 
 const categories: readonly [Kind, string][] = [["Download", "Downloads"], ["Image", "Images"], ["Video", "Videos"], ["Audio", "Audio"], ["Document", "Documents"]];
@@ -391,7 +393,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           <FilesSelectionBar actions={selectionActions} />
         )}
       </div>
-      <FileLayers state={state} destination={destination} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming} setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
+      <FileLayers runtime={runtime} state={state} destination={destination} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming} setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
       <Preview runtime={runtime} day={day} />
       {scanner}
     </section>
@@ -462,14 +464,14 @@ type FileLayersProps = {
   readonly onMoved: () => void;
   readonly picked: readonly Item[];
   readonly naming: Naming | undefined;
-  readonly setNaming: (draft: Naming | undefined) => void;
+  readonly setNaming: Dispatch<SetStateAction<Naming | undefined>>;
   readonly owner: (event: FilesEvent) => boolean;
   readonly tell: (event: FilesEvent) => void;
   readonly label: (handle: number) => string;
   readonly location: (item: Item) => string;
 };
 
-function FileLayers({ state, destination, onMoved, picked, naming, setNaming, owner, tell, label, location }: FileLayersProps) {
+function FileLayers({ runtime, state, destination, onMoved, picked, naming, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
   const [details] = detailed(state);
   const { change } = state;
   const namingEvent = naming === undefined ? undefined : naming.destinationRead === undefined
@@ -479,8 +481,27 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
   const destinationFolderFailed = change.work === "NewFolder" && change.folder === state.sheet.trail.at(-1)
     && (change.attempt.outcome === "Refused" || change.attempt.outcome === "Unknown");
   const renamedFrom = naming?.work === "Rename" ? picked[0]?.name : undefined;
+  const validDraft = namingEvent !== undefined && validFileName(namingEvent.name) !== undefined && owner(namingEvent);
+  const closeNaming = () => setNaming((draft) => draft === naming ? undefined : draft);
   const submitName = () => {
-    if (namingEvent !== undefined && validFileName(namingEvent.name) !== undefined && owner(namingEvent)) { tell(namingEvent); setNaming(undefined); }
+    if (validDraft) { tell(namingEvent); closeNaming(); }
+  };
+  const offerCreate = (element: HTMLButtonElement | null) => {
+    if (!element || namingEvent?.type !== "begin" || naming?.work !== "NewFolder") return;
+    return thinScreenReview(element, naming, async () => {
+      const draft = await runtime.runPromise(prepareScreenFolder(namingEvent.name));
+      if (draft === undefined) return undefined;
+      const destination = folderLocation(label(state.trail[0] ?? 0), draft.operation.parent);
+      return {
+        title: "Create folder",
+        detail: `Create “${draft.operation.name}” in ${destination}.`,
+        perform: async (current) => {
+          const outcome = await runtime.runPromise(commitScreenFolder(draft, current));
+          if (outcome === "applied") closeNaming();
+          return outcome;
+        },
+      };
+    });
   };
   return (
     <>
@@ -506,13 +527,13 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
       </FilesCard>
       <FilesCard
         screen="draft"
-        thinDraft={naming?.destinationRead === undefined ? { layer: naming?.work === "Rename" ? "files-rename" : "files-new-folder", back: "files-library" } : undefined}
+        thinDraft={naming?.destinationRead === undefined ? { layer: naming?.work === "Rename" ? "files-rename" : "files-new-folder", back: "files-library", confirmRef: offerCreate } : undefined}
         open={naming !== undefined}
         onOpenChange={(open) => { if (!open) setNaming(undefined); }}
         title={naming?.work === "Rename" ? "Rename" : "New folder"}
         cancelLabel="Cancel"
         confirmLabel={naming?.work === "Rename" ? "Rename" : "Create"}
-        confirmDisabled={namingEvent === undefined || validFileName(namingEvent.name) === undefined || !owner(namingEvent)}
+        confirmDisabled={!validDraft}
         onConfirm={submitName}
       >
         <form onSubmit={(event) => { event.preventDefault(); submitName(); }}>
