@@ -147,7 +147,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "capture", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -160,7 +160,7 @@ describe("project CLI", () => {
         },
       },
     });
-    const alphaNextHelp = helpPayload.data.commands[1];
+    const [alphaNextHelp] = helpPayload.data.commands.filter((entry) => entry.name === "alpha-next");
     expect(alphaNextHelp).toBeDefined();
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
