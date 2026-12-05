@@ -232,7 +232,7 @@ it("Rechecks Calendar access on return from Android Settings", async () => {
   world.calendar.granted = true;
   await openCalendar(alpha);
   await vi.waitFor(() => expect(titles()).toEqual(["Standup", "Team lunch", "Gym"]));
-  const reread = () => runtime.runPromise(View.use((view) => view.send({ type: "refresh" })));
+  const reread = () => runtime.runPromise(Effect.flatMap(View, (view) => view.send({ type: "refresh" })));
   world.calendar.granted = false;
   await reread();
   await vi.waitFor(() => expect([titles(), subjectNow().day]).toEqual([["Standup", "Team lunch"], world.today]));
