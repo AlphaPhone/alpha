@@ -918,8 +918,16 @@ else:
     elif endpoint=="actions/runs/40": emit(state["publication"])
     elif endpoint=="actions/runs/40/jobs": emit(dict(total_count=len(state["publicationJobs"]), jobs=state["publicationJobs"]))
     elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
-    elif endpoint=="actions/runs/60": emit(state["pixel"])
-    elif endpoint=="actions/runs/60/jobs": emit(dict(total_count=1, jobs=[state["admission"]]))
+    elif endpoint=="actions/runs/60":
+        record=state["pixelReadbacks"].pop(0) if state.get("pixelReadbacks") else state["pixel"]
+        if record is None:
+            file.write_text(json.dumps(state))
+            sys.stderr.write("gh: Not Found (HTTP 404)")
+            sys.exit(1)
+        emit(record)
+    elif endpoint=="actions/runs/60/jobs":
+        assert not state.get("pixelReadbacks"), "admission requested before the exact Pixel identity"
+        emit(dict(total_count=1, jobs=[state["admission"]]))
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
     elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
@@ -1053,16 +1061,25 @@ file.write_text(json.dumps(state))
     const queue = () => invoke("launcher-queue-pixel");
     save({ ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
       publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixel,
+      pixelReadbacks: [null, { ...pixel, display_title: "release-pixel", head_repository: null }, { ...pixel, status: null }, pixel],
       admission: { name: "admit", conclusion: "success" } });
     queue();
     queue();
     expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
+    const queued = read();
+    for (const [conflict, reason] of [
+      [{ head_repository: { id: 999 } }, /different head_repository/],
+      [{ repository: repository.id }, /invalid repository/],
+      [{ display_title: "Pixel 10a release for launcher publication 40.2" }, /another launcher or purpose/],
+      [{ display_title: "Pixel 10a qualification for launcher publication 40.1" }, /another launcher or purpose/],
+      [{ status: "completed", display_title: "release-pixel" }, /did not confirm.*display_title/],
+    ] as const) {
+      save({ ...queued, pixel: { ...pixel, ...conflict } });
+      expect(queue).toThrow(reason);
+      expect(read().dispatched).toEqual(queued.dispatched);
+    }
     save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
     expect(queue).toThrow(/ended before admitting/);
-    save({ ...read(), pixel: { ...pixel, display_title: "release-pixel", status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "success" } });
-    expect(queue).toThrow(/ended before admitting/);
-    save({ ...read(), pixel: { ...pixel, display_title: "Pixel 10a release for launcher publication 41.1" } });
-    expect(queue).toThrow(/does not match the queued launcher/);
     expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
     save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
     expect(register).toThrow(/another commit/);
