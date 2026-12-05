@@ -132,25 +132,27 @@ they replace the prior view.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
 
-All 18 companion APKs built from `906c4b085a` passed signature and manifest
+All 18 companion APKs built from `6c23fe2d7c` passed signature and manifest
 checks. Copies signed for the isolated Android 35 lab each installed and
 brought their activity to the foreground. The Android IPC unit tests also
 passed at that revision.
 
 Installed journeys exercised the launcher timer draft and Core's named
-controls in standalone apps. Ask Alpha filled the timer Minutes field and
-returned without starting it, edited an existing Calendar draft, and
+controls in standalone apps. Ask Alpha filled Minutes and Timer label and
+returned without starting the timer, edited an existing Calendar draft, and
 filled First name, Last name, Phone, Email and Notes on a synthetic
 existing contact before Cancel restored the original contact. Other
-journeys exercised the Workflows description draft, reviewed Notes
-fields, Camera modes after an Android permission grant, Files menus and
-details, and Photos preview filters. In the installed Messages app,
+journeys exercised the Workflows description draft, reviewed Notes fields,
+Camera Photo flash with microphone access denied, and Photos preview
+filters. Ask Alpha filled and applied the Files filter and the completed
+search found the synthetic Downloads file. In the installed Messages app,
 Ask Alpha opened search, filled Search conversations and returned to the
 list. In Settings it described Sound and returned to General. In Browser,
-it switched between History and Bookmarks in the open Library and returned
-to the same loaded HTTPS page. The resident received only the three
-Library control labels.
-These journeys check the rendered control or view after each action.
+it opened Menu and Library, selected History and returned to the same
+loaded HTTPS page. The resident received the menu and Library control
+labels. These journeys check the rendered control or view after each action.
+The mounted Workflows journey exercises Done on a finished run and checks
+that it returns to the same Run history.
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
 
