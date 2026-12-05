@@ -500,13 +500,16 @@ class OverlayStateTest {
         assertEquals("AppFunctions · Settings (4)", appContext!!.pillLabel)
         assertTrue(appContext.usesAppFunctions)
 
-        // Self-package is ignored so overlay never claims to read itself
-        assertNull(
-            AlphaOverlayBrokerProtocol.extractAssistContext(
-                webUri = null,
-                packageName = "ai.alphacompute.os.overlay",
-            ),
-        )
+        // Self-package and system/shell launch referrers are ignored so overlay never claims to read them
+        for (ignoredPkg in listOf("ai.alphacompute.os.overlay", "com.android.shell", "com.android.systemui", "android")) {
+            assertNull(
+                "Expected ignored package $ignoredPkg to return null context",
+                AlphaOverlayBrokerProtocol.extractAssistContext(
+                    webUri = null,
+                    packageName = ignoredPkg,
+                ),
+            )
+        }
 
         val base = AssistSheetState.defaultState()
         val withContext = AssistSheetReducer.withForegroundContext(base, webContext)
