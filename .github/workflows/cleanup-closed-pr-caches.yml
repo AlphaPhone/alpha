@@ -36,7 +36,7 @@ jobs:
             jq -e --argjson number "$number" --arg closed "$closed" --slurpfile event "$GITHUB_EVENT_PATH" '
               $event[0].workflow_run as $run |
               .number == $number and .state == "closed" and .closed_at == $closed and
-              (.base.ref == "main" or .base.ref == "develop") and .base.repo.id == $run.repository.id and
+              (.base.ref == "main" or .base.ref == $event[0].repository.default_branch) and .base.repo.id == $run.repository.id and
               (.head.repo.id | type == "number") and .head.repo.id == $run.head_repository.id and
               .head.ref == $run.head_branch and .head.sha == $run.head_sha
             ' >/dev/null
