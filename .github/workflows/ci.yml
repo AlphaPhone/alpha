@@ -380,6 +380,7 @@ jobs:
         with:
           job: build-and-unit
           verification: "false"
+          test-receipts: "true"
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
@@ -431,6 +432,7 @@ jobs:
         with:
           job: app-test-${{ matrix.shard }}
           verification: "false"
+          test-receipts: "true"
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
