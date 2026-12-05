@@ -234,6 +234,8 @@ export interface WorkflowsScene {
   readonly decisions: Array<{ version: string; digest: string; approved: boolean }>;
   run: boolean;
   stage: "Running" | "Waiting" | "Device" | "Done";
+  olderExecutions?: number;
+  executionListReads: number;
   phoneReview?: WorkflowPhoneReview;
   deviceReceipt?: Promise<void>;
   receiptReads: number;
@@ -263,7 +265,7 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
@@ -349,7 +351,14 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         case "/api/workflow/removed-workflows": return Response.json({ workflows: world.statement.removed ? [world.statement, removed] : [removed] });
         case `/api/workflow/workflows/${record.id}`: return Response.json(world.statement);
         case `/api/workflow/workflows/${removed.id}`: return Response.json(removed);
-        case `/api/workflow/workflows/${record.id}/executions`: return Response.json({ executions: world.run ? [execution(world)] : [] });
+        case `/api/workflow/workflows/${record.id}/executions`: {
+          world.executionListReads += 1;
+          const earlier = Array.from({ length: world.olderExecutions ?? 0 }, (_, index) => ({
+            ...receipt, id: `earlier-statement-${index + 1}`,
+            startedAt: new Date(Date.parse(receipt.startedAt) - (index + 1) * 86_400_000).toISOString(),
+          }));
+          return Response.json({ executions: world.run ? [execution(world), ...earlier] : earlier });
+        }
         case `/api/workflow/workflows/${removed.id}/executions`: return Response.json({ executions: [] });
         case executionPath:
           world.receiptReads += 1;

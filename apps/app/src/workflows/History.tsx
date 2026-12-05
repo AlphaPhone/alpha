@@ -3,7 +3,7 @@ import type { WorkflowRun } from "@elizaos/plugin-workflow-client";
 import { use, useSyncExternalStore } from "react";
 import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
-import { type Event, newerVersion } from "../../gen/app__workflows__sheet.ts";
+import { type Event, maxPage, newerVersion, readMore } from "../../gen/app__workflows__sheet.ts";
 import { useMachine } from "../../gen/app__workflows__sheet.react.ts";
 import type { Machine } from "../../gen/app__workflows__sheet.effect.vibe";
 import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
@@ -153,7 +153,13 @@ export function History({ runtime, row, owner }: HistoryProps) {
     && state.speech.outcome !== "Sent" && opened?.raw.finished === true && !reviewInRun
     && !opened.approvals.some((approval) => approval.status === "pending");
   const describesHistory = ordinaryHistory && state.runId === 0;
-  const visit = offersDone || describesHistory ? JSON.stringify([owner, row.number, state.history.ticket]) : undefined;
+  const visibleRuns = history.all.slice(0, state.shown);
+  const historyMark = (ticket: number, count: number) => JSON.stringify([owner, row.number, ticket, count]);
+  const visit = offersDone || describesHistory ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
+  const more = { type: "readMore" } as const;
+  const nextShown = Math.min(history.all.length, state.shown + maxPage);
+  const moreReady = describesHistory && nextShown > visibleRuns.length && sheet.can(more)
+    ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
   const thin = {
     "data-alpha-thin-layer": offersDone ? "workflows-run-details" : describesHistory ? "workflows-run-history" : undefined,
     "data-alpha-thin-ready": visit,
@@ -224,7 +230,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
       {sheet.can({ type: "readHistory", removed: row.removed }) && <Button variant="secondary" onClick={() => send({ type: "readHistory", removed: row.removed })}>Retry</Button>}
     </div>}
     <ul>
-      {history.all.slice(0, state.shown).map((run) => {
+      {visibleRuns.map((run) => {
         const version = run.raw?.versionId === history.workflow?.versionId ? 1 : 2;
         const open: Event = {
           type: "openRun", runId: run.number, status: run.status, version: 1, newest: version,
@@ -249,8 +255,9 @@ export function History({ runtime, row, owner }: HistoryProps) {
         </li>;
       })}
     </ul>
-    {sheet.can({ type: "readMore" }) && (
-      <Button variant="ghost" onClick={() => send({ type: "readMore" })}>More history</Button>
+    {sheet.can(more) && (
+      <Button variant="ghost" data-alpha-thin-control={moreReady === undefined ? undefined : "workflows-run-history"}
+        data-alpha-thin-ready={moreReady} onClick={() => send(more)}>More history</Button>
     )}
   </section>;
   if (!routine) return runList || null;

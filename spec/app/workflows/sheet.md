@@ -62,6 +62,10 @@ pure val statusValues = Set(U::Running, U::Done, U::Interrupted, U::NoRun)
 ### The history is read for the owner signed in, one page of at most 20 runs at a time, from the start or after the runs shown
 
 A next page that could not be read can be asked for again.
+In a loaded standalone routine's Run history, Ask Alpha can press More
+history to reveal the next page the app already holds. The press confirms
+the added rows in the same history, and the offer shares only the fixed
+control label alongside the public heading.
 
 ```quint
 pure def canReadHistory(s: Sheet, removed: bool): bool = s.owner >= 1 and s.history.status != R::Loading

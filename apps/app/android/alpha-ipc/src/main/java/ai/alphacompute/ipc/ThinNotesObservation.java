@@ -99,7 +99,7 @@ public final class ThinNotesObservation {
             if (browserAddress && (!"browser".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() > 3)) return null;
             if (photoAlbum && (!photos || controls.length() != 0)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
-            if (runHistory && (!workflows || controls.length() != 0)) return null;
+            if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum && !runHistory && !runDetails) return null;
             String mediaInfoTitle = switch (layer) {
@@ -135,6 +135,7 @@ public final class ThinNotesObservation {
                 if (browserAddress && !("field".equals(role) && "Address".equals(label))
                     && !("button".equals(role) && ("Clear address".equals(label) || "Cancel editing".equals(label)))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
+                if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
@@ -142,7 +143,7 @@ public final class ThinNotesObservation {
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (settingsTitle != null && (id == null || !"button".equals(role) || !"Back to General".equals(label)))
-                    || (runDetails && (id == null || disabled || consequence != null))
+                    || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
                     || ((notesEditor(profile, layer) || messageComposer(profile, layer)) && requiredReview == null)
                     || !mapsPlaceControl(profile, layer, role, label)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
