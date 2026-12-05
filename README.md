@@ -153,8 +153,10 @@ Messages, Ask Alpha opened search, filled Search conversations and returned
 to the list. In Settings it described Sound, opened and described Battery and
 Notifications, and returned from each page to General. In Browser,
 it opened Menu and Library, selected History and returned to the same
-loaded HTTPS page. The resident received the menu and Library control
-labels. These journeys check the rendered control or view after each action.
+loaded HTTPS page. It also opened the address editor, filled Address, cleared
+it and cancelled back to the loaded page. The resident received the menu,
+Library and address-editor control labels. These journeys check the rendered
+control or view after each action.
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
 same Run history. The standalone app's first-page Back left the task.
