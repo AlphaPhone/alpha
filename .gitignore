@@ -42,3 +42,4 @@ infra/pixel-release/*.tfstate*
 infra/pixel-release/*.tfplan
 captures/
 __pycache__/
+gha-creds-*.json

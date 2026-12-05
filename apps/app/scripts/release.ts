@@ -67,7 +67,7 @@ const USAGE = [
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
-  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--tag TAG] [--enrollment FILE] [--execute]",
+  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--tag TAG] [--enrollment FILE] [--expected-pointer genesis|SHA256] [--execute]",
   "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE] [--tag TAG]",
 ].join("\n");
 
@@ -833,7 +833,7 @@ export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinn
  * uploads the archive immutably (reusing without overwriting if present), verifies anonymous HTTPS download
  * within the redirect cap, moves `alpha-os-update.json` only after verification, and reads it back.
  */
-export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, manifest, modelManifest, tag = osChannelTag }: {
+export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, manifest, modelManifest, tag = osChannelTag, expectedPointer }: {
   readonly run: ReturnType<typeof osRunOf>;
   readonly port: ChannelPort;
   readonly ota: string;
@@ -842,6 +842,7 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
   readonly manifest: OsManifestWire;
   readonly modelManifest: OsManifest;
   readonly tag?: string;
+  readonly expectedPointer?: string | undefined;
 }) => Effect.gen(function* () {
   if (!osChannelTagValid(tag)) {
     return yield* new ReleaseRefused({ message: `OS channel tag must match os-*, not ${JSON.stringify(tag)}` });
@@ -849,6 +850,12 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
   yield* attempt(() => requireGithubOtaSize(ota));
   const expectedSha256 = yield* attempt(() => sha256File(manifestFile));
   const before = yield* readOsPointer(port, tag);
+  if (tag === Os.stableOsChannelTag && (!expectedPointer || !/^(genesis|[a-f0-9]{64})$/.test(expectedPointer))) {
+    return yield* new ReleaseRefused({ message: "Production publication requires the protected stable predecessor" });
+  }
+  if (!Os.osPredecessorMatches(tag, expectedPointer ?? "", before.kind === "Named" ? before.sha256 : "genesis")) {
+    return yield* new ReleaseRefused({ message: "The live OS pointer differs from the reserved predecessor" });
+  }
   if (before.kind === "Named" && (before.buildFingerprint === undefined || !isCompatibleOsBuildTransition(before.buildFingerprint, manifest.buildFingerprint))) {
     const liveFlavor = before.buildFingerprint === undefined ? "missing" : (osBuildVariant(before.buildFingerprint)?.flavor ?? "unknown");
     const candidateFlavor = osBuildVariant(manifest.buildFingerprint)?.flavor ?? "unknown";
@@ -1283,7 +1290,7 @@ const commands = {
     return manifest;
   }),
   "os-publish": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest", "tag", "enrollment"], ["execute"]));
+    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest", "tag", "enrollment", "expected-pointer"], ["execute"]));
     const [file = "", ota = "", manifestFile = ""] = yield* attempt(() => found.need("run", "ota", "manifest"));
     const tag = found.values.tag ?? osChannelTag;
     if (!osChannelTagValid(tag)) return yield* new UsageError({ message: `--tag must name an os-* release channel, not ${JSON.stringify(tag)}` });
@@ -1311,7 +1318,7 @@ const commands = {
     if (!found.on.has("execute")) return { plan, executed: false };
     const osPort = port === githubChannel ? (tag === osChannelTag ? githubOsChannel : createGithubOsChannel(tag)) : port;
     const run = yield* attempt(() => osRunOf(file));
-    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, ota, manifestFile, assetName, manifest, modelManifest, tag }) };
+    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, ota, manifestFile, assetName, manifest, modelManifest, tag, expectedPointer: found.values["expected-pointer"] }) };
   }),
   "os-status": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["run", "min-timestamp", "manifest", "tag"]));

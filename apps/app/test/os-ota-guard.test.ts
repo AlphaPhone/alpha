@@ -305,6 +305,14 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
     const stableManifestFile = join(work, "release-for-stable.json");
     writeFileSync(stableManifestFile, encodeJson(stableManifest));
     const stableChannel = makeFakeOsChannel("os-stable");
+    const stableArgs = {
+      run: ledger<Os.Os, Os.Event>(Os, join(work, "reserved-stable.json")), port: stableChannel.port, ota: releaseZip,
+      manifestFile: stableManifestFile, assetName: "alpha-os-release-1.zip", manifest: stableManifest,
+      modelManifest: osManifestFacts(stableManifest, 0, true), tag: "os-stable",
+    };
+    expect(failureMessage(await Effect.runPromiseExit(publishOsRelease(stableArgs)))).toContain("protected stable predecessor");
+    expect(failureMessage(await Effect.runPromiseExit(publishOsRelease({ ...stableArgs, expectedPointer: "f".repeat(64) })))).toContain("reserved predecessor");
+    expect(stableChannel.uploaded).toEqual([]);
     const stablePublished = await Effect.runPromiseExit(
       publishOsRelease({
         run: ledger<Os.Os, Os.Event>(Os, join(work, "stable-publish.json")),
@@ -314,7 +322,7 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
         assetName: "alpha-os-release-1.zip",
         manifest: stableManifest,
         modelManifest: osManifestFacts(stableManifest, 0, true),
-        tag: "os-stable",
+        tag: "os-stable", expectedPointer: "genesis",
       }),
     );
     expect(Exit.isSuccess(stablePublished)).toBe(true);
@@ -346,7 +354,7 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
         assetName: "alpha-os-pilot-next.zip",
         manifest: reverseManifest,
         modelManifest: osManifestFacts(reverseManifest, 0, true),
-        tag: "os-stable",
+        tag: "os-stable", expectedPointer: sha256Hex(readFileSync(stableManifestFile)),
       }),
     );
     expect(Exit.isFailure(reverseBlocked)).toBe(true);

@@ -18,9 +18,11 @@ signing is published to the OS channel automatically.
 
 ### The channel is pinned to its manifest, hosts, product, device, OTA certificate and AVB key, with no key rotation, no data wipe and no downgrade
 
-The manifest is `alpha-os-update.json` under the release tagged `os-pilot`
+The production manifest is `alpha-os-update.json` under the release tagged `os-stable`
 of Alpha's repository, AlphaPhone/alpha, where the launcher channel
-also lives ([Release](./index.md)).
+also lives ([Release](./index.md)). A production-key factory image with its
+updater enabled reads that address. Already-enrolled test-key pilots keep their
+original channel and trust profile.
 
 ```quint
 type Profile = {
@@ -49,7 +51,7 @@ type Os = {
 }
 
 pure val pinned: Profile = {
-  manifest: "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json",
+  manifest: "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json",
   hosts: "github.com release-assets.githubusercontent.com objects.githubusercontent.com storage.googleapis.com",
   product: "alpha_stallion_phone", device: "stallion",
   certificate: "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
@@ -405,22 +407,35 @@ pure def lawAWipingUpdateIsNeverKept(signed: OsSigned): bool = signed.wipes impl
 > identity and monotonic build time, so that phones on the channel never see a
 > broken, wiping or downgrading manifest.
 
-### The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid
+### Alpha keeps test-key pilots on os-pilot and publishes production releases on os-stable
 
 `alpha-os-update.json` names an HTTPS archive on the pinned hosts reachable
 within at most three redirects, matching the on-device updater's redirect cap,
-and bounded to 12 GiB.
+and bounded to 12 GiB by the updater. GitHub accepts only whole OTA archives
+smaller than 2 GiB. The protected publisher starts the production channel
+after verifying the first release against the enrolled trust profile and
+confirming absent public and private predecessors. Each later release must
+pass the SDK's install checks against the exact preceding protected signed
+record, including the security patch level and every rollback location.
+An interrupted publisher finishes its reserved release and verifies the
+whole OTA and the versioned downloads before another release advances.
+A withdrawn or replaced public manifest with no matching pending publication
+holds the channel for a release owner.
 
 ```quint
 pure val osChannelRepository = "AlphaPhone/alpha"
 pure val osChannelRepositoryId = 1396333361
 pure val osChannelTag = "os-pilot"
+pure val stableOsChannelTag = "os-stable"
 pure val osChannelManifest = "alpha-os-update.json"
 pure val maxOsRedirects = 3
 pure val maxOsBytes = 12884901888
 pure val osEarlierRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
 
 pure def osKeptBy(repository: str): bool = repository == osChannelRepository or osEarlierRepositories.contains(repository)
+
+pure def osPredecessorMatches(tag: str, expected: str, observed: str): bool =
+  if (expected == "") tag != stableOsChannelTag else expected == observed
 ```
 
 ### An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade

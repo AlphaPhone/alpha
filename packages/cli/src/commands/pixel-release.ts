@@ -10,7 +10,7 @@ import { pixelReleaseMapping, pixelReleaseMappingSha256, type PixelReleaseMappin
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
-const releaseManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json";
+const releaseManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
 const productName = "alpha_stallion_phone";
 const deviceName = "stallion";
 const workRoot = "/srv/alpha-release";

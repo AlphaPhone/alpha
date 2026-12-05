@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
   aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, otaMain, parseArgs,
-  prepareProductContribution, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
+  prepareProductContribution, loadCandidate, loadUpdate, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
 import { Data, Effect, Schema } from "effect";
@@ -117,6 +117,7 @@ const USAGE = [
   "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--purpose qualification] [--execute]",
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
+  "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
   "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes]",
   "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--aapt PATH] [--apksigner PATH]",
@@ -683,7 +684,7 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
     throw new UsageError({ message: "The channel does not name the reviewed known-good production image with every drill passed" });
   }
   const asset = manifest.url.split("/").at(-1) ?? "";
-  if (manifest.product !== Os.pinned.product || manifest.device !== Os.pinned.device || !osKept(manifest.url, asset)
+  if (manifest.product !== Os.pinned.product || manifest.device !== Os.pinned.device || !osKept(manifest.url, asset, Os.stableOsChannelTag)
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/.test(asset) || !Number.isSafeInteger(manifest.sizeBytes) || manifest.sizeBytes <= 0 || manifest.sizeBytes > Os.maxOsBytes
     || !Number.isSafeInteger(manifest.buildTimestamp) || manifest.buildTimestamp <= 0 || !publicProductionFingerprint(manifest.buildFingerprint)) {
     throw new UsageError({ message: "The reviewed OS publication does not name a production OTA of Alpha's channel" });
@@ -1721,7 +1722,17 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const commands = { stage, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
+const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["candidate", "prior"] }));
+  const candidate = found.values.candidate;
+  if (!candidate) return yield* new UsageError({ message: "publication-check needs --candidate FILE" });
+  const channelFile = place(CHANNEL);
+  if (found.values.prior) yield* loadUpdate(channelFile, found.values.prior, candidate);
+  else yield* loadCandidate(channelFile, candidate);
+  return { compatible: true };
+});
+
+const commands = { stage, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

@@ -481,12 +481,13 @@ async function verifyOsChannel(options: {
 /** The public launcher manifest every release build of Alpha reads. */
 export const launcherManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
 
-/** The OS manifest an enrolled image reads: the pilot enrollment's, or the pilot channel's own address. */
-export function osManifestUrl(rootDir: string): string {
+/** The stable manifest used for production release-key images. */
+export const stableOsManifest = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
+
+/** Selects the existing pilot only for a handset that is enrolled in that channel. */
+export function osManifestUrl(rootDir: string, installed?: string | null): string {
   const enrollment = loadJsonObject(path.join(rootDir, "apps/app/aosp/pilot-system-update-enrollment.json"));
-  return typeof enrollment?.manifestUrl === "string"
-    ? enrollment.manifestUrl
-    : "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json";
+  return typeof installed === "string" && installed === enrollment?.manifestUrl ? installed : stableOsManifest;
 }
 
 /** Reads a channel's manifest anonymously, as a phone does, and returns its JSON or why it could not be read. */

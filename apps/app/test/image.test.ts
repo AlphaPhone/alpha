@@ -36,6 +36,39 @@ async function run(...argv: string[]) {
   return { ok: false as const, tag: failure._tag, said: failure.reason ?? failure.message ?? "", problems: failure.problems };
 }
 
+it('checks the protected stable release record against the previous Pixel build (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+  const directory = scratch();
+  const rows = [["vbmeta", 0], ["vbmeta_system", 1], ["boot", 2], ["vbmeta_vendor", 3], ["init_boot", 4]] as const;
+  const candidate = (build: number, patch: string, bootFloor: number) => {
+    const fingerprint = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha." + build + ".1:user/release-keys";
+    const dateUtc = String(1800000000 + build);
+    return {
+      schema: 1, kind: "aosp-release-compatibility", product: Os.pinned.product, device: Os.pinned.device, channel: "stable",
+      build: { fingerprint, dateUtc, securityPatch: patch, vendorSecurityPatch: "2026-10-05" },
+      certificates: { releasekey: Os.pinned.certificate },
+      artifacts: { signedTargetFiles: { file: "target.zip", sha256: digest("targets" + build) },
+        ota: { file: "ota.zip", type: "full", sizeBytes: 42, sha256: digest("ota" + build), incrementalFrom: null } },
+      verifiedBoot: { algorithm: "SHA256_RSA4096", publicKeySha256: Os.pinned.avb, chainedPartitions: rows.slice(1).map(([name]) => name),
+        images: Object.fromEntries(rows.map(([name]) => [name, digest(name)])),
+        rollbackIndexes: rows.map(([partition, location]) => ({ partition, location, index: String(location === 2 ? bootFloor : 1791158400) })) },
+      payload: { metadata: { "post-build": fingerprint, "post-timestamp": dateUtc, "post-security-patch-level": patch } },
+      problems: [], imageBooted: false, signedUpdateApplied: false, releaseQualified: false, deviceAcceptanceVerified: false,
+    };
+  };
+  const installed = candidate(1, "2026-06-05", 1791158450);
+  const prior = write(directory, "installed.json", installed);
+  const check = (record: ReturnType<typeof candidate>, ...args: string[]) =>
+    run("publication-check", "--candidate", write(directory, "candidate.json", record), ...args);
+  expect(await check(installed)).toMatchObject({ ok: true });
+  expect(await check(candidate(1, "2026-02-31", 1791158450))).toMatchObject({ ok: false });
+  expect(await check(candidate(2, "2026-06-05", 1791158450), "--prior", prior)).toMatchObject({ ok: true });
+  expect(await check(candidate(3, "2026-06-05", 1791158449), "--prior", prior)).toMatchObject({ ok: false, said: "A rollback index decreased or disappeared" });
+  expect(await check(candidate(4, "2026-05-05", 1791158451), "--prior", prior)).toMatchObject({ ok: false });
+  const partial = candidate(5, "2026-06-05", 1791158451);
+  partial.verifiedBoot.rollbackIndexes.pop();
+  expect(await check(partial)).toMatchObject({ ok: false });
+});
+
 const descriptor = (overrides: Record<string, unknown>) => ({
   schemaVersion: 1, brand: "alpha", moduleName: "AlphaPhone", packageName: "ai.alphacompute.alphaphone",
   apkSha256: digest("launcher"), certificateSha256: digest("signer"), ...overrides,
@@ -1673,7 +1706,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const sourceLockSha256 = digest("aosp-source-lock");
   write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 } });
   const manifest = evidenceFile("published", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip"), buildFingerprint: fingerprint(2),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "os-stable"), buildFingerprint: fingerprint(2),
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
   });
   const report = evidenceFile("drill-report", { result: "test receipt" });
@@ -1695,7 +1728,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   expect(await run("qualification-check", "--manifest-url", manifestUrl)).toMatchObject({ ok: false, tag: "UsageError", said: "unknown argument --manifest-url" });
   expect(await run("enroll", "--purpose", "qualification", "--manifest-url", manifestUrl)).toMatchObject({ ok: false, tag: "UsageError", said: "unknown argument --manifest-url" });
   const baselineManifest = evidenceFile("published-baseline", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v1.zip"), buildFingerprint: fingerprint(1),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v1.zip", undefined, "os-stable"), buildFingerprint: fingerprint(1),
     buildTimestamp: 1, sizeBytes: 1800, sha256: otaSha256,
   });
   const privateApproval = { ...approval, ledger: privateLedger, evidence: drillEvidence, manifest: baselineManifest, manifestUrl };
@@ -1712,7 +1745,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   write(directory, "aosp/pixel10a-qualification.json", { ...privateApproval, manifest, publishedRelease });
   expect(reviewedPixelQualification(directory)).toMatchObject({ manifestFile: join(directory, manifest.file), manifestUrl });
   const unappliedManifest = evidenceFile("unapplied-public-update", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v3.zip"), buildFingerprint: fingerprint(3),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v3.zip", undefined, "os-stable"), buildFingerprint: fingerprint(3),
     buildTimestamp: 3, sizeBytes: 1950, sha256: digest("unapplied.zip"),
   });
   for (const [change, reason] of [
@@ -1729,7 +1762,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     expect(() => reviewedPixelQualification(directory)).toThrow(reason);
   }
   const reserved = evidenceFile("reserved-private-build", {
-    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip"), buildFingerprint: fingerprint(2).replace("/2:", "/alpha.qual.2:"),
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "os-stable"), buildFingerprint: fingerprint(2).replace("/2:", "/alpha.qual.2:"),
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
   });
   write(directory, "aosp/pixel10a-qualification.json", { ...privateApproval, manifest: reserved, publishedRelease });
@@ -1932,7 +1965,7 @@ describe("Publish a signed OS update", () => {
       buildTimestamp: 1796000001,
     };
     const manifest1File = write(directory, "manifest1.json", manifest1);
-    // spec/release/os.md, "The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid"
+    // spec/release/os.md, "Alpha keeps test-key pilots on os-pilot and publishes production releases on os-stable"
     expect([
       osKept(osArchiveUrl(firstAsset), firstAsset),
       osKept(osArchiveUrl(firstAsset, "eliza-research/alpha"), firstAsset),

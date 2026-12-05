@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { stableOsManifest } from "./channel.ts";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
 
@@ -80,13 +81,13 @@ function checkOsChannel(rootDir: string): DoctorCheck {
   const enrollCert = typeof enrollment?.otaCertificateSha256 === "string" ? enrollment.otaCertificateSha256 : undefined;
   const expected = "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json";
   const issues: string[] = [];
-  if (specManifest !== expected) issues.push(`spec/release/os.md pinned manifest is ${String(specManifest)}`);
+  if (specManifest !== stableOsManifest) issues.push(`spec/release/os.md pinned manifest is ${String(specManifest)}`);
   if (enrollManifest !== expected) issues.push(`pilot-system-update-enrollment.json manifestUrl is ${String(enrollManifest)}`);
   if (!specCert || specCert !== enrollCert) issues.push("OS OTA certificate digest disagrees between spec/release/os.md and pilot-system-update-enrollment.json");
   if (issues.length > 0) {
     return { id: "os-channel-url", status: "fail", summary: "AOSP OS channel enrollment disagrees with spec", detail: issues.join("; ") };
   }
-  return { id: "os-channel-url", status: "pass", summary: `AOSP OS channel aligned on ${expected}` };
+  return { id: "os-channel-url", status: "pass", summary: `Production OS enrollment uses ${stableOsManifest}, and the existing pilot uses ${expected}` };
 }
 
 function checkProducerScript(rootDir: string): DoctorCheck {
