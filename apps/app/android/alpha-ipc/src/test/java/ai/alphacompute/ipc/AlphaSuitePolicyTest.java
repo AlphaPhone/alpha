@@ -81,7 +81,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, filter.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
-    @Test public void describesOnlyThePublicTitleOfTheOpenPhotoAlbum() {
+    @Test public void describesTheOpenPhotoAlbumWithOnlyItsPublicBackControl() {
         var photos = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
         String offered = """
@@ -95,6 +95,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offered.replace("photos-album-grid", "photos-sections")));
         assertNull(ThinNotesObservation.offer(photos, offered.replace("\"controls\":[]", "\"controls\":[],\"title\":\"Private album fixture\"")));
         assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Private photo fixture\"}]")));
+
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String back = "{\"role\":\"button\",\"label\":\"Back to albums\",\"id\":\"" + handle + "\"}";
+        String withBack = offered.replace("[]", "[" + back + "]");
+        var mounted = ThinNotesObservation.offer(photos, withBack);
+        assertNotNull(mounted);
+        assertEquals("Photo album", mounted.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Back to albums", null, false)), mounted.controls());
+        assertNull(ThinNotesObservation.offer(otherCarrier, withBack));
+        assertNull(ThinNotesObservation.offer(photos, withBack.replace("Back to albums", "Private photo fixture")));
+        assertNull(ThinNotesObservation.offer(photos, withBack.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[" + back + "," + back + "]")));
     }
 
     @Test public void photosInfoCarriesOnlyItsPublicTitleAndCloseControl() {
