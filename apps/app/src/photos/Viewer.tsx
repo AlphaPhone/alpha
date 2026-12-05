@@ -130,6 +130,7 @@ interface Props {
   readonly after?: number;
   readonly row?: Row;
   readonly inTrash: boolean;
+  readonly stillScreenAllowed: boolean;
   readonly albumNamesFor: (itemId: string) => readonly string[];
   readonly onBack: () => void;
   readonly backToCamera: boolean;
@@ -139,10 +140,11 @@ interface Props {
 }
 
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
-export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFor, onBack, backToCamera, onAddToAlbum, onRecover, onDelete }: Props) {
+export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, backToCamera, onAddToAlbum, onRecover, onDelete }: Props) {
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
   const positionId = useId();
   const [decodedClip, setDecodedClip] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
+  const [decodedStill, setDecodedStill] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
   const [dismissedRefusal, setDismissedRefusal] = useState<string>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const scrub = useScrub(videoRef);
@@ -284,6 +286,19 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
     && state.preview.showing && state.preview.shown === state.preview.revision;
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
   const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
+  const thinStill = showing && state.kind === "Still" && stillScreenAllowed && !state.secure && !inTrash && !backToCamera
+    && state.openedBy === "Owner" && state.origin === "LibraryItem" && !state.info && !state.cropping
+    ? state.editing ? "photos-still-editor" : "photos-still-viewer" : undefined;
+  const stillIdentity = `${state.open}:${state.read.ticket}:${state.revision}`;
+  const stillOriginal = `${stillIdentity}:viewer`;
+  const stillPreview = (revision: number, look: Look) => `${stillIdentity}:${revision}:${look}`;
+  const stillSource = state.editing ? edited?.image : current.uri;
+  const decodedSource = decodedStill?.readTicket === state.read.ticket && decodedStill.uri === stillSource && decodedStill.loaded;
+  const stillEditReady = thinStill === "photos-still-editor" && decodedSource && edited !== undefined && edited.width > 0 && edited.height > 0
+    && state.preview.showing && state.preview.shown === state.preview.revision;
+  const offersStillOpening = thinStill === "photos-still-viewer" && chrome && decodedSource;
+  const stillReady = stillEditReady ? stillPreview(state.preview.revision, state.edit.look) : offersStillOpening ? stillOriginal : undefined;
+  const stillCancel = thinStill === "photos-still-editor" && allows({ type: "cancelEdit" });
   const rotate = { type: "rotate" } satisfies Event;
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
@@ -309,13 +324,14 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
-      data-alpha-thin-layer={thinClip} data-alpha-thin-ready={thinOpeningReady ? clipOpening : undefined}
+      data-alpha-thin-layer={thinClip ?? thinStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
       <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
         <Button variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
-          data-alpha-thin-control={thinEditReady && allows({ type: "cancelEdit" }) ? "photos-clip-viewer" : undefined}
+          data-alpha-thin-control={thinEditReady && allows({ type: "cancelEdit" }) ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : undefined}
+          data-alpha-thin-ready={stillCancel ? stillOriginal : undefined}
           onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
         {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">
           <h1 className="truncate text-base font-semibold">{day}</h1>
@@ -338,7 +354,11 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
       <MediaViewport state={state} current={current} name={name} showing={showing} editedImage={edited?.image}
         before={before} after={after} action={action} allows={allows} attachVideo={attachVideo} played={played} scrubbed={scrub.landed}
         playOverlay={playOverlay} runtime={runtime}
-        onDecode={(loaded) => setDecodedClip({ readTicket: state.read.ticket, uri: current.uri, loaded })} />
+        onDecode={(loaded, uri = current.uri) => {
+          const decoded = { readTicket: state.read.ticket, uri, loaded };
+          if (state.kind === "Still") setDecodedStill(decoded);
+          else setDecodedClip(decoded);
+        }} />
       {clipEditor && <AtPosition runtime={runtime}>{(position) => <ClipEditor key={state.read.ticket} duration={state.duration} edit={state.edit} position={position} playing={state.playing} status={editStatus}
         thinRevision={thinEditReady ? `${state.read.ticket}:${state.preview.revision}` : undefined}
         onPreview={canEditClip && (allows({ type: "play" }) || allows({ type: "pause" }) || replay) ? toggle : undefined}
@@ -374,13 +394,19 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
           {allows({ type: "retryPreview" }) && <Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Retry preview</Button>}
         </div>
         <div role="group" aria-label="Photo filters" className="flex gap-3 overflow-x-auto p-1">
-          {filters.map((look) => <Button key={look} variant="ghost" aria-label={look} aria-pressed={state.edit.look === look}
-            className="group h-auto min-w-14.5 flex-col gap-2 rounded-xl p-0 text-caption hover:bg-transparent" disabled={state.edit.look !== look && !allows({ type: "restyle", look })} onClick={() => action({ type: "restyle", look })}>
-            <span className="relative size-14.5 overflow-hidden rounded-xl bg-secondary group-aria-pressed:outline-solid group-aria-pressed:outline-focus group-aria-pressed:outline-foreground">
-              {swatchSource && <img src={swatchSource} alt="" className="absolute inset-0 size-full object-cover" style={{ filter: photoLooks[photoLook(look)], transform: `rotate(${state.edit.turns * 90}deg)` }} />}
-            </span>
-            <span className={state.edit.look === look ? "text-foreground" : "text-muted-foreground"}>{look}</span>
-          </Button>)}
+          {filters.map((look) => {
+            const change = { type: "restyle", look } satisfies Event;
+            const offersMono = look === "Mono" && stillEditReady && allows(change);
+            return <Button key={look} variant="ghost" aria-label={look} aria-pressed={state.edit.look === look}
+              data-alpha-thin-control={offersMono ? "photos-still-editor" : undefined}
+              data-alpha-thin-ready={offersMono ? stillPreview(state.preview.revision + 1, look) : undefined}
+              className="group h-auto min-w-14.5 flex-col gap-2 rounded-xl p-0 text-caption hover:bg-transparent" disabled={state.edit.look !== look && !allows(change)} onClick={() => action(change)}>
+              <span className="relative size-14.5 overflow-hidden rounded-xl bg-secondary group-aria-pressed:outline-solid group-aria-pressed:outline-focus group-aria-pressed:outline-foreground">
+                {swatchSource && <img src={swatchSource} alt="" className="absolute inset-0 size-full object-cover" style={{ filter: photoLooks[photoLook(look)], transform: `rotate(${state.edit.turns * 90}deg)` }} />}
+              </span>
+              <span className={state.edit.look === look ? "text-foreground" : "text-muted-foreground"}>{look}</span>
+            </Button>;
+          })}
         </div>
       </div>}
       {!state.editing && showing && state.kind === "Clip" && <div className={cn("pointer-events-auto mx-4 mb-2 shrink-0 rounded-xl bg-background/80 p-3 text-sm motion-safe:transition-opacity", !chrome && hiddenChrome)}>
@@ -400,8 +426,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
         {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
         {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />)}
         {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
-          data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
-          data-alpha-thin-ready={offersClipOpening ? clipOpening : undefined}
+          data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
+          data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original") : undefined}
           onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
         {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={infoButtonRef} variant="ghost" size="icon" aria-label={infoLabel}
           onClick={() => action({ type: "toggleInfo" })}><Info /></Button>}
@@ -460,7 +486,7 @@ interface ViewportProps {
   readonly scrubbed: () => void;
   readonly playOverlay?: ReactNode;
   readonly runtime: Props["runtime"];
-  readonly onDecode: (loaded: boolean) => void;
+  readonly onDecode: (loaded: boolean, uri?: string) => void;
 }
 
 interface PinchGesture {
@@ -481,6 +507,10 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
   const lastTapRef = useRef<{ readonly time: number; readonly x: number; readonly y: number } | undefined>(undefined);
 
   const source = current.item ?? current.browser?.item;
+  const decodedImage = (image: HTMLImageElement, loaded: boolean) => {
+    const uri = image.getAttribute("src");
+    if (uri !== null) onDecode(loaded && image.currentSrc === image.src && image.naturalWidth > 0, uri);
+  };
   const photoRatio = source && source.width > 0 && source.height > 0 ? source.width / source.height : undefined;
   const sideways = state.edit.turns % 2 !== 0;
   const videoRatio = state.editing && state.kind === "Clip" && source && source.width > 0 && source.height > 0
@@ -656,9 +686,12 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
           : !state.editing
             ? <div key={state.open} ref={frameRef} data-alpha-photo-frame="" className={cn("absolute inset-0 m-auto overflow-hidden [container-type:size]", swipeBack, mediaFrame)}>
                 <img ref={imageRef} src={current.uri} alt={name} draggable={false} decoding="async"
+                  onLoad={(event) => decodedImage(event.currentTarget, true)} onError={(event) => decodedImage(event.currentTarget, false)}
                   className={cn(stillFrame, state.zoom > 1 && "will-change-transform")} style={stillStyle(photoRatio ?? 1, state.zoom, state.pan)} />
               </div>
-            : <img key={state.open} ref={imageRef} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async" className="size-full object-contain" style={{ transform: shownAt(state.zoom) }} />)}
+            : <img key={state.open} ref={imageRef} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async"
+                onLoad={(event) => decodedImage(event.currentTarget, true)} onError={(event) => decodedImage(event.currentTarget, false)}
+                className="size-full object-contain" style={{ transform: shownAt(state.zoom) }} />)}
         {playOverlay}
         {state.gone && <p role="status">Unavailable</p>}
         {state.read.status === "Loading" && <Spinner label="Loading photo" />}

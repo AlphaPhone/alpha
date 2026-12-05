@@ -7,6 +7,7 @@ import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import photosArea from "../src/photos/index.tsx";
+import { renderBrowserPhoto } from "../src/platform/index.vibe";
 import { button, closeAll, coverLifted, only, open, openOver, press, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
@@ -59,11 +60,15 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
   await page.viewport(412, 915);
   if (launcher) world.settings.roles = world.settings.roles.map((r) => ({ ...r, held: r.role === "home" ? true : r.held }));
   clipIn(world, clip);
-  const { alpha } = await open(world, world.image ? only("home", "view:Photos", "notice", "assistant") : only("home", "view:Photos", "notice"));
+  const { alpha } = launcher
+    ? await open(world, world.image ? only("home", "view:Photos", "notice", "assistant") : only("home", "view:Photos", "notice"))
+    : await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
   const runtime = photosArea.runtime(alpha);
-  await coverLifted(alpha);
-  await expect.poll(() => button("Photos")).toBeDefined();
-  await press("Photos");
+  if (launcher) {
+    await coverLifted(alpha);
+    await expect.poll(() => button("Photos")).toBeDefined();
+    await press("Photos");
+  }
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
   await expect.poll(() => button("Allow access")).toBeDefined();
   await press("Allow access");
@@ -112,9 +117,89 @@ it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look 
 });
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"
+// spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {
-  await viewing("Camera.jpg", false);
+  const world = { ...scene(), phone: true };
+  const original = world.photos.rows.find(({ name }) => name === "Camera.jpg")?.image ?? "";
+  const opening = Promise.withResolvers<void>();
+  const filtering = Promise.withResolvers<void>();
+  let waiting = opening.promise;
+  let monoSource = "";
+  world.photos.editPreview = { image: original, width: 1200, height: 800 };
+  world.photos.previewGate = () => waiting;
+  world.photos.drawsEdit = async (picture, { filter }) => {
+    if (filter !== "mono") return picture;
+    const frame = await renderBrowserPhoto(await (await fetch(picture.image)).blob(), { turns: 0, look: "mono" });
+    const bytes = Array.from(new Uint8Array(await frame.file.arrayBuffer()), (byte) => String.fromCharCode(byte)).join("");
+    monoSource = `data:${frame.file.type};base64,${btoa(bytes)}`;
+    return { image: monoSource, width: frame.width, height: frame.height };
+  };
+  const { alpha, runtime } = await viewing("Camera.jpg", false, world);
+  const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  const originals = [...world.photos.rows];
   expect([document.querySelector("main")?.hasAttribute("data-alpha-launcher"), ...backAndTitle()]).toEqual([false, { top: 0, left: 8, width: 52, height: 52 }, 62]);
+  await expect.element(page.getByRole("button", { name: "Edit photo", exact: true })).toBeEnabled();
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  const bridge = host.alphaThinScreen;
+  const offer = () => bridge?.read()?.offer;
+  const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id ?? "";
+  const mono = page.getByRole("button", { name: "Mono", exact: true });
+  const previewLoaded = () => viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']")?.naturalWidth ?? 0;
+  await expect.poll(() => previewLoaded()).toBeGreaterThan(0);
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-viewer", controls: [
+    expect.objectContaining({ label: "Edit photo", role: "button", id: expect.any(String) }),
+  ] });
+  const edit = id("Edit photo");
+  try {
+    expect(bridge?.perform(edit)).toBe("pending");
+    await expect.element(mono).toBeVisible();
+    expect(bridge?.status(edit)).toBe("pending");
+  } finally {
+    opening.resolve();
+  }
+  await expect.poll(() => bridge?.status(edit)).toBe("applied");
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-editor", controls: [
+    expect.objectContaining({ label: "Cancel edit", role: "button", id: expect.any(String) }),
+    expect.objectContaining({ label: "Mono", role: "toggle", id: expect.any(String) }),
+  ] });
+  expect(bridge?.read()?.reviewOffer).toBeUndefined();
+
+  waiting = filtering.promise;
+  let decoded: HTMLImageElement | undefined;
+  const holdLoad = (event: Event) => {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement) || image.currentSrc !== monoSource || image.alt !== "Camera.jpg") return;
+    event.stopPropagation();
+    decoded = image;
+  };
+  document.addEventListener("load", holdLoad, true);
+  const filter = id("Mono");
+  try {
+    expect(bridge?.perform(filter)).toBe("pending");
+    await expect.element(mono).toHaveAttribute("aria-pressed", "true");
+    expect(bridge?.status(filter)).toBe("pending");
+    filtering.resolve();
+    await expect.poll(() => decoded?.naturalWidth).toBeGreaterThan(0);
+    expect(bridge?.status(filter)).toBe("pending");
+  } finally {
+    filtering.resolve();
+    document.removeEventListener("load", holdLoad, true);
+    decoded?.dispatchEvent(new Event("load"));
+  }
+  await expect.poll(() => bridge?.status(filter)).toBe("applied");
+  const mainImage = document.querySelector<HTMLImageElement>("[data-alpha-subview=photos-editor] img[alt='Camera.jpg']");
+  const sample = document.createElement("canvas").getContext("2d");
+  expect(mainImage?.currentSrc).toBe(monoSource);
+  if (sample && mainImage) sample.drawImage(mainImage, 0, 0, 1, 1);
+  const pixel = sample?.getImageData(0, 0, 1, 1).data;
+  expect(pixel && [pixel[1], pixel[2], pixel[3]]).toEqual([pixel?.[0], pixel?.[0], 255]);
+
+  const cancel = id("Cancel edit");
+  const closed = bridge?.perform(cancel);
+  await expect.poll(() => closed === "pending" ? bridge?.status(cancel) : closed).toBe("applied");
+  await expect.poll(() => viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']")?.currentSrc).toBe(original);
+  const after = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  expect([after.open, after.read.ticket, world.photos.saves, world.photos.rows]).toEqual([before.open, before.read.ticket, [], originals]);
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
