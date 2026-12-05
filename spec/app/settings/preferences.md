@@ -72,6 +72,8 @@ the same choice, kept or applied by the phone the same way, and taken back
 the same way when the phone does not keep it. Legible text, what Alpha asks
 before it acts, what it loads and what it shares stay the owner's alone.
 Display leaves the Legible text switch out of Ask Alpha's screen controls.
+On Display, Ask Alpha can press the named appearance and text size choices.
+It reports a change only after the phone confirms the choice.
 
 ```quint
 pure def chooses(by: Sender): bool = by == Owner
