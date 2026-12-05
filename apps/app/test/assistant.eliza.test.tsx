@@ -87,7 +87,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   const draftName = "Reviewed Core folder";
   const prepared: string[] = [];
   const createdFolders: string[] = [];
-  let card: { title: string; detail: string } | undefined;
+  let card: { id: string; title: string; detail: string } | undefined;
   const actions: unknown[] = [];
   const stopped: string[] = [];
   const replies: { id: string; kind: string; text?: string }[] = [];
@@ -112,7 +112,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           lease = "";
           return { applied: true };
         },
-        review: (review: { title: string; detail: string }) => new Promise((resolve) => {
+        review: (review: { id: string; title: string; detail: string }) => new Promise((resolve) => {
           card = review;
           approve = resolve;
         }),
@@ -197,7 +197,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     view = "files";
     card = undefined;
     await prompt("declined", "Press Create", { type: "screen_press", label: "Create" });
-    await onScreen(() => expect(card).toEqual({ title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
+    await onScreen(() => expect(card).toEqual({ id: "declined", title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
     expect(createdFolders).toEqual([]);
     approve?.({ approved: false });
     await onScreen(() => expect(replies.some(({ id, kind }) => id === "declined" && kind === "finished")).toBe(true), 60_000);
@@ -205,7 +205,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
 
     card = undefined;
     await prompt("reviewed", "Please press Create", { type: "screen_press", label: "Create" });
-    await onScreen(() => expect(card).toEqual({ title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
+    await onScreen(() => expect(card).toEqual({ id: "reviewed", title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
     expect(createdFolders).toEqual([]);
     approve?.({ approved: true });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "reviewed" && kind === "finished")?.text).toContain("Done."), 60_000);
