@@ -58,7 +58,7 @@ runs:
       shell: bash
       run: |
         if [[ "${{ inputs.job }}" != app-test-* ]]; then
-          if ! command -v ffmpeg >/dev/null || ! command -v woff2_compress >/dev/null; then
+          if ! command -v ffmpeg >/dev/null || ! command -v woff2_decompress >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg woff2
           fi
