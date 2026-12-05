@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
@@ -18,6 +19,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONException;
@@ -130,6 +132,33 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertTrue(turn.consumeActionReview(exact));
         assertFalse(turn.consumeActionReview(exact));
         assertEquals(List.of(false, true), results);
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void unavailableOwnedScreenAnswersTheCommandAndLeavesOtherTurnsToChat() {
+        var admitted = new AtomicBoolean(false);
+        var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> false, admitted::get,
+            turn -> { throw new AssertionError("No live offer to act on"); },
+            () -> { throw new AssertionError("No live action to focus"); });
+        String fill = "Fill Title with After allowing access";
+        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, null, true));
+        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, access, true));
+
+        admitted.set(true);
+        for (String prompt : List.of(fill, "Press Save", "tap back", "Click New note", "Press *", "Press #",
+            "fill title with lowercase labels")) {
+            assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.",
+                AlphaOverlayChatClient.missingOwnedScreenReply(prompt, access, true));
+        }
+        assertEquals("Turn on See screen to use the app’s controls.",
+            AlphaOverlayChatClient.missingOwnedScreenReply(fill, access, false));
+        for (String prompt : List.of("Fill me in with today’s news", "Press release ideas", "Tap into these ideas",
+            "Explain how to fill Title with this text", "Fill Title with", "Fill Title with first\nsecond")) {
+            assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(prompt, access, true));
+        }
+        admitted.set(false);
+        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply("Tap Back", access, true));
     }
 
     private static JSONObject steps(String... statuses) throws Exception {

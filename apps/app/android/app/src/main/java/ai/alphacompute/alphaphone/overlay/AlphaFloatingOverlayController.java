@@ -71,9 +71,11 @@ public final class AlphaFloatingOverlayController implements
     private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final long KEYGUARD_POLL_MS = 1_000L;
 
-    private static final Set<String> ALWAYS_HIDE_PACKAGES = Set.of(
+    private static final Set<String> PERMISSION_CONTROLLERS = Set.of(
         "com.android.permissioncontroller",
-        "com.google.android.permissioncontroller",
+        "com.google.android.permissioncontroller"
+    );
+    private static final Set<String> ALWAYS_HIDE_PACKAGES = Set.of(
         "com.android.packageinstaller",
         "com.google.android.packageinstaller",
         "proton.android.pass",
@@ -84,6 +86,10 @@ public final class AlphaFloatingOverlayController implements
         "com.google.android.apps.authenticator2",
         "com.authy.authy"
     );
+
+    static boolean isPermissionController(String packageName) {
+        return packageName != null && PERMISSION_CONTROLLERS.contains(packageName);
+    }
 
     /** Explicit mode of the floating Ask Alpha surface. */
     public enum Mode {
@@ -293,6 +299,7 @@ public final class AlphaFloatingOverlayController implements
         boolean blockedTarget
     ) {
         boolean shouldHide = protectedScreen
+            || isPermissionController(packageName)
             || (packageName != null && ALWAYS_HIDE_PACKAGES.contains(packageName));
         mainHandler.post(() -> {
             keyguardHidden = isDeviceLocked();
@@ -945,7 +952,7 @@ public final class AlphaFloatingOverlayController implements
         }
         scrollToLatestMessage();
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
-        AlphaOverlayChatClient.NotesReader notes = visit == null || !visit.canDescribe() ? null : reply ->
+        AlphaOverlayChatClient.NotesReader notes = visit == null ? null : reply ->
             mainHandler.post(() -> {
                 if (coreAssistVisit != visit || mode != Mode.SHEET || !seeScreenEnabled || rootView == null || !rootView.isShown()) {
                     reply.accept(null);
@@ -955,8 +962,9 @@ public final class AlphaFloatingOverlayController implements
                     : new AlphaNativeScreen.Description(description.metadata(),
                         () -> seeScreenEnabled && description.current().getAsBoolean())));
             });
-        AlphaOverlayChatClient.CoreScreenAccess core = notes == null ? null
-            : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit, visit::run,
+        AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
+            : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit,
+                visit::hasAdmittedOwnedApp, visit::run,
                 () -> yieldScreenFocus(visit));
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
     }
