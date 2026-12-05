@@ -385,6 +385,10 @@ pure def shown(s: Contacts): bool = s.opened and s.card.status == R::Loaded
 
 ### Closing the contact returns to the list
 
+On the standalone loaded contact, Ask Alpha can press Back to contacts to
+return to the same list and filter. The offer covers a read-only contact too,
+keeps its details private, and is withheld during a change or review.
+
 ```quint
 pure def canCloseContact(s: Contacts): bool = s.opened
 

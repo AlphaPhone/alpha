@@ -13,6 +13,7 @@ import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
 import camera from "../src/camera/index.tsx";
+import { showReviewedContact } from "../src/contacts/reads.vibe";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
@@ -1387,6 +1388,7 @@ describe("Browser hit-test", () => {
     expect(messages.telephony.sent).toEqual([]);
   }, 30_000);
 
+  // spec/app/contacts/index.md, "Closing the contact returns to the list"
   it('Reviews a thin contact save (spec/app/contacts/index.md, "Story: Know what happened to my change")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
@@ -1471,7 +1473,16 @@ describe("Browser hit-test", () => {
     await mayaRow.click();
     await expect.element(mayaCard).toBeVisible();
     await expect.element(edit).toBeEnabled();
+    await expect.element(backToContacts).toBeEnabled();
     const detailOffer = thinOffer();
+    const beforeDelete = detailOffer?.controls.find(({ label }) => label === "Back to contacts");
+    expect(beforeDelete).toMatchObject({ role: "button", label: "Back to contacts", id: expect.any(String) });
+    await page.getByRole("button", { name: "Delete contact", exact: true }).click();
+    const deleteReview = page.getByRole("group", { name: "Delete contact", exact: true });
+    await expect.element(deleteReview).toBeVisible();
+    expect(thinBridge()?.perform(beforeDelete?.id ?? "")).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await deleteReview.getByRole("button", { name: "Keep", exact: true }).click();
     await edit.click();
     await expect.element(notes).toHaveValue(originalNotes);
     notes.element().scrollIntoView({ block: "center" });
@@ -1480,11 +1491,15 @@ describe("Browser hit-test", () => {
     await expect.element(mayaCard).toBeVisible();
     expect([detailOffer?.layer, editorOffer?.layer]).toEqual(["contacts-detail", "contacts-edit"]);
 
-    const retiredEdit = thinOffer()?.controls.find(({ label }) => label === "Edit contact")?.id;
+    const retiredCard = thinOffer();
+    const retiredEdit = retiredCard?.controls.find(({ label }) => label === "Edit contact")?.id;
+    const retiredBack = retiredCard?.controls.find(({ label }) => label === "Back to contacts")?.id;
     expect(retiredEdit).toBeTypeOf("string");
+    expect(retiredBack).toBeTypeOf("string");
     await backToContacts.click();
     await mayaRow.click();
     await expect.element(mayaCard).toBeVisible();
+    expect(thinBridge()?.perform(retiredBack ?? "")).toBe("refused");
     expect(thinBridge()?.perform(retiredEdit ?? "")).toBe("refused");
     await backToContacts.click();
     await page.getByRole("button", { name: "Ben Ortiz", exact: true }).click();
@@ -1500,7 +1515,7 @@ describe("Browser hit-test", () => {
     await backToContacts.click();
     await mayaRow.click();
     await expect.element(mayaCard).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Edit contact"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to contacts", "Edit contact"]);
     await actThin("Edit contact");
     await expect.element(notes).toHaveValue(originalNotes);
     const last = page.getByRole("textbox", { name: "Last name", exact: true });
@@ -1557,6 +1572,20 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.some(({ label }) => label.startsWith("Work "))).toBe(false);
     await actThin("Cancel");
     await expect.element(ambiguousCard).toBeVisible();
+    expect(await contactView.alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: "Maya" }, () => Promise.resolve(true))))
+      .toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
+    const filter = page.getByRole("button", { name: "Clear filter Maya", exact: true });
+    const benRow = page.getByRole("button", { name: "Ben Ortiz", exact: true });
+    await expect.element(filter).toBeVisible();
+    await expect.element(benRow).not.toBeInTheDocument();
+    await mayaRow.click();
+    await expect.element(mayaCard).toBeVisible();
+    expect(JSON.stringify(thinOffer())).not.toContain("Maya");
+    await actThin("Back to contacts");
+    await expect.element(mayaCard).not.toBeInTheDocument();
+    await expect.element(filter).toBeVisible();
+    await expect.element(mayaRow).toBeVisible();
+    await expect.element(benRow).not.toBeInTheDocument();
     expect([world.telephony.people, world.telephony.editors, world.telephony.placed, world.telephony.sent]).toEqual([providerBefore, [], [], []]);
     await contactView.close();
 
@@ -1568,7 +1597,11 @@ describe("Browser hit-test", () => {
     await mayaRow.click();
     await expect.element(mayaCard).toBeVisible();
     await expect.element(edit).toBeEnabled();
-    expect([thinOffer(), readOnly.telephony.editors]).toEqual([undefined, []]);
+    expect(thinOffer()).toMatchObject({ layer: "contacts-detail", controls: [{ role: "button", label: "Back to contacts", id: expect.any(String) }] });
+    await actThin("Back to contacts");
+    await expect.element(mayaRow).toBeVisible();
+    await expect.element(mayaCard).not.toBeInTheDocument();
+    expect(readOnly.telephony.editors).toEqual([]);
     await readOnlyView.close();
   }, 30_000);
 
