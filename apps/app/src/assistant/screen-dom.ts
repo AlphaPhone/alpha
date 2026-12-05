@@ -10,6 +10,7 @@ export interface SeenControl {
 
 /** What the view in front draws: the chosen tab, the layer in front of the view, its first heading, its labeled controls in screen order and its visible text, and whether reading stopped before the end of a very large page. */
 export interface SeenScreen {
+  readonly root?: Element;
   readonly tab?: string;
   readonly layer?: string;
   readonly heading?: string;
@@ -43,6 +44,22 @@ const controlsMost = 80;
 const screenBytes = 8192;
 const elementsMost = 6000;
 const besideMost = 6;
+const layerVisits = new WeakMap<Element, () => number>();
+
+/** The lifetime of a portal layer, including close and reopen that reuse its node. @throws {never} */
+export function layerVisit(root: Element): number | undefined {
+  if (root.getAttribute("data-state") === "closed" || root.hasAttribute("hidden")) return undefined;
+  const earlier = layerVisits.get(root);
+  if (earlier !== undefined) return earlier();
+  const Observer = root.ownerDocument.defaultView?.MutationObserver;
+  if (Observer === undefined) return undefined;
+  let visit = 0;
+  const observer = new Observer((changes) => { visit += changes.length; });
+  observer.observe(root, { attributes: true, attributeFilter: ["data-state", "hidden"] });
+  const current = () => { visit += observer.takeRecords().length; return visit; };
+  layerVisits.set(root, current);
+  return current();
+}
 
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */
 export function frontDocument(): Document | undefined {
@@ -354,6 +371,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const controls = toldApart(rawControls);
   const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
   return {
+    root,
     ...(tab === undefined ? {} : { tab }),
     ...(front === undefined ? {} : { layer: layerName(surface) }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),

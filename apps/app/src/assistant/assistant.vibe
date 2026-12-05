@@ -64,7 +64,7 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, screenShown, screenVisit, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import {
@@ -382,13 +382,13 @@ function observed(
       ...(carriesChatHeight ? { chatHeight } : {}),
     },
     ...(front === undefined || sensitive ? {} : { browserPage: front.page }),
-    ...(screen === undefined ? {} : { screen }),
+    ...(screen === undefined ? {} : { screen: screen.description }),
     ...(carriesEmail && email !== undefined ? { reviewedEmail: email } : {}),
     ...(carriesTranscript ? { useSelectedVoiceNoteTranscript: true } : {}),
   }, { optionalFields: told })
   const askBeforeActing = Prefs.asksBeforeActing(prefs, "WebAction")
   const withMessaging = sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
-  return askBeforeActing ? { ...withMessaging, askBeforeActing: true } : withMessaging
+  return { metadata: askBeforeActing ? { ...withMessaging, askBeforeActing: true } : withMessaging, captured: encoded.screen === undefined ? undefined : screen }
 }
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
@@ -483,6 +483,7 @@ type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Locatio
 
 interface ScreenTold {
   readonly metadata: (TurnContext & { readonly askBeforeActing?: boolean; readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
+  readonly captured: CapturedScreen | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
@@ -525,7 +526,8 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     : undefined
   const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
   const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
-  const turnContext = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const observation = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const turnContext = observation?.metadata
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
   const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined
   const foldered = turnContext === undefined ? undefined : {
@@ -536,7 +538,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   const status = told ? try phoneStatus() : undefined
   const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(context.sensitive, true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
-  return { metadata, sms, attachment }
+  return { metadata, captured: observation?.captured, sms, attachment }
 }
 
 // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"
@@ -555,7 +557,7 @@ export const spokenScreen = started(effect {
   }
   const changes = Stream.mergeAll([Stream.as(chats.changes, undefined), Stream.as(conversation.changes, undefined), Stream.as(composer.changes, undefined), boardChanges(board)], { concurrency: "unbounded" })
   memory.chat = { context: chatContext, writer, free, changes, begin: (session, turn, current) => Effect.provideContext(spokenChat(session, turn, current), chatContext) }
-  memory.screen = (shown) => Effect.provideContext(Effect.map(screenTold(true, shown), ({ metadata, sms, attachment }) => ({ metadata, sms, attachment })), context)
+  memory.screen = (shown) => Effect.provideContext(screenTold(true, shown), context)
 }, "telling voice the screen")
 
 /** Each change of the board, from the moment it is run. */
@@ -1053,7 +1055,8 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       return try endRefused(queue, ticket, true)
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
-    const { metadata: screen, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered)
+    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered)
+    const visit = screenVisit(captured, request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
     const owns = try ownsSeat(board, seat)
@@ -1233,7 +1236,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
     if (result?.kind === "Replied" && finishing) {
       try settleReplied({
-        ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit: screenVisit(screen?.screen, request === undefined ? text : ""), asked,
+        ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {

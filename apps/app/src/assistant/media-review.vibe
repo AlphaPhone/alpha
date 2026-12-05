@@ -39,7 +39,7 @@ import { MediaExecutors } from "./executors.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
 import { sameBrowserPage } from "./words.ts"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
-import { isScreenOperation, sameInboxScreenDraft, screenPlace, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { isScreenOperation, sameInboxScreenDraft, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 
 interface ReviewDetails {
   readonly screenVisit?: ScreenVisit
@@ -1227,11 +1227,6 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
     const allowed = try atOnce
     const steps = answer === undefined ? [] : directOpenSteps(answer, opened, message, actions, at, allowed, visit)
     if (steps.length === 0) return false
-    const screenSteps = steps.every((offer) => {
-      const op = readOperation(offer.payload.operation)?.operation
-      return op !== undefined && isScreenOperation(op)
-    })
-    const place = screenSteps ? screenPlace() : undefined
     return try lock.withPermits(1)(effect {
       for (const offer of steps) {
         const exact = readOperation(offer.payload.operation)
@@ -1239,7 +1234,7 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
         const { id, digest } = offer
         const expiresAt = Date.parse(offer.expiresAt)
         const sameDraft = () => exact.operation.type !== "screen_fill" || inboxDraft === undefined || sameInboxScreenDraft(inboxDraft, false)
-        const active = effect { return isLatest(opened) && (try current) && (place === undefined || screenPlace() === place) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce, visit) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
+        const active = effect { return isLatest(opened) && (try current) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce, visit) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
         if (!(try active)) return false
         scopes.set(id, { active, ...(visit !== undefined && isScreenOperation(exact.operation) ? { screenVisit: visit } : {}) })
         const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation: exact.operation }, {

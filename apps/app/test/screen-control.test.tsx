@@ -217,13 +217,35 @@ describe("screen-dom and screen-control security hardening", () => {
       const home = page.querySelector("main");
       if (home === null) throw new Error("expected foreground page");
       home.removeAttribute("data-screen-withheld-view");
+      const layer = document.createElement("section");
+      layer.setAttribute("role", "dialog");
+      layer.setAttribute("data-state", "open");
+      layer.innerHTML = '<button type="button">Next</button>';
+      let layerClicks = 0;
+      layer.querySelector("button")?.addEventListener("click", () => { layerClicks += 1; });
+      document.body.appendChild(layer);
+      try {
+        const original = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        const overlap = layer.cloneNode(true);
+        document.body.appendChild(overlap);
+        expect(screenRunNow(press, false, original)).toBe("ControlNotRun");
+        document.body.removeChild(overlap);
+        layer.setAttribute("data-state", "closed");
+        layer.setAttribute("data-state", "open");
+        expect(await runtime.runPromise(screenAction(press, owner, false, original))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+        const reopened = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        expect(await runtime.runPromise(screenAction(press, owner, false, reopened))).toEqual({ kind: "applied" });
+        expect(layerClicks).toBe(1);
+      } finally {
+        layer.remove();
+      }
       home.setAttribute("data-alpha-home-layer", "");
       const field = document.createElement("input");
       field.setAttribute("aria-label", "Search");
       home.appendChild(field);
       const fill = { type: "screen_fill", label: "Search", value: "draft" } as const;
       const seen = screenShown("home", 2, false, true);
-      expect(seen?.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
+      expect(seen?.description.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
       const refusal = { kind: "refused", code: NOT_DISPATCHED };
       const named = screenVisit(seen, "Please tap Next.");
       expect(screenRunNow(press, false, named)).toBe("ControlRunsNow");

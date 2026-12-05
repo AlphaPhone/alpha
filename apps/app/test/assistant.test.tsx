@@ -414,6 +414,51 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   }, { timeout: 10_000 });
 });
 
+it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const review = textReview(world.notes.owner, "open-new-folder", { type: "screen_press", label: "New folder" });
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const { alpha } = await open(world, only("assistant", "home", "view:Notes"));
+  const runtime = assistant.runtime(alpha);
+  await until(alpha, runtime, Conversation, (state) => state.ready);
+  await vi.waitFor(() => expect(button("Notes")).toBeDefined());
+  await press("Notes");
+  await until(alpha, runtime, Conversation, (state) => state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  await vi.waitFor(() => expect(button("Notes options")).toBeDefined());
+  if (button("Send") === undefined) await press("Open conversation");
+  const menu = () => [...document.querySelectorAll('[role="menu"]')].find((one) => one.textContent?.includes("New folder"));
+  const openOptions = async () => {
+    await drawn(() => button("Notes options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await vi.waitFor(() => expect(menu()).toBeDefined());
+  };
+  const propose = () => {
+    review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+  };
+  write("Press New folder");
+  await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
+  await openOptions();
+  const firstMenu = menu();
+  const revision = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).context.revision;
+  world.ask.holdAfterTools = true;
+  world.ask.nextReplyChunks = ["Opening the folder editor."];
+  world.ask.nextActions = propose;
+  await press("Send");
+  await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", revision, controls: expect.arrayContaining([expect.objectContaining({ label: "New folder" })]) } });
+  await drawn(() => firstMenu?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await vi.waitFor(() => expect(menu()).toBeUndefined());
+  await openOptions();
+  expect(menu()).not.toBe(firstMenu);
+  expect((await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).context.revision).toBe(revision);
+  await drawn(() => { for (const resolve of world.ask.turns.values()) resolve(); });
+  await until(alpha, runtime, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+  expect(review.receipts).toEqual([]);
+  expect(document.querySelector('[aria-label="Folder name"]')).toBeNull();
+  expect(menu()).toBeDefined();
+});
+
 it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
