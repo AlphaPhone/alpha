@@ -576,6 +576,30 @@ describe("Browser hit-test", () => {
     expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
   }, 30_000);
 
+  it('Confirms mode changes through thin Camera (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
+    await page.viewport(390, 844);
+    const camera = { ...scene(), phone: true };
+    await openOver(fakeWorld(camera), only("view:Camera", "notice"), { world: camera, surface: { mode: "app", view: "Camera" } });
+    const video = page.getByRole("radio", { name: "Video mode", exact: true });
+    const photo = page.getByRole("radio", { name: "Photo mode", exact: true });
+    await expect.element(video).toBeEnabled();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Video mode", "Photo mode"]);
+    await actThin("Video mode");
+    await expect.element(video).toHaveAttribute("aria-checked", "true");
+    expect(camera.camera.modes.at(-1)).toBe("video");
+    await actThin("Photo mode");
+    await expect.element(photo).toHaveAttribute("aria-checked", "true");
+    expect(camera.camera.modes.at(-1)).toBe("photo");
+
+    camera.camera.refuseMode = true;
+    const id = thinOffer()?.controls.find(({ label }) => label === "Video mode")?.id ?? "";
+    const bridge = thinBridge();
+    expect(bridge?.perform(id)).toBe("pending");
+    await expect.poll(() => bridge?.status(id)).toBe("uncertain");
+    expect(camera.camera.modes.at(-1)).toBe("photo");
+    expect([camera.camera.photos, camera.camera.savedVideos]).toEqual([[], []]);
+  }, 30_000);
+
   // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
   it('Navigates thin Photos and Settings (spec/app/photos/index.md, "Story: Browse the library")', async () => {
     await page.viewport(390, 844);

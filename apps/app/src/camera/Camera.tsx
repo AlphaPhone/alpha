@@ -16,7 +16,8 @@ import { drawsAppBack, type Shell } from "../../gen/app__shell.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
-import { approveCapture, CameraAssets, focus, shutter, type CameraThumbnails, type camera } from "./camera.vibe";
+import { approveCapture, CameraAssets, cameraScreenPress, focus, shutter, type CameraThumbnails, type camera } from "./camera.vibe";
+import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
 import { Effect, type Layer } from "effect";
 import { From } from "../runtime/index.vibe";
 
@@ -361,6 +362,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   });
   const videoShutter = (state.film.stage === "Running" && can({ type: "stopRecording", now: untimed })) || can({ type: "startRecording", sound: true });
   const overlayShown = (state.showing && (!allows(state.permission) || state.phase === "Failed" || !port.present || (video && !allows(state.mic) && !inProgress))) || (active && state.agent.stage === "Asked");
+  const thinModes = active && !overlayShown && !inProgress && allows(state.mic);
 
   return (
     <section
@@ -421,7 +423,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       )}
 
       {!inProgress && (
-        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]", band.modes, railed)}>
+        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" data-alpha-thin-layer={thinModes ? "camera-mode" : undefined} className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]", band.modes, railed)}>
           {(["Video", "Photo"] satisfies Mode[]).map((mode) => (
             <button
               key={mode}
@@ -430,6 +432,11 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
               aria-label={`${mode} mode`}
               aria-checked={state.mode === mode}
               data-alpha-camera-setting={mode}
+              data-alpha-thin-control={thinModes ? "" : undefined}
+              ref={thinModes ? (element) => {
+                if (!element) return;
+                return thinScreenConfirmation(element, (press, current) => runtime.runPromise(cameraScreenPress(mode, press, Effect.sync(current))));
+              } : undefined}
               disabled={!can({ type: "setMode", mode })}
               className={cn("flex min-h-11 shrink-0 flex-col items-center justify-center gap-1.25 px-3.5 text-subject font-semibold transition-colors duration-base disabled:opacity-60 landscape:rounded-tile landscape:bg-background/62", state.mode === mode ? "text-foreground" : "text-foreground/55", focusRing)}
               onClick={() => fire({ type: "setMode", mode })}
