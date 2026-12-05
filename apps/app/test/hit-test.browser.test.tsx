@@ -1333,28 +1333,71 @@ describe("Browser hit-test", () => {
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);
 
-  it('Confirms mode changes through thin Camera (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
+  it('Thin Camera mode and flash (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
     await page.viewport(390, 844);
-    const camera = { ...scene(), phone: true };
-    await openOver(fakeWorld(camera), only("view:Camera", "notice"), { world: camera, surface: { mode: "app", view: "Camera" } });
+    const world = { ...scene(), phone: true };
+    const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
+    const runtime = camera.runtime(alpha);
     const video = page.getByRole("radio", { name: "Video mode", exact: true });
     const photo = page.getByRole("radio", { name: "Photo mode", exact: true });
+    const flashOn = page.getByRole("radio", { name: "Flash on", exact: true });
+    const bridge = thinBridge();
+    const id = (label: string) => thinOffer()?.controls.find((control) => control.label === label)?.id;
     await expect.element(video).toBeEnabled();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Video mode", "Photo mode"]);
+    await expect.element(flashOn).toBeEnabled();
+    const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Flash off", "Flash auto", "Flash on", "Video mode", "Photo mode"]);
+    expect(id("Flash off")).toBeUndefined();
     await actThin("Video mode");
     await expect.element(video).toHaveAttribute("aria-checked", "true");
-    expect(camera.camera.modes.at(-1)).toBe("video");
+    expect(world.camera.modes.at(-1)).toBe("video");
+    await expect.element(page.getByRole("radio", { name: "Light on", exact: true })).toBeVisible();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Video mode", "Photo mode"]);
     await actThin("Photo mode");
     await expect.element(photo).toHaveAttribute("aria-checked", "true");
-    expect(camera.camera.modes.at(-1)).toBe("photo");
+    expect(world.camera.modes.at(-1)).toBe("photo");
 
-    camera.camera.refuseMode = true;
-    const id = thinOffer()?.controls.find(({ label }) => label === "Video mode")?.id ?? "";
-    const bridge = thinBridge();
-    expect(bridge?.perform(id)).toBe("pending");
-    await expect.poll(() => bridge?.status(id)).toBe("uncertain");
-    expect(camera.camera.modes.at(-1)).toBe("photo");
-    expect([camera.camera.photos, camera.camera.savedVideos]).toEqual([[], []]);
+    const write = Promise.withResolvers<void>();
+    world.camera.flashGate = write.promise;
+    const flash = id("Flash on") ?? "";
+    const previous = [...world.camera.flashes];
+    try {
+      expect(bridge?.perform(flash)).toBe("pending");
+      await expect.element(flashOn).toHaveAttribute("aria-checked", "true");
+      expect([bridge?.status(flash), world.camera.flashes]).toEqual(["pending", previous]);
+    } finally {
+      write.resolve();
+      delete world.camera.flashGate;
+    }
+    await expect.poll(() => bridge?.status(flash)).toBe("applied");
+    expect(id("Flash on")).toBeUndefined();
+    await actThin("Flash auto");
+    await actThin("Flash off");
+    expect(world.camera.flashes).toEqual([...previous, "on", "auto", "off"]);
+
+    const refused = Promise.withResolvers<void>();
+    world.camera.flashGate = refused.promise;
+    const rejected = id("Flash on") ?? "";
+    try {
+      expect(bridge?.perform(rejected)).toBe("pending");
+      await expect.element(flashOn).toHaveAttribute("aria-checked", "true");
+      refused.reject(new Error("Camera refused to set the flash"));
+      await expect.poll(() => bridge?.status(rejected)).toBe("uncertain");
+    } finally {
+      refused.resolve();
+      delete world.camera.flashGate;
+    }
+    expect(world.camera.flashes).toEqual([...previous, "on", "auto", "off"]);
+    await actThin("Flash off");
+
+    world.camera.refuseMode = true;
+    const mode = id("Video mode") ?? "";
+    expect(bridge?.perform(mode)).toBe("pending");
+    await expect.poll(() => bridge?.status(mode)).toBe("uncertain");
+    const after = await runtime.runPromise(Camera.use((machine) => machine.get()));
+    expect(world.camera.modes.at(-1)).toBe("photo");
+    expect([after.visit, after.preview, after.permission, after.mic, after.film]).toEqual([before.visit, before.preview, before.permission, before.mic, before.film]);
+    expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 
   it('Returns to the thin Camera viewfinder after the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {

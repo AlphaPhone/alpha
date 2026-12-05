@@ -559,6 +559,10 @@ as the answer comes: showing, with access, its preview ready and not covered
 by Ask Alpha. A press whose setting was refused, or whose viewfinder changed
 before the answer, is not reported as applied.
 
+In standalone Camera, a ready native Photo viewfinder with flash offers its
+three visible flash choices beside the mode choices. Ask Alpha can press
+an inactive flash choice and confirms it from the current preview's write.
+
 ```quint
 pure def confirmsControl(s: Camera, visit: int, ticket: int, applied: bool): bool =
   applied and ready(s) and s.visit == visit and s.preview == ticket
