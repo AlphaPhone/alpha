@@ -151,9 +151,6 @@ final class AlphaNativeScreen {
             }
             ThinNotesObservation.Offer offer = ThinNotesObservation.offer(profile, extras.getString(ThinNotesObservation.OFFER));
             if (offer == null) return null;
-            if (offer.readOnlyTitle() != null) {
-                return new Offer(app.view(), offer.layer(), offer.revision(), Map.of(), offer.readOnlyTitle());
-            }
             Map<String, String> review = ThinNotesObservation.reviewOffer(profile, offer, extras.getString(ThinNotesObservation.REVIEW_OFFER));
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             for (ThinNotesObservation.Control control : offer.controls()) {
@@ -162,7 +159,7 @@ final class AlphaNativeScreen {
                     control.id() == null && reviewId == null ? null : action,
                     control.id(), reviewId, control.consequence(), control.disabled()));
             }
-            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, text);
+            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle() == null ? text : offer.publicTitle());
         }
 
         private static boolean admitted(App app, String layer, Control control) {

@@ -9,6 +9,8 @@ export type FilesCardProps = {
   screen?: "withheld" | "draft";
   /** The standalone draft's scope and the scope that Cancel returns to. */
   thinDraft?: { readonly layer: string; readonly back: string; readonly confirmRef?: Ref<HTMLButtonElement> };
+  /** The standalone scope of a card that shows facts. */
+  thinReadOnlyLayer?: string;
   /** Called with `false` when Escape or a press on the dimmed page closes it. */
   onOpenChange: (open: boolean) => void;
   /** The card's heading and accessible name: what it asks or which item it is about. */
@@ -41,12 +43,12 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, screen, thinDraft, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen, thinDraft, thinReadOnlyLayer, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
   const draft = screen === "draft";
   const thin = draft ? thinDraft : undefined;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent withAskAlpha={draft} data-alpha-thin-layer={thin?.layer} data-screen-withheld={screen === "withheld" ? "" : undefined} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
+      <DialogContent withAskAlpha={draft} data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer} data-screen-withheld={screen === "withheld" ? "" : undefined} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
         <DialogTitle className="mb-1.5 leading-field">{title}</DialogTitle>
         {message ? <p className="mb-3 text-base leading-chat wrap-anywhere text-muted-foreground">{message}</p> : null}
         {children}
