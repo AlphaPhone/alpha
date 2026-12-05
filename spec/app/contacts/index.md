@@ -466,6 +466,13 @@ filled where the form offers it. A change by the owner ends the current
 offer. Cancel returns to the same contact. The offer withholds all contact
 and draft values and custom labels. A write still requires the owner's Save.
 
+In standalone Contacts, the New contact form also offers fills for the
+uniquely named default Phone and Email fields and its writable Notes field.
+These fills stay in the local draft and its offer withholds their values.
+The name-only Save review is available on a new contact without a number,
+address or notes. The owner can save a draft containing those fields, or
+Cancel to return to the unchanged list.
+
 ```quint
 pure def canCompose(s: Contacts): bool = readable(s) and s.editable and s.form == Shut and not(s.opened)
 

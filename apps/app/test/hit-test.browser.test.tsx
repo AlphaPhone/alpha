@@ -1989,16 +1989,27 @@ describe("Browser hit-test", () => {
 
     await page.viewport(390, 844);
     const contacts = { ...scene(), phone: true, image: true };
-    const people = () => contacts.telephony.people.map(({ id, displayName }) => [id, displayName]);
-    const before = people();
+    const before = structuredClone(contacts.telephony.people);
     const contactView = await openOver(fakeWorld(contacts), only("view:Contacts", "notice"), { world: contacts, surface: { mode: "app", view: "Contacts" } });
     await expect.element(page.getByRole("button", { name: "New contact", exact: true })).toBeVisible();
     await actThin("New contact");
     await fillThin({ label: "First name", value: "Elena", layer: "contacts-new", role: "textbox" });
     await fillThin({ label: "Last name", value: "Grant", layer: "contacts-new", role: "textbox" });
+    const bridge = thinBridge();
+    const initialDraft = bridge?.read();
+    expect(initialDraft?.reviewOffer?.controls.map(({ label }) => label)).toEqual(["Save"]);
+    const oldPhone = initialDraft?.offer?.controls.find(({ label }) => label === "Phone")?.id;
+    expect(oldPhone).toBeDefined();
+    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Owner draft");
+    expect(bridge?.perform(oldPhone ?? "", "+14155550163")).toBe("refused");
+    await fillThin({ label: "Phone", value: "+14155550162", layer: "contacts-new", role: "textbox" });
+    await fillThin({ label: "Email", value: "elena.fixture@example.test", layer: "contacts-new", role: "textbox" });
+    await fillThin({ label: "Notes", value: "Draft contact fixture", layer: "contacts-new", role: "textbox" });
     expect(thinOffer()?.controls.find(({ label }) => label === "Save")).toEqual({ label: "Save", role: "button", consequence: "outward" });
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
     await actThin("Cancel");
-    expect(people()).toEqual(before);
+    expect(contacts.telephony.people).toEqual(before);
     await contactView.close();
 
     await page.viewport(1280, 800);

@@ -396,12 +396,15 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
     && card?.id === state.contact && editBase === card && problem !== "stale" && problem !== "not-found"
     && can({ type: "fill", part: standalone ? "Names" : "Notes", count: 0 });
   const thinIdentity = standalone && existingDraft;
+  const thinNewFields = standalone && newDraft && editBase === undefined && readable(state) && state.editable && !locked && !uncertain(state);
+  const thinValues = thinIdentity || thinNewFields;
+  const thinNotes = existingDraft || thinNewFields;
   const reviewDetail = newDraft ? reviewedContactNames(form) : undefined;
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <form aria-label={title} data-alpha-thin-layer={newDraft ? "contacts-new" : undefined}
-        data-alpha-draft-revision={thinIdentity ? draftRevision : undefined} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
+        data-alpha-draft-revision={thinValues ? draftRevision : undefined} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
         event.preventDefault();
         if (canSave) void send({ type: "save", clear: safe });
       }}>
@@ -428,11 +431,11 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
             data-screen-value-withheld={thinIdentity ? "" : undefined} placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
           <Input className={nameField} aria-label="Last name" data-alpha-thin-control={newDraft || thinIdentity ? "" : undefined}
             data-screen-value-withheld={thinIdentity ? "" : undefined} placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
-          <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} thinDraft={thinIdentity} change={(phones) => update({ ...form, phones }, "Phones")} />
-          <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} thinDraft={thinIdentity} change={(emails) => update({ ...form, emails }, "Emails")} />
+          <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} thinDraft={thinValues} change={(phones) => update({ ...form, phones }, "Phones")} />
+          <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} thinDraft={thinValues} change={(emails) => update({ ...form, emails }, "Emails")} />
           {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-none rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none"
-            rows={3} autoComplete="off" aria-label="Notes" data-alpha-thin-control={existingDraft ? "" : undefined}
-            data-screen-value-withheld={existingDraft ? "" : undefined} placeholder="Notes" maxLength={CONTACT_MAX_NOTES}
+            rows={3} autoComplete="off" aria-label="Notes" data-alpha-thin-control={thinNotes ? "" : undefined}
+            data-screen-value-withheld={thinNotes ? "" : undefined} placeholder="Notes" maxLength={CONTACT_MAX_NOTES}
             disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
             : <p data-alpha-contact-notes-unavailable="" className="rounded-tile bg-secondary px-4.5 py-3.5 text-base leading-normal text-muted-foreground">Notes are read-only here.</p>}
           <div className="flex flex-wrap gap-2.5">
