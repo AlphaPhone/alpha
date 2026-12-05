@@ -354,9 +354,9 @@ jobs:
             mv -- "$snapshot/.git" "$root/.git"
             rm -rf -- "$snapshot" \
               "$root/.turbo" "$root/.spec-cache" "$root/.cache" "$root/gen/traces" \
-              "$root/docs" "$root/apps" "$root/site" "$root/vibestack" \
-              "$root"/packages/*/test "$root"/packages/*/spec "$root"/packages/*/gen/traces \
+              "$root"/packages/*/gen/traces \
               "$root/node_modules/.cache" "$root"/packages/*/node_modules/.cache
+            git -C "$root" diff --quiet --exit-code "$commit" --
             du -sh "$base" || true
           fi
           pnpm eliza
