@@ -59,10 +59,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final long DEFAULT_LEASE_MS = 180_000L;
     private static final int MAX_SCREEN_REQUEST_UNITS = 4_500;
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
-        "(?i:press|tap|click) [\\p{Lu}\\p{Lt}\\p{Lo}\\p{N}].{0,119}"
-            + "|(?i:fill) [\\p{Lu}\\p{Lt}\\p{Lo}\\p{N}].{0,119}? (?i:with) \\S.*"
+        "(?i:press|tap|click) \\S.{0,119}|(?i:fill) \\S.{0,119}? (?i:with) \\S.*"
     );
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
+    private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:press release|tap into|fill me in)\\b");
 
     @FunctionalInterface
     interface SpeechDispatch {
@@ -387,7 +387,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     static String missingOwnedScreenReply(String prompt, CoreScreenAccess access, boolean seeScreen) {
         if (access == null || !access.admittedOwnedApp().getAsBoolean() || prompt.length() > MAX_SCREEN_REQUEST_UNITS
-            || SCREEN_REQUEST_BREAK.matcher(prompt).find() || !NAMED_SCREEN_REQUEST.matcher(prompt).matches()) return null;
+            || SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()
+            || !NAMED_SCREEN_REQUEST.matcher(prompt).matches()) return null;
         return seeScreen ? "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
             : "Turn on See screen to use the app’s controls.";
     }

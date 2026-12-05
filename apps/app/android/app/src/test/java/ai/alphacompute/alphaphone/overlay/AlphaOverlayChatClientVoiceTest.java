@@ -146,7 +146,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, access, true));
 
         admitted.set(true);
-        for (String prompt : List.of(fill, "Press Save", "Tap Back", "Click New note")) {
+        for (String prompt : List.of(fill, "Press Save", "tap back", "Click New note", "Press *", "Press #",
+            "fill title with lowercase labels")) {
             assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.",
                 AlphaOverlayChatClient.missingOwnedScreenReply(prompt, access, true));
         }
