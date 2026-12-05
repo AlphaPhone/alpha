@@ -113,7 +113,9 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
     return control?.role === "button" && control.label === operation.label && control.consequence !== undefined && !control.disabled
   }) === true
   const run = screenRunNow(operation, false, visit)
-  if (run === "ControlNotRun" && !needsPreparation) return finished
+  if (run === "ControlNotRun" && !needsPreparation) {
+    return proposal.direct ? { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const : finished
+  }
   const prepared = needsPreparation
     ? preparedReview(try tryPromise(() => port.prepare({ id: input.id, lease: offer.lease, label: operation.label })))
     : Option.none()

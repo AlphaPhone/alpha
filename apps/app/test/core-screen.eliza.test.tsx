@@ -157,10 +157,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "available" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect(prompts).toBe(true);
     await prompt("observed", "Press All types", { type: "screen_press", label: "All types" });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "observed" && kind === "finished")?.text).toBe("I can do that."), 60_000);
+    const observedReply = () => replies.find(({ id, kind }) => id === "observed" && kind !== "preview");
+    await onScreen(() => expect(observedReply()).toBeDefined(), 60_000);
+    const offered = exchanges.findLast(({ path, status }) => path === "/api/client-devices/proposals" && status === 200);
+    expect(offered?.answered).toMatch(/"label"\s*:\s*"All types"/u);
     expect(actions).toHaveLength(3);
     const receipts = () => exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200);
     expect(receipts()).toHaveLength(3);
+    expect(observedReply()).toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." });
 
     view = "files";
     card = undefined;
