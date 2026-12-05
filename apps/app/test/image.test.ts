@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -15,7 +15,7 @@ import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -1379,6 +1379,95 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
     expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
+
+  it('reads the signing key packet across EAGAIN gaps on a non-blocking stdin pipe and enforces wait and size limits (spec/release/index.md, "Story: Sign a release")', async () => {
+    const directory = scratch();
+    const expected = {
+      ALPHA_OS_RELEASE_KEYS_PART1_B64: "synthetic-part-1",
+      ALPHA_OS_RELEASE_KEYS_PART2_B64: "synthetic-part-2",
+      ALPHA_OS_RELEASE_KEYS_PASSPHRASE: "synthetic-os-pass",
+      ALPHA_APP_RELEASE_KEYSTORE_B64: "synthetic-app-keystore",
+      ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: "synthetic-app-pass",
+    };
+    const releaseScript = place("scripts/release.ts");
+    const readerScript = [
+      'import { readSync } from "node:fs";',
+      'import { pathToFileURL } from "node:url";',
+      "const { pixelSigningSecrets } = await import(pathToFileURL(process.argv[2]).href);",
+      "const timeoutMs = Number(process.argv[3]);",
+      "process.stdin.pause();",
+      'let probe = "blocking";',
+      "try { readSync(0, Buffer.alloc(1), 0, 1, null); } catch (cause) { probe = cause?.code ?? String(cause); }",
+      'process.stdout.write(`ready:${probe}\\n`);',
+      "const secrets = pixelSigningSecrets(0, { retryMs: 10, timeoutMs });",
+      'process.stdout.write(`${JSON.stringify(secrets)}\\n`);',
+    ].join("\n");
+    const runPipeCase = (
+      timeoutMs: number,
+      feed: (stdin: NodeJS.WritableStream) => Promise<void> | void,
+    ) => new Promise<{ code: number | null; ready: string; body: string; stderr: string }>((resolveCase, rejectCase) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", readerScript, "pipe-reader", releaseScript, String(timeoutMs)], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      child.stdin.on("error", () => { void 0; });
+      let stdout = "";
+      let stderr = "";
+      let readyLine = "";
+      let fed = false;
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+        if (!fed && stdout.includes("\n")) {
+          fed = true;
+          const idx = stdout.indexOf("\n");
+          readyLine = stdout.slice(0, idx);
+          void Promise.resolve(feed(child.stdin)).catch(rejectCase);
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+      child.on("error", rejectCase);
+      child.on("close", (code) => {
+        const idx = stdout.indexOf("\n");
+        resolveCase({ code, ready: readyLine, body: idx >= 0 ? stdout.slice(idx + 1).trim() : "", stderr });
+      });
+    });
+
+    const delay = (ms: number) => Effect.runPromise(Effect.sleep(`${ms} millis`));
+    const payload = JSON.stringify(expected);
+    const mid = Math.floor(payload.length / 2);
+    const chunked = await runPipeCase(5_000, async (stdin) => {
+      await delay(60);
+      stdin.write(payload.slice(0, mid));
+      await delay(60);
+      stdin.end(payload.slice(mid));
+    });
+    expect(chunked.ready).toMatch(/^ready:(EAGAIN|EWOULDBLOCK)$/);
+    expect(chunked.code).toBe(0);
+    expect(JSON.parse(chunked.body)).toEqual(expected);
+
+    const timedOut = await runPipeCase(80, () => {
+      void 0;
+    });
+    expect(timedOut.ready).toMatch(/^ready:(EAGAIN|EWOULDBLOCK)$/);
+    expect(timedOut.code).not.toBe(0);
+    expect(timedOut.stderr).toContain("timed out waiting for the Pixel signing key packet");
+
+    const oversized = await runPipeCase(5_000, (stdin) => {
+      const block = Buffer.alloc(16 * 1024, 0x78);
+      for (let i = 0; i < 17; i += 1) stdin.write(block);
+      stdin.end();
+    });
+    expect(oversized.ready).toMatch(/^ready:(EAGAIN|EWOULDBLOCK)$/);
+    expect(oversized.code).not.toBe(0);
+    expect(oversized.stderr).toContain("the Pixel signing key packet is too large");
+
+    const incompleteFile = write(directory, "incomplete.json", { ALPHA_OS_RELEASE_KEYS_PART1_B64: "only-one" });
+    const incompleteFd = openSync(incompleteFile, constants.O_RDONLY);
+    try {
+      expect(() => pixelSigningSecrets(incompleteFd)).toThrow("the Pixel signing key packet is incomplete");
+    } finally {
+      closeSync(incompleteFd);
+    }
+  });
 });
 
 it('binds an owner decision to the applied build and preserves an existing signature (spec/release/os.md, "Story: Recover an image")', async () => {
