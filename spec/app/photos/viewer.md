@@ -348,6 +348,11 @@ Info. Recently deleted keeps recovery and deletion in its viewer.
 Ask Alpha stays in the info sheet and can press Close photo info or
 Close video info, which return focus to the viewer's Info control.
 
+In standalone Photos, Ask Alpha can open Info for the ordinary photo or
+video the owner opened from the Library or an album, and close it back to
+the same item. Its screen description names the panel and its close button.
+The sheet's metadata remains visible to the owner.
+
 ```quint
 pure def canToggleInfo(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure)
 

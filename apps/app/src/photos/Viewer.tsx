@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Crop, Ellipsis, FolderInput, Heart, Info, Mail, MessageCircle, Pause, Pencil, Play, RotateCw, Share2, Trash2, Undo2, X } from "lucide-react";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
-import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing } from "@repo/ui";
+import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, usePortalContainer } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
 import { canPlay, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import type { Machine } from "../../gen/app__photos__viewer.effect.vibe";
@@ -17,6 +17,7 @@ import { Device } from "../platform/index.vibe";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
 const messages = {
@@ -148,6 +149,9 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const [decodedStill, setDecodedStill] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
   const [dismissedRefusal, setDismissedRefusal] = useState<string>();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const infoRef = useRef<HTMLDivElement>(null);
+  const standalone = Boolean(usePortalContainer()?.closest('main[data-alpha-surface="app"]'));
   const scrub = useScrub(videoRef);
   const attachVideo = useCallback((element: HTMLVideoElement | null) => {
     if (element === null) return;
@@ -156,6 +160,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   }, []);
   const isPlaying = state?.playing === true;
   const syncVideoPlaying = useCallback((node: HTMLDivElement | null) => {
+    viewerRef.current = node;
     if (node && !isPlaying && videoRef.current && !videoRef.current.paused) videoRef.current.pause();
   }, [isPlaying]);
   const returnCropFocusRef = useRef(0);
@@ -290,9 +295,9 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const thinStill = showing && state.kind === "Still" && stillScreenAllowed && !state.secure && !inTrash && !backToCamera
     && state.openedBy === "Owner" && state.origin === "LibraryItem" && !state.info && !state.cropping
     ? state.editing ? "photos-still-editor" : "photos-still-viewer" : undefined;
-  const stillIdentity = `${state.open}:${state.read.ticket}:${state.revision}`;
-  const stillOriginal = `${stillIdentity}:viewer`;
-  const stillPreview = (revision: number, look: Look) => `${stillIdentity}:${revision}:${look}`;
+  const itemVisit = `${state.open}:${state.read.ticket}:${state.revision}`;
+  const stillOriginal = `${itemVisit}:viewer`;
+  const stillPreview = (revision: number, look: Look) => `${itemVisit}:${revision}:${look}`;
   const stillSource = state.editing ? edited?.image : current.uri;
   const decodedSource = decodedStill?.readTicket === state.read.ticket && decodedStill.uri === stillSource && decodedStill.loaded;
   const stillEditReady = thinStill === "photos-still-editor" && decodedSource && edited !== undefined && edited.width > 0 && edited.height > 0
@@ -302,6 +307,31 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const stillCancel = thinStill === "photos-still-editor" && allows({ type: "cancelEdit" });
   const returnGrid = (thinStill === "photos-still-viewer" || thinClip === "photos-clip-viewer") && chrome && !state.info
     && !state.secure && state.openedBy === "Owner" && state.origin === "LibraryItem" && allows({ type: "close" }) ? gridBack : undefined;
+  const infoScope = standalone && gridBack !== undefined && loadedRow !== undefined && !inTrash && !backToCamera
+    && state.openedBy === "Owner" && state.origin === "LibraryItem" && allows({ type: "toggleInfo" })
+    ? {
+      item: itemVisit,
+      layer: state.kind === "Clip" ? "photos-video-info" : "photos-photo-info",
+      closeLayer: state.kind === "Clip" ? "photos-clip-viewer" : "photos-still-viewer",
+    } : undefined;
+  const bindInfo = (button: HTMLButtonElement | null, destination: "sheet" | "viewer") =>
+    button === null || infoScope === undefined ? undefined : thinScreenDestination(button, () => {
+      const viewed = viewerRef.current;
+      if (viewed === null || viewed.dataset.alphaPhotoItem !== infoScope.item) return undefined;
+      return (anchor) => viewerRef.current === viewed && viewed.dataset.alphaPhotoItem === infoScope.item
+        && (destination === "viewer" ? anchor === viewed
+          : anchor === infoRef.current && anchor.getAttribute("data-state") === "open" && anchor.getAttribute("data-alpha-photo-item") === infoScope.item);
+    });
+  const openInfoLayer = chrome && !state.info ? infoScope?.layer : undefined;
+  const keepInfoButton = (button: HTMLButtonElement | null) => {
+    infoButtonRef.current = button;
+    if (button === null) return;
+    const unbind = openInfoLayer === undefined ? undefined : bindInfo(button, "sheet");
+    return () => {
+      unbind?.();
+      if (infoButtonRef.current === button) infoButtonRef.current = null;
+    };
+  };
   const rotate = { type: "rotate" } satisfies Event;
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
@@ -327,7 +357,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
-      data-alpha-thin-layer={thinClip ?? thinStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-alpha-thin-layer={thinClip ?? thinStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady} data-alpha-photo-item={infoScope?.item}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
@@ -432,30 +462,39 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
           data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
           data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original") : undefined}
           onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
-        {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={infoButtonRef} variant="ghost" size="icon" aria-label={infoLabel}
+        {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={keepInfoButton} variant="ghost" size="icon" aria-label={infoLabel} data-alpha-thin-control={openInfoLayer}
           onClick={() => action({ type: "toggleInfo" })}><Info /></Button>}
         {after !== undefined && allows({ type: "swipe", neighbour: after }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Next photo" onClick={() => action({ type: "swipe", neighbour: after })}><ChevronRight /></Button>}
       </div>}
       </div>
       <InfoSheet open={state.info && loadedRow !== undefined} infoLabel={infoLabel} day={day} time={date && formatTime.format(date)}
-        facts={facts} onClose={() => action({ type: "toggleInfo" })} returnFocus={() => infoButtonRef.current} />
+        facts={facts} privateDetails={standalone} infoRef={infoRef}
+        scope={infoScope === undefined ? undefined : { ...infoScope, bindClose: (button) => bindInfo(button, "viewer") }}
+        onClose={() => action({ type: "toggleInfo" })} returnFocus={() => infoButtonRef.current} />
     </div>
   );
 }
 
 /** The photo or video metadata sheet shown above the viewer. */
-function InfoSheet({ open, infoLabel, day, time, facts, onClose, returnFocus }: {
+function InfoSheet({ open, infoLabel, day, time, facts, privateDetails, infoRef, scope, onClose, returnFocus }: {
   readonly open: boolean;
   readonly infoLabel: string;
   readonly day: string;
   readonly time?: string;
   readonly facts: readonly { readonly label: string; readonly value: string }[];
+  readonly privateDetails: boolean;
+  readonly infoRef: RefObject<HTMLDivElement | null>;
+  readonly scope?: { readonly layer: string; readonly closeLayer: string; readonly item: string; readonly bindClose: RefCallback<HTMLButtonElement> };
   readonly onClose: () => void;
   readonly returnFocus: () => HTMLButtonElement | null;
 }) {
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <SheetContent withAskAlpha closeLabel={`Close ${infoLabel.toLowerCase()}`} aria-label={infoLabel} aria-labelledby={undefined} title={day} description={time}
+      <SheetContent withAskAlpha ref={infoRef} closeLabel={`Close ${infoLabel.toLowerCase()}`} aria-label={infoLabel} aria-labelledby={undefined}
+        title={privateDetails ? <span data-screen-withheld="">{day}</span> : day}
+        description={privateDetails && time !== undefined ? <span data-screen-withheld="">{time}</span> : time}
+        data-alpha-thin-layer={scope?.layer} data-alpha-photo-item={scope?.item}
+        closeButtonProps={scope === undefined ? undefined : { ref: scope.bindClose, "data-alpha-thin-control": scope.closeLayer }}
         className="inset-x-2 -translate-y-2 gap-1 rounded-sheet px-6 pt-6 pb-[max(--spacing(8),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         overlayClassName="bg-black/35 dark:bg-black/35"
         onCloseAutoFocus={(event) => {
@@ -464,7 +503,7 @@ function InfoSheet({ open, infoLabel, day, time, facts, onClose, returnFocus }: 
           event.preventDefault();
           trigger.focus({ preventScroll: true });
         }}>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+        <dl data-screen-withheld={privateDetails ? "" : undefined} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
           {facts.map(({ label, value }) => <Fragment key={label}>
             <dt className="text-muted-foreground">{label}</dt><dd className="wrap-anywhere">{value}</dd>
           </Fragment>)}

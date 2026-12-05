@@ -5,6 +5,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
@@ -157,12 +158,19 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const bridge = host.alphaThinScreen;
   const offer = () => bridge?.read()?.offer;
   const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id ?? "";
+  const pressOffered = async (label: string) => {
+    const handle = id(label);
+    expect(handle).not.toBe("");
+    const outcome = bridge?.perform(handle);
+    await expect.poll(() => outcome === "pending" ? bridge?.status(handle) : outcome).toBe("applied");
+  };
   const mono = page.getByRole("button", { name: "Mono", exact: true });
   const previewLoaded = () => viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']")?.naturalWidth ?? 0;
   await expect.poll(() => previewLoaded()).toBeGreaterThan(0);
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-viewer", controls: [
     expect.objectContaining({ label: "Back from photo", role: "button", id: expect.any(String) }),
     expect.objectContaining({ label: "Edit photo", role: "button", id: expect.any(String) }),
+    expect.objectContaining({ label: "Photo info", role: "button", id: expect.any(String) }),
   ] });
   const edit = id("Edit photo");
   try {
@@ -229,14 +237,29 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const after = await runtime.runPromise(Viewer.use((machine) => machine.get()));
   expect([after.open, after.read.ticket, world.photos.saves, world.photos.rows]).toEqual([before.open, before.read.ticket, [], originals]);
 
+  const readInfo = async (label: "Photo info" | "Video info", filename: string, layer: string) => {
+    const showing = viewer();
+    const item = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+    const providerReads = world.photos.readCount;
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+    await pressOffered(label);
+    const dialog = page.getByRole("dialog", { name: label, exact: true });
+    await expect.element(dialog.getByText(filename, { exact: true })).toBeVisible();
+    const close = `Close ${label.toLowerCase()}`;
+    expect(offer()).toMatchObject({ view: "photos", layer, controls: [{ label: close, role: "button", id: expect.any(String) }] });
+    expect(seeScreen(document)).toMatchObject({ layer: label, text: "", controls: [expect.objectContaining({ control: { role: "button", label: close } })] });
+    await pressOffered(close);
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    const restored = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+    expect([viewer(), restored.open, restored.read.ticket, world.photos.readCount]).toEqual([showing, item.open, item.read.ticket, providerReads]);
+  };
+  await readInfo("Photo info", "Camera.jpg", "photos-photo-info");
+
   const grid = () => document.querySelector("[data-alpha-subview=photos-list]");
   const goBack = async () => {
     const parent = grid();
     await expect.element(page.getByRole("button", { name: "Back from photo", exact: true })).toBeEnabled();
-    const back = id("Back from photo");
-    expect(back).not.toBe("");
-    const outcome = bridge?.perform(back);
-    await expect.poll(() => outcome === "pending" ? bridge?.status(back) : outcome).toBe("applied");
+    await pressOffered("Back from photo");
     expect(grid()).toBe(parent);
     expect(grid()?.hasAttribute("inert")).toBe(false);
     expect(viewer()).toBeNull();
@@ -251,6 +274,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const origin = await runtime.runPromise(Library.use((machine) => machine.get()));
   await press("Clip.mp4");
   await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.kind === "Clip");
+  await readInfo("Video info", "Clip.mp4", "photos-video-info");
   await goBack();
   const returned = await runtime.runPromise(Library.use((machine) => machine.get()));
   expect([returned.tab, returned.album, world.photos.saves, world.photos.rows]).toEqual(["Albums", origin.album, [], originals]);
@@ -454,6 +478,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [
     { label: "Back from photo", role: "button", id: expect.any(String) },
     { label: "Edit video", role: "button", id: expect.any(String) },
+    { label: "Video info", role: "button", id: expect.any(String) },
   ] });
   const openEditor = offeredId("Edit video") ?? "";
   expect(bridge?.perform(openEditor)).toBe("pending");
