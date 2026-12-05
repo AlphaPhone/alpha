@@ -420,7 +420,7 @@ function InfoSheet({ open, infoLabel, day, time, facts, onClose, returnFocus }: 
 }) {
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <SheetContent aria-label={infoLabel} aria-labelledby={undefined} title={day} description={time}
+      <SheetContent withAskAlpha closeLabel={`Close ${infoLabel.toLowerCase()}`} aria-label={infoLabel} aria-labelledby={undefined} title={day} description={time}
         className="inset-x-2 -translate-y-2 gap-1 rounded-sheet px-6 pt-6 pb-[max(--spacing(8),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         overlayClassName="bg-black/35 dark:bg-black/35"
         onCloseAutoFocus={(event) => {

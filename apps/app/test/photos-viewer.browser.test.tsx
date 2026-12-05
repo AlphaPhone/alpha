@@ -118,6 +118,37 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha inside Photo info (spec/app/photos/viewer.md, "The info sheet opens over the item showing")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const review = textReview(world.notes.owner, "close-photo-info", { type: "screen_press", label: "Close photo info" });
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const { alpha } = await viewing("Camera.jpg", true, world);
+  const asking = assistant.runtime(alpha);
+  await setAskFirst(alpha, false);
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Photos");
+
+  const info = page.getByRole("button", { name: "Photo info", exact: true });
+  await info.click();
+  const sheet = page.getByRole("dialog", { name: "Photo info", exact: true });
+  await expect.element(sheet.getByText("Camera.jpg", { exact: true })).toBeVisible();
+  const openConversation = sheet.getByRole("button", { name: "Open conversation", exact: true });
+  await expect.element(openConversation, { timeout: 3_000 }).toBeVisible();
+  await openConversation.click();
+  await sheet.getByRole("textbox", { name: "Message Alpha" }).fill("Press Close photo info");
+  world.ask.nextReplyChunks = ["Closing the photo details."];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await sheet.getByRole("button", { name: "Send", exact: true }).click();
+
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "close-photo-info", outcome: "applied" })]);
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Photo info", text: expect.stringContaining("Camera.jpg"), controls: [
+    expect.objectContaining({ label: "Close photo info", role: "button" }),
+  ] } });
+  await expect.element(sheet).not.toBeInTheDocument();
+  await expect.element(info).toHaveFocus();
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask Alpha to name an album from the viewer (spec/app/photos/index.md, "Story: Change albums from what I am looking at")', async () => {
   const world = { ...scene(), phone: true, image: true };
   world.photos.albums.push({ id: "album-outdoors", name: "Outdoor walks", revision: "1", count: 0, memberIds: [] });

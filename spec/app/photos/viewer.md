@@ -341,6 +341,8 @@ For a video with a known duration it also shows the length. The phone's
 folder and the names of personal albums that contain that exact item
 appear when those facts are available. The locked viewer does not offer
 Info. Recently deleted keeps recovery and deletion in its viewer.
+Ask Alpha stays in the info sheet and can press Close photo info or
+Close video info, which return focus to the viewer's Info control.
 
 ```quint
 pure def canToggleInfo(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure)
