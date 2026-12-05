@@ -15,7 +15,11 @@ import org.json.JSONObject;
 public final class AlphaSuitePolicy {
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
-    private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.settings");
+    private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(
+        AlphaIpcContract.CORE_PACKAGE,
+        "ai.alphacompute.settings",
+        "ai.alphacompute.os.settings"
+    );
     private static final Set<String> MAIL_LEASE_PACKAGES = Set.of(
         AlphaIpcContract.CORE_PACKAGE,
         "ai.alphacompute.settings",
@@ -98,6 +102,7 @@ public final class AlphaSuitePolicy {
             if (!rules.containsKey(AlphaIpcContract.CORE_PACKAGE)) {
                 throw new IllegalArgumentException("Suite policy must include " + AlphaIpcContract.CORE_PACKAGE);
             }
+            addNativeCompanionRules(rules);
             return new AlphaSuitePolicy(rules);
         } catch (JSONException malformed) {
             throw new IllegalArgumentException("Malformed suite policy JSON", malformed);
@@ -292,7 +297,43 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/auth/me", "/api/approvals", "/api/notifications", "/api/conversations", "/api/agents", "/api/turns/", "/api/lifeops/calendar", "/api/alpha/local-llm", "/api/views/", "/api/client-devices/"),
             Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
             Set.of(), false);
+        addNativeCompanionRules(rules);
         return new AlphaSuitePolicy(rules);
+    }
+
+    private static void addNativeCompanionRules(Map<String, AppRule> rules) {
+        putIfAbsent(rules, "native-assistant", null, "native", "ai.alphacompute.native.assistant",
+            Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/turns/", "/api/alpha/control/state", "/api/alpha/notifications/status", "/api/views/", "/api/client-devices/"),
+            Set.of(), Set.of(), false);
+        putIfAbsent(rules, "native-phone", null, "native", "ai.alphacompute.native.phone",
+            Set.of("/api/health", "/api/status", "/api/views/", "/api/client-devices/"),
+            Set.of(), Set.of(), false);
+        putIfAbsent(rules, "native-messages", null, "native", "ai.alphacompute.native.messages",
+            Set.of("/api/health", "/api/status", "/api/messages/reply-draft", "/api/views/", "/api/client-devices/"),
+            Set.of(), Set.of(), false);
+        putIfAbsent(rules, "native-notes", null, "native", "ai.alphacompute.native.notes",
+            Set.of("/api/health", "/api/status", "/api/notes/", "/api/alpha/notes/", "/api/views/", "/api/client-devices/"),
+            Set.of(), Set.of(), false);
+        putIfAbsent(rules, "os-overlay", null, "native", "ai.alphacompute.os.overlay",
+            Set.of("/api/health", "/api/status", "/api/conversations", "/api/turns/", "/api/alpha/control/state", "/api/alpha/control/lease", "/api/alpha/control/stop", "/api/alpha/notifications/status", "/api/views/", "/api/client-devices/"),
+            Set.of(), Set.of(), false);
+        putIfAbsent(rules, "os-settings", null, "native", "ai.alphacompute.os.settings",
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/approvals", "/api/notifications", "/api/alpha/notifications/", "/api/alpha/control/state", "/api/alpha/control/lease", "/api/alpha/control/stop", "/api/alpha/local-llm", "/api/views/", "/api/client-devices/"),
+            Set.of(), Set.of(), false);
+    }
+
+    private static void putIfAbsent(
+        Map<String, AppRule> map,
+        String id,
+        String view,
+        String surface,
+        String applicationId,
+        Set<String> agent,
+        Set<String> cloud,
+        Set<String> slots,
+        boolean imageOnly
+    ) {
+        map.putIfAbsent(applicationId, new AppRule(id, view, surface, applicationId, agent, cloud, slots, imageOnly));
     }
 
     private static void put(

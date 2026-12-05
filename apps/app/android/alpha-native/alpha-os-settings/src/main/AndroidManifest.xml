@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_alpha_adaptive_icon"
@@ -11,7 +13,7 @@
 
         <!--
             Real Seeker / GrapheneOS-style AOSP System Settings homepage injection (IA_SETTINGS)
-            plus direct launcher entry ("Alpha Settings") and deep-link route support.
+            plus direct launcher entry ("Alpha Settings") and package-scoped deep-link route support.
         -->
         <activity
             android:name=".AlphaSettingsHubActivity"
@@ -31,7 +33,7 @@
             </intent-filter>
 
             <intent-filter>
-                <action android:name="ai.alphacompute.action.SETTINGS" />
+                <action android:name="ai.alphacompute.os.settings.OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
@@ -54,6 +56,18 @@
                 android:name="com.android.settings.order"
                 android:value="-10" />
         </activity>
+
+        <!-- Opt-in alias for shared ai.alphacompute.action.SETTINGS; disabled by default to avoid chooser collision with thin ai.alphacompute.settings. -->
+        <activity-alias
+            android:name=".AlphaSharedSettingsAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".AlphaSettingsHubActivity">
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
 
     </application>
 </manifest>
