@@ -7,7 +7,8 @@ import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { Effect } from "effect";
+import { capabilitiesHeader, encodeTurnContext } from "@elizaos/agent";
+import { Effect, Schema } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 interface UdsCallAnswer {
@@ -46,6 +47,7 @@ function writeOfflineLaunchDocument(stateDir: string, environment: Record<string
       embeddings: "none",
       persistMemory: true,
       callerRole: "owner",
+      hostContextRevision: host.hostContextRevision,
       views: host.views,
       privacy: host.privacy,
       google: host.google,
@@ -116,7 +118,9 @@ function exchangeSocket(socket: string, frame: object, onLine: (line: Record<str
   });
 }
 
-async function agentCall(agent: RunningLocalAgent, method: string, route: string, body?: unknown): Promise<UdsCallAnswer> {
+async function agentCall(
+  agent: RunningLocalAgent, method: string, route: string, body?: unknown, headers?: Readonly<Record<string, string>>,
+): Promise<UdsCallAnswer> {
   let answer: UdsCallAnswer = { status: 0, body: undefined };
   await exchangeSocket(
     agent.socket,
@@ -126,7 +130,7 @@ async function agentCall(agent: RunningLocalAgent, method: string, route: string
       payload: {
         path: route,
         method,
-        headers: { authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
+        headers: { ...headers, authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
     },
@@ -149,7 +153,9 @@ async function agentCall(agent: RunningLocalAgent, method: string, route: string
   return answer;
 }
 
-async function agentStream(agent: RunningLocalAgent, route: string, body: unknown): Promise<{ readonly status: number; readonly sseText: string }> {
+async function agentStream(
+  agent: RunningLocalAgent, route: string, body: unknown, headers?: Readonly<Record<string, string>>,
+): Promise<{ readonly status: number; readonly sseText: string }> {
   let status = 0;
   let sseText = "";
   await exchangeSocket(
@@ -160,7 +166,7 @@ async function agentStream(agent: RunningLocalAgent, route: string, body: unknow
       payload: {
         path: route,
         method: "POST",
-        headers: { authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
+        headers: { ...headers, authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
         body: JSON.stringify(body),
       },
     },
@@ -203,10 +209,15 @@ afterAll(() => {
 
 describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-  it("boots agent.mjs with zero cloud sign-in, streams Gemma 4 UDS replies, dispatches DEVICE_CONTROL, and serves local-llm routes with zero outbound cloud traffic", async () => {
+  it("boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL", async () => {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
+    const exactScreenRequests = [
+      { text: "Press Single column view", operation: { type: "screen_press", label: "Single column view" } },
+      { text: "Fill Search your notes with Tokyo + Paris", operation: { type: "screen_fill", label: "Search your notes", value: "Tokyo + Paris" } },
+    ] as const;
+    const inferredExactRequests: string[] = [];
     let toolDispatched = false;
 
     const mockUdsServer = net.createServer((conn) => {
@@ -239,6 +250,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             continue;
           }
           if (op === "generate" || op === "generate_stream") {
+            const latest = req.messages?.at(-1);
+            const exactScreenRequest = exactScreenRequests.find(({ text }) => latest?.role === "user" && latest.content?.startsWith(text));
+            if (exactScreenRequest !== undefined) inferredExactRequests.push(exactScreenRequest.text);
             const joined = (req.messages ?? []).map((m) => `${m.role ?? ""}:${m.content ?? ""}`).join("\n");
             const wantsControl = joined.includes("Click More information in Firefox") && !joined.includes("role=tool") && !toolDispatched;
             if (wantsControl) {
@@ -318,6 +332,47 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       });
       expect(streamed.status).toBe(200);
       expect(streamed.sseText).toContain("Hello from on-device Gemma 4 without any cloud sign-in.");
+
+      const offered = await agentCall(agent, "GET", "/api/client-devices/capabilities");
+      expect(offered.status).toBe(200);
+      const { agentId, deviceActions } = Schema.decodeUnknownSync(Schema.Struct({
+        agentId: Schema.NonEmptyString,
+        deviceActions: Schema.Struct({ capabilities: Schema.Array(Schema.String) }),
+      }))(offered.body);
+      const capability = "screen.control.v1";
+      expect(deviceActions.capabilities).toContain(capability);
+      const deviceHeaders = {
+        "x-eliza-device-id": agentId, "x-eliza-device-key": randomBytes(32).toString("hex"),
+        [capabilitiesHeader]: capability,
+      };
+      const registration = await agentCall(agent, "POST", "/api/client-devices/register", {
+        label: "Test phone", capabilities: [capability],
+      }, deviceHeaders);
+      expect(registration.status).toBe(200);
+      const identity = await agentCall(agent, "GET", "/api/client-devices/context", undefined, deviceHeaders);
+      expect(identity.status).toBe(200);
+      const { enrollmentId } = Schema.decodeUnknownSync(Schema.Struct({ enrollmentId: Schema.NonEmptyString }))(identity.body);
+      for (const [index, request] of exactScreenRequests.entries()) {
+        const revision = index + 1;
+        const answer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+          text: request.text,
+          metadata: encodeTurnContext({
+            observation: { view: "notes", revision, sensitive: false },
+            screen: { view: "notes", layer: "notes-list", revision, truncated: false, text: "", controls: [
+              { role: "button", label: "Single column view" },
+              { role: "field", label: "Search your notes" },
+            ] },
+          }, { optionalFields: true }),
+        }, deviceHeaders);
+        expect(answer.status).toBe(200);
+      }
+      expect(inferredExactRequests).toEqual([]);
+      const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
+      expect(listed.status).toBe(200);
+      expect(listed.body).toMatchObject({ proposals: expect.arrayContaining(exactScreenRequests.map(({ operation }) => expect.objectContaining({
+        state: "pending", id: expect.any(String), digest: expect.any(String),
+        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: expect.any(String) }),
+      }))) });
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>
         agentCall(agent, "POST", "/api/alpha-control/observe", {
