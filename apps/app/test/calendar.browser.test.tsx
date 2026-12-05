@@ -1,18 +1,20 @@
 import { Effect } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as View } from "../gen/app__calendar.effect.vibe";
 import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
+import assistant from "../src/assistant/index.tsx";
 import calendar from "../src/calendar/index.tsx";
 import { civilDay, dayStart, utcStart } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
 import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
-import { bindDirect, deviceReceipts } from "./review-support.tsx";
-import { textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
 afterEach(async () => {
@@ -22,7 +24,8 @@ afterEach(async () => {
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
+// spec/app/calendar/index.md, "Story: Look at an event"
+it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
   holdHomeRole(world);
@@ -33,7 +36,9 @@ it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")
   const review = textReview(world.notes.owner, "edit-calendar-event", { type: "screen_press", label: "Edit event" });
   world.telephony.textReview = review;
   const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
+  const assistantRuntime = assistant.runtime(alpha);
   await coverLifted(alpha);
+  await setAskFirst(alpha, false);
   await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
 
   await page.getByRole("button", { name: /^Design review,/ }).click();
@@ -58,8 +63,122 @@ it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")
     expect.objectContaining({ label: "Delete", role: "button", consequence: "destructive" }),
   ]));
   await expect.element(menu).not.toBeInTheDocument();
-  await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(title);
+  const titleField = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect.element(titleField).toHaveValue(title);
+  const formComposer = page.getByRole("textbox", { name: "Message Alpha" });
+  const formSend = page.getByRole("button", { name: "Send", exact: true });
+  const openFormConversation = page.getByRole("button", { name: "Open conversation", exact: true });
+  const sendFromForm = async (prompt: string, id: string, operation: Parameters<typeof alsoPending>[2]) => {
+    await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+    if (openFormConversation.query() !== null) await openFormConversation.click();
+    world.ask.nextReplyChunks = ["Continuing in the calendar editor."];
+    world.ask.nextActions = () => {
+      alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await formComposer.fill(prompt);
+    await formSend.click();
+  };
+  const draftTitle = "Updated design review";
+  await sendFromForm(`Fill Title with ${draftTitle}`, "fill-event-title", { type: "screen_fill", label: "Title", value: draftTitle });
+  await deviceReceipts(alpha, review).toEqual([
+    expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" }),
+    expect.objectContaining({ outcome: "applied", operationId: "fill-event-title" }),
+  ]);
+  await expect.element(titleField).toHaveValue(draftTitle);
+
+  await sendFromForm("Press Save event", "review-save-event", { type: "screen_press", label: "Save event" });
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(page.getByText(`Title: ${draftTitle}`, { exact: false })).toBeVisible();
+  expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "Save event", role: "button", consequence: "outward" }),
+  ]));
   expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);
+  await page.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect.element(approve).not.toBeInTheDocument();
+  await expect.element(titleField).toHaveValue(draftTitle);
+  expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move through the days")', async () => {
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+  holdHomeRole(world);
+  world.calendar.granted = true;
+  const date = new Date(2026, 11, 8);
+  const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(date).replace(",", "");
+  const monthName = new Intl.DateTimeFormat(undefined, { month: "long" });
+  const review = textReview(world.notes.owner, "fill-calendar-month", { type: "screen_fill", label: "Calendar month", value: monthName.format(date) });
+  alsoPending(review, "stale-calendar-next", { type: "screen_press", label: "Next month" });
+  alsoPending(review, "pick-calendar-day", { type: "screen_press", label: dayLabel });
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
+  const calendarRuntime = calendar.runtime(alpha);
+  const assistantRuntime = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+  await until(alpha, assistantRuntime, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Calendar");
+
+  const chooseDate = page.getByRole("button", { name: /^Choose date:/ });
+  const dialog = page.getByRole("dialog", { name: "Choose calendar date", exact: true });
+  const month = dialog.getByRole("combobox", { name: "Calendar month", exact: true });
+  const composer = dialog.getByRole("textbox", { name: "Message Alpha" });
+  const send = dialog.getByRole("button", { name: "Send", exact: true });
+  const openConversation = dialog.getByRole("button", { name: "Open conversation", exact: true });
+  const ask = async (prompt: string, proposal?: (typeof review.others)[number]) => {
+    if (openConversation.query() !== null) await openConversation.click();
+    await composer.fill(prompt);
+    world.ask.nextReplyChunks = ["I worked with the calendar date picker."];
+    world.ask.nextActions = () => {
+      if (proposal === undefined) return bindDirect(world, review);
+      proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+      return [directProposal(proposal.id)];
+    };
+    await send.click();
+  };
+
+  await chooseDate.click();
+  await expect.element(dialog).toBeVisible();
+  await ask(`Fill Calendar month with ${monthName.format(date)}`);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-calendar-month" })]);
+  await expect.element(month).toHaveValue("11");
+  const described = world.ask.metadata.at(-1);
+  expect(described).toMatchObject({ screen: { view: "calendar", layer: "Choose calendar date" } });
+  expect(described).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ role: "field", label: "Calendar month", value: monthName.format(world.now) }),
+    expect.objectContaining({ role: "field", label: "Calendar year", value: "2026" }),
+    expect.objectContaining({ role: "button", label: "Next month" }),
+  ]));
+  expect(described).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "New event" })]));
+
+  await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+  world.ask.holdAfterTools = true;
+  await ask("Press Next month", review.others[0]);
+  await expect.poll(() => world.ask.turns.size).toBe(1);
+  await dialog.getByRole("button", { name: "Close month", exact: true }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(chooseDate).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(month).toHaveValue("10");
+  await expect.poll(() => world.ask.turns.size).toBe(0);
+  await expect.poll(async () => (await assistantRuntime.runPromise(Conversation.use((machine) => machine.get()))).turn.stopping).toBe(false);
+  expect(review.claims).not.toContain("stale-calendar-next");
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-calendar-month" })]);
+
+  await dialog.getByRole("button", { name: "Next month", exact: true }).click();
+  await expect.element(dialog.getByRole("button", { name: dayLabel, exact: true })).toBeVisible();
+  await ask(`Press ${dayLabel}`, review.others[1]);
+  await deviceReceipts(alpha, review).toEqual([
+    expect.objectContaining({ outcome: "applied", operationId: "fill-calendar-month" }),
+    expect.objectContaining({ outcome: "applied", operationId: "pick-calendar-day" }),
+  ]);
+  await expect.element(dialog).not.toBeInTheDocument();
+  await until(alpha, calendarRuntime, View, (state) => state.anchor === civilDay(date.getTime()));
+  expect(world.calendar.phoneEvents).toEqual([]);
 });
 
 it('Opens timed and all-day events in another column when the selected day is empty (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
