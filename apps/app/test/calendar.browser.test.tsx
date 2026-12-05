@@ -164,10 +164,9 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   await expect.element(chooseDate).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   await expect.element(month).toHaveValue("10");
-  expect(world.ask.turns.size).toBe(1);
-  for (const answer of world.ask.turns.values()) answer();
-  await expect.poll(async () => (await assistantRuntime.runPromise(Conversation.use((machine) => machine.get()))).turn.reply).toBe("Complete");
-  await expect.element(month).toHaveValue("10");
+  await expect.poll(() => world.ask.turns.size).toBe(0);
+  await expect.poll(async () => (await assistantRuntime.runPromise(Conversation.use((machine) => machine.get()))).turn.stopping).toBe(false);
+  expect(review.claims).not.toContain("stale-calendar-next");
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-calendar-month" })]);
 
   await dialog.getByRole("button", { name: "Next month", exact: true }).click();
