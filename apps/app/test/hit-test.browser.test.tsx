@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
-import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
+import { closeAll, coverLifted, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
@@ -141,6 +143,39 @@ describe("Browser hit-test", () => {
     await expect.element(sheet).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
+  });
+
+  it('Opens and fills the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+    const read = () => host.alphaThinScreen?.read()?.offer;
+    const add = page.getByRole("button", { name: "Add city", exact: true });
+    await expect.element(add).toBeVisible();
+    await expect.poll(() => read()?.layer).toBe("clock-world");
+    const opening = read()?.controls.find(({ role, label }) => role === "button" && label === "Add city")?.id ?? "";
+    const outcome = host.alphaThinScreen?.perform(opening);
+    await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(opening) : outcome).toBe("applied");
+
+    const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
+    const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
+    await expect.element(search).toBeVisible();
+    const picker = read();
+    expect(picker).toMatchObject({ view: "clock", layer: "clock-add-city", controls: [
+      { id: expect.any(String), role: "field", label: "Search cities" },
+    ] });
+    const field = picker?.controls[0]?.id ?? "";
+    expect(host.alphaThinScreen?.perform(field, "Tokyo")).toBe("applied");
+    await expect.element(search).toHaveValue("Tokyo");
+    await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
+    expect(JSON.stringify(read())).not.toContain("Tokyo");
+    expect(host.alphaThinScreen?.perform(field, "London")).toBe("refused");
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(add).toBeVisible();
+    expect(world.clock.world).toEqual([]);
   });
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"

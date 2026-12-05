@@ -524,6 +524,9 @@ its open new-folder draft can offer Folder name and Cancel. An offer can
 be used once, on the activity and screen that drew it. Filling the folder
 name leaves the draft open. Saving a folder is outside this offer. Note
 titles, contents, editors and privately entered values stay on the phone.
+The packaged WebView Clock app can offer Add city from World Clock and
+Search cities from the open city picker. Filling the field filters the
+picker without adding a city or sharing the search value.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. Core
