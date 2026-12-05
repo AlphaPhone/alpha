@@ -43,14 +43,19 @@ data class NotesPartitions(
     val others: List<NoteEntry>,
 )
 
+data class NotesEditor(val noteId: String, val menuOpen: Boolean = false)
+
 data class NotesUiState(
     val notes: List<NoteEntry> = defaultNotes(),
     val searchQuery: String = "",
     val isGridMode: Boolean = true,
-    val editingNoteId: String? = null,
+    val editor: NotesEditor? = null,
     val alphaAnalysis: NoteAgentAnalysis? = null,
     val isAskingAlpha: Boolean = false,
 ) {
+    val editingNoteId: String?
+        get() = editor?.noteId
+
     val editingNote: NoteEntry?
         get() = editingNoteId?.let { id -> notes.firstOrNull { it.id == id } }
 }
@@ -203,7 +208,14 @@ class NotesStore(
     }
 
     fun openNote(noteId: String) {
-        _uiState.update { it.copy(editingNoteId = noteId, alphaAnalysis = null) }
+        _uiState.update { it.copy(editor = NotesEditor(noteId), alphaAnalysis = null) }
+    }
+
+    fun setEditorMenuOpen(open: Boolean) {
+        _uiState.update { state ->
+            val editor = state.editor ?: return@update state
+            state.copy(editor = editor.copy(menuOpen = open))
+        }
     }
 
     fun closeEditor() {
@@ -215,14 +227,14 @@ class NotesStore(
                 _uiState.update { state ->
                     state.copy(
                         notes = state.notes.filterNot { it.id == currentId },
-                        editingNoteId = null,
+                        editor = null,
                         alphaAnalysis = null,
                     )
                 }
                 return
             }
         }
-        _uiState.update { it.copy(editingNoteId = null, alphaAnalysis = null) }
+        _uiState.update { it.copy(editor = null, alphaAnalysis = null) }
     }
 
     fun createNote(
@@ -243,7 +255,7 @@ class NotesStore(
         _uiState.update { state ->
             state.copy(
                 notes = listOf(fresh) + state.notes,
-                editingNoteId = if (openInEditor) id else state.editingNoteId,
+                editor = if (openInEditor) NotesEditor(id) else state.editor,
                 alphaAnalysis = null,
             )
         }
@@ -346,7 +358,7 @@ class NotesStore(
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
-                editingNoteId = if (state.editingNoteId == noteId) null else state.editingNoteId,
+                editor = state.editor?.takeUnless { it.noteId == noteId },
                 alphaAnalysis = null,
             )
         }

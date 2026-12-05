@@ -6,19 +6,93 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal const val NOTES_SEARCH_LABEL = "Search your notes"
 
+internal enum class NotesScreenControl(val label: String) {
+    NEW_NOTE("New note"),
+    BACK("Back"),
+    MORE_OPTIONS("More options"),
+    TITLE("Title"),
+    BODY("Note"),
+}
+
+class NotesScreenFrame internal constructor(
+    internal val state: NotesUiState,
+    internal val visible: Set<NotesScreenControl>,
+)
+
+internal class NotesScreenFrames {
+    private var current: NotesScreenFrame? = null
+    private val covers = mutableSetOf<Any>()
+
+    fun coverChanged(token: Any, mounted: Boolean) {
+        if (mounted) covers.add(token) else covers.remove(token)
+        current = null
+    }
+
+    fun capture(state: NotesUiState?, visible: Set<NotesScreenControl>): NotesScreenFrame? {
+        if (state == null || covers.isNotEmpty()) {
+            current = null
+        } else if (current?.state !== state || current?.visible != visible) {
+            current = NotesScreenFrame(state, visible)
+        }
+        return current
+    }
+}
+
 internal fun notesLayoutLabel(isGridMode: Boolean) =
     if (isGridMode) "Single column view" else "Grid view"
 
-internal fun NotesStore.notesScreenSurface(state: NotesUiState): ScreenSurface? {
-    if (state.editingNoteId != null) return null
-    return ScreenSurface("notes", "notes-list", listOf(
-        ScreenControl.Field(NOTES_SEARCH_LABEL) { value ->
+internal val NoteEntry.showsBodyEditor: Boolean
+    get() = checklist.isEmpty() || body.isNotEmpty()
+
+internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurface? {
+    val state = frame.state
+    val visible = frame.visible
+    if (state.editor != null) {
+        val note = state.editingNote ?: return null
+        if (state.editor.menuOpen || state.alphaAnalysis != null || state.isAskingAlpha) return null
+        val controls = buildList {
+            if (NotesScreenControl.BACK in visible) {
+                add(ScreenControl.Button(NotesScreenControl.BACK.label) {
+                    closeEditor()
+                    uiState.value.editor == null
+                })
+            }
+            if (NotesScreenControl.MORE_OPTIONS in visible) {
+                add(ScreenControl.Button(NotesScreenControl.MORE_OPTIONS.label) {
+                    setEditorMenuOpen(true)
+                    uiState.value.editor?.menuOpen == true
+                })
+            }
+            if (NotesScreenControl.TITLE in visible) {
+                add(ScreenControl.Field(NotesScreenControl.TITLE.label) { value ->
+                    updateNoteTitle(note.id, value)
+                    uiState.value.editingNote?.title == value
+                })
+            }
+            if (NotesScreenControl.BODY in visible && note.showsBodyEditor) {
+                add(ScreenControl.Field(NotesScreenControl.BODY.label) { value ->
+                    updateNoteBody(note.id, value)
+                    uiState.value.editingNote?.body == value
+                })
+            }
+        }
+        return controls.takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
+    }
+    val controls = buildList {
+        add(ScreenControl.Field(NOTES_SEARCH_LABEL) { value ->
             updateSearch(value)
             uiState.value.searchQuery == value
-        },
-        ScreenControl.Button(notesLayoutLabel(state.isGridMode)) {
+        })
+        add(ScreenControl.Button(notesLayoutLabel(state.isGridMode)) {
             toggleLayoutMode()
             uiState.value.isGridMode != state.isGridMode
-        },
-    ))
+        })
+        if (NotesScreenControl.NEW_NOTE in visible) {
+            add(ScreenControl.Button(NotesScreenControl.NEW_NOTE.label) {
+                val created = createNote()
+                uiState.value.editingNoteId == created
+            })
+        }
+    }
+    return ScreenSurface("notes", "notes-list", controls)
 }
