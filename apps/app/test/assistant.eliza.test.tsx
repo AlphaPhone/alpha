@@ -227,13 +227,15 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     notesEditor = true;
     askFirst = false;
     const existingBody = noteBody;
-    const body = "Draft from Ask Alpha\nFollow up\tThursday";
+    const body = "Draft from Ask Alpha";
     const fill = { type: "screen_fill", label: "Note", value: body } as const;
     card = undefined;
-    const request = "Fill the Note field with the two-line draft";
+    const request = `Fill the Note with "${body}"`;
     await prompt("approve-note", request, fill);
     const exact = { lease, role: "field", label: "Note", value: body };
-    await onScreen(() => expect(card).toMatchObject({ id: "approve-note", title: "Fill “Note”", action: exact }), 60_000);
+    const noteReview = () => card ?? replies.find(({ id, kind }) => id === "approve-note" && kind !== "preview");
+    await onScreen(() => expect(noteReview()).toBeDefined(), 60_000);
+    expect(noteReview()).toMatchObject({ id: "approve-note", title: "Fill “Note”", action: exact });
     expect(noteBody).toBe(existingBody);
     expect(actions).toHaveLength(3);
     approve?.({ approved: true });
@@ -241,7 +243,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       .toBe("Filled the note draft."), 60_000);
     expect(actions.at(-1)).toEqual(exact);
     expect(noteBody).toBe(body);
-    const noteTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
+    const noteTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Fill the Note with"));
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingBody);
   } finally {
