@@ -362,7 +362,7 @@ describe("Browser hit-test", () => {
     expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
   }, 30_000);
 
-  it('Reviews a thin contact save (spec/app/contacts/index.md, "The phone\'s answer ends the change it names")', async () => {
+  it('Reviews a thin contact save (spec/app/contacts/index.md, "Story: Know what happened to my change")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     const saved = () => world.telephony.people.filter(({ displayName }) => displayName === "Thalia Fixture");
