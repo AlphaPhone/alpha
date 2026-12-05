@@ -21,6 +21,11 @@ internal fun MessagesStore.messagesScreenSurface(state: MessagesUiState): Screen
                 closeThread()
                 uiState.value.activeThreadId == null
             },
+            ScreenControl.Field(thread.transport.composerLabel) { value ->
+                updateComposer(value)
+                val written = uiState.value
+                written.activeThreadId == thread.id && written.composerText == value
+            },
         ))
     }
     if (state.newChatDraft != null) return ScreenSurface("messages", "messages-new-conversation", listOf(

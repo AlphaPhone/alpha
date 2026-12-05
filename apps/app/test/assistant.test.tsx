@@ -426,19 +426,29 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   }, { timeout: 10_000 });
 });
 
-it('Works the labeled controls of foreground native Notes through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Works the labeled controls of foreground native apps through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const world = { ...scene(), phone: true, image: true };
   const fillSearch = { type: "screen_fill", label: "Search your notes", value: "planning" } as const;
   const review = textReview(world.notes.owner, "native-notes-fill", fillSearch);
   world.telephony.textReview = review;
+  let messages = false;
+  let messageDraft = "Private earlier draft";
   const endpoint: Faked = () => ({
     getNativeScreen: () => Promise.resolve({
-      screen: {
+      screen: messages ? {
+        view: "messages", layer: "messages-thread", revision: 6, lease: "91c34a74-3959-4b62-95a8-93fbc13ada29",
+        controls: [{ role: "field", label: "Text message", consequence: "destructive", value: messageDraft }],
+      } : {
         view: "notes", layer: "notes-list", revision: 5, lease: "48f112b6-4c28-49a8-bdf6-d6074fb346fa",
         controls: [{ role: "field", label: "Search your notes", value: "prior query" }, { role: "button", label: "Grid view" }],
       },
     }),
     performNativeScreenAction: ({ lease, label, role, value }: { lease: string; label: string; role: string; value?: string }) => {
+      if (messages) {
+        const applied = lease === "91c34a74-3959-4b62-95a8-93fbc13ada29" && role === "field" && label === "Text message" && value !== undefined;
+        if (applied) messageDraft = value;
+        return Promise.resolve({ applied });
+      }
       if (lease !== "48f112b6-4c28-49a8-bdf6-d6074fb346fa") return Promise.resolve({ applied: false });
       if (role === "field" && label === "Search your notes" && value === "planning") return Promise.resolve({ applied: true });
       return Promise.resolve({ applied: role === "button" && label === "Grid view" && value === undefined });
@@ -481,6 +491,29 @@ it('Works the labeled controls of foreground native Notes through Ask Alpha (spe
     ]);
   }
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/48f112b6|prior query/);
+
+  messages = true;
+  const fillDraft = { type: "screen_fill", label: "Text message", value: "A revised draft, still unsent." } as const;
+  Object.assign(review.proposal, { id: "native-message-draft", state: "pending" });
+  review.proposal.payload.operation = fillDraft;
+  world.ask.nextReplyChunks = ["Review the draft on your phone."];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await drawn(() => window.dispatchEvent(new CustomEvent("alpha-assist-context", { detail: { packageName: "ai.alphacompute.native.messages", view: "Messages" } })));
+  await until(alpha, runtime, Conversation, ({ context }) => context.showing.tag === "App" && context.showing.view === "Messages");
+  await until(alpha, runtime, Composer, (state) => state.slot === "Open" && state.away === "Free");
+  write(`Fill Text message with ${fillDraft.value}`);
+  await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
+  await press("Send");
+  await vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 });
+  const card = button("Approve")?.closest("[data-screen-withheld]");
+  expect(card?.textContent).toContain(fillDraft.value);
+  expect(card?.textContent).not.toContain("Private earlier draft");
+  expect(messageDraft).toBe("Private earlier draft");
+  expect(review.receipts).toHaveLength(2);
+  expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", [{ role: "field", label: "Text message", consequence: "destructive" }]);
+  await press("Approve");
+  await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: "native-message-draft" }), { timeout: 10_000 });
+  expect(messageDraft).toBe(fillDraft.value);
 });
 
 it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
