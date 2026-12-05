@@ -503,12 +503,21 @@ pure def sometimesPrivateTabsOutliveAClearing(s: Browser): bool =
 > where I would have opened it myself: in the tab I am looking at, or in a
 > tab of its own when I ask for a new tab, and to close it whenever I like.
 
-### The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time
+### When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password
 
-The owner's request or approval comes from the approvals area, or from the
-Browser's own card for a page the agent handed to this screen (next rule).
-The tab gets its native tab at once and does not take the place of the tab
-the owner is on.
+When a request needs a new tab, it opens one normal tab for the agent. The
+request or approval comes from the approvals area or from the Browser's own
+card. The native tab is created at once and leaves the owner's tab in place.
+
+```quint
+pure def canAgentOpen(s: Browser, secure: bool, userInfo: bool): bool =
+  secure and not(userInfo) and steady(s) and s.agent == 0 and s.open.size() < maxTabs
+
+pure def agentOpen(s: Browser, secure: bool, userInfo: bool): Step =
+  val tab = s.issued + 1
+  { state: { ...s, open: s.open.union(Set(tab)), native: s.native.union(Set(tab)), issued: tab, agent: tab, untouched: false, stale: true },
+    out: List(Create({ tab: tab, kind: Normal })) }
+```
 
 ### An open not asked for in a new tab loads in the normal tab the owner is looking at
 
@@ -528,16 +537,6 @@ pure def lawANewTabNeverLoadsInTheTabInFront(browserShowing: bool, frontPrivate:
   not(opensInTabInFront(true, browserShowing, frontPrivate))
 pure def lawTheAgentNeverLoadsInAPrivateTab(newTab: bool, browserShowing: bool): bool =
   not(opensInTabInFront(newTab, browserShowing, true))
-```
-
-```quint
-pure def canAgentOpen(s: Browser, secure: bool, userInfo: bool): bool =
-  secure and not(userInfo) and steady(s) and s.agent == 0 and s.open.size() < maxTabs
-
-pure def agentOpen(s: Browser, secure: bool, userInfo: bool): Step =
-  val tab = s.issued + 1
-  { state: { ...s, open: s.open.union(Set(tab)), native: s.native.union(Set(tab)), issued: tab, agent: tab, untouched: false, stale: true },
-    out: List(Create({ tab: tab, kind: Normal })) }
 ```
 
 ### A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open
