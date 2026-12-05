@@ -291,14 +291,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const privatePrompt = "Only the owner sees this prompt";
     workflowPrompt = privatePrompt;
     const description = "Keep the supplied text in the draft";
-    const request = `Fill ${workflowPromptLabel} with ${description}`;
-    await prompt("workflow-description", request, { type: "screen_fill", label: workflowPromptLabel, value: description });
+    const descriptionRequest = `Fill ${workflowPromptLabel} with ${description}`;
+    await prompt("workflow-description", descriptionRequest, { type: "screen_fill", label: workflowPromptLabel, value: description });
     const exactDescription = { lease, role: "field", label: workflowPromptLabel, value: description };
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "workflow-description" && kind === "finished")?.text)
       .toBe("Done."), 60_000);
     expect(actions.at(-1)).toEqual(exactDescription);
     expect(workflowPrompt).toBe(description);
-    const workflowTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
+    const workflowTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(descriptionRequest));
     expect(workflowTurn?.asked).toContain("workflows-describe-draft");
     expect(workflowTurn?.asked).not.toContain(privatePrompt);
   } finally {
