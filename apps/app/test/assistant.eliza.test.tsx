@@ -147,20 +147,20 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   });
   try {
     await attachCoreScreen();
-    const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }) => {
+    const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.") => {
       lease = crypto.randomUUID();
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
-      await mine.script({ kind: "text", parts: ["[answer] I can do that."] }, text);
+      await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, text);
       sendEvent?.("turn", { id, text, conversation });
     };
     await prompt("first", "Press Grid view", { type: "screen_press", label: "Grid view" });
-    await onScreen(() => expect(replies.find((reply) => reply.id === "first" && reply.kind === "finished")?.text).toContain("Done."), 60_000);
+    await onScreen(() => expect(replies.find((reply) => reply.id === "first" && reply.kind === "finished")?.text).toBe("Done."), 60_000);
     expect(layout).toBe("Single column view");
-    await prompt("second", "Fill Search your notes with Tokyo", { type: "screen_fill", label: "Search your notes", value: "Tokyo" });
+    await prompt("second", "Fill Search your notes with Tokyo", { type: "screen_fill", label: "Search your notes", value: "Tokyo" }, "I couldn't fill the Notes field.");
     await onScreen(() => expect(approve).toBeDefined(), 60_000);
     expect(search).toBe("");
     approve?.({ approved: true });
-    await onScreen(() => expect(replies.find((reply) => reply.id === "second" && reply.kind === "finished")?.text).toContain("Done."), 60_000);
+    await onScreen(() => expect(replies.find((reply) => reply.id === "second" && reply.kind === "finished")?.text).toBe("Done."), 60_000);
     expect(search).toBe("Tokyo");
     expect([...enrollment.journal.values()].map((entry) => entry.acknowledged)).toEqual([true, true]);
     expect(exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(2);
@@ -186,7 +186,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
 
     view = "workflows";
     await prompt("available", "Press Prompts", { type: "screen_press", label: "Prompts" });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "available" && kind === "finished")?.text).toContain("Done."), 60_000);
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "available" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect(prompts).toBe(true);
     await prompt("observed", "Press All types", { type: "screen_press", label: "All types" });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "observed" && kind === "finished")?.text).toBe("I can do that."), 60_000);
@@ -200,7 +200,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await onScreen(() => expect(card).toEqual({ id: "declined", title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
     expect(createdFolders).toEqual([]);
     approve?.({ approved: false });
-    await onScreen(() => expect(replies.some(({ id, kind }) => id === "declined" && kind === "finished")).toBe(true), 60_000);
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "declined" && kind === "finished")?.text).toBe("Declined."), 60_000);
     expect(receipts()).toHaveLength(3);
 
     card = undefined;
@@ -208,7 +208,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await onScreen(() => expect(card).toEqual({ id: "reviewed", title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
     expect(createdFolders).toEqual([]);
     approve?.({ approved: true });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "reviewed" && kind === "finished")?.text).toContain("Done."), 60_000);
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "reviewed" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect(createdFolders).toEqual([draftName]);
     expect([...new Set(prepared)]).toHaveLength(2);
     expect(receipts()).toHaveLength(4);

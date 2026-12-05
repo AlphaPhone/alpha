@@ -587,7 +587,8 @@ the sheet or turning See screen off ends that permission. The launcher and
 Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
-settled outcome before the phone sends a receipt.
+settled outcome before the phone sends a receipt. Core ends the answer
+with the actual action outcome once that press or fill is settled.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every

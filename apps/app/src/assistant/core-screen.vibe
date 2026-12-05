@@ -125,7 +125,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   if (!(try tryPromise(current)) || !(try tryPromise(enrolled.sameOwner))) return finished
   if (!approved) {
     try ignore(tryPromise(() => enrolled.decide(proposal.id, { digest: proposal.digest, approved: false })))
-    return finished
+    return { kind: "finished", text: "Declined." } as const
   }
   if (Option.isSome(prepared)) approvedReview = { proposalId: proposal.id, label: operation.label, nonce: prepared.value.nonce }
   const outcome = try tryPromise(() => enrolled.execute.approve(proposal, {
@@ -134,7 +134,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const status = outcome.kind === "settled" && outcome.result.tag === "Applied" ? "Done."
     : outcome.kind === "settled" && outcome.result.tag === "Unknown" ? "Alpha could not confirm the screen action."
     : "Alpha couldn’t start that action."
-  return { kind: "finished", text: [result.reply.text, status].filter(Boolean).join("\n\n") } as const
+  return { kind: "finished", text: status } as const
 }
 
 /** Starts the SDK worker in Core's packaged, non-rendered phone bridge. */
