@@ -589,7 +589,7 @@ the complete image. Each file is checked against its indexed size and SHA-256.
 )
 ```
 
-Android's OS updater fetches the same whole archive from its reviewed pilot manifest.
+A production Pixel with the updater enabled fetches this whole archive from the `os-stable` manifest.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
 A Pixel build for an existing launcher publication can be dispatched with

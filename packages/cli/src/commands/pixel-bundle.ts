@@ -377,43 +377,41 @@ async function finalize(dir: string, root: string, publication: PixelPublication
 const pointerName = "alpha-os-update.json";
 const formatManifest = (value: Json) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
 
-function findStable(root: string): Release | undefined {
-  const found: unknown = JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"), "launcher-versioned-release", stableTag], { encoding: "utf8" }));
+function findChannel(root: string, tag: string): Release | undefined {
+  const found: unknown = JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"), "launcher-versioned-release", tag], { encoding: "utf8" }));
   if (found === null) return undefined;
   const release = record(found);
-  if (release.tag_name !== stableTag || release.draft !== false) throw new Error("Expected a public stable Pixel channel");
-  return { id: number(release.id, "stable release ID"), tag: stableTag, target: String(release.target_commitish), draft: false };
+  if (release.tag_name !== tag || release.draft !== false) throw new Error("Expected a public Pixel OS channel");
+  return { id: number(release.id, "OS channel release ID"), tag, target: String(release.target_commitish), draft: false };
 }
 
-async function stablePointer(root: string) {
-  const release = findStable(root);
+async function channelPointer(root: string, tag = stableTag) {
+  const release = findChannel(root, tag);
   const files = release ? assets(release) : [];
   if (!files.some(file => file.name === pointerName)) {
-    const url = "https://github.com/" + repo + "/releases/download/" + stableTag + "/" + pointerName;
+    const url = "https://github.com/" + repo + "/releases/download/" + tag + "/" + pointerName;
     const publicPointer = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
     await publicPointer.body?.cancel();
-    if (publicPointer.status !== 404) throw new Error("Could not confirm absence of the public stable manifest");
+    if (publicPointer.status !== 404) throw new Error("Could not confirm absence of the public OS manifest");
+    if (release && tag !== stableTag) throw new Error("The existing pilot release has no public manifest to verify");
     return undefined;
   }
   const pointer = smallAsset(files, pointerName);
-  if (hash(formatManifest(pointer.data)) !== pointer.asset.sha256) throw new Error("Stable manifest bytes differ from the canonical publication");
-  await anonymous(stableTag, pointer.asset);
-  return { ota: string(pointer.data.sha256, sha, "stable pointer digest"), manifest: pointer.data };
+  if (tag === stableTag && hash(formatManifest(pointer.data)) !== pointer.asset.sha256) throw new Error("Stable manifest bytes differ from the canonical publication");
+  await anonymous(tag, pointer.asset);
+  return { ota: string(pointer.data.sha256, sha, "OS pointer digest"), manifest: pointer.data };
 }
 
-async function openStable(root: string, source: string) {
+export async function openStable(root: string, source: string) {
   const released = rows("releases?per_page=100", '.[] | select(.draft == false and (.tag_name | test("^alpha-(v[0-9]+$|os-alpha[.])"))) | {id,tag_name}');
-  for (const item of released) {
-    const existing = { id: number(item.id, "previous release ID"), tag: String(item.tag_name), target: "", draft: false };
-    const archived = smallAsset(assets(existing), bundleName);
-    await anonymous(existing.tag, archived.asset);
-    const url = record(archived.data.ota).url;
-    if (archived.data.schema !== "alpha-release-bundle/v1" || typeof url !== "string" ||
-      !/^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/os-pilot\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/.test(url)) {
-      throw new Error("A previous Pixel release cannot be excluded from stable history");
-    }
+  if (released.length) throw new Error("A versioned Pixel release already exists. Reconcile its signed record before stable bootstrap");
+  const legacy = await channelPointer(root, "os-pilot");
+  const fingerprint = legacy?.manifest.buildFingerprint;
+  if (legacy && (typeof fingerprint !== "string" || legacy.manifest.product !== "alpha_stallion_phone" || legacy.manifest.device !== "stallion" ||
+    !/^Alpha\/alpha_stallion_phone\/stallion:[^/\s:]+\/[^/\s:]+\/[^/\s:]+:userdebug\/test-keys$/.test(fingerprint))) {
+    throw new Error("The previous public OS manifest does not identify the test-key pilot. Reconcile its signed record before stable bootstrap");
   }
-  const established = findStable(root);
+  const established = findChannel(root, stableTag);
   if (established) {
     if (assets(established).length) throw new Error("A nonempty stable release prevents a new bootstrap");
     return;
@@ -421,7 +419,7 @@ async function openStable(root: string, source: string) {
   const refs = rows("git/matching-refs/tags/" + stableTag, '.[] | select(.ref == "refs/tags/os-stable") | {ref}');
   if (refs.length) throw new Error("Existing stable tag without its release");
   const created = api("releases", { tag_name: stableTag, name: "Alpha Pixel 10a OS updates", target_commitish: source, draft: false, make_latest: "false" });
-  if (findStable(root)?.id !== created.id) throw new Error("Stable Pixel channel creation did not read back");
+  if (findChannel(root, stableTag)?.id !== created.id) throw new Error("Stable Pixel channel creation did not read back");
 }
 
 async function stableRollout(dir: string, root: string, incoming: PixelPublication, incomingOta: string) {
@@ -455,7 +453,7 @@ async function stableRollout(dir: string, root: string, incoming: PixelPublicati
       const input = bundleInputs(current);
       const manifestFile = path.join(work, pointerName);
       await writeFile(manifestFile, formatManifest(current.manifest), { flag: "wx" });
-      if (operation === "publish" && (await stablePointer(root))?.ota !== input.ota.sha256) {
+      if (operation === "publish" && (await channelPointer(root))?.ota !== input.ota.sha256) {
         let otaFile = incomingOta;
         if (input.ota.sha256 !== incoming.manifest.sha256) {
           await getObject(input.ota, work);
@@ -471,7 +469,7 @@ async function stableRollout(dir: string, root: string, incoming: PixelPublicati
     } finally { await rm(work, { recursive: true, force: true }); }
   };
   return publishStable(incoming, {
-    receipts: stablePublicationReceipts(storageToken), channel: () => stablePointer(root),
+    receipts: stablePublicationReceipts(storageToken), channel: () => channelPointer(root),
     open: () => openStable(root, bundleInputs(incoming).source),
     async admit(current, previous) {
       const work = await mkdtemp(path.join(dir, "preflight-"));

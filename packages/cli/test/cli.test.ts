@@ -9,7 +9,7 @@ import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { resolveAapt2Path } from "../src/commands/alpha-next-validate.ts";
-import { bundleParts } from "../src/commands/pixel-bundle.ts";
+import { bundleParts, openStable } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
@@ -706,6 +706,25 @@ sys.exit(2)
       expect(final.releases[0].assets).toEqual(first.releases[0].assets);
       expect((await execute()).code).toBe(0);
       expect(githubState().writes).toEqual(final.writes);
+      await expect(openStable(templateRoot, pixel)).rejects.toThrow("A versioned Pixel release already exists");
+      expect(githubState().writes).toEqual(final.writes);
+      const fingerprint = (flavor: string) => "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/legacy:" + flavor;
+      const pilot = (flavor: string) => {
+        const pointer = Buffer.from(JSON.stringify({ sha256: digest(ota), buildFingerprint: fingerprint(flavor), product: "alpha_stallion_phone", device: "stallion" }));
+        fs.writeFileSync(path.join(dir, "252"), pointer);
+        put("github.json", { ...final, writes: [], releases: [{ id: 251, tag_name: "os-pilot", draft: false, target_commitish: source,
+          assets: [{ id: 252, name: "alpha-os-update.json", state: "uploaded", size: pointer.length, digest: "sha256:" + digest(pointer) }] }] });
+      };
+      pilot("user/release-keys");
+      await expect(openStable(templateRoot, pixel)).rejects.toThrow("does not identify the test-key pilot");
+      expect(githubState().writes).toEqual([]);
+      const withdrawnPilot = githubState();
+      put("github.json", { ...withdrawnPilot, releases: withdrawnPilot.releases.map(release => ({ ...release, assets: [] })) });
+      await expect(openStable(templateRoot, pixel)).rejects.toThrow("no public manifest to verify");
+      expect(githubState().writes).toEqual([]);
+      pilot("userdebug/test-keys");
+      await openStable(templateRoot, pixel);
+      expect(githubState().writes).toEqual(["create:os-stable"]);
       const image = Buffer.from("segment and reconstruct the signed image");
       fs.writeFileSync(path.join(dir, "factory"), image);
       const pieces = await bundleParts({ name: "factory", bytes: image.length, sha256: digest(image) }, dir, 16, 9);

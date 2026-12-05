@@ -414,8 +414,9 @@ within at most three redirects, matching the on-device updater's redirect cap,
 and bounded to 12 GiB by the updater. GitHub accepts only whole OTA archives
 smaller than 2 GiB. The protected publisher starts the production channel
 after verifying the first release against the enrolled trust profile and
-confirming absent public and private predecessors. Each later release must
-pass the SDK's install checks against the exact preceding protected signed
+confirming absent public and private predecessors. An existing versioned
+Pixel release or a production fingerprint on the old pilot channel requires
+its signed history to be reconciled first. Each later release must pass the SDK's install checks against the exact preceding protected signed
 record, including the security patch level and every rollback location.
 An interrupted publisher finishes its reserved release and verifies the
 whole OTA and the versioned downloads before another release advances.
