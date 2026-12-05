@@ -882,6 +882,72 @@ describe("Browser hit-test", () => {
     expect([world.inbox.drafts.size, world.inbox.changes, world.inbox.attached]).toEqual([0, [], []]);
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Returns from Inbox messages (spec/app/inbox/message.md, "Story: Read a message")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.slots.add("inbox-saved-bodies");
+    const fixture = world.inbox.mail.find(({ card }) => card.id === "g1");
+    if (fixture === undefined) throw new Error("Missing Inbox message fixture");
+    fixture.card = { ...fixture.card, isUnread: false, labels: fixture.card.labels.filter((label) => label !== "UNREAD") };
+    const mount = () => openOver(fakeWorld(world), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
+    const app = await mount();
+    const list = page.getByRole("list", { name: "Email messages" });
+    const standup = list.getByRole("button", { name: /Standup notes/ });
+    const revised = list.getByRole("button", { name: /Revised term sheet/ });
+    const back = page.getByRole("button", { name: "Back to the list", exact: true });
+    const standupMessage = page.getByRole("main", { name: "Standup notes", exact: true });
+    const revisedMessage = page.getByRole("main", { name: "Revised term sheet", exact: true });
+    await expect.element(standup).toBeEnabled();
+    const retained = list.element();
+    await standup.click();
+    await expect.element(standupMessage.getByText(/Quick notes from standup/)).toBeVisible();
+    await expect.element(back).toBeEnabled();
+    const captured = thinBridge()?.read();
+    expect(captured?.offer).toMatchObject({ view: "inbox", layer: "inbox-message", controls: [
+      { role: "button", label: "Back to the list", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(captured)).not.toMatch(/Standup notes|Quick notes from standup|sam@okafor|Reply|Archive/u);
+    const retired = captured?.offer?.controls[0]?.id ?? "";
+    await back.click();
+    await expect.element(standup).toBeVisible();
+    await revised.click();
+    await expect.element(revisedMessage.getByText(/Need your eyes by Friday/)).toBeVisible();
+    expect(thinBridge()?.perform(retired)).toBe("refused");
+
+    const beforeReview = thinOffer()?.controls[0]?.id ?? "";
+    expect(beforeReview).not.toBe("");
+    const attachment = page.getByRole("button", { name: /^Open Term sheet v3\.pdf/ });
+    await attachment.click();
+    const review = page.getByRole("dialog", { name: "Open this file?", exact: true });
+    await expect.element(review).toBeVisible();
+    expect(thinBridge()?.perform(beforeReview)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    await actThin("Back to the list");
+    await expect.element(revised).toHaveFocus();
+    expect(list.element()).toBe(retained);
+    world.inbox.offline = true;
+    await page.getByRole("button", { name: "Mail options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();
+    await expect.element(page.getByText("You are offline", { exact: true })).toBeVisible();
+    await expect.poll(() => world.secrets.has("inbox-saved-bodies")).toBe(true);
+    await app.close();
+
+    await mount();
+    await expect.element(page.getByText("Saved list", { exact: true })).toBeVisible();
+    await revised.click();
+    await expect.element(page.getByText("Saved copy · Links and attachments are off", { exact: true })).toBeVisible();
+    await expect.element(revisedMessage.getByText(/Need your eyes by Friday/)).toBeVisible();
+    await expect.element(attachment).not.toBeInTheDocument();
+    const saved = thinBridge()?.read();
+    expect(saved?.offer).toMatchObject({ layer: "inbox-message", controls: [{ role: "button", label: "Back to the list", id: expect.any(String) }] });
+    expect(JSON.stringify(saved)).not.toMatch(/Revised term sheet|Need your eyes|northpoint|Term sheet v3/u);
+    await actThin("Back to the list");
+    await expect.element(revised).toBeVisible();
+    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], []]);
+  }, 30_000);
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
   it('Works thin naming and filter drafts (spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
     await page.viewport(390, 844);

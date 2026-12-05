@@ -206,6 +206,30 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, page.formatted("notifications", back.replace("Back to General", "Fixture private channel"))));
     }
 
+    @Test public void admitsOnlyBackFromAnInboxMessage() {
+        var policy = AlphaSuitePolicy.defaults();
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
+        String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String back = "{\"role\":\"button\",\"label\":\"Back to the list\",\"id\":\"" + id + "\"}";
+        String message = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message","revision":8,
+             "controls":[%s]}
+            """;
+        String offered = message.formatted(back);
+        var accepted = ThinNotesObservation.offer(inbox, offered);
+        assertNotNull(accepted);
+        assertEquals("Message details", accepted.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to the list", null, false)), accepted.controls());
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(settings, offered.replace("\"view\":\"inbox\"", "\"view\":\"settings\"")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("Back to the list", "Reply")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(inbox, message.formatted(back + ",{\"role\":\"button\",\"label\":\"Private subject\"}")));
+        assertNull(ThinNotesObservation.offer(inbox, message.formatted("{\"role\":\"button\",\"label\":\"Back to the list\"}")));
+    }
+
     @Test public void admitsTheLoadedBrowserAddressDraftWithoutItsValueOrSubmission() {
         var policy = AlphaSuitePolicy.defaults();
         var browser = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
