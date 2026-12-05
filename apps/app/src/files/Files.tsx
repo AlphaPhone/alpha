@@ -3,7 +3,7 @@ import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, Di
 import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
 import { Fragment, memo, useCallback, useMemo, useRef, useState, type Dispatch, type RefCallback, type SetStateAction } from "react";
-import type { Event as FilesEvent, Files as FilesState, Machine, Order } from "../../gen/app__files.effect.vibe";
+import { type Event as FilesEvent, type Files as FilesState, Machine, type Order } from "../../gen/app__files.effect.vibe";
 import { ahead, backLayer, browse, chosen, detailed, grouped, empty, filled } from "../../gen/app__files.ts";
 import { useMachine } from "../../gen/app__files.react.ts";
 import type { Dest, Work } from "../../gen/app__files__change.ts";
@@ -160,6 +160,12 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 
 type FilesMachine = ReturnType<typeof useMachine>;
 
+function folderLayoutVisit(state: FilesState): string | undefined {
+  return !state.inCategory && !state.trash && browse(state) === "Showing" && !state.sheet.open
+    && state.picked.length === 0 && state.items.length > 0 && finding(state.search) === "NoFilter"
+    ? JSON.stringify([state.trail, state.listing.ticket, state.layout, state.order, state.reversed]) : undefined;
+}
+
 interface ListingProps {
   readonly runtime: FilesProps["runtime"];
   readonly state: FilesState;
@@ -181,7 +187,7 @@ const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting
   const today = new Date(day);
   const showFolder = state.inCategory && state.category !== "Download";
   return (
-    <div role="group" aria-label="Listed" className={grid ? "grid grid-cols-3 gap-2" : undefined}>
+    <div role="group" aria-label="Listed" data-alpha-files-layout={state.layout} className={grid ? "grid grid-cols-3 gap-2" : undefined}>
       {sorted.map((item) => {
         const toggle = { type: "toggle", target: item.id } as const;
         const open = item.kind === "Folder" ? ({ type: "openFolder", target: item.id } as const) : ({ type: "view", file: item } as const);
@@ -293,6 +299,21 @@ export function Files({ runtime, alpha }: FilesProps) {
   const changeLayout = { type: "showAs", layout: grid ? "Rows" : "Grid" } as const;
   const showFilter = owner({ type: "searchFor", wanted: everything });
   const filterVisit = JSON.stringify([placeKey, state.listing.ticket]);
+  const layoutVisit = previewing || selecting || filtering || activeNaming !== undefined ? undefined : folderLayoutVisit(state);
+  const bindLayoutDestination = (element: HTMLDivElement | null) => {
+    if (!element || layoutVisit === undefined) return undefined;
+    return thinScreenDestination(element, () => {
+      const library = libraryRef.current;
+      const listing = library?.querySelector("[data-alpha-files-layout]");
+      const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+      if (!library || !listing || library.dataset.alphaThinReady !== filterVisit || folderLayoutVisit(before) !== layoutVisit
+        || listing.getAttribute("data-alpha-files-layout") !== state.layout) return undefined;
+      const rows = Array.from(listing.children);
+      return (anchor) => anchor === library && libraryRef.current === library && library.dataset.alphaThinReady === filterVisit
+        && library.contains(listing) && listing.getAttribute("data-alpha-files-layout") === changeLayout.layout
+        && listing.children.length === rows.length && rows.every((row, at) => listing.children[at] === row);
+    }, layoutVisit);
+  };
   const bindFilterDestination = (element: HTMLElement | null, target: "form" | "library") => {
     if (element === null) return;
     return thinScreenDestination(element, () => {
@@ -341,7 +362,9 @@ export function Files({ runtime, alpha }: FilesProps) {
                 {canScan && <MenuItem className={topRow} onSelect={() => void runtime.runPromise(startScan())}>Scan document</MenuItem>}
                 {canPick && <MenuItem className={topRow} onSelect={() => void recent.send(pickFile, From.owner)}>Open and remember a file</MenuItem>}
                 {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-thin-control="files-new-folder" onSelect={newFolder}>{!atTop && <Plus />}New folder</MenuItem>}
-                {!atTop && owner(changeLayout) && <MenuItem className={optionRow} onSelect={() => tell(changeLayout)}>{grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}</MenuItem>}
+                {!atTop && owner(changeLayout) && <MenuItem ref={layoutVisit === undefined ? undefined : bindLayoutDestination}
+                  data-alpha-thin-control={layoutVisit === undefined ? undefined : "files-library"} className={optionRow}
+                  onSelect={() => tell(changeLayout)}>{grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}</MenuItem>}
                 {!atTop && sorts.map(([order, reversed, name, Icon]) => owner({ type: "sortBy", order }) && (
                   <MenuItem key={name} aria-checked={state.order === order && state.reversed === reversed} className={sortRow} onSelect={() => sortTo(order, reversed)}>
                     <Icon className="size-5" />{reversed ? <ArrowUp className="-ml-2.25 size-3" /> : <ArrowDown className="-ml-2.25 size-3" />}
