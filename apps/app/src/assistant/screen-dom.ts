@@ -20,8 +20,8 @@ export interface SeenScreen {
 }
 
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
-const withheldView = "[data-screen-withheld-view]";
-const withheld = "[data-screen-withheld],[data-screen-withheld-view],[data-alpha-review],[data-alpha-review-send]";
+const withheldView = "[data-screen-withheld-view],[data-alpha-sensitive='true']";
+const withheld = `[data-screen-withheld],${withheldView},[data-alpha-review],[data-alpha-review-send]`;
 const beside = "[data-alpha-assistant-host],[data-alpha-top-alerts]";
 const outside = `${beside},${withheld}`;
 const away = "[inert]:not([data-screen-shown]),[aria-hidden='true'],[hidden]";
@@ -244,7 +244,7 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
   }
   if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
-  if (role !== "field") return undefined;
+  if (role !== "field" || element.hasAttribute("data-screen-value-withheld")) return undefined;
   if (element instanceof HTMLSelectElement) {
     const selected = element.selectedOptions[0];
     return cut(plain(surface.words(selected, true)), valueUnits);

@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { screenShown } from "../src/assistant/screen-control.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
@@ -59,6 +60,8 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
     await fill("Phone number", "+15550101234");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    expect(screenShown("telegram", 1, false, true)).toBeUndefined();
     await press("Send code");
     await vi.waitFor(() => expect(shownText()).toContain("Enter the code"));
     await fill("Code", "12345");
