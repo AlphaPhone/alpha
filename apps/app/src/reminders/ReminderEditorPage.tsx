@@ -167,8 +167,15 @@ export function ReminderEditorPage({
   const today = quickDatePresets(nowMs).today;
   const dated = fields.dueDate !== null;
   const timed = fields.dueMinute !== null;
+  const title = fields.itemId === null ? "New reminder" : "Edit reminder";
+  const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
+  const setting = (to: Exclude<EditorPage, "FormPage">, value: string) => (
+    <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]}
+      disabled={!can({ type: "openPage", page: to })} trailing={<><span data-screen-value="">{value}</span><ChevronRight aria-hidden /></>} onClick={() => open(to)} />
+  );
   return (
-    <Screen {...header(fields.itemId === null ? "New reminder" : "Edit reminder", <Button size="sm" disabled={!canSaveDraft} onClick={onSave}>Save</Button>)}>
+    <Screen role="group" aria-label={title} {...header(title, <Button key={draftRevision} size="sm"
+      data-consequence="outward" disabled={!canSaveDraft} onClick={onSave}>Save</Button>)}>
       {conflicted ? (
         <Alert variant="warn" role="status">
           <div className="flex flex-col gap-2">
@@ -220,15 +227,15 @@ export function ReminderEditorPage({
         ) : null}
         {dated ? (
           <>
-            <ListRow title="Repeat" disabled={!can({ type: "openPage", page: "RepeatPage" })} trailing={<>{REPEAT_LABELS[fields.recurrence]}<ChevronRight aria-hidden /></>} onClick={() => open("RepeatPage")} />
-            <ListRow title="Alert" disabled={!can({ type: "openPage", page: "AlertPage" })} trailing={<>{labelOf(ALERT_CHOICES, alertValue(fields))}<ChevronRight aria-hidden /></>} onClick={() => open("AlertPage")} />
+            {setting("RepeatPage", REPEAT_LABELS[fields.recurrence])}
+            {setting("AlertPage", labelOf(ALERT_CHOICES, alertValue(fields)))}
           </>
         ) : null}
       </ListGroup>
 
       <ListGroup>
-        <ListRow title="List" disabled={!can({ type: "openPage", page: "ListPage" })} trailing={<>{labelOf(listChoices, fields.listId)}<ChevronRight aria-hidden /></>} onClick={() => open("ListPage")} />
-        <ListRow title="Priority" disabled={!can({ type: "openPage", page: "PriorityPage" })} trailing={<>{labelOf(PRIORITY_CHOICES, fields.priority)}<ChevronRight aria-hidden /></>} onClick={() => open("PriorityPage")} />
+        {setting("ListPage", labelOf(listChoices, fields.listId))}
+        {setting("PriorityPage", labelOf(PRIORITY_CHOICES, fields.priority))}
       </ListGroup>
 
       {fields.itemId !== null ? (

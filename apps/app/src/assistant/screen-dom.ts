@@ -244,7 +244,12 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
   }
   if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
-  if (role !== "field" || element.hasAttribute("data-screen-value-withheld")) return undefined;
+  if (element.hasAttribute("data-screen-value-withheld")) return undefined;
+  if (role === "button" && element instanceof HTMLButtonElement && element.hasAttribute("data-screen-label")) {
+    const shown = plain(surface.words(element.querySelector("[data-screen-value]")));
+    if (shown !== "") return cut(shown, valueUnits);
+  }
+  if (role !== "field") return undefined;
   if (element instanceof HTMLSelectElement) {
     const selected = element.selectedOptions[0];
     return cut(plain(surface.words(selected, true)), valueUnits);

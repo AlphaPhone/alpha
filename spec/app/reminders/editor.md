@@ -206,6 +206,11 @@ pure def toggleRepeat(e: Editor, on: bool): Editor =
 
 ### Save is enabled only while open, valid and dirty, and resolves as landed or conflicted
 
+On the form, Ask Alpha names Repeat, Alert, List and Priority separately
+from their current choices. Saving through Ask Alpha asks the owner to
+review the current draft. Editing the draft requires a fresh review before
+saving.
+
 ```quint
 pure val weight_save = 4
 pure val weight_landed = 4
