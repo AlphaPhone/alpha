@@ -226,7 +226,7 @@ describe("screen-dom and screen-control security hardening", () => {
     document.body.appendChild(host);
     const root = createRoot(host);
     const nothing = () => undefined;
-    const withheldWords = /Friday tacos|Lena Ruiz|Ana Torres|Rent for March|Bring limes/;
+    const withheldWords = /Friday tacos|Lena Ruiz|Ana Torres|Rent for March|Bring limes|owner@example\.com|lena@example\.com|Draft subject|itinerary\.pdf/;
     const seen = (question: ReactNode) => {
       act(() => { root.render(question); });
       const screen = seeScreen(document);
@@ -234,7 +234,7 @@ describe("screen-dom and screen-control security hardening", () => {
     };
     const button = (label: string, consequence?: "outward" | "destructive") => ({ role: "button", label, ...(consequence === undefined ? {} : { consequence }) });
     const list: ReminderListRecord = { id: "list-pantry", name: "QA Pantry", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: 0, updatedAtMs: 0 };
-    const draft = { from: "owner@example.com", to: [{ address: "lena@example.com", valid: true }], subject: "Tacos", text: "Bring limes at 7.", onCancel: nothing, onConfirm: nothing };
+    const draft = { from: "owner@example.com", to: [{ address: "lena@example.com", valid: true }], subject: "Draft subject", text: "Bring limes at 7.", attachments: ["itinerary.pdf"], onCancel: nothing, onConfirm: nothing };
 
     expect(seen(<InboxDiscardDialog open onDiscard={nothing} onKeep={nothing} />)).toEqual({
       layer: "Discard this draft?", controls: [button("Keep"), button("Discard", "destructive")], leaks: false,
