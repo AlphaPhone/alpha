@@ -526,11 +526,11 @@ view or acting once retires the offer. The native Phone app uses the same
 signed foreground offer for its Recents, Contacts, and Keypad navigation
 buttons, and its labeled search field where drawn.
 Contacts can open New contact. While that draft is in front, it offers
-Name, Phone and Cancel. Filling either field keeps the draft open. Cancel
-drops the draft without saving. The offer shares no draft values and keeps
-Save and the optional Label control in the app. The native pre-call Keypad
-offers its enabled fixed digits and symbols and Backspace when shown. A
-press changes only its local draft through the same handler as the owner's
+Name, Phone, Label (optional) and Cancel. Filling any of these single-line
+fields keeps the draft open. Cancel drops the draft without saving. The
+offer shares no draft values. The owner saves through Save. The native
+pre-call Keypad offers its enabled fixed digits and symbols and Backspace
+when shown. A press changes only its local draft through the same handler as the owner's
 tap. The number readout, T9 matches, search values, contact records, and
 live-call and review surfaces stay on the phone. Native Messages offers
 its list search and the button that opens the new conversation. The new

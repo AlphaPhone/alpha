@@ -73,7 +73,8 @@ final class AlphaNativeScreen {
                     new Control("button", "3"), new Control("button", "4"), new Control("button", "5"),
                     new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
                     new Control("button", "9"), new Control("button", "*"), new Control("button", "#")),
-                "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"), new Control("button", "Cancel")))),
+                "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"),
+                    new Control("field", "Label (optional)"), new Control("button", "Cancel")))),
         new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),

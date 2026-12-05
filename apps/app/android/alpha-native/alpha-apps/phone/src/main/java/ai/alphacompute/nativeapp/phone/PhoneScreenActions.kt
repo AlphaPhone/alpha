@@ -18,6 +18,10 @@ internal fun PhoneStore.phoneScreenSurface(state: PhoneUiState): ScreenSurface? 
         return ScreenSurface("phone", "phone-new-contact", listOf(
             ScreenControl.Field(NewContactField.NAME.label) { updateNewContactDraft(draft.visit, NewContactField.NAME, it) },
             ScreenControl.Field(NewContactField.PHONE.label) { updateNewContactDraft(draft.visit, NewContactField.PHONE, it) },
+            ScreenControl.Field(NewContactField.LABEL.label) { value ->
+                updateNewContactDraft(draft.visit, NewContactField.LABEL, value) &&
+                    uiState.value.newContactDraft?.let { it.visit == draft.visit && it.label == value } == true
+            },
             ScreenControl.Button(CANCEL_CONTACT_LABEL) { closeNewContactDraft(draft.visit) },
         ))
     }
