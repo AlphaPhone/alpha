@@ -270,7 +270,7 @@ export interface ChannelPort {
 const refused = (cause: unknown) => new ReleaseRefused({ message: cause instanceof Error ? cause.message : String(cause) });
 
 const IDLE_TIMEOUT_MS = 30_000;
-const OS_ALLOWED_HOSTS = new Set(Os.pinned.hosts.split(" "));
+const GITHUB_RELEASE_HOSTS = new Set(Os.pinned.hosts.split(" "));
 
 /** Whether `url` is read anonymously: HTTPS, with neither a user nor a password. */
 const anonymous = (url: string) => {
@@ -486,9 +486,10 @@ export function createGithubChannel(runGh: (...args: string[]) => Effect.Effect<
 
 /** The launcher channel on GitHub: its stable release through `gh`, and what anyone downloads from it. */
 export const githubChannel: ChannelPort = createGithubChannel();
+const launcherReadbackChannel = githubChannelFor(channelTag, channelRepository, channelRepositoryId, { allowedHosts: GITHUB_RELEASE_HOSTS });
 /** Builds an OS GitHub release channel port for `tag` over `runGh`. */
 export function createGithubOsChannel(tag: string = osChannelTag, runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh): ChannelPort {
-  return githubChannelFor(tag, osChannelRepository, osChannelRepositoryId, { allowedHosts: OS_ALLOWED_HOSTS, maxHops: maxOsRedirects }, runGh);
+  return githubChannelFor(tag, osChannelRepository, osChannelRepositoryId, { allowedHosts: GITHUB_RELEASE_HOSTS, maxHops: maxOsRedirects }, runGh);
 }
 /** The default OS channel on GitHub: its `os-pilot` release through `gh`, and what anyone downloads from it. */
 export const githubOsChannel: ChannelPort = createGithubOsChannel(osChannelTag);
@@ -765,7 +766,7 @@ export function osManifestFacts(
   const parsedUrl = URL.canParse(rawUrl) ? new URL(rawUrl) : undefined;
   const https = parsedUrl !== undefined && parsedUrl.protocol === "https:";
   const credentials = parsedUrl !== undefined && (parsedUrl.username !== "" || parsedUrl.password !== "");
-  const allowedHost = parsedUrl !== undefined && OS_ALLOWED_HOSTS.has(parsedUrl.hostname.toLowerCase());
+  const allowedHost = parsedUrl !== undefined && GITHUB_RELEASE_HOSTS.has(parsedUrl.hostname.toLowerCase());
   const bytes = typeof manifest.sizeBytes === "number" && Number.isSafeInteger(manifest.sizeBytes) ? manifest.sizeBytes : 0;
   const timestamp = typeof manifest.buildTimestamp === "number" && Number.isSafeInteger(manifest.buildTimestamp) ? manifest.buildTimestamp : 0;
   return {
@@ -2405,7 +2406,10 @@ export async function runCli(program: Effect.Effect<unknown, unknown, never>, us
 }
 
 /** One `pnpm release` command over `port`, GitHub's channel unless a journey gives its own, as an effect over Node's services. */
-export const release = (argv: readonly string[], port: ChannelPort = githubChannel) =>
-  dispatch(Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, (rest: readonly string[]) => command(rest, port)])), argv, (message) => new UsageError({ message }));
+export const release = (argv: readonly string[], port?: ChannelPort) =>
+  dispatch(Object.fromEntries(Object.entries(commands).map(([name, command]) => {
+    const channel = port ?? (name === "status" || name === "readback" ? launcherReadbackChannel : githubChannel);
+    return [name, (rest: readonly string[]) => command(rest, channel)];
+  })), argv, (message) => new UsageError({ message }));
 
 if (import.meta.main) await runCli(release(process.argv.slice(2)), USAGE, (failure) => failure instanceof UsageError);

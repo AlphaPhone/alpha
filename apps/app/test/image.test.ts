@@ -1265,12 +1265,14 @@ file.write_text(json.dumps(state))
     const large = json({ ...ancestry, files: [{ patch: "x".repeat(65_537) }] });
     const seen: [string, string | undefined][] = [];
     const download = "https://release-assets.githubusercontent.com/fixture";
+    let manifestRedirect = download;
     let reply: "forbidden" | "redirect" | "oversized" | "ancestry" = "forbidden";
     const server = http.createServer((request, response) => {
       const url = request.url ?? "";
       seen.push([url, request.headers.authorization]);
       if (url === page && reply === "forbidden") response.writeHead(403).end();
-      else if (url === manifestUrl() || (url === page && reply === "redirect")) response.writeHead(302, { location: download }).end();
+      else if (url === manifestUrl()) response.writeHead(302, { location: manifestRedirect }).end();
+      else if (url === page && reply === "redirect") response.writeHead(302, { location: download }).end();
       else if (url === page) response.end(reply === "oversized" ? large : json(ancestry));
       else if (url === download) response.end("public bytes");
       else response.writeHead(404).end();
@@ -1295,6 +1297,12 @@ file.write_text(json.dumps(state))
       vi.stubEnv("GH_TOKEN", undefined);
       expect(await released("upstream", "--out", join(directory, "local-upstream.json"))).toMatchObject({ ok: true });
       expect(seen).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"], [manifestUrl(), undefined], [download, undefined], [page, undefined]]);
+      // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"
+      seen.length = 0;
+      manifestRedirect = "https://example.invalid/fixture";
+      const refusal = await Effect.runPromiseExit(release(["status"]));
+      expect(Exit.isFailure(refusal)).toBe(true);
+      expect(seen).toEqual([[manifestUrl(), undefined]]);
     } finally {
       transport.mockRestore();
       vi.unstubAllEnvs();
