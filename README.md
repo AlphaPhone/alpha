@@ -123,6 +123,23 @@ client to execute named actions with owner review and receipts. The Notes
 editor and differently signed Notes APK both refused to offer controls on
 the emulator.
 
+The launcher and its optional per-view Android tasks use the same React
+screen renderer. Each task still needs an installed foreground test. The
+standalone thin APKs package views from that renderer in separate activities.
+To list the 18 thin packages, their application IDs and their build tasks, run
+`node apps/app/android/suite/build-thin.ts --all --dry-run --json`. The
+Compose Notes APK has a separate identity from the thin Notes APK. Compose
+Assistant, Phone, Messages and OS Overlay each need their own control offers.
+[Android suite catalog](apps/app/android/suite/apps.json) ·
+[Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
+
+Android Direct Actions let each cooperating activity define the controls it
+offers. A control that is missing from the activity's semantics needs an
+explicit offer and a handler that checks the current view. Google Play also
+restricts autonomous use of the Accessibility Service API. Third-party APKs
+need their own supported integration for dependable named control.
+[Google Play Accessibility Service policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en)
+
 ### The public site
 
 `pnpm all @repo/site#build` generates the site's spec and the design system's
