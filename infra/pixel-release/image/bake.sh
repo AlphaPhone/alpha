@@ -34,6 +34,16 @@ eliza() { git show "$1:eliza.lock.json" | jq -er '.commit | select(test("^[0-9a-
 node_version() { git show "$1:.nvmrc"; }
 package_manager() { git show "$1:package.json" | jq -er .packageManager; }
 source_lock() { git show "$1:apps/app/aosp/pixel10a-release.json" | jq -er '.sourceLock.sha256 | select(test("^[0-9a-f]{64}$"))'; }
+source_patches() {
+  local commit=$1 root=apps/app/aosp/branding selected file
+  selected=$(git show "$commit:$root/pixel-image-patches.json" | jq -er '.[]') || return 1
+  {
+    git rev-parse "$commit:apps/app/scripts/pixel-source.ts" "$commit:$root/pixel-image-patches.json" || return 1
+    while IFS= read -r file; do
+      git rev-parse "$commit:$root/$file" "$commit:$root/${file%/*}/manifest.json" || return 1
+    done <<< "$selected"
+  } | sha256sum | cut -d' ' -f1
+}
 emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
 plan() { jq -er "$1" <<< "$PIXEL_HOST_PLAN"; }
 owned() {
@@ -68,7 +78,7 @@ builder_inputs() {
 }
 
 resolve() {
-  local commits lock sdk node pm recipe guest locks key image found
+  local commits lock patches sdk node pm recipe guest locks key image found
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
   commits=("$GITHUB_SHA")
   if [[ -n "${PIXEL_SOURCE:-}" && "$PIXEL_SOURCE" != "$GITHUB_SHA" ]]; then
@@ -77,6 +87,7 @@ resolve() {
     commits+=("$PIXEL_SOURCE")
   fi
   lock=$(same source_lock "${commits[@]}")
+  patches=$(same source_patches "${commits[@]}")
   sdk=$(same eliza "${commits[@]}")
   node=$(same node_version "${commits[@]}")
   pm=$(same package_manager "${commits[@]}")
@@ -102,7 +113,7 @@ resolve() {
   [[ "$UBUNTU_IMAGE" =~ ^ubuntu-2404-[a-z0-9-]+$ && "$UBUNTU_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
   [[ "$SNAPSHOT" =~ ^[a-z][a-z0-9-]+$ && "$SNAPSHOT_ID" =~ ^[1-9][0-9]*$ && "$OTATOOLS_SHA256" =~ ^[0-9a-f]{64}$ ]]
   key=$(printf '%s\n' alpha-pixel-host/v1 "ubuntu $UBUNTU_IMAGE_ID" "snapshot $SNAPSHOT_ID" "otatools $OTATOOLS_SHA256" \
-    "sourcelock $lock" "eliza $sdk" "node $node" "pnpm $pm" "recipe $recipe" "guest $guest" $locks | sha256sum | cut -d' ' -f1)
+    "sourcelock $lock" "patches $patches" "eliza $sdk" "node $node" "pnpm $pm" "recipe $recipe" "guest $guest" $locks | sha256sum | cut -d' ' -f1)
   image="alpha-pixel-builder-${key:0:40}"
   if [[ "${1:-}" == signer ]]; then
     [[ -z "${GITHUB_ACTIONS:-}" && ${#commits[@]} == 1 ]]

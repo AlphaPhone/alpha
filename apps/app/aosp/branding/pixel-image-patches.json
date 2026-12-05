@@ -1,0 +1,5 @@
+[
+  "alarm-volume/alpha-alarm-volume.patch",
+  "shared-storage/alpha-shared-storage.patch",
+  "verified-boot/alpha-stallion-verified-boot.patch"
+]
