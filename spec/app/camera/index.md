@@ -560,8 +560,9 @@ by Ask Alpha. A press whose setting was refused, or whose viewfinder changed
 before the answer, is not reported as applied.
 
 In standalone Camera, a ready native Photo viewfinder with flash offers its
-three visible flash choices beside the mode choices. Ask Alpha can press
-an inactive flash choice and confirms it from the current preview's write.
+three visible flash choices with or without microphone access. Ask Alpha can
+press an inactive flash choice and confirms it from the current preview's
+write.
 
 ```quint
 pure def confirmsControl(s: Camera, visit: int, ticket: int, applied: bool): bool =

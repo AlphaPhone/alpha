@@ -1476,6 +1476,41 @@ describe("Browser hit-test", () => {
     expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 
+  it('Thin Camera flash without mic (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    let prompts = 0;
+    world.camera.microphone = "denied";
+    world.camera.microphonePrompt = async () => { prompts += 1; return "denied"; };
+    const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
+    const runtime = camera.runtime(alpha);
+    await until(alpha, runtime, Camera, (state) => state.phase === "Ready" && state.permission.grant === "Granted" && state.mic.grant === "Denied");
+    const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
+    const on = page.getByRole("radio", { name: "Flash on", exact: true });
+    await expect.element(on).toBeEnabled();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Flash off", "Flash auto", "Flash on"]);
+    const bridge = thinBridge();
+    const flash = thinOffer()?.controls.find(({ label }) => label === "Flash on")?.id ?? "";
+    const write = Promise.withResolvers<void>();
+    world.camera.flashGate = write.promise;
+    try {
+      expect(bridge?.perform(flash)).toBe("pending");
+      await expect.element(on).toHaveAttribute("aria-checked", "true");
+      expect([bridge?.status(flash), world.camera.flashes]).toEqual(["pending", []]);
+    } finally {
+      write.resolve();
+      delete world.camera.flashGate;
+    }
+    await expect.poll(() => bridge?.status(flash)).toBe("applied");
+    const after = await runtime.runPromise(Camera.use((machine) => machine.get()));
+    expect(after).toMatchObject({ visit: before.visit, preview: before.preview, mic: before.mic, permission: before.permission, mode: "Photo", film: before.film });
+    expect([world.camera.flashes, prompts, world.camera.photos, world.camera.savedVideos]).toEqual([["on"], 0, [], []]);
+    await page.getByRole("button", { name: "Switch to front camera", exact: true }).click();
+    await until(alpha, runtime, Camera, (state) => state.phase === "Ready" && state.lens === "Front");
+    await expect.element(on).not.toBeInTheDocument();
+    expect(thinOffer()).toBeUndefined();
+  }, 30_000);
+
   it('Returns to the thin Camera viewfinder after the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
