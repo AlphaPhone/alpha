@@ -5,6 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import { civilDay, dayStart } from "../src/calendar/time.ts";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
@@ -359,6 +360,54 @@ describe("Browser hit-test", () => {
     await actThin("New list");
     await checkDraft("New list", "reminders-list-draft", "Create list", "Weekend errands", "Rose");
     expect(reminderLists()).toEqual(originals);
+  });
+
+  // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
+  it('Works standalone contact and search fields (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {
+      const field = page.getByRole(role, { name: label, exact: true });
+      await expect.element(field).toBeVisible();
+      expect(thinOffer()).toMatchObject({ layer });
+      await actThin(label, value);
+      await expect.element(field).toHaveValue(value);
+      expect(JSON.stringify(thinOffer())).not.toContain(value);
+    };
+
+    await page.viewport(390, 844);
+    const contacts = { ...scene(), phone: true, image: true };
+    const people = () => contacts.telephony.people.map(({ id, displayName }) => [id, displayName]);
+    const before = people();
+    const contactView = await openOver(fakeWorld(contacts), only("view:Contacts", "notice"), { world: contacts, surface: { mode: "app", view: "Contacts" } });
+    await expect.element(page.getByRole("button", { name: "New contact", exact: true })).toBeVisible();
+    await actThin("New contact");
+    await fillThin({ label: "First name", value: "Elena", layer: "contacts-new", role: "textbox" });
+    await fillThin({ label: "Last name", value: "Grant", layer: "contacts-new", role: "textbox" });
+    expect(thinOffer()?.controls.find(({ label }) => label === "Save")).toEqual({ label: "Save", role: "button", consequence: "outward" });
+    await actThin("Cancel");
+    expect(people()).toEqual(before);
+    await contactView.close();
+
+    await page.viewport(1280, 800);
+    const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+    calendar.calendar.granted = true;
+    const starts = dayStart(civilDay(calendar.now)) + 9 * 3_600_000;
+    calendar.calendar.phoneEvents.push({ id: "preview", calendarId: "local", title: "Afternoon design review", begin: starts, end: starts + 3_600_000, allDay: false, recurring: false });
+    const calendarView = await openOver(fakeWorld(calendar), only("view:Calendar", "notice"), { world: calendar, surface: { mode: "app", view: "Calendar" } });
+    await expect.element(page.getByRole("button", { name: "Search events", exact: true })).toBeVisible();
+    await actThin("Search events");
+    await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
+    await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
+    await actThin("Close search");
+    expect(calendar.calendar.phoneEvents).toHaveLength(1);
+    await calendarView.close();
+
+    await page.viewport(390, 844);
+    const maps = { ...scene(), phone: true };
+    await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
+    await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    await actThin("Search");
+    await fillThin({ label: "Search Maps", value: "coffee", layer: "maps-search", role: "searchbox" });
   });
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"

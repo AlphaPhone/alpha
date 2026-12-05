@@ -261,15 +261,17 @@ export function CalendarPickerField({ onDone, doneLabel, id, "aria-label": ariaL
 export type CalendarSearchBarProps = InputProps & {
   /** Closes search. */
   onClose: () => void;
+  /** Standalone view scope after closing search. */
+  closeLayer?: string;
 };
 
 /** Search over the days, under the header: a quiet pill with its field and Close. */
-export function CalendarSearchBar({ onClose, className, ...props }: CalendarSearchBarProps) {
+export function CalendarSearchBar({ onClose, closeLayer, className, ...props }: CalendarSearchBarProps) {
   return (
     <div role="search" className={cn(fieldFocus, "mx-4 mb-2 flex shrink-0 items-center gap-1 rounded-tile bg-secondary pr-1 pl-3.5", className)}>
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
       <input type="search" aria-label="Search events" enterKeyHint="search" autoComplete="off" className={cn(bare, "h-11 p-0 [&::-webkit-search-cancel-button]:appearance-none")} {...props} />
-      <button type="button" aria-label="Close search" onClick={onClose} className={cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-tile active:bg-accent [&_svg]:size-5.5")}><X aria-hidden /></button>
+      <button type="button" aria-label="Close search" data-alpha-thin-control={closeLayer} onClick={onClose} className={cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-tile active:bg-accent [&_svg]:size-5.5")}><X aria-hidden /></button>
     </div>
   );
 }

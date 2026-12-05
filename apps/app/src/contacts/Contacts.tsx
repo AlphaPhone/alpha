@@ -108,7 +108,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   };
   const actions = (
     <>
-      {can({ type: "compose" }) && <Button variant="ghost" size="icon" aria-label="New contact" onClick={() => { set({ form: blankForm, editBase: undefined, problem: undefined }); void send({ type: "compose" }); }}><Plus className="size-5" /></Button>}
+      {can({ type: "compose" }) && <Button variant="ghost" size="icon" aria-label="New contact" data-alpha-thin-control="contacts-new" onClick={() => { set({ form: blankForm, editBase: undefined, problem: undefined }); void send({ type: "compose" }); }}><Plus className="size-5" /></Button>}
       {can({ type: "composeElsewhere" }) && <Button variant="ghost" size="icon" aria-label="New contact" onClick={() => void send({ type: "composeElsewhere" })}><Plus className="size-5" /></Button>}
     </>
   );
@@ -137,7 +137,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   </>;
   const editor = editing && <Over><Editor runtime={runtime} /></Over>;
   const content = (
-    <section aria-label="Contacts" className="flex min-h-0 flex-1 flex-col">
+    <section aria-label="Contacts" data-alpha-thin-layer={state.opened || editing ? undefined : "contacts-list"} className="flex min-h-0 flex-1 flex-col">
       <Layers>
         <Under covered={state.opened || editing} className={dockClearance}>
           {!phoneTabs && header}
@@ -333,24 +333,25 @@ function Editor({ runtime }: ContactsProps) {
     });
   };
   const title = state.form === "Adding" ? "New contact" : "Edit contact";
+  const newDraft = state.form === "Adding" && !can({ type: "returnBrought" });
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <form aria-label={title} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
+      <form aria-label={title} data-alpha-thin-layer={newDraft ? "contacts-new" : undefined} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
         event.preventDefault();
         if (canSave) void send({ type: "save", clear: safe });
       }}>
         <div data-host-chrome="" className="flex shrink-0 items-center gap-2 px-3 pb-3">
-          <Button type="button" variant="ghost" size="icon" aria-label="Cancel" disabled={!can({ type: "discard" })}
+          <Button type="button" variant="ghost" size="icon" aria-label="Cancel" data-alpha-thin-control="contacts-list" disabled={!can({ type: "discard" })}
             onClick={() => void send(can({ type: "returnBrought" }) ? { type: "returnBrought" } : { type: "discard" })}><X /></Button>
           <h1 className="min-w-0 flex-1 truncate font-display text-surface font-light">{title}</h1>
-          <Button type="submit" size="sm" aria-label="Save" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave}><Check className="size-4" />Save</Button>
+          <Button type="submit" size="sm" aria-label="Save" data-alpha-thin-control="" data-consequence="outward" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave}><Check className="size-4" />Save</Button>
         </div>
         <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
           {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
-          <Input className={nameField} aria-label="First name" placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
-          <Input className={nameField} aria-label="Last name" placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
+          <Input className={nameField} aria-label="First name" data-alpha-thin-control="" placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
+          <Input className={nameField} aria-label="Last name" data-alpha-thin-control="" placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
           <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} change={(phones) => update({ ...form, phones }, "Phones")} />
           <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} change={(emails) => update({ ...form, emails }, "Emails")} />
           {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-none rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none" rows={3} autoComplete="off" aria-label="Notes" placeholder="Notes" maxLength={CONTACT_MAX_NOTES} disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />

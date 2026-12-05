@@ -441,7 +441,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
-    <section aria-label="Maps" className="relative isolate flex flex-1 flex-col overflow-hidden">
+    <section aria-label="Maps" data-alpha-thin-layer={!disclosing && !signedOut ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined} className="relative isolate flex flex-1 flex-col overflow-hidden">
       {googleMapMissing ? (
         <div role="status" className="absolute inset-0 grid place-items-center bg-background p-6 text-center text-sm text-muted-foreground">
           Map unavailable
@@ -472,8 +472,10 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           leading={now === "Browse" && <AppBack alpha={alpha} />}
           lead={now === "Browse" ? "search" : "back"}
           onLead={now === "Browse" ? openSearch : leave}
+          leadLayer={now === "Browse" && openSearch ? "maps-search" : now === "Search" ? "maps-browse" : undefined}
           aria-label="Search Maps"
           data-screen-value-withheld=""
+          data-alpha-thin-control={now === "Search" ? "" : undefined}
           placeholder="Search"
           maxLength={300}
           // spec/app/maps/index.md, "Story: Look at a place": a place's field holds the query or stays empty under "Search", never the place's name, which the card's title carries, as v119 live (prototype/maps-adapter.ts:456 `q`)
