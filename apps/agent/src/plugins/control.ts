@@ -312,7 +312,6 @@ const RECEIPT_ID_PATTERN = /^[a-zA-Z0-9._-]{1,96}$/;
 const CAPABILITY_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const PROFILE_SETTING_KEYS: ReadonlySet<string> = new Set([
   "dnd_mode",
-  "do_not_disturb",
   "media_volume",
   "screen_timeout_seconds",
   "auto_brightness",
@@ -1336,14 +1335,6 @@ export class AlphaControlCoordinator {
         if (isValidPackageName(pkg)) {
           this.registerDiscoveredFunctions(pkg, discovered);
         }
-      } else if (completedOp.type === "virtual_display_create" && result !== undefined) {
-        const createdDisplayId = parsePositiveInt(result.displayId);
-        const fellBack = result.fellBackToForeground === true;
-        if (createdDisplayId !== undefined && !fellBack && this.tier === "TierPrivileged" && this.lease.status === "LeaseActive") {
-          this.lease = { ...this.lease, mode: "ModeVirtualDisplay", displayId: createdDisplayId };
-        }
-      } else if (completedOp.type === "virtual_display_release" && this.lease.mode === "ModeVirtualDisplay") {
-        this.lease = { ...this.lease, mode: "ModeForeground", displayId: 0 };
       }
     }
     this.pushReceipt(record);

@@ -75,18 +75,18 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
                     },
                     onOwnerTakeOver = {
                         hudState = PhoneUseHudReducer.ownerTakeOver(hudState)
-                        lifecycleScope.launch {
-                            agentClient.sendControlStop("owner_takeover")
-                        }
                     },
                     onReconcileAndResume = {
-                        hudState = PhoneUseHudReducer.reconcileAndResume(
-                            state = hudState,
-                            freshSnapId = hudState.latestSnapId + 1,
-                            targetSurface = ExecutionSurface.VIRTUAL_DISPLAY,
-                        )
-                        lifecycleScope.launch {
-                            agentClient.sendControlResume()
+                        if (agentClient.connected.value) {
+                            lifecycleScope.launch {
+                                if (agentClient.sendControlResume()) refreshControlState()
+                            }
+                        } else {
+                            hudState = PhoneUseHudReducer.reconcileAndResume(
+                                state = hudState,
+                                freshSnapId = hudState.latestSnapId + 1,
+                                targetSurface = ExecutionSurface.VIRTUAL_DISPLAY,
+                            )
                         }
                     },
                     onTriggerTakeover = { trigger ->
@@ -126,20 +126,22 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
         brokerPollJob = lifecycleScope.launch {
             while (isActive) {
                 if (agentClient.connected.value) {
-                    val snapshot = agentClient.fetchControlState()
-                    if (snapshot != null) {
-                        val label = agentClient.resolveInstalledAppLabel(snapshot.packageName)
-                        hudState = AlphaOverlayBrokerProtocol.applyControlSnapshot(
-                            current = hudState,
-                            snapshot = snapshot,
-                            resolvedAppLabel = label,
-                        )
-                    }
+                    refreshControlState()
                     agentClient.fetchNotificationsStatus()
                 }
                 delay(CONTROL_POLL_INTERVAL_MS)
             }
         }
+    }
+
+    private suspend fun refreshControlState() {
+        val snapshot = agentClient.fetchControlState() ?: return
+        val label = agentClient.resolveInstalledAppLabel(snapshot.packageName)
+        hudState = AlphaOverlayBrokerProtocol.applyControlSnapshot(
+            current = hudState,
+            snapshot = snapshot,
+            resolvedAppLabel = label,
+        )
     }
 
     private fun applyIntentExtras(intent: Intent?) {

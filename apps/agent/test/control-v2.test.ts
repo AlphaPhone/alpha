@@ -244,24 +244,21 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
   });
 
   // spec/app/control/index.md, "Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming"
-  it("syncs virtual_display_create receipts, pauses on native takeover interrupt, and resumes via owner lease route after reconciliation", async () => {
-    const { clock, routes, action } = await startLeasedFirefoxSession(30_000);
-
-    const createVd = action.handler(fakeRuntime, emptyMessage("create vd"), emptyState, {
-      parameters: { op: { type: "virtual_display_create", packageName: FIREFOX, allowForegroundFallback: false } },
+  it("pauses an owner-granted virtual-display lease on a native takeover interrupt and resumes through the owner lease route after reconciliation", async () => {
+    const clock = { now: 30_000 };
+    const coordinator = new AlphaControlCoordinator();
+    const routes = controlRoutes(coordinator, () => clock.now);
+    observeFirefox(coordinator, [], clock.now);
+    const granted = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      packageName: FIREFOX,
+      maxOps: 6,
+      durationMs: 60_000,
+      mode: "ModeVirtualDisplay",
+      displayId: 7,
     });
-    const nextVd = await callControlRoute(routes, "GET", "/api/alpha-control/next");
-    const vdOp = (nextVd.body as { op: { opId: number } }).op;
-    await callControlRoute(routes, "POST", "/api/alpha-control/receipt", {
-      opId: vdOp.opId,
-      outcome: "done",
-      result: { sessionId: 1, displayId: 7, mode: "VIRTUAL_DISPLAY", packageName: FIREFOX, fellBackToForeground: false },
-    });
-    expect(await createVd).toMatchObject({ success: true, data: { status: "done", result: { displayId: 7 } } });
-
-    const stateAfterVd = await callControlRoute(routes, "GET", "/api/alpha/control/state");
-    expect(stateAfterVd.body).toMatchObject({
-      lease: { status: "LeaseActive", mode: "ModeVirtualDisplay", displayId: 7 },
+    expect(granted).toMatchObject({
+      status: 200,
+      body: { lease: { status: "LeaseActive", mode: "ModeVirtualDisplay", displayId: 7 } },
     });
 
     const badTakeover = await callControlRoute(routes, "POST", "/api/alpha-control/interrupt", {

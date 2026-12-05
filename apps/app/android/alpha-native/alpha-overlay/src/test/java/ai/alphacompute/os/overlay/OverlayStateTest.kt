@@ -353,7 +353,6 @@ class OverlayStateTest {
         assertEquals("Firefox", updatedHud.targetAppName)
         assertEquals(3, updatedHud.usedOps)
 
-        // Parse live resident-agent control state JSON where takeover is a string enum ("TakeoverAuth")
         val stringTakeoverPayload = """
             {
               "tier": "TierPrivileged",
@@ -376,7 +375,6 @@ class OverlayStateTest {
         assertEquals(TakeoverTrigger.SIGN_IN, parsedStringTakeover.takeoverTrigger)
         assertEquals(ExecutionSurface.FOREGROUND, parsedStringTakeover.surface)
 
-        // After fresh observation reconciles state (needsReconcile=false) while still paused, HUD clears reconciliationRequired
         val reconciledPausedPayload = """
             {
               "tier": "TierPrivileged",

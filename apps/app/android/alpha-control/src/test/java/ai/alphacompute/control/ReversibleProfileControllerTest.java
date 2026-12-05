@@ -127,7 +127,6 @@ public final class ReversibleProfileControllerTest {
         check(restored.result.getJSONArray("preservedManualEdits").length() == 1, "preserved manual notification silence edit");
         check("custom_vip_only".equals(store.read(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "manual edit intact");
 
-        // Fail-closed: when Android denies every requested write, profile_apply must return refused (PROFILE_WRITE_DENIED)
         ReversibleProfileController.SettingStore readOnlyStore = new ReversibleProfileController.SettingStore() {
             @Override
             public String read(ReversibleProfileController.SettingKey key) {
@@ -158,6 +157,13 @@ public final class ReversibleProfileControllerTest {
         check("refused".equals(denied.outcome), "denied writes refuse instead of reporting done");
         check("PROFILE_WRITE_DENIED".equals(denied.refusalCode), "denied writes report PROFILE_WRITE_DENIED");
         check(denied.result != null && denied.result.getJSONArray("failedKeys").length() == 2, "failedKeys lists both refused keys");
+        check(!denied.result.has("receiptId"), "denied writes carry no receipt id");
+        AlphaUiControlExecutor.StepOutcome noReceipt = deniedExecutor.executeOperation(
+            new JSONObject().put("type", "profile_restore").put("receiptId", "profile-1"),
+            0,
+            ""
+        );
+        check("RECEIPT_NOT_FOUND".equals(noReceipt.refusalCode), "denied writes store no restorable receipt");
     }
 
     @Test

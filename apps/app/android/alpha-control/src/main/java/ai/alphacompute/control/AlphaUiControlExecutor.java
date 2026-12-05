@@ -900,17 +900,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         long nowMs = System.currentTimeMillis();
         long ttlMs = op.optLong("durationMs", 0L);
         try {
-            ReversibleProfileController.ProfilePreview planned = profileController.preview(spec);
             ReversibleProfileController.ProfileReceipt receipt = profileController.apply(spec, nowMs, ttlMs);
             JSONObject json = receipt.toJson();
-            JSONArray failedKeys = new JSONArray();
-            for (ReversibleProfileController.SettingChange change : planned.changes) {
-                if (!receipt.entries.containsKey(change.key)) {
-                    failedKeys.put(change.key.wireName);
-                }
-            }
-            json.put("failedKeys", failedKeys);
-            if (!planned.changes.isEmpty() && receipt.entries.isEmpty()) {
+            if (receipt.writeDenied()) {
+                json.remove("receiptId");
                 return new StepOutcome("refused", "PROFILE_WRITE_DENIED", json);
             }
             return new StepOutcome("done", null, json);
