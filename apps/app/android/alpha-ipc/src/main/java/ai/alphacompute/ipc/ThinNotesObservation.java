@@ -85,14 +85,17 @@ public final class ThinNotesObservation {
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
+            boolean photoAlbum = "photos-album-grid".equals(layer);
             if (fileFilter && !files) return null;
-            if (controls.length() == 0 && !fileActions) return null;
+            if (photoAlbum && (!"photos".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
+            if (controls.length() == 0 && !fileActions && !photoAlbum) return null;
             String publicTitle = switch (layer) {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
+                case "photos-album-grid" -> "Photo album";
                 default -> null;
             };
             Set<String> ids = new HashSet<>();

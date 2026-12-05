@@ -439,11 +439,12 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const latest = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const sections = !selection && !inTrash && !album && hasSections;
   const sectionsLayer = sections && !memoryOpen ? "photos-sections" : undefined;
-  const gridReady = state.visible && state.library.status === "Loaded" && rows.length > 0
+  const gridShowing = state.visible && state.library.status === "Loaded"
     && (state.tab === "Library" ? state.album === 0 : album !== undefined)
     && !secure && !state.locked && !selection && !inTrash && !memoryOpen && !state.choosingImage
     && !scan.state?.open && agent.state?.stage !== "Shown" && dialog === "NoDialog" && state.cameraAlbum === 0;
-  const gridLayer = gridReady ? sectionsLayer ?? (album ? "photos-album-grid" : "photos-library-grid") : undefined;
+  const albumLayer = gridShowing && album !== undefined ? "photos-album-grid" : undefined;
+  const gridLayer = gridShowing && rows.length > 0 ? albumLayer ?? sectionsLayer ?? "photos-library-grid" : undefined;
   const gridBack = gridLayer && origin && index >= 0 && origin.tab === state.tab && origin.album === state.album
     ? {
       layer: gridLayer,
@@ -466,7 +467,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
-        data-alpha-thin-layer={gridLayer ?? sectionsLayer} data-alpha-photos-return={gridLayer}>
+        data-alpha-thin-layer={albumLayer ?? gridLayer ?? sectionsLayer} data-alpha-thin-describe={albumLayer ? "" : undefined} data-alpha-photos-return={gridLayer}>
         {header}
         {sections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
         {memoryOpen ? <PhotoGraphPanel runtime={runtime} /> : <>

@@ -587,6 +587,9 @@ observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
 content.
+An ordinary, loaded Photos album can report that a photo album is open.
+That report has no action handles and carries no album name, media name,
+count or image. The report follows the visible album while it is in front.
 The native Alpha OS Settings hub offers its visible Phone Use & APK
 Control, Notification summaries, Sandboxed Google Play, and Themes &
 navigation links as navigation buttons. Each subpage offers Back once it

@@ -145,7 +145,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           {(askAlpha || openElsewhere || forget || email || owner(picture) || share || showDetails || (showRename && !renameTitle) || owner(move) || owner(trash)) && (
             <Menu withheld={privateFile}>
               <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="File actions" data-alpha-thin-control="files-preview-options"><Ellipsis /></Button></MenuTrigger>
-              <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel} data-alpha-thin-layer="files-preview-options">
+              <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel} data-alpha-thin-layer="files-preview-options" data-alpha-thin-describe="">
                 {share && <MenuItem className={actionRow} onSelect={() => tell({ type: "shareFile" })}><Share2 />Share</MenuItem>}
                 {owner(move) && <MenuItem className={actionRow} onSelect={() => tell(move)}><FolderInput />Add to folder</MenuItem>}
                 {email && <MenuItem aria-label="Use in email" className={actionRow} onSelect={() => tell(offer)}><Mail />Email</MenuItem>}

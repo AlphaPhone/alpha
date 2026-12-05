@@ -28,6 +28,7 @@ type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly
 
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
+const descriptionMarker = "data-alpha-thin-describe";
 const readinessMarker = "data-alpha-thin-ready";
 const maxOfferBytes = 8_192;
 const maxControls = 60;
@@ -175,7 +176,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
-      "data-alpha-sensitive", layerMarker, controlMarker, readinessMarker,
+      "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker,
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "placeholder"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 
@@ -208,7 +209,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const removed = controls.pop();
         if (removed?.id) handles.delete(removed.id);
       }
-      const offer = controls.length > 0 || displayed.layer === "files-preview-options" ? candidate : undefined;
+      const offer = controls.length > 0 || displayed.anchor.hasAttribute(descriptionMarker) ? candidate : undefined;
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };

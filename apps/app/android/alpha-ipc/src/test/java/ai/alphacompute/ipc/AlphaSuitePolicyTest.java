@@ -79,6 +79,22 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, filter.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
+    @Test public void describesOnlyThePublicTitleOfTheOpenPhotoAlbum() {
+        var photos = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-album-grid","revision":8,"controls":[]}
+            """;
+        var album = ThinNotesObservation.offer(photos, offered);
+        assertNotNull(album);
+        assertEquals("Photo album", album.publicTitle());
+        assertTrue(album.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("photos-album-grid", "photos-sections")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("\"controls\":[]", "\"controls\":[],\"title\":\"Private album fixture\"")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Private photo fixture\"}]")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

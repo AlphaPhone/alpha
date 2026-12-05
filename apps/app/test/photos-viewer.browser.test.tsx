@@ -122,7 +122,10 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const world = { ...scene(), phone: true };
   const albumId = "album-outdoors";
   const clipId = "m:external_primary:v:9";
-  world.photos.albums.push({ id: albumId, name: "Outdoor walks", revision: "1", count: 1, memberIds: [clipId] });
+  world.photos.albums.push(
+    { id: albumId, name: "Outdoor walks", revision: "1", count: 1, memberIds: [clipId] },
+    { id: "album-empty", name: "Private empty album", revision: "1", count: 0, memberIds: [] },
+  );
   world.photos.albumMembers = (id) => id === albumId ? [clipId] : [];
   const originalCanvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
   const originalPixels = originalCanvas.getContext("2d");
@@ -255,7 +258,16 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const returned = await runtime.runPromise(Library.use((machine) => machine.get()));
   expect([returned.tab, returned.album, world.photos.saves, world.photos.rows]).toEqual(["Albums", origin.album, [], originals]);
   await expect.element(page.getByRole("button", { name: "Clip.mp4", exact: true })).toBeVisible();
-  expect(bridge?.read()?.offer?.controls ?? []).toEqual([]);
+  const albumRead = bridge?.read();
+  expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [] });
+  expect(JSON.stringify(albumRead)).not.toMatch(/Outdoor walks|Clip\.mp4|Camera\.jpg/u);
+  expect(albumRead?.reviewOffer).toBeUndefined();
+  await press("Back to albums");
+  await expect.poll(() => offer()?.layer).not.toBe("photos-album-grid");
+  await press("Private empty album");
+  await expect.element(page.getByText("No photos", { exact: true })).toBeVisible();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [] });
+  expect(JSON.stringify(offer())).not.toContain("Private empty album");
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

@@ -1582,7 +1582,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
-            readonly view?: "notes" | "phone" | "files";
+            readonly view?: "notes" | "phone" | "files" | "photos";
             readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -1744,6 +1744,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(question, { ...menu, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(question, { ...menu, reading: { ...menu.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(await ask("What is on this screen", { ...menu, withoutReadback: true })).toMatchObject(unavailable);
+        const album = { view: "photos", displayed: [], signed: false, reading: {
+          layer: "photos-album-grid", text: "Photo album",
+        } } as const;
+        expect(await ask("What is on this screen", album)).toMatchObject({
+          text: "[answer] A photo album is open in Photos.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...album, reading: { ...album.reading, text: "Private album fixture" } })).toMatchObject({
+          text: "[answer] The current view is Photos.", toolCalls: [], finishReason: "stop",
+        });
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
