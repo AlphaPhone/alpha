@@ -27,9 +27,10 @@ const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view
 function bindDirectRead(world: Scene, review: TextReviewScene) {
   const { conversationId, messageId, requestId } = lastOwnerTurn(world);
   if (requestId === undefined) throw new Error("Alpha sent the owner turn without its request id");
-  review.proposal.payload.requestMessageId = messageId;
+  const proposals = [review.proposal, ...review.others];
+  for (const proposal of proposals) proposal.payload.requestMessageId = messageId;
   review.readOrigin = { version: 1, requestId, conversationId, inReplyTo: messageId };
-  return [directProposal(review.proposal.id)];
+  return proposals.map(({ id }) => directProposal(id));
 }
 
 function nextProposal(review: TextReviewScene, id: string, operation: TextReviewScene["proposal"]["payload"]["operation"]) {
@@ -125,11 +126,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     nextProposal(review, "typed-calls", { type: "calls_read_recent", window: "today" });
     alsoPending(review, "typed-texts", { type: "messages_read_recent", window: "today" });
     world.ask.nextReplyChunks = ["Checking your calls and texts."];
-    world.ask.nextActions = () => {
-      const read = bindDirectRead(world, review);
-      review.others.forEach((other) => { other.payload.requestMessageId = review.proposal.payload.requestMessageId; });
-      return [...read, directProposal("typed-texts")];
-    };
+    world.ask.nextActions = () => bindDirectRead(world, review);
     await sendTyped(alpha, area, "Who called and texted me today?");
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(3), { timeout: 10_000 }));
     expect(review.claims.slice(-2).toSorted()).toEqual(["typed-calls", "typed-texts"]);
@@ -216,11 +213,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     nextProposal(review, "both-calls", { type: "calls_read_recent", window: "today" });
     alsoPending(review, "both-texts", { type: "messages_read_recent", window: "today", unreadOnly: false });
     world.ask.nextReplyChunks = ["Checking your calls and texts."];
-    world.ask.nextActions = () => {
-      const read = bindDirectRead(world, review);
-      review.others.forEach((other) => { other.payload.requestMessageId = review.proposal.payload.requestMessageId; });
-      return [...read, directProposal("both-texts")];
-    };
+    world.ask.nextActions = () => bindDirectRead(world, review);
     await drawn(() => speak(world, "Who called and texted me today?"));
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(4), { timeout: 10_000 }));
     expect(review.claims.slice(-2).toSorted()).toEqual(["both-calls", "both-texts"]);

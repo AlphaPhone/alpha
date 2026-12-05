@@ -6,10 +6,10 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
-import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
-import { scene } from "./fakes/scene.ts";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
-import { directProposal, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -36,7 +36,7 @@ describe("Browser hit-test", () => {
   it('Asks from the Alarm snooze choices (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
-    world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+    holdHomeRole(world);
     const review = textReview(world.notes.owner, "press-snooze-duration", { type: "screen_press", label: "20m" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Clock"));
@@ -80,15 +80,9 @@ describe("Browser hit-test", () => {
     await fresh.fill("Press 20m");
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Setting the draft snooze duration."];
-    world.ask.nextActions = () => {
-      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-      return [directProposal(review.proposal.id)];
-    };
+    world.ask.nextActions = () => bindDirect(world, review);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(async () => {
-      await later(alpha, 150);
-      return review.receipts;
-    }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-snooze-duration" })]);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-snooze-duration" })]);
     expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
       view: "clock", layer: "Snooze duration", controls: expect.arrayContaining([expect.objectContaining({ label: "20m", role: "option" })]),
     } });
@@ -104,7 +98,7 @@ describe("Browser hit-test", () => {
   it('Asks from the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
-    world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+    holdHomeRole(world);
     const review = textReview(world.notes.owner, "fill-city-search", { type: "screen_fill", label: "Search cities", value: "Tokyo" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Clock"));
@@ -132,15 +126,9 @@ describe("Browser hit-test", () => {
 
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Searching for Tokyo."];
-    world.ask.nextActions = () => {
-      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-      return [directProposal(review.proposal.id)];
-    };
+    world.ask.nextActions = () => bindDirect(world, review);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(async () => {
-      await later(alpha, 150);
-      return review.receipts;
-    }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-city-search" })]);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-city-search" })]);
     expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
       view: "clock", layer: "Add city", controls: expect.arrayContaining([expect.objectContaining({ label: "Search cities", role: "field" })]),
     } });

@@ -2,22 +2,28 @@ import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
-import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
-import { scene } from "./fakes/scene.ts";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
 import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
+
+async function openWorkflowControl(id: string, label: string) {
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const review = textReview(world.notes.owner, id, { type: "screen_press", label });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Workflows"));
+  await coverLifted(alpha);
+  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Workflows" })));
+  return { alpha, world, review };
+}
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
-  const review = textReview(world.notes.owner, "press-refresh-workflows", { type: "screen_press", label: "Refresh list" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Workflows"));
-  await coverLifted(alpha);
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Workflows" })));
+  const { alpha, world, review } = await openWorkflowControl("press-refresh-workflows", "Refresh list");
 
   const rows = page.getByRole("list", { name: "Workflows", exact: true });
   await expect.element(rows.getByText("Desk check", { exact: true })).toBeVisible();
@@ -32,15 +38,9 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
   world.workflows.prompts.set(prompt.id, { ...prompt, displayName: "Refreshed desk check" });
   world.ask.metadata = [];
   world.ask.nextReplyChunks = ["Refreshing your workflows."];
-  world.ask.nextActions = () => {
-    review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
-  };
+  world.ask.nextActions = () => bindDirect(world, review);
   await filters.getByRole("button", { name: "Send", exact: true }).click();
-  await expect.poll(async () => {
-    await later(alpha, 150);
-    return review.receipts;
-  }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-refresh-workflows" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-refresh-workflows" })]);
   const metadata = world.ask.metadata.at(-1);
   expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Filter workflows", controls: expect.arrayContaining([
     expect.objectContaining({ label: "Refresh list", role: "button" }),
@@ -59,13 +59,7 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
 it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
-  const review = textReview(world.notes.owner, "press-workflow-change", { type: "screen_press", label: "Change" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Workflows"));
-  await coverLifted(alpha);
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Workflows" })));
+  const { alpha, world, review } = await openWorkflowControl("press-workflow-change", "Change");
 
   const workflow = page.getByRole("list", { name: "Workflows", exact: true }).getByText("Monthly statement", { exact: true });
   await workflow.click();
@@ -76,15 +70,9 @@ it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a work
 
   world.ask.metadata = [];
   world.ask.nextReplyChunks = ["Opening the workflow name."];
-  world.ask.nextActions = () => {
-    review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
-  };
+  world.ask.nextActions = () => bindDirect(world, review);
   await menu.getByRole("button", { name: "Send", exact: true }).click();
-  await expect.poll(async () => {
-    await later(alpha, 150);
-    return review.receipts;
-  }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" })]);
   expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
     view: "workflows", layer: "Workflow actions",
     controls: expect.arrayContaining([

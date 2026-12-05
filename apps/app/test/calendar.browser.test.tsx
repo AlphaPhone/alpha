@@ -9,8 +9,9 @@ import calendar from "../src/calendar/index.tsx";
 import { civilDay, dayStart, utcStart } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
-import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
-import { scene } from "./fakes/scene.ts";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
 import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
@@ -24,7 +25,7 @@ afterEach(async () => {
 it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
-  world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+  holdHomeRole(world);
   world.calendar.granted = true;
   const title = "Design review";
   const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
@@ -47,15 +48,9 @@ it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")
 
   world.ask.metadata = [];
   world.ask.nextReplyChunks = ["Opening the event editor."];
-  world.ask.nextActions = () => {
-    review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
-  };
+  world.ask.nextActions = () => bindDirect(world, review);
   await menu.getByRole("button", { name: "Send", exact: true }).click();
-  await expect.poll(async () => {
-    await later(alpha, 150);
-    return review.receipts;
-  }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" })]);
   expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
     view: "calendar", layer: "Event actions",
     controls: expect.arrayContaining([

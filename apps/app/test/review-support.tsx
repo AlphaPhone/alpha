@@ -11,7 +11,7 @@ import assistant from "../src/assistant/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
-import { drawn, open, press, typeInto, until } from "./alpha.tsx";
+import { drawn, later, open, press, typeInto, until } from "./alpha.tsx";
 import type { Scene } from "./fakes/scene.ts";
 import type { TextReviewScene } from "./fakes/text-review.ts";
 
@@ -41,6 +41,14 @@ export function lastOwnerTurn(world: Scene) {
 export function bindDirect(world: Scene, review: TextReviewScene) {
   review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
   return [directProposal(review.proposal.id)];
+}
+
+/** Poll the phone's recorded device receipts while its clock advances. */
+export function deviceReceipts(alpha: Alpha, review: TextReviewScene) {
+  return expect.poll(async () => {
+    await later(alpha, 150);
+    return review.receipts;
+  }, { timeout: 10_000 });
 }
 
 /** Turn Ask before Alpha acts to `askFirst`, as the owner does in Settings, once the preferences are read. */

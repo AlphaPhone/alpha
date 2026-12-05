@@ -34,6 +34,7 @@ import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
+import { bindDirect } from "./review-support.tsx";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
@@ -462,10 +463,7 @@ it('Works the labeled controls of foreground native Notes through Ask Alpha (spe
     Object.assign(review.proposal, { id, state: "pending" });
     review.proposal.payload.operation = operation;
     world.ask.nextReplyChunks = ["I can do that."];
-    world.ask.nextActions = () => {
-      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
-    };
+    world.ask.nextActions = () => bindDirect(world, review);
     await until(alpha, runtime, Composer, (state) => state.slot === "Open" && state.away === "Free");
     write(words);
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);

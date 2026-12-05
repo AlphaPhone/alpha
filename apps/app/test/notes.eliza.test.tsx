@@ -16,6 +16,7 @@ import { button, drawn, fill, hardware, input, only, openOver, press } from "./a
 import { askProductivity, elizaOwner, enrolledPhone, onScreen } from "./eliza/conversation.ts";
 import { type Exchange, forward } from "./eliza/forward.ts";
 import { phoneWorld } from "./eliza/world.vibe";
+import { holdHomeRole } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
 const owner = elizaOwner("notes");
@@ -23,7 +24,7 @@ const owner = elizaOwner("notes");
 it('Press Notes and fill a folder draft through the resident (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = owner();
   const { world, enrollment } = enrolledPhone();
-  world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+  holdHomeRole(world);
   const exchanges: Exchange[] = [];
   const { alpha } = await openOver(phoneWorld(world, {
     agent: forward(mine.agent.origin, mine.agent.token, exchanges),

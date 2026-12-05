@@ -9,10 +9,11 @@ import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import type { Canvas as CanvasState } from "../gen/app__shell__keyboard.ts";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
-import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { untoldStep } from "./fakes/ask.ts";
-import { scene } from "./fakes/scene.ts";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
 import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
@@ -89,7 +90,7 @@ describe("Ask Alpha dock", () => {
   it('Ask about the Notes menu (spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
-    world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+    holdHomeRole(world);
     const review = textReview(world.notes.owner, "press-notes-new-folder", { type: "screen_press", label: "New folder" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Notes"));
@@ -139,15 +140,9 @@ describe("Ask Alpha dock", () => {
     await userEvent.keyboard("Press New folder");
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Opening a new folder draft."];
-    world.ask.nextActions = () => {
-      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
-    };
+    world.ask.nextActions = () => bindDirect(world, review);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(async () => {
-      await later(alpha, 150);
-      return review.receipts;
-    }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes-new-folder" })]);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes-new-folder" })]);
     expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
       view: "notes", layer: "Notes options", controls: expect.arrayContaining([expect.objectContaining({ label: "New folder", role: "button" })]),
     } });
