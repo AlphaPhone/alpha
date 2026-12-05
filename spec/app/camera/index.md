@@ -219,7 +219,8 @@ pure def lastSeen(s: Camera, visit: int, previous: int, newest: int, by: Actor):
 ### Camera asks Android for the camera and the microphone once, and afterwards sends the owner to Settings
 
 A video records sound only with the microphone allowed; without it the owner
-can record without sound.
+can record without sound. After the microphone request settles, Camera
+checks Android for the current grant.
 
 ```quint
 pure def canAskAccess(s: Camera, by: Actor): bool = by == Owner and s.showing and P::canAsk(s.permission)

@@ -32,6 +32,8 @@ export interface CameraScene {
   stopGate?: Promise<void>;
   /** When set, Android's camera prompt stays open until it settles. */
   promptGate?: Promise<void>;
+  /** The Android microphone prompt and the result it delivers separately from current grants. */
+  microphonePrompt?: () => Promise<CameraGrant>;
   /** When set, a photo waits for it before the phone answers. */
   captureGate?: Promise<void>;
   /** The saved photo's thumbnail, a JPEG's base64, in place of the boarding pass. */
@@ -93,7 +95,10 @@ export function elizaCamera(world: CameraScene): Faked {
       return permission();
     },
     checkPermissions: permissions,
-    requestPermissions: permissions,
+    requestPermissions: async () => {
+      const microphone = world.microphonePrompt === undefined ? world.microphone : await world.microphonePrompt();
+      return { ...await permissions(), microphone };
+    },
     getDevices: () => Promise.resolve({
       devices: (["back", "front"] as const).map((direction) => ({
         deviceId: direction, direction, label: direction, hasZoom: direction === "back", hasFlash: direction === "back",
