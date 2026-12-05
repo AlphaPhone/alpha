@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1140,10 +1142,43 @@ file.write_text(json.dumps(state))
     const page = `${comparison}?per_page=1&page=2`;
     const ancestry = { status: "ahead", merge_base_commit: { sha: lock.commit } };
     const large = json({ ...ancestry, files: [{ patch: "x".repeat(65_537) }] });
-    const published = channelAt({ [comparison]: large, [page]: json(ancestry) });
-    expect(compareUrl(lock)).toBe(page);
-    expect(await releasedOver(channelAt({ [page]: large }).port)("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
-    expect(await releasedOver(published.port)("upstream", "--out", upstream)).toMatchObject({ ok: true, value: { ...lock, status: "ahead", mergeBase: lock.commit } });
+    const seen: [string, string | undefined][] = [];
+    const download = "https://release-assets.githubusercontent.com/fixture";
+    let reply: "forbidden" | "redirect" | "oversized" | "ancestry" = "forbidden";
+    const server = http.createServer((request, response) => {
+      const url = request.url ?? "";
+      seen.push([url, request.headers.authorization]);
+      if (url === page && reply === "forbidden") response.writeHead(403).end();
+      else if (url === manifestUrl() || (url === page && reply === "redirect")) response.writeHead(302, { location: download }).end();
+      else if (url === page) response.end(reply === "oversized" ? large : json(ancestry));
+      else if (url === download) response.end("public bytes");
+      else response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("The HTTP fixture needs a TCP port");
+    const transport = vi.spyOn(https, "request").mockImplementation((url, options, callback) =>
+      http.request({ ...options, hostname: "127.0.0.1", port: address.port, path: String(url) }, callback));
+    try {
+      expect(compareUrl(lock)).toBe(page);
+      vi.stubEnv("GH_TOKEN", "fixture");
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused", said: `${page} answered 403` });
+      reply = "redirect";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      expect(seen.splice(0)).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"]]);
+      reply = "oversized";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      reply = "ancestry";
+      expect(await released("upstream", "--out", upstream)).toMatchObject({ ok: true, value: { ...lock, status: "ahead", mergeBase: lock.commit } });
+      expect(await Effect.runPromise(createGithubChannel().read(manifestUrl(), 64))).toMatchObject({ size: 12, redirects: 1 });
+      vi.stubEnv("GH_TOKEN", undefined);
+      expect(await released("upstream", "--out", join(directory, "local-upstream.json"))).toMatchObject({ ok: true });
+      expect(seen).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"], [manifestUrl(), undefined], [download, undefined], [page, undefined]]);
+    } finally {
+      transport.mockRestore();
+      vi.unstubAllEnvs();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
     expect([compared({ ...lock, status: "diverged", mergeBase: digest("older") }, lock), compared({ ...lock, commit: "0".repeat(40), status: "ahead", mergeBase: lock.commit }, lock)])
       .toEqual([{ forThePin: true, reached: false }, { forThePin: false, reached: true }]);
     const diverged = await candidate("121", verified, write(directory, "diverged.json", { ...lock, status: "diverged", mergeBase: "0".repeat(40) }));
