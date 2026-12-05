@@ -38,7 +38,7 @@ import {
 } from "lucide-react";
 import { Effect } from "effect";
 import { memo, type RefCallback, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
-import { type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
+import { type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type Reminders as RemindersState, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
@@ -535,16 +535,18 @@ function RemindersDetail({
 }
 
 const sortFilterLayer = "reminders-sort-filter";
-type ThinCompletedFilter = {
+const listMark = ({ owner, view, sort, filter }: Pick<RemindersState, "owner" | "view" | "sort" | "filter">) => JSON.stringify([owner, view, sort, filter]);
+type ThinSortFilter = {
   readonly mark: string;
   readonly trigger: RefCallback<HTMLButtonElement>;
-  readonly choice: RefCallback<HTMLDivElement>;
+  readonly sort: (key: SortKey) => RefCallback<HTMLDivElement> | undefined;
+  readonly completed: RefCallback<HTMLDivElement>;
 };
 
-function completedFilterOffer(mark: string, changed: string): ThinCompletedFilter {
+function sortFilterOffer(mark: string, choices: { readonly sort: (key: SortKey) => string | undefined; readonly completed: string }): ThinSortFilter {
   const isMenu = (node: Element | null) => node?.getAttribute("data-alpha-thin-layer") === sortFilterLayer
     && node.getAttribute("data-alpha-thin-ready") === mark;
-  const bind = (element: HTMLElement | null, destination: "menu" | "list") => {
+  const bind = (destination: "menu" | "list", expected: string): RefCallback<HTMLElement> => (element) => {
     if (!element) return undefined;
     return thinScreenDestination(element, () => {
       const app = element.closest("[data-alpha-surface='app'][data-alpha-view='Reminders']");
@@ -554,10 +556,18 @@ function completedFilterOffer(mark: string, changed: string): ThinCompletedFilte
         || (destination === "menu" ? !list.contains(element) : !isMenu(element.closest("[role='menu']")))) return undefined;
       return (anchor) => listInFront() === list && (destination === "menu"
         ? list.dataset.alphaThinReady === mark && isMenu(anchor)
-        : anchor === list && list.dataset.alphaThinReady === changed);
-    }, JSON.stringify([destination, mark, changed]));
+        : anchor === list && list.dataset.alphaThinReady === expected);
+    }, JSON.stringify([destination, mark, expected]));
   };
-  return { mark, trigger: (element) => bind(element, "menu"), choice: (element) => bind(element, "list") };
+  return {
+    mark,
+    trigger: bind("menu", mark),
+    sort: (key) => {
+      const expected = choices.sort(key);
+      return expected === undefined ? undefined : bind("list", expected);
+    },
+    completed: bind("list", choices.completed),
+  };
 }
 
 function SortFilterMenu({
@@ -565,7 +575,7 @@ function SortFilterMenu({
   showCompleted,
   priorityFilter,
   canClearCompleted,
-  thinFilter,
+  thinSortFilter,
   onSelectSort,
   onToggleCompleted,
   onSelectPriority,
@@ -575,7 +585,7 @@ function SortFilterMenu({
   readonly showCompleted: boolean;
   readonly priorityFilter: Priority;
   readonly canClearCompleted: boolean;
-  readonly thinFilter?: ThinCompletedFilter;
+  readonly thinSortFilter?: ThinSortFilter;
   readonly onSelectSort: (key: SortKey) => void;
   readonly onToggleCompleted: () => void;
   readonly onSelectPriority: (priority: Priority) => void;
@@ -584,19 +594,22 @@ function SortFilterMenu({
   return (
     <Menu>
       <MenuTrigger asChild>
-        <Button ref={thinFilter?.trigger} type="button" variant="ghost" size="icon" aria-label="Sort and filter"
-          data-alpha-thin-control={thinFilter === undefined ? undefined : sortFilterLayer}>
+        <Button ref={thinSortFilter?.trigger} type="button" variant="ghost" size="icon" aria-label="Sort and filter"
+          data-alpha-thin-control={thinSortFilter === undefined ? undefined : sortFilterLayer}>
           <SlidersHorizontal />
         </Button>
       </MenuTrigger>
-      <MenuContent data-alpha-thin-layer={thinFilter === undefined ? undefined : sortFilterLayer} data-alpha-thin-ready={thinFilter?.mark}>
-        {SORT_KEYS.map((key) => (
-          <MenuItem key={key} onSelect={() => onSelectSort(key)}>
-            <span className="flex-1">Sort by {SORT_LABELS[key]}</span>
-            {sort === key ? <Check aria-hidden className="size-4 text-primary" /> : null}
-          </MenuItem>
-        ))}
-        <MenuItem ref={thinFilter?.choice} data-alpha-thin-control={thinFilter === undefined ? undefined : "reminders-items"} onSelect={onToggleCompleted}>
+      <MenuContent data-alpha-thin-layer={thinSortFilter === undefined ? undefined : sortFilterLayer} data-alpha-thin-ready={thinSortFilter?.mark}>
+        {SORT_KEYS.map((key) => {
+          const ref = thinSortFilter?.sort(key);
+          return (
+            <MenuItem key={key} ref={ref} data-alpha-thin-control={ref === undefined ? undefined : "reminders-items"} onSelect={() => onSelectSort(key)}>
+              <span className="flex-1">Sort by {SORT_LABELS[key]}</span>
+              {sort === key ? <Check aria-hidden className="size-4 text-primary" /> : null}
+            </MenuItem>
+          );
+        })}
+        <MenuItem ref={thinSortFilter?.completed} data-alpha-thin-control={thinSortFilter === undefined ? undefined : "reminders-items"} onSelect={onToggleCompleted}>
           <span className="flex-1">{showCompleted ? "Hide completed" : "Show completed"}</span>
         </MenuItem>
         {PRIORITY_FILTERS.map((opt) => (
@@ -625,7 +638,7 @@ function RemindersHeader({
   thinBack,
   canCreateItem,
   canClearCompleted,
-  thinFilter,
+  thinSortFilter,
   sort,
   showCompleted,
   priorityFilter,
@@ -644,7 +657,7 @@ function RemindersHeader({
   readonly thinBack?: string;
   readonly canCreateItem: boolean;
   readonly canClearCompleted: boolean;
-  readonly thinFilter?: ThinCompletedFilter;
+  readonly thinSortFilter?: ThinSortFilter;
   readonly sort: SortKey;
   readonly showCompleted: boolean;
   readonly priorityFilter: Priority;
@@ -687,7 +700,7 @@ function RemindersHeader({
           showCompleted={showCompleted}
           priorityFilter={priorityFilter}
           canClearCompleted={canClearCompleted}
-          thinFilter={thinFilter}
+          thinSortFilter={thinSortFilter}
           onSelectSort={onSelectSort}
           onToggleCompleted={onToggleCompleted}
           onSelectPriority={onSelectPriority}
@@ -807,15 +820,17 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       : activeList?.name ?? "Reminders";
   const completedCriteria = { ...state.filter, showCompleted: !state.filter.showCompleted };
   const toggleCompleted = { type: "setFilter", criteria: completedCriteria } as const;
-  const filtersCompleted = activeView.tag === "CustomList" ? store.specIdForList(activeListId) === activeView.listId
+  const sortableList = activeView.tag === "CustomList" ? store.specIdForList(activeListId) === activeView.listId
     : activeView.tag === "Smart" && activeView.view === "AllView";
-  const listMark = (view: typeof activeView, filter = state.filter) => JSON.stringify([state.owner, view, state.sort, filter]);
   const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && !listDialog.open && deletingList === null && !confirmClear;
-  const readiness = ordinaryList ? listMark(activeView) : undefined;
-  const thinFilter = readiness !== undefined && filtersCompleted && can(toggleCompleted)
-    ? completedFilterOffer(readiness, listMark(activeView, completedCriteria)) : undefined;
+  const readiness = ordinaryList ? listMark(state) : undefined;
+  const thinSortFilter = readiness !== undefined && sortableList && can(toggleCompleted)
+    ? sortFilterOffer(readiness, {
+      sort: (sort) => can({ type: "setSort", sort }) ? listMark({ ...state, sort }) : undefined,
+      completed: listMark({ ...state, filter: completedCriteria }),
+    }) : undefined;
   const thinSmartList = (view: SmartView) => readiness !== undefined && !drilledIn && can({ type: "selectSmartView", view })
-    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ tag: "Smart", view }) } : undefined;
+    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ ...state, view: { tag: "Smart", view } }) } : undefined;
 
   const canCreateList = can({ type: "createList" });
   const canClearCompleted = can({ type: "clearCompleted" });
@@ -907,10 +922,10 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           searching={searching}
           activeTitle={activeTitle}
           canLeave={can({ type: "showLists" })}
-          thinBack={readiness !== undefined && drilledIn ? listMark({ tag: "Overview" }) : undefined}
+          thinBack={readiness !== undefined && drilledIn ? listMark({ ...state, view: { tag: "Overview" } }) : undefined}
           canCreateItem={canCreateItem}
           canClearCompleted={state.view.tag === "Smart" && state.view.view === "CompletedView" && counts.CompletedView > 0 && canClearCompleted}
-          thinFilter={thinFilter}
+          thinSortFilter={thinSortFilter}
           sort={state.sort}
           showCompleted={state.filter.showCompleted}
           priorityFilter={state.filter.priority}
