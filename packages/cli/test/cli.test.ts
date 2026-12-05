@@ -494,19 +494,20 @@ if request == "sudo -n test -f /srv/alpha-release/keys-ready":
     sys.exit(0)
 sys.exit(2)
 `, { mode: 0o700 });
-      for (const role of ["build", "sign"]) {
-        fs.mkdirSync(path.join(root, "pixel-" + role), { recursive: true });
-        fs.writeFileSync(path.join(root, "pixel-" + role, "user"), "operator\n");
-      }
+      fs.writeFileSync(path.join(root, "pixel-sign/user"), "operator\n");
       const sentinel = "synthetic signing envelope\n";
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", GITHUB_RUN_ATTEMPT: "" })).toThrow();
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", PIXEL_ATTEMPT: "2", GITHUB_RUN_ATTEMPT: "1" })).toThrow();
-      const buildArgs = () => fs.readFileSync(path.join(root, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
-      run("transport.sh", ["build"], { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: "1" });
-      expect(buildArgs()).toEqual([product, "42", "1", "release"]);
-      run("transport.sh", ["build"], { PIXEL_ROLE: "build" });
-      expect(buildArgs()).toEqual([product, "42", "1", "release", "--job-attempt", "2"]);
-      expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject", PIXEL_ROLE: "build" }, sentinel)).toThrow();
+      for (const attempt of ["1", "2"]) {
+        const runner = path.join(root, "build-" + attempt);
+        const compiler = { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runner, GITHUB_OUTPUT: path.join(runner, "output"), TEST_BOOT_ID: "102" };
+        run("transport.sh", ["create"], compiler);
+        fs.writeFileSync(path.join(runner, "pixel-build/user"), "operator\n");
+        run("transport.sh", ["build"], compiler);
+        const buildArgs = fs.readFileSync(path.join(runner, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
+        expect(buildArgs).toEqual([product, "42", "1", "release", ...(attempt === "2" ? ["--job-attempt", "2"] : [])]);
+        expect(() => run("transport.sh", ["sign"], { ...compiler, TEST_GUEST: "reject" }, sentinel)).toThrow();
+      }
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject" }, sentinel)).toThrow();
       expect(fs.existsSync(path.join(root, "received"))).toBe(false);
       expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
