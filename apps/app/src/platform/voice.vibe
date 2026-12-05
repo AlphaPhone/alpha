@@ -476,7 +476,7 @@ function makeNativeEvents(
             }
             const decoded = Schema.decodeUnknownOption(heardText)(data)
             if (Option.isNone(decoded)) return []
-            // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"
+            // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
             const soFar = "soFar" in decoded.value
             if (soFar) live.duringAlpha = true
             const heard = "soFar" in decoded.value ? decoded.value.soFar : decoded.value.final
@@ -1138,7 +1138,7 @@ function cloudMicController(config: CloudMicConfig) {
     owner.told = true
     config.publish({ kind: "speechStart", session: owner.session })
   }
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo, until the owner's words have interrupted it.
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo, until the owner's words have interrupted it.
   const tellOwnerWords = (owner: CloudVoiceSession, text: string, partial: boolean): Heard => {
     const overAlpha = owner.nearAlpha || config.reference.near(nowMs())
     const duringAlpha = owner.duringAlpha || config.reference.speaking

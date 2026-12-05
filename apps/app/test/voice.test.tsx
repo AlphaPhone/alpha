@@ -527,7 +527,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     return { world, runtime, relay, playing, hushed: world.voice.hushCalls };
   }
 
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
   it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
     const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse. What I know is that it stood on a quiet shore.");
 
@@ -541,7 +541,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "once there was a lighthouse", final: false });
     await expectIgnoredOverAlpha("Once there was a lighthouse.");
 
-    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does": an empty transcript, a sound tag or one stray word heard so far over Alpha never hushes it, as an empty one did on the owner's Pixel, and a stray word heard just before the owner's words is never joined to their turn.
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": an empty transcript, a sound tag or one stray word heard so far over Alpha never hushes it, as an empty one did on the owner's Pixel, and a stray word heard just before the owner's words is never joined to their turn.
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     for (const heard of ["", "[Music]", "Okay."]) world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: heard, final: false });
     await expectIgnoredOverAlpha("(coughs)");
@@ -562,7 +562,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time is it"]);
   });
 
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it.each([
     {
       prompt: "Message Shaw",
@@ -624,7 +624,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([world.ask.said, world.voice.spoken.map((one) => one.text)]).toEqual([["What time is it"], ["It is noon."]]);
   });
 
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
   it("on the phone's own recognizer, stays in Speaking until local playback ends, refuses leaked transcripts while speaking, and drops near-matching phonetic echoes like 'Top account.' for 'tap Accounts'", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);
@@ -1438,7 +1438,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([world.ask.said, world.voice.spoken.slice(spokenBefore).map(({ text }) => text)]).toEqual([["Take your time", "Are you there"], ["You said, Are you there"]]);
   });
 
-  // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"; spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"
+  // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("sends a turn the owner says over Alpha once, after the turn it interrupted has let go of the agent", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const { alpha, area } = await talkingOnComposer(world);
@@ -2146,7 +2146,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       say(capture, "speech-start");
       say(capture, "partial", { seq: 1, text: "[Music]" });
     });
-    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does": a sound tag is never shown as the owner's words.
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": a sound tag is never shown as the owner's words.
     expect(seenInterim()).toBeUndefined();
     await drawn(() => {
       say(capture, "partial", { seq: 1, text: "And then" });

@@ -39,7 +39,7 @@
     "lint": "node vibestack/spec.ts tasks //#lint:js //#lint:css",
     "lint:js": "export NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=8192\" && eslint --max-warnings 0 --cache --cache-location .cache/eslint/root --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" . && eslint --max-warnings 0 --cache --cache-location .cache/eslint/packages packages && eslint --max-warnings 0 --cache --cache-location .cache/eslint/apps --ignore-pattern \"apps/app/**\" apps && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app --ignore-pattern \"apps/app/test/**\" apps/app && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app-test apps/app/test",
     "lint:css": "stylelint \"**/*.css\" --allow-empty-input",
-    "analyze": "node -e \"import('node:child_process').then(async ({spawn})=>{const cmds=[['knip',[]],['madge',['--circular','vibestack','packages','apps']],['jscpd',['.']]];const codes=await Promise.all(cmds.map(([c,a])=>new Promise((res)=>{const p=spawn(c,a,{stdio:'inherit'});p.on('close',(code)=>res(code??1));})));process.exit(codes.find((c)=>c!==0)??0);})\"",
+    "analyze": "knip & knip=$!; madge --circular vibestack packages apps & madge=$!; jscpd . & jscpd=$!; wait $knip && wait $madge && wait $jscpd",
     "quick": "node vibestack/spec.ts tasks typecheck test //#lint:js //#lint:css",
     "verify": "node vibestack/spec.ts tasks //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:tools:a //#selftest:tools:b //#selftest:tools:c //#selftest:tools:rest //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order",
     "all": "node vibestack/spec.ts tasks"
