@@ -66,7 +66,11 @@ final class AlphaNativeScreen {
             "Phone", Map.of(
                 "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH),
                 "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "New contact")),
-                "phone-keypad", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD),
+                "phone-keypad", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
+                    new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
+                    new Control("button", "3"), new Control("button", "4"), new Control("button", "5"),
+                    new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
+                    new Control("button", "9"), new Control("button", "*"), new Control("button", "#")),
                 "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"), new Control("button", "Cancel")))),
         new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(

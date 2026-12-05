@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 internal const val PHONE_SEARCH_LABEL = "Search contacts & places"
 internal const val NEW_CONTACT_LABEL = "New contact"
 internal const val CANCEL_CONTACT_LABEL = "Cancel"
+internal const val DIAL_BACKSPACE_LABEL = "Backspace"
 
 internal val PhoneUiState.showsPhoneSearch: Boolean
     get() = selectedTab != PhoneTab.KEYPAD
@@ -40,6 +41,22 @@ internal fun PhoneStore.phoneScreenSurface(state: PhoneUiState): ScreenSurface? 
         }
         if (state.selectedTab == PhoneTab.CONTACTS) {
             add(ScreenControl.Button(NEW_CONTACT_LABEL, ::openNewContactDraft))
+        }
+        if (state.selectedTab == PhoneTab.KEYPAD) {
+            if (state.dialInput.hasRoomForDialDigit) {
+                for (key in keypadRows.flatten()) {
+                    add(ScreenControl.Button(key.digit) {
+                        appendDialChar(key.digit)
+                        uiState.value.dialInput == state.dialInput + key.digit
+                    })
+                }
+            }
+            if (state.dialInput.isNotEmpty()) {
+                add(ScreenControl.Button(DIAL_BACKSPACE_LABEL) {
+                    backspaceDial()
+                    uiState.value.dialInput == state.dialInput.dropLast(1)
+                })
+            }
         }
     }
     return ScreenSurface("phone", layer, controls)

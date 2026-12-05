@@ -14,6 +14,17 @@ enum class PhoneTab(val label: String) {
     KEYPAD("Keypad"),
 }
 
+internal data class DialKeySpec(val digit: String, val letters: String)
+
+internal val keypadRows = listOf(
+    listOf(DialKeySpec("1", ""), DialKeySpec("2", "ABC"), DialKeySpec("3", "DEF")),
+    listOf(DialKeySpec("4", "GHI"), DialKeySpec("5", "JKL"), DialKeySpec("6", "MNO")),
+    listOf(DialKeySpec("7", "PQRS"), DialKeySpec("8", "TUV"), DialKeySpec("9", "WXYZ")),
+    listOf(DialKeySpec("*", ""), DialKeySpec("0", "+"), DialKeySpec("#", "")),
+)
+
+internal val String.hasRoomForDialDigit: Boolean get() = length < 16
+
 enum class PhoneDataSource {
     SYSTEM_PROVIDER,
     LOCAL_PREVIEW,
@@ -388,7 +399,7 @@ class PhoneStore(
 
     fun appendDialChar(ch: String) {
         _uiState.update { state ->
-            if (state.dialInput.length >= 16) state else state.copy(dialInput = state.dialInput + ch)
+            if (state.dialInput.hasRoomForDialDigit) state.copy(dialInput = state.dialInput + ch) else state
         }
     }
 
