@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 
@@ -25,10 +26,14 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "field", "Edit video"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Save video copy"));
         assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-viewer", "button", "Edit photo"));
-        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "Mono"));
+        for (String label : List.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir")) {
+            assertTrue(label, ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", label));
+        }
         assertFalse(ThinNotesObservation.needsActionFocus(files, "photos-still-editor", "toggle", "Mono"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-viewer", "toggle", "Mono"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Mono"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "mono"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "Crop"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Save copy"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Cancel edit"));
     }

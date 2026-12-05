@@ -120,24 +120,33 @@ it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look 
 // spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {
   const world = { ...scene(), phone: true };
-  const original = world.photos.rows.find(({ name }) => name === "Camera.jpg")?.image ?? "";
+  const originalCanvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
+  const originalPixels = originalCanvas.getContext("2d");
+  if (!originalPixels) throw new Error("The test photo needs a canvas");
+  originalPixels.fillStyle = "#3682bf";
+  originalPixels.fillRect(0, 0, originalCanvas.width, originalCanvas.height);
+  const original = originalCanvas.toDataURL("image/png");
+  for (const row of world.photos.rows) {
+    if (row.name === "Camera.jpg") Object.assign(row, { image: original, width: originalCanvas.width, height: originalCanvas.height });
+  }
   const opening = Promise.withResolvers<void>();
   const filtering = Promise.withResolvers<void>();
   let waiting = opening.promise;
-  let monoSource = "";
-  world.photos.editPreview = { image: original, width: 1200, height: 800 };
+  const previews = { mono: "", warm: "" };
+  world.photos.editPreview = { image: original, width: originalCanvas.width, height: originalCanvas.height };
   world.photos.previewGate = () => waiting;
   world.photos.drawsEdit = async (picture, { filter }) => {
-    if (filter !== "mono") return picture;
-    const frame = await renderBrowserPhoto(await (await fetch(picture.image)).blob(), { turns: 0, look: "mono" });
+    if (filter !== "mono" && filter !== "warm") return picture;
+    const frame = await renderBrowserPhoto(await (await fetch(picture.image)).blob(), { turns: 0, look: filter });
     const bytes = Array.from(new Uint8Array(await frame.file.arrayBuffer()), (byte) => String.fromCharCode(byte)).join("");
-    monoSource = `data:${frame.file.type};base64,${btoa(bytes)}`;
-    return { image: monoSource, width: frame.width, height: frame.height };
+    previews[filter] = `data:${frame.file.type};base64,${btoa(bytes)}`;
+    return { image: previews[filter], width: frame.width, height: frame.height };
   };
   const { alpha, runtime } = await viewing("Camera.jpg", false, world);
   const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
   const originals = [...world.photos.rows];
   expect([document.querySelector("main")?.hasAttribute("data-alpha-launcher"), ...backAndTitle()]).toEqual([false, { top: 0, left: 8, width: 52, height: 52 }, 62]);
+  await page.viewport(560, 915);
   await expect.element(page.getByRole("button", { name: "Edit photo", exact: true })).toBeEnabled();
   const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
   const bridge = host.alphaThinScreen;
@@ -160,15 +169,17 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.poll(() => bridge?.status(edit)).toBe("applied");
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-editor", controls: [
     expect.objectContaining({ label: "Cancel edit", role: "button", id: expect.any(String) }),
-    expect.objectContaining({ label: "Mono", role: "toggle", id: expect.any(String) }),
+    ...["Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"].map((label) =>
+      expect.objectContaining({ label, role: "toggle", id: expect.any(String) })),
   ] });
+  await expect.element(page.getByRole("button", { name: "Original", exact: true })).toHaveAttribute("aria-pressed", "true");
   expect(bridge?.read()?.reviewOffer).toBeUndefined();
 
   waiting = filtering.promise;
   let decoded: HTMLImageElement | undefined;
   const holdLoad = (event: Event) => {
     const image = event.target;
-    if (!(image instanceof HTMLImageElement) || image.currentSrc !== monoSource || image.alt !== "Camera.jpg") return;
+    if (!(image instanceof HTMLImageElement) || image.currentSrc !== previews.mono || image.alt !== "Camera.jpg") return;
     event.stopPropagation();
     decoded = image;
   };
@@ -189,10 +200,21 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.poll(() => bridge?.status(filter)).toBe("applied");
   const mainImage = document.querySelector<HTMLImageElement>("[data-alpha-subview=photos-editor] img[alt='Camera.jpg']");
   const sample = document.createElement("canvas").getContext("2d");
-  expect(mainImage?.currentSrc).toBe(monoSource);
+  expect(mainImage?.currentSrc).toBe(previews.mono);
   if (sample && mainImage) sample.drawImage(mainImage, 0, 0, 1, 1);
   const pixel = sample?.getImageData(0, 0, 1, 1).data;
   expect(pixel && [pixel[1], pixel[2], pixel[3]]).toEqual([pixel?.[0], pixel?.[0], 255]);
+  expect([id("Mono"), id("Original")]).toEqual(["", expect.any(String)]);
+
+  const warm = id("Warm");
+  expect(bridge?.perform(warm)).toBe("pending");
+  await expect.poll(() => bridge?.status(warm)).toBe("applied");
+  expect(mainImage?.currentSrc).toBe(previews.warm);
+  if (sample && mainImage) sample.drawImage(mainImage, 0, 0, 1, 1);
+  const warmPixel = sample?.getImageData(0, 0, 1, 1).data;
+  expect(warmPixel?.[3]).toBe(255);
+  expect(warmPixel?.[0]).not.toBe(warmPixel?.[2]);
+  expect(id("Warm")).toBe("");
 
   const cancel = id("Cancel edit");
   const closed = bridge?.perform(cancel);
