@@ -232,6 +232,26 @@ it("Rechecks Calendar access on return from Android Settings", async () => {
   world.calendar.granted = true;
   await openCalendar(alpha);
   await vi.waitFor(() => expect(titles()).toEqual(["Standup", "Team lunch", "Gym"]));
+  const reread = () => runtime.runPromise(View.use((view) => view.send({ type: "refresh" })));
+  world.calendar.granted = false;
+  await reread();
+  await vi.waitFor(() => expect([titles(), subjectNow().day]).toEqual([["Standup", "Team lunch"], world.today]));
+  const googleReads = world.calendar.feedReads ?? 0;
+  await later(alpha, 60_000);
+  await vi.waitFor(() => expect(world.calendar.feedReads).toBeGreaterThan(googleReads));
+
+  world.calendar.granted = true;
+  await seen(false);
+  await seen(true);
+  await vi.waitFor(() => expect(titles()).toContain("Gym"));
+  await tap("Standup");
+  await until(alpha, runtime, View, (state) => state.open !== 0 && !state.local);
+  world.calendar.feedState = "unavailable";
+  await reread();
+  await vi.waitFor(() => expect([titles(), subjectNow().day, subjectNow().event]).toEqual([["Gym"], world.today, undefined]));
+  const phoneReads = world.calendar.eventReads.filter((entry) => entry === "list").length;
+  await later(alpha, 60_000);
+  await vi.waitFor(() => expect(world.calendar.eventReads.filter((entry) => entry === "list").length).toBeGreaterThan(phoneReads));
   expect(world.calendar.asked).toBe(0);
 });
 
@@ -1772,14 +1792,30 @@ describe("on a phone", () => {
 
   it(`Signing out forgets the name the agent listed for the owner before, so the next card reads the list again (spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"; spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it")`, async () => {
     const { named } = await namesAfterOwnerChange("approval-signed-out", async (world, alpha, agent) => {
+      world.calendar.holdFeed = true;
+      await agent.runPromise(View.use((view) => view.send({ type: "refresh" })));
+      await vi.waitFor(() => expect(world.calendar.heldFeed.length).toBeGreaterThan(0));
       world.calendar.summary = undefined;
       await reopenSignedOut(world, alpha, agent);
+      world.calendar.holdFeed = false;
+      await drawn(() => world.calendar.heldFeed.splice(0).forEach((release) => release()));
+      expect(shown.all("Google")).toEqual([]);
     });
     expect(named).toEqual([true, false, false]);
   });
 
   it(`A card names the calendar the agent lists now, never one a Google account that went away listed before (spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it")`, async () => {
     const { named, listed } = await namesAfterOwnerChange("approval-account-gone", async (world, alpha, agent) => {
+      world.calendar.holdFeed = true;
+      world.calendar.feedState = "unavailable";
+      await agent.runPromise(View.use((view) => view.send({ type: "refresh" })));
+      await vi.waitFor(() => expect(world.calendar.heldFeed.length).toBeGreaterThan(0));
+      world.calendar.holdFeed = false;
+      world.calendar.feedState = "complete";
+      await agent.runPromise(View.use((view) => view.send({ type: "refresh" })));
+      await until(alpha, agent, View, (state) => state.connected && state.google.status === "Loaded");
+      await drawn(() => world.calendar.heldFeed.splice(0).forEach((release) => release()));
+      expect(shown.all("Google").map((row) => row.title)).toContain("Standup");
       world.calendar.summary = undefined;
       world.calendar.feedState = "unavailable";
       world.calendar.events = [];
