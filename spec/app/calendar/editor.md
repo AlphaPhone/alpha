@@ -18,6 +18,11 @@ this writes.
 > which occurrences a change applies to, and have it saved once, by the
 > account I am signed in to.
 
+Ask Alpha can fill the event title in the open draft. Asking it to press
+Save event first shows the owner a review with the draft title and nearby
+fields. The draft stays open and the event stays unchanged if the owner
+declines.
+
 ### The editor holds the form and the event it edits, the form's draft and recovery banner, the one write in flight, and what is in doubt
 
 A form is for a new event or for an existing one, on screen or kept aside.

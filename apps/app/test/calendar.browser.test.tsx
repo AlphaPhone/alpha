@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
+it('Ask to open and edit an event, then review saving it (spec/app/calendar/index.md, "Story: Look at an event"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
   holdHomeRole(world);
@@ -35,7 +35,9 @@ it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")
   const review = textReview(world.notes.owner, "edit-calendar-event", { type: "screen_press", label: "Edit event" });
   world.telephony.textReview = review;
   const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
+  const assistantRuntime = assistant.runtime(alpha);
   await coverLifted(alpha);
+  await setAskFirst(alpha, false);
   await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
 
   await page.getByRole("button", { name: /^Design review,/ }).click();
@@ -60,7 +62,40 @@ it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")
     expect.objectContaining({ label: "Delete", role: "button", consequence: "destructive" }),
   ]));
   await expect.element(menu).not.toBeInTheDocument();
-  await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(title);
+  const titleField = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect.element(titleField).toHaveValue(title);
+  const formComposer = page.getByRole("textbox", { name: "Message Alpha" });
+  const formSend = page.getByRole("button", { name: "Send", exact: true });
+  const sendFromForm = async (prompt: string, id: string, operation: Parameters<typeof alsoPending>[2]) => {
+    await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+    if (formSend.query() === null) await page.getByRole("button", { name: "Open conversation" }).click();
+    world.ask.nextReplyChunks = ["Continuing in the calendar editor."];
+    world.ask.nextActions = () => {
+      alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await formComposer.fill(prompt);
+    await formSend.click();
+  };
+  const draftTitle = "Updated design review";
+  await sendFromForm(`Fill Title with ${draftTitle}`, "fill-event-title", { type: "screen_fill", label: "Title", value: draftTitle });
+  await deviceReceipts(alpha, review).toEqual([
+    expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" }),
+    expect.objectContaining({ outcome: "applied", operationId: "fill-event-title" }),
+  ]);
+  await expect.element(titleField).toHaveValue(draftTitle);
+
+  await sendFromForm("Press Save event", "review-save-event", { type: "screen_press", label: "Save event" });
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(page.getByText(`Title: ${draftTitle}`, { exact: false })).toBeVisible();
+  expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "Save event", role: "button", consequence: "outward" }),
+  ]));
+  expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);
+  await page.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect.element(approve).not.toBeInTheDocument();
+  await expect.element(titleField).toHaveValue(draftTitle);
   expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);
 });
 
