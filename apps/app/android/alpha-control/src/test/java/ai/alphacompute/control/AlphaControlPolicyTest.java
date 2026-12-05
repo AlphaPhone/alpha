@@ -24,6 +24,9 @@ public final class AlphaControlPolicyTest {
         check(AlphaControlPolicy.isBlockedTarget("com.android.permissioncontroller", null), "permissioncontroller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.packageinstaller", null), "packageinstaller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.settings", null), "settings must be blocked");
+        for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
+            check(AlphaControlPolicy.isBlockedTarget(target, null), target + " must be blocked");
+        }
         check(AlphaControlPolicy.isBlockedTarget("proton.android.pass", null), "password managers must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.alphaphone", null), "Alpha approval host must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.wallet", null), "Alpha wallet must be blocked");

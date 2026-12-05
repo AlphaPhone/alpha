@@ -1158,6 +1158,8 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.android.permissioncontroller")).toBe(true);
     expect(isBlockedTarget("com.google.android.packageinstaller")).toBe(true);
     expect(isBlockedTarget("com.android.settings")).toBe(true);
+    expect(["ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings"]
+      .every((packageName) => isBlockedTarget(packageName))).toBe(true);
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
