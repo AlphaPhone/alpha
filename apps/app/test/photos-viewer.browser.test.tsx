@@ -5,10 +5,12 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import photosArea from "../src/photos/index.tsx";
-import { button, closeAll, coverLifted, only, open, press, until } from "./alpha.tsx";
+import { button, closeAll, coverLifted, only, open, openOver, press, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
@@ -34,10 +36,7 @@ function seenOf(element: Element | null | undefined) {
 
 const viewer = () => document.querySelector("[data-alpha-subview=photos-viewer]");
 
-/** Alpha at 412 by 915 with Photos open on `name`, from the launcher or as an app of its own, with a video in the place of the first photo. */
-async function viewing(name: string, launcher: boolean, world = { ...scene(), phone: true }, clip = "https://localhost/_alpha_video_/clip.mp4") {
-  await page.viewport(412, 915);
-  if (launcher) world.settings.roles = world.settings.roles.map((r) => ({ ...r, held: r.role === "home" ? true : r.held }));
+function clipIn(world: ReturnType<typeof scene>, clip: string) {
   const poster = world.photos.rows[0]?.image ?? "";
   world.photos.rows[0] = {
     id: "m:external_primary:v:9",
@@ -53,6 +52,13 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
     date: 1795400500000,
     revision: "rev-video-9",
   };
+}
+
+/** Alpha at 412 by 915 with Photos open on `name`, from the launcher or as an app of its own, with a video in the place of the first photo. */
+async function viewing(name: string, launcher: boolean, world = { ...scene(), phone: true }, clip = "https://localhost/_alpha_video_/clip.mp4") {
+  await page.viewport(412, 915);
+  if (launcher) world.settings.roles = world.settings.roles.map((r) => ({ ...r, held: r.role === "home" ? true : r.held }));
+  clipIn(world, clip);
   const { alpha } = await open(world, world.image ? only("home", "view:Photos", "notice", "assistant") : only("home", "view:Photos", "notice"));
   const runtime = photosArea.runtime(alpha);
   await coverLifted(alpha);
@@ -240,5 +246,76 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   await expect.element(dock.getByText("Start seconds: 1.2 seconds", { exact: false })).toBeVisible();
   await dock.getByRole("button", { name: "Decline", exact: true }).click();
   await expect.element(approve).not.toBeInTheDocument();
+  expect(saved).toBe(0);
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Rotate and trim an open clip in standalone Photos (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true };
+  clipIn(world, new URL("./fakes/img/clip.webm", import.meta.url).href);
+  const editing = Promise.withResolvers<void>();
+  world.photos.beginVideoEdit = async () => {
+    await editing.promise;
+    return { sessionId: "thin-clip", operationId: "thin-clip", duration: 5, width: 480, height: 320 };
+  };
+  let saved = 0;
+  world.photos.saveVideoEdit = async () => { saved += 1; throw new Error("The editor has no Ask Alpha save route"); };
+  const { alpha } = await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const runtime = photosArea.runtime(alpha);
+  await page.getByRole("button", { name: "Allow access", exact: true }).click();
+  await page.getByRole("button", { name: "Clip.mp4", exact: true }).click();
+  const edit = page.getByRole("button", { name: "Edit video", exact: true });
+  await expect.element(edit).toBeEnabled();
+
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  const bridge = host.alphaThinScreen;
+  const offer = () => bridge?.read()?.offer;
+  const offeredId = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
+  const apply = async (label: string, value?: string) => {
+    await expect.poll(() => offeredId(label)).toBeDefined();
+    const id = offeredId(label) ?? "";
+    const outcome = bridge?.perform(id, value);
+    await expect.poll(() => outcome === "pending" ? bridge?.status(id) : outcome).toBe("applied");
+  };
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [{ label: "Edit video", role: "button" }] });
+  expect(offeredId("Edit video")).toBeUndefined();
+  await edit.click();
+  const start = page.getByRole("slider", { name: "Start seconds", exact: true });
+  const end = page.getByRole("slider", { name: "End seconds", exact: true });
+  const rotate = page.getByRole("button", { name: "Rotate video", exact: true });
+  await expect.element(rotate).toBeVisible();
+  expect(offer()).toBeUndefined();
+  editing.resolve();
+  await expect.element(rotate).toBeEnabled();
+  await expect.poll(() => offer()).toMatchObject({ view: "photos", layer: "photos-clip-editor", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Rotate video", role: "button", id: expect.any(String) }),
+    expect.objectContaining({ label: "Start seconds", role: "field", id: expect.any(String) }),
+    expect.objectContaining({ label: "End seconds", role: "field", id: expect.any(String) }),
+    expect.objectContaining({ label: "Save video copy", role: "button", consequence: "outward" }),
+  ]) });
+  const observed = offer();
+  expect(observed?.controls.some(({ label }) => label === "Edit video" || label === "Library")).toBe(false);
+  expect(observed?.controls.find(({ label }) => label === "Save video copy")?.id).toBeUndefined();
+  expect(bridge?.read()?.reviewOffer).toBeUndefined();
+
+  await apply("Rotate video");
+  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
+  await expect.poll(() => document.querySelector("video")?.style.transform).toContain("rotate(90deg)");
+  await apply("Start seconds", "1.2");
+  await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  expect(bridge?.perform(offeredId("End seconds") ?? "", "0.5")).toBe("refused");
+  await expect.element(end).toHaveAttribute("aria-valuenow", "5");
+  await apply("End seconds", "3.7");
+  await expect.element(end).toHaveAttribute("aria-valuenow", "3.7");
+
+  const obsolete = offeredId("Rotate video") ?? "";
+  await page.getByRole("button", { name: "Close video editor", exact: true }).click();
+  await edit.click();
+  await expect.element(rotate).toBeEnabled();
+  expect(bridge?.perform(obsolete)).toBe("refused");
+  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 0 && state.edit.start === 0 && state.edit.end === 50);
+  await apply("Close video editor");
+  await expect.element(edit).toBeVisible();
   expect(saved).toBe(0);
 });

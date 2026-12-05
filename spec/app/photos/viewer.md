@@ -519,6 +519,10 @@ Start seconds and End seconds to tenths of a second within the range shown
 by the trim handles. Saving the video copy requires the owner's review of
 the current edit.
 
+In standalone Photos, the elected assistant sees Edit video on the open
+clip. Once the owner opens that editor, the assistant can rotate the clip
+and use the two trim controls. The owner saves a standalone edit directly.
+
 ### The editor opens over an item read, untouched, never from the lock screen, while no earlier save is unresolved
 
 ```quint
