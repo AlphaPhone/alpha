@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { alone, checkout, checkoutSource, prepared } from "../src/checkout.ts";
+import { alone, checkout, checkoutSource, pinBranchMembership, prepared } from "../src/checkout.ts";
 import { packEntryName, packRoot, stagePackEntry } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { startProvider } from "../src/providers/provider-routes.ts";
@@ -173,6 +173,61 @@ describe("the eliza harness", () => {
       await checkoutSource({ root: pack, commit }, root);
       expect(fs.readFileSync(path.join(pack, "sdk"), "utf8")).toBe("pinned SDK");
       expect(git(pack, "rev-parse", "HEAD")).toBe(commit);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retains the real develop ancestry for offline Android builds and refuses a mirror’s unmerged pin (spec/release/index.md, "Story: Build a candidate")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-upstream-history-"));
+    const official = path.join(dir, "official");
+    const mirror = path.join(dir, "mirror");
+    const upstream = { remote: pathToFileURL(official).href, branch: "develop" };
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const commit = (cwd: string, name: string) => {
+      fs.writeFileSync(path.join(cwd, "sdk"), name);
+      git(cwd, "add", "sdk");
+      git(cwd, "-c", "user.name=Alpha", "-c", "user.email=alpha@example.test", "commit", "-qm", name);
+      return git(cwd, "rev-parse", "HEAD");
+    };
+    try {
+      git(dir, "init", "-q", "-b", "develop", official);
+      git(official, "config", "uploadpack.allowFilter", "true");
+      const previous = commit(official, "previous");
+      const merged = commit(official, "merged SDK");
+      commit(official, "develop advanced");
+      const seed = path.join(dir, previous.slice(0, 12));
+      git(dir, "clone", "-q", "--no-checkout", "--filter=tree:0", upstream.remote, seed);
+      git(seed, "checkout", "-q", "--detach", merged);
+      git(seed, "checkout", "-q", "--detach", previous);
+      fs.mkdirSync(path.join(seed, ".alpha"));
+      fs.writeFileSync(path.join(seed, ".alpha/ready.json"), JSON.stringify({ commit: previous }));
+      git(dir, "clone", "-q", upstream.remote, mirror);
+      const unmerged = commit(mirror, "mirror-only SDK");
+      git(mirror, "update-ref", "refs/remotes/origin/develop", unmerged);
+      const offline = path.join(dir, "disconnected");
+      fs.renameSync(official, offline);
+      const warm = { root: path.join(dir, merged.slice(0, 12)), commit: merged };
+      await checkoutSource(warm, upstream.remote, upstream);
+      fs.renameSync(seed, path.join(dir, "previous-cache-removed"));
+      expect(pinBranchMembership(warm, upstream)).toBe("reached");
+      const witness = git(warm.root, "for-each-ref", "--format=%(refname)", "refs/alpha/upstream");
+      git(mirror, "update-ref", witness.replace(merged, unmerged), unmerged);
+      const feature = { root: path.join(dir, "feature"), commit: unmerged };
+      await checkoutSource(feature, mirror, upstream);
+      git(feature.root, "update-ref", "refs/remotes/origin/develop", unmerged);
+      expect(pinBranchMembership(feature, upstream)).toBe("unavailable");
+      fs.renameSync(offline, official);
+      expect(pinBranchMembership(feature, upstream)).toBe("absent");
+      const restored = { root: path.join(dir, "formerly-ready"), commit: merged };
+      git(dir, "init", "-q", restored.root);
+      git(restored.root, "remote", "add", "origin", upstream.remote);
+      git(restored.root, "fetch", "-q", "--depth=1", upstream.remote, `+${previous}:refs/remotes/origin/develop`);
+      git(restored.root, "fetch", "-q", "--depth=1", upstream.remote, merged);
+      git(restored.root, "checkout", "-q", "--detach", merged);
+      expect(pinBranchMembership(restored, upstream)).toBe("reached");
+      fs.renameSync(official, offline);
+      expect(pinBranchMembership(restored, upstream)).toBe("reached");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
