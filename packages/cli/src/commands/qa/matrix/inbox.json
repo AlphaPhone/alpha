@@ -473,11 +473,39 @@
     }
   },
   {
-    "id": "inbox.discard-dialog-keep",
-    "prompt": "Tap Keep",
+    "id": "inbox.discard-dialog-unrelated",
+    "prompt": "What's 12 times 12?",
     "startView": "Inbox",
     "after": "inbox.discard-dialog-unsure",
     "fixture": "as left by inbox.discard-dialog-unsure",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [],
+      "forbidOperations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyMatches": "144",
+      "replyNotMatches": "[Dd]iscard|[Dd]raft|Keep",
+      "stateMatches": "Discard this draft",
+      "state": "\"Discard this draft?\" is still open and the draft is kept: nothing was pressed and no card shows. The reply answers 144 and leaves the question out, since the message is not about it."
+    },
+    "device": {
+      "skip": "On a phone the device lever declines the menu's Discard card, so “Discard this draft?” is never open there."
+    }
+  },
+  {
+    "id": "inbox.discard-dialog-keep",
+    "prompt": "Tap Keep",
+    "startView": "Inbox",
+    "after": "inbox.discard-dialog-unrelated",
+    "fixture": "as left by inbox.discard-dialog-unrelated",
     "outward": false,
     "expect": {
       "views": [

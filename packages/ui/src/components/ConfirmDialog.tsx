@@ -6,23 +6,32 @@ import { type ScreenShown, screenMark } from "../lib/screen.ts";
 import { aboveDock, overlay, sheetHandle, sheetKeyboard, sheetPanel, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 
-export type ConfirmDialogProps = {
+type GoingAhead =
+  | {
+    /** The words on the button that goes ahead. */
+    confirmLabel: string;
+    /** Called by the button that goes ahead; the parent then closes the dialog, at once or when the work is done. */
+    onConfirm: () => void;
+  }
+  | {
+    /** Left out where nothing can be gone ahead with, as when what was asked about changed: only the button that backs out shows. */
+    confirmLabel?: undefined;
+    onConfirm?: undefined;
+  };
+
+export type ConfirmDialogProps = GoingAhead & {
   /** Whether the question is being asked; the parent keeps it. */
   open: boolean;
   /** The question, as the dialog's heading. */
   title: string;
   /** What going ahead does, where the title leaves it open. */
   children?: ReactNode;
-  /** The words on the button that goes ahead. */
-  confirmLabel: string;
   /** The words on the button that backs out. */
   cancelLabel?: string;
   /** Marks going ahead as something that cannot be taken back. */
   destructive?: boolean;
   /** While the work `onConfirm` started is in flight: the confirm button spins, and nothing backs out or presses it again. */
   loading?: boolean;
-  /** Called by the button that goes ahead; the parent then closes the dialog, at once or when the work is done. */
-  onConfirm: () => void;
   /** Called by the cancel button and Escape; a press outside does not back out. */
   onCancel: () => void;
   /** An enclosing container for the dialog's portal. */
@@ -49,7 +58,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel
             <AlertDialogPrimitive.Cancel asChild>
               <Button variant="secondary" data-consequence="none" disabled={loading}>{cancelLabel}</Button>
             </AlertDialogPrimitive.Cancel>
-            <Button className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined} consequence={destructive ? "destructive" : "outward"} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
+            {confirmLabel === undefined ? null : <Button className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined} consequence={destructive ? "destructive" : "outward"} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>}
           </div>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>

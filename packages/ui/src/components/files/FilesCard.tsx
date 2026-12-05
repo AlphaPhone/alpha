@@ -24,6 +24,8 @@ export type FilesCardProps = {
   confirmDisabled?: boolean;
   /** Called by the accent button. */
   onConfirm?: () => void;
+  /** What the accent button does that cannot be taken back, where the card asks before it: `destructive` deletes, `outward` keeps or sends something beyond the card. */
+  consequence?: "outward" | "destructive";
   /** Custom initial focus when the card needs to preserve a text selection. */
   onOpenAutoFocus?: DialogContentProps["onOpenAutoFocus"];
   /** Returns focus to the control that opened a card without its own trigger. */
@@ -40,7 +42,7 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, screen = "reviewed", title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen = "reviewed", title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, consequence, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent {...screenMark(screen)} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
@@ -50,7 +52,7 @@ export function FilesCard({ open, onOpenChange, screen = "reviewed", title, mess
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
             {cancelLabel ? <DialogClose data-consequence="none" className={filesCardCancel}>{cancelLabel}</DialogClose> : null}
-            {confirmLabel ? <button type="button" className={filesCardConfirm} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
+            {confirmLabel ? <button type="button" className={filesCardConfirm} data-consequence={consequence} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}
       </DialogContent>

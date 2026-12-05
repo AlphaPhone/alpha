@@ -246,29 +246,29 @@ describe("screen-dom and screen-control security hardening", () => {
     const list: ReminderListRecord = { id: "list-pantry", name: "QA Pantry", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: 0, updatedAtMs: 0 };
     const draft = { from: "owner@example.com", to: [{ address: "lena@example.com", valid: true }], subject: "Tacos", text: "Bring limes at 7.", onCancel: nothing, onConfirm: nothing };
 
-    expect(seen(<InboxDiscardDialog open onDiscard={nothing} onKeep={nothing} />)).toMatchObject({
-      layer: "Discard this draft?", controls: [button("Keep"), button("Discard", "destructive")],
+    expect(seen(<InboxDiscardDialog open onDiscard={nothing} onKeep={nothing} />)).toEqual({
+      layer: "Discard this draft?", controls: [button("Keep"), button("Discard", "destructive")], leaks: false,
     });
-    expect(seen(<InboxDiscardDialog open drafts={[{ id: 1, subject: "Rent for March" }]} onDiscard={nothing} onKeep={nothing} />)).toMatchObject({
+    expect(seen(<InboxDiscardDialog open drafts={[{ id: 1, subject: "Rent for March" }]} onDiscard={nothing} onKeep={nothing} />)).toEqual({
       layer: "Delete 1 local draft?", controls: [button("Cancel"), button("Delete", "destructive")], leaks: false,
     });
-    expect(seen(<InboxChangeReview open operation="archive" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }]} onConfirm={nothing} onCancel={nothing} />)).toMatchObject({
+    expect(seen(<InboxChangeReview open operation="archive" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
       layer: "Archive 1 email?", controls: [button("No"), button("Yes", "outward")], leaks: false,
     });
-    expect(seen(<InboxChangeReview open operation="trash" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }, { id: "m2", sender: "Ana Torres", subject: "" }]} onConfirm={nothing} onCancel={nothing} />)).toMatchObject({
+    expect(seen(<InboxChangeReview open operation="trash" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }, { id: "m2", sender: "Ana Torres", subject: "" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
       layer: "Move to Trash 2 emails?", controls: [button("No"), button("Yes", "destructive")], leaks: false,
     });
-    expect(seen(<InboxDraftReview open operation="send" {...draft} />)).toMatchObject({
+    expect(seen(<InboxDraftReview open operation="send" {...draft} />)).toEqual({
       layer: "Send this email?", controls: [button("Cancel")], leaks: false,
     });
-    expect(seen(<InboxDraftReview open operation="save" {...draft} />)).toMatchObject({
+    expect(seen(<InboxDraftReview open operation="save" {...draft} />)).toEqual({
       layer: "Save to Gmail Drafts?", controls: [button("Cancel"), button("Save", "outward")], leaks: false,
     });
-    expect(seen(<DeleteListDialog list={list} itemCount={2} onClose={nothing} onDelete={nothing} />)).toMatchObject({
-      layer: "Delete “QA Pantry”?", controls: [button("Move reminders to Reminders", "destructive"), button("Delete list and reminders", "destructive"), button("Cancel"), button("Cancel delete list")],
+    expect(seen(<DeleteListDialog list={list} itemCount={2} onClose={nothing} onDelete={nothing} />)).toEqual({
+      layer: "Delete “QA Pantry”?", controls: [button("Move reminders to Reminders", "destructive"), button("Delete list and reminders", "destructive"), button("Cancel"), button("Cancel delete list")], leaks: false,
     });
-    expect(seen(<ConfirmDialog open title="Open private page?" confirmLabel="Open in browser" onConfirm={nothing} onCancel={nothing} />)).toMatchObject({
-      layer: "Open private page?", controls: [button("Cancel"), button("Open in browser", "outward")],
+    expect(seen(<ConfirmDialog open title="Open private page?" confirmLabel="Open in browser" onConfirm={nothing} onCancel={nothing} />)).toEqual({
+      layer: "Open private page?", controls: [button("Cancel"), button("Open in browser", "outward")], leaks: false,
     });
     expect(seen(<ConfirmDialog open screen="withheld" title="Share this email with Alpha?" confirmLabel="Add to chat" onConfirm={nothing} onCancel={nothing} />)).toEqual({ layer: undefined, controls: [], leaks: false });
     act(() => { root.unmount(); });

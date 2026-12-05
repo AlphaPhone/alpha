@@ -487,6 +487,7 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
       <FilesCard
         open={state.deleting.showing}
         screen="asks"
+        consequence="destructive"
         onOpenChange={(open) => { if (!open && owner({ type: "keepFiles" })) tell({ type: "keepFiles" }); }}
         title={`Move ${picked.length === 1 ? `“${picked[0]?.name}”` : `${picked.length} items`} to the Trash?`}
         message={owner({ type: "confirmDelete" }) ? undefined : "What is selected changed"}

@@ -558,10 +558,14 @@ operation; a code the owner types for an account is marked secret. A
 question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
 Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
-email?”, a draft's “Save to Gmail Drafts?”, the deletion of a list, a note,
-a message, an event, an album or a model, Files' “Name conflict” and
-“Delete permanently?”, and the clear, restart, recover and sign-out
-questions of Settings, Browser and Account. The view marks such a question
+email?”, a draft's “Save to Gmail Drafts?”; the deletion of a list, a
+note, a recording, a message, an event, an album, a model, photos for good,
+or files into or out of the Trash (“Move … to the Trash?”, “Delete
+permanently?”, “Empty Trash?”); Files' “Name conflict”; discarding a
+calendar draft; clearing completed reminders, the problem log, browsing data
+or history; removing or pausing an automation or a digest; and restarting
+Alpha, recovering device settings, signing out of Alpha Cloud and
+disconnecting Google. The view marks such a question
 `data-screen-asks`, and it is described as the layer in front, with its
 title, its text and its buttons; a send inside one, the body of an email as
 it would go, and the subjects and senders of the emails or drafts it names
@@ -569,8 +573,11 @@ stay withheld as everywhere, its title giving their count. A question that
 pays, or that gives a provider, a cloud or the agent more of the owner's
 data (a plan change or cancellation, a key or Cloud switch, cloud speech,
 reading other apps' notifications, a private page handed to another
-browser), is described but not marked as asking, as is every confirmation
-a view does not mark. A question that reviews what the agent proposed or
+browser), one that answers someone else (declining an invitation), and one
+that sets something going that acts later on its own or runs it now
+(creating, editing, turning on or resuming an automation or a digest,
+running a missed digest) is described but not marked as asking, as is
+every confirmation a view does not mark. A question that reviews what the agent proposed or
 what it may read (the agent's own page, a Photos request, a notice or an
 email shared with Alpha, a workflow to save) stays withheld. While a
 withheld layer stands in front, or the page is covered with no layer over

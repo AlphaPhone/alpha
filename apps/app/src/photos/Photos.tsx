@@ -517,8 +517,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       </Sheet>
       <ConfirmDialog screen="asks" open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
         loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })}>{albumOutcome}</ConfirmDialog>
-      <ConfirmDialog screen="asks" open={bin.confirm.showing} title="Delete photos forever" destructive={canConfirmForever} confirmLabel={canConfirmForever ? "Delete forever" : "OK"}
-        onConfirm={() => binTalk(canConfirmForever ? { type: "confirmForever" } : { type: "cancelForever" })} onCancel={() => binTalk({ type: "cancelForever" })}>
+      <ConfirmDialog screen="asks" open={bin.confirm.showing} title="Delete photos forever" destructive
+        {...(canConfirmForever ? { confirmLabel: "Delete forever", onConfirm: () => binTalk({ type: "confirmForever" }) } : { cancelLabel: "OK" })} onCancel={() => binTalk({ type: "cancelForever" })}>
         {canConfirmForever ? `${bin.prepared.length} ${bin.prepared.length === 1 ? "item" : "items"}` : "Selection changed"}
       </ConfirmDialog>
     </section>

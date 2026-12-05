@@ -209,7 +209,7 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
         {model.can({ type: "letGoRunNow" }) && <Button variant="secondary" onClick={() => tell({ type: "letGoRunNow" })}>Allow another run</Button>}
       </div>
     )}
-    <ConfirmDialog screen="asks" open={state.review.showing}
+    <ConfirmDialog screen={state.proposed === "Remove" || state.proposed === "Pause" ? "asks" : "reviewed"} open={state.review.showing}
       title={state.proposed === "Create" ? "Schedule a digest?" : `${titles[state.proposed]} “${selection?.name ?? "Digest"}”?`}
       confirmLabel={titles[state.proposed]} destructive={state.proposed === "Remove"}
       onConfirm={() => tell({ type: "confirmChange" })} onCancel={() => tell({ type: "cancelReview" })}>
@@ -217,7 +217,7 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
         ? [state.draft.template, `${time} ${zone}`.trim(), chosen?.label].filter(Boolean).join(" · ")
         : undefined}
     </ConfirmDialog>
-    <ConfirmDialog screen="asks" open={state.runReview.showing}
+    <ConfirmDialog open={state.runReview.showing}
       title={`Run missed “${selection?.name ?? "Digest"}” now?`}
       confirmLabel="Run now"
       onConfirm={() => tell({ type: "confirmRunNow", fresh: selectedSourceFresh, newer: newerThanMissed })}

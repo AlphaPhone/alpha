@@ -101,11 +101,14 @@ included, with `PROPOSE_DEVICE_ACTION`'s `screen_press` (on Home, only a
 request to tap, press or click it, open or show there being VIEWS), rather than telling them to tap it, a consequential one reaching
 them as a review card; treating a layer in front that asks the owner a
 question before something of theirs is done (“Discard this draft?”) as
-not yet done, proposing the press of its button only when the owner's
-words choose it and otherwise telling them what it asks and its choices
-and waiting, never saying it happened until a press of it ran (without
+not yet done, never saying it happened until a press of it ran (without
 this, with the question withheld, the model answered “The draft is
-discarded.” when nothing was pressed); reading a listed toggle's value, so a toggle listed
+discarded.” when nothing was pressed), proposing the press of its button
+only when the owner's words choose it, and, when their message is about
+that question or the screen (naming one of its buttons or words of its
+title, saying yes, no, ok or cancel, or asking what it wants) and chooses
+no button, telling them what it asks and its choices and waiting, while a
+message about anything else is answered without it; reading a listed toggle's value, so a toggle listed
 off is not on; using the Contacts, Phone and Messages operations whenever
 they are offered, a new contact holding only a number included, and only when a request needs one that is not offered
 explaining plainly that it comes with the Alpha phone system image (not the

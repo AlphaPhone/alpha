@@ -914,7 +914,7 @@ function DeleteReview({ runtime }: CalendarProps) {
   const yes = () => { if (held.can(confirm)) void runtime.runPromise(confirmDelete(confirm)).then(() => view.send({ type: "closeEvent" })); };
   const no = () => { if (held.can({ type: "keepEvent" })) void held.send({ type: "keepEvent" }); };
   return (
-    <ConfirmDialog screen="asks" open title={decline ? "Decline invitation?" : "Delete event?"} destructive confirmLabel={brief ? "Yes" : decline ? "Decline" : "Delete"}
+    <ConfirmDialog screen={decline ? "reviewed" : "asks"} open title={decline ? "Decline invitation?" : "Delete event?"} destructive confirmLabel={brief ? "Yes" : decline ? "Decline" : "Delete"}
       cancelLabel={brief ? "No" : "Keep it"} onConfirm={yes} onCancel={no}>
       {(brief ? [row.title || "Untitled event", "Undo available for 10 seconds"] : [
         row.title || "Untitled event",

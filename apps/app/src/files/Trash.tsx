@@ -113,6 +113,7 @@ export function Trash({ runtime, onBack }: TrashProps) {
       <FilesCard
         open={state.erasing.showing}
         screen="asks"
+        consequence="destructive"
         onOpenChange={(open) => { if (!open && owner({ type: "keepThem" })) tell({ type: "keepThem" }); }}
         title={asked === "empty" ? "Empty Trash?" : "Delete permanently?"}
         message={owner({ type: "erase" }) ? `${state.doomed.length} ${state.doomed.length === 1 ? "item" : "items"}` : "Trash changed"}

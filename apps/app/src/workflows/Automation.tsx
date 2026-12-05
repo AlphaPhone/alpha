@@ -226,7 +226,7 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
           </div>
         </div>
       )}
-      <ConfirmDialog screen="asks" open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
+      <ConfirmDialog screen={state.proposed === "Remove" || state.proposed === "Disable" ? "asks" : "reviewed"} open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
         confirmLabel={reviewLabel(state.proposed)} destructive={state.proposed === "Remove"}
         onConfirm={() => send({ type: "confirmChange" })} onCancel={() => send({ type: "cancelReview" })}>
         {reviewEdit ? `${draft.text} · ${schedule}` : undefined}
