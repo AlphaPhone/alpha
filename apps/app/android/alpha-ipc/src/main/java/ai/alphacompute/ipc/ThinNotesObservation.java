@@ -163,8 +163,11 @@ public final class ThinNotesObservation {
     }
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
-        return profile != null && "photos".equals(profile.app().id()) && "photos-clip-viewer".equals(layer)
-            && "button".equals(role) && "Edit video".equals(label);
+        if (profile == null || !"photos".equals(profile.app().id())) return false;
+        return ("button".equals(role) && (
+                ("photos-clip-viewer".equals(layer) && "Edit video".equals(label))
+                    || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))))
+            || ("photos-still-editor".equals(layer) && "toggle".equals(role) && "Mono".equals(label));
     }
 
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {

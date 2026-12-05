@@ -15,7 +15,7 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
-    @Test public void photosFocusIsLimitedToOpeningTheEditorOnTheCurrentClip() {
+    @Test public void photosFocusIsLimitedToCurrentMediaPreviewActions() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
@@ -24,6 +24,13 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-editor", "button", "Edit video"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "field", "Edit video"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Save video copy"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-viewer", "button", "Edit photo"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "Mono"));
+        assertFalse(ThinNotesObservation.needsActionFocus(files, "photos-still-editor", "toggle", "Mono"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-viewer", "toggle", "Mono"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Mono"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Save copy"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Cancel edit"));
     }
 
     @Test public void admitsFixedFileMenuTitlesAndTheirControls() {
