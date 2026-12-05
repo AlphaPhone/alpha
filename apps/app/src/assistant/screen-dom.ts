@@ -25,6 +25,7 @@ const withheld = `[data-screen-withheld],${withheldView},[data-alpha-review],[da
 const beside = "[data-alpha-assistant-host],[data-alpha-top-alerts]";
 const outside = `${beside},${withheld}`;
 const away = "[inert]:not([data-screen-shown]),[aria-hidden='true'],[hidden]";
+const coveredPage = "[data-alpha-shell-page][data-screen-lowers]";
 const unseen = `${outside},${away},script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
 const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
@@ -253,8 +254,14 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
   return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element)), valueUnits);
 }
 
+/** Whether `element` takes no tap only because Ask Alpha stands at full height over the whole page it is on, which a press or fill lowers first; a page Talk covers beside Home stays out of reach. @throws {never} */
+export function screenCovered(element: Element): boolean {
+  return element.closest("[inert]")?.matches(coveredPage) === true;
+}
+
 function disabledOf(element: Element): boolean {
-  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true'],[inert]") !== null;
+  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true']") !== null
+    || (element.closest("[inert]") !== null && !screenCovered(element));
 }
 
 function consequenceOf(element: Element, role: Role, label: string): ScreenControl["consequence"] {

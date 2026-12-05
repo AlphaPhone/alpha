@@ -834,7 +834,7 @@ export effect function openExternalUrl(detail: ViewIntentDetail): boolean!!(Tabs
   const shell = try Shell
   if (!showing(try shell.get(), "Browser") && !(try contained(shell.send({ type: "openView", view: "Browser" }), "opening Browser for an external intent"))) return false
   const tabs = try Tabs.Machine
-  const steady = try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(5000), Option.none()))
+  const steady = try settledTabs()
   if (Option.isNone(steady) || !showing(try shell.get(), "Browser")) return false
   const before = try tabs.get()
   const currentPage = try pageOf(before.selected)
@@ -876,8 +876,7 @@ export effect function openMessageLink(href: string, from: "Messages" | "Inbox" 
   const input = inputOf(address)
   if (Address.verdict(input) !== "Open") return false
   if (!showing(try shell.get(), "Browser") && !(try contained(shell.send({ type: "openView", view: "Browser" }), "opening a Message link"))) return false
-  const tabs = try Tabs.Machine
-  const steady = try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(2500), Option.none()))
+  const steady = try settledTabs(2500)
   if (Option.isNone(steady) || !showing(try shell.get(), "Browser") || !(try current)) return false
   return (try openNormalTab(address, input)) !== undefined
 }
@@ -891,4 +890,10 @@ export const back: boolean!!(Tabs.Machine | Pages) = effect {
   const p = try pageOf(s.selected)
   if (Address.canGoBack(p)) return try tellPage(s.selected, { type: "goBack" })
   return false
+}
+
+/** Browser's tabs once they are steady, or nothing when they have not settled within `within` milliseconds. */
+export effect function settledTabs(within = 5000): Option.Option<Browser>!!Tabs.Machine {
+  const tabs = try Tabs.Machine
+  return try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(within), Option.none<Browser>()))
 }

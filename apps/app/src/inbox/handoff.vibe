@@ -1,17 +1,23 @@
 // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
+import { canPlace } from "../../gen/app__inbox__shelf.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { untimed } from "../runtime/index.vibe"
 import { type EmailDraftAvailability, type EmailDraftHandoff, type EmailDraftOffer, decodeEmailDraftOffers, emailDraftIn } from "@elizaos/plugin-inbox-client"
 import { type Telephony, readAddressBook } from "../platform/index.vibe"
-import { Letters, acceptable, begin, keepOpenDraft } from "./composer.vibe"
+import { Letters, acceptable, begin, keepOpenDraft, setDraftAside } from "./composer.vibe"
 import { Mail } from "./gmail.vibe"
 import { From } from "../runtime/index.vibe"
 
 export { type EmailDraftAvailability, type EmailDraftHandoff, type EmailDraftOffer, decodeEmailDraftOffers, emailDraftIn }
 
-/** Whether Inbox can open a new prefilled draft right now, or why the owner needs to visit Inbox first. */
+/** Whether the draft open can go to the shelf once its waiting edits are kept on the phone, to make way for a new one. */
+function asideOnceKept(composer: Drafts.Composer): boolean {
+  return Drafts.editable(composer) && !composer.unkept && canPlace(composer.shelf, composer.letter)
+}
+
+/** Whether Inbox can open a new prefilled draft right now, setting aside the draft open, or why the owner needs to visit Inbox first. */
 export function emailDraftAvailability(
   mailbox: Inbox.Mailbox | undefined,
   composer: Drafts.Composer | undefined,
@@ -23,7 +29,7 @@ export function emailDraftAvailability(
   if (mailbox.connected.length === 0) return "not-connected"
   const account = mailbox.selected.account
   if (account <= 0 || !Inbox.readable(mailbox)) return "choose-account"
-  if (composer === undefined || composer.open || !Drafts.canStartedWith(composer, "Fresh", account)) return "draft-open"
+  if (composer === undefined || !(composer.open ? asideOnceKept(composer) : Drafts.canStartedWith(composer, "Fresh", account))) return "draft-open"
   return "ready"
 }
 
@@ -70,7 +76,7 @@ export interface OpenedEmailDraft {
 }
 
 // spec/app/inbox/drafts.md, "A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told"
-/** Open the handed draft in Inbox, with each named person's one saved address, and return what the phone kept. */
+/** Open the handed draft in Inbox, setting aside the draft open, with each named person's one saved address, and return what the phone kept. */
 export effect function openEmailDraft(draft: EmailDraftHandoff, account: number): (OpenedEmailDraft | undefined)!!(Inbox.Machine | Drafts.Machine | Letters | Mail | Shell.Machine | Telephony) {
   const inbox = try Inbox.Machine
   const mail = try Mail
@@ -94,7 +100,7 @@ export effect function openEmailDraft(draft: EmailDraftHandoff, account: number)
   const visible = try shell.get()
   if (visible.route !== where.route || writing.session !== session.session || current.selected.account !== account
     || mail.generation(account) !== generation || emailDraftAvailability(current, writing, mail.ownerConfirmed()) !== "ready"
-    || !canShowInbox(visible) || !(try begin({ kind: "Fresh", account }))) return undefined
+    || !canShowInbox(visible) || (writing.open && !(try setDraftAside(writing))) || !(try begin({ kind: "Fresh", account }))) return undefined
   const opened = try composer.get()
   const id = opened.letter.id
   if (!opened.open || opened.letter.account !== account || id <= 0) return undefined

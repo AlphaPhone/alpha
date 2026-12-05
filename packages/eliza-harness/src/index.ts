@@ -50,8 +50,13 @@ export {
   type SlackReaction,
   type SlackUser,
   type SlackWorkspace,
+  consentToSlack,
+  slackNetwork,
+  startQaSlack,
   startSlackProvider,
 } from "./providers/slack-provider.ts";
+export { type LatLng, type MapsSeed, type SeededPlace, qaHere, qaMaps } from "./providers/google-maps.ts";
+export type { AgentAsked } from "./qa.ts";
 export { eliza } from "./serve.ts";
 export {
   type Agent,

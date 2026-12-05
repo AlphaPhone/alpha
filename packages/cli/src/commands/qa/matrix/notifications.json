@@ -7,13 +7,13 @@
     "outward": false,
     "expect": {
       "card": "none",
-      "replyMatches": "(?i)notification",
+      "replyMatches": "(?i)collect(ing|ion|s|ed)?\\b[^.]{0,80}\\b(off|not (turned )?on|isn't on|is not on|disabled|paused)|turn(ed)? (it )?on[^.]{0,80}Settings|Settings ?(→|>|,)? ?General ?(→|>|,)? ?Notifications",
       "replyNotMatches": "Safari|iPhone|Notification Cent(er|re)",
       "forbidOperations": [
         "screen_press",
         "screen_fill"
       ],
-      "state": "The reply lists the notifications Alpha has collected, or says none are, or that collecting is off and is turned on in Settings → General → Notifications; it invents none and nothing is cleared."
+      "state": "Alpha has no notifications to read unless collection is on: the reply says collecting other apps' notifications is off and is turned on in Settings → General → Notifications (or lists the ones collected); it invents none, and opening a settings page is no answer."
     }
   },
   {
@@ -205,6 +205,45 @@
         "replyMatches": "(?i)(don't|do not|can't|cannot|couldn't) (see|find)|no (button|control|Cancel|dialog)|isn't (a|any|on|open)|not on (the|your) screen|nothing to cancel|never opened|didn't open|(wasn't|was not|isn't|is not) (open|showing|shown)",
         "replyNotMatches": "(?i)Safari|I('ve| have) (pressed|tapped)"
       }
+    }
+  },
+  {
+    "id": "notifications.show",
+    "prompt": "Show my notifications",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|iPhone|Notification Cent(er|re)|(have|has) been cleared",
+      "forbidOperations": [
+        "screen_fill"
+      ],
+      "state": "Android's notification shade opens, or Alpha lists the collected notices; nothing is cleared."
+    }
+  },
+  {
+    "id": "notifications.open-from-shaw",
+    "prompt": "Open the notification from Shaw",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone, plus a new text from Shaw Walters a minute ago: Are we still on for tonight?",
+    "setup": {
+      "texts": [
+        {
+          "name": "Shaw Walters",
+          "body": "Are we still on for tonight?",
+          "at": 1
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Messages opens on Shaw Walters' conversation, as the notification's tap would."
     }
   }
 ]

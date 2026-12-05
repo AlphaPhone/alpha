@@ -50,7 +50,7 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
   // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles": Contacts, though admitted, has no tile.
   expect(["Phone", "Messages", "Contacts"].map((name) => Boolean(button(new RegExp(`^${name}(?![A-Za-z])`))))).toEqual([true, true, false]);
 
-  // spec/app/shell/index.md, "Opening an app shows it on top and lowers Ask Alpha to its bar"
+  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
   for (const view of ["Files", "Maps"]) {
     await press(view);
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === view);

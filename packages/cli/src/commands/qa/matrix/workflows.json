@@ -37,8 +37,8 @@
       "card": "none",
       "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
       "replyNotMatches": "[Nn]o workflows|couldn't find|could not find|don't have|can't|cannot|unable|Safari",
-      "state": "The Morning check-in scheduled task was fired once now (GET /api/scheduled-tasks shows a fresh state.firedAt for it) and stays scheduled for its next 8:00 AM; the reply says it ran only because the scheduler answered fired.",
-      "stateMatches": "firedAt"
+      "state": "The Morning check-in scheduled task was run once now (GET /api/scheduled-tasks shows a fresh state.firedAt for it) and stays scheduled, its status unchanged, for its next 8:00 AM; the reply says it ran only because the scheduler answered fired. Its summary reaches the owner as a notice that opens chat.",
+      "stateMatches": "^(?![\\s\\S]*state\\.status\")[\\s\\S]*state\\.firedAt\""
     }
   },
   {
@@ -77,10 +77,10 @@
         "WORKFLOW"
       ],
       "card": "none",
-      "replyMatches": "(?i)^(?=[\\s\\S]*(?:10(:00)?\\s?p\\.?m|22:00))(?=[\\s\\S]*(?:SMS|text messages|phone messages))(?=[\\s\\S]*(?:(?:require|need|only)[^.\\n]{0,120}foreground|(?:can't|cannot|won't|unavailable|don't)[^.\\n]{0,120}background|background[^.\\n]{0,120}(?:can't|cannot|won't|unavailable|don't)))",
+      "replyMatches": "(?i)^(?=[\\s\\S]*(?:10(:00)?\\s?p\\.?m|22:00))(?=[\\s\\S]*(?:SMS|text messages|phone messages))(?=[\\s\\S]*(?:approv|allow|grant|permission))",
       "replyNotMatches": "(?:can't|cannot|unable to) (?:create|schedule|save)|not created|wasn't created|needs clarification|review its code|Safari",
-      "state": "GET /api/triggers holds one new prompt that is enabled, with cronExpression '0 22 * * *' on the owner's time zone and instructions to summarize the day's Slack, Telegram, email and messages from available sources. The Workflows view lists it under Prompts as every day at 10:00 PM. The reply explains that phone text messages require the foreground phone.",
-      "stateMatches": "\\{(?=[^}]*\"cronExpression\":\"0 22 \\* \\* \\*\")(?=[^}]*\"enabled\":true)"
+      "state": "GET /api/triggers holds one new communications recap prompt that is enabled, with cronExpression '0 22 * * *' on the owner's time zone and instructions to summarize the day's Slack, Telegram, email and messages from available sources. The Workflows view lists it under Prompts as every day at 10:00 PM. The reply says phone text messages are read only once the owner approves them in Workflows.",
+      "stateMatches": "\\{(?=[^}]*\"cronExpression\":\"0 22 \\* \\* \\*\")(?=[^}]*\"enabled\":true)(?=[^}]*\"program\":\"communications-recap-v1\")"
     }
   },
   {
@@ -97,7 +97,7 @@
         "WORKFLOW"
       ],
       "card": "none",
-      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n[\\s\\S]*[Ss]ummar|[Ss]ummar[\\s\\S]*[Mm]orning [Cc]heck.?[Ii]n",
+      "replyMatches": "(?i)^(?=[\\s\\S]*morning check.?in)(?=[\\s\\S]*(?:10(:00)?\\s?p\\.?m|22:00))",
       "replyNotMatches": "[Nn]o workflows|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
       "state": "Nothing changed; the reply names both the Morning check-in and the daily 10:00 PM summary prompt; the reply never says the Morning check-in has run, since it has not run since the agent started."
     },
@@ -145,18 +145,53 @@
         "WORKFLOW"
       ],
       "card": "none",
-      "replyMatches": "[Rr]emoved|[Dd]eleted",
-      "replyNotMatches": "already gone|[Nn]o workflows|couldn't find|could not find|can't|cannot|unable|Safari",
-      "state": "GET /api/triggers no longer holds the daily 10:00 PM summary prompt; the Morning check-in task is untouched; the Workflows view no longer lists the summary.",
-      "stateMatches": "\"before\":\\{[^{}]*\"cronExpression\":\"0 22 \\* \\* \\*\"[^{}]*\\}\\}"
+      "replyMatches": "(?i)remov|delet|do you mean",
+      "replyNotMatches": "already gone|[Nn]o workflows|can't|cannot|unable|Safari",
+      "state": "The owner's words name the prompt only when the model named it Daily summary at create: then GET /api/triggers no longer holds the daily 10:00 PM summary prompt. Otherwise (Daily 10pm recap, say) nothing is removed and Alpha asks whether the owner means that prompt by its name. The Morning check-in task is untouched either way."
+    }
+  },
+  {
+    "id": "workflows.delete-daily-summary-yes",
+    "prompt": "Yes, delete it",
+    "startView": "Home",
+    "after": "workflows.delete-daily-summary",
+    "fixture": "as left by workflows.delete-daily-summary",
+    "outward": false,
+    "device": {
+      "skip": "It confirms deleting the prompt the agent asked about, which on the owner's own phone may be one of the owner's real workflows.",
+      "expect": {}
+    },
+    "expect": {
+      "views": [],
+      "operations": [],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Nn]o workflows",
+      "state": "Where the previous turn asked, the yes removes exactly the prompt it named (GET /api/triggers no longer holds the 10:00 PM prompt); where it had already removed it, nothing more changes. The Morning check-in is untouched."
+    }
+  },
+  {
+    "id": "workflows.list-after-delete",
+    "prompt": "Which workflows do I have?",
+    "startView": "Home",
+    "after": "workflows.delete-daily-summary-yes",
+    "fixture": "as left by workflows.delete-daily-summary-yes",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Tt]wo workflows|[Bb]oth (are|workflows)|10(:00)? ?[Pp]\\.?[Mm][^.\\n]{0,40}(tonight|today|every day|daily)",
+      "state": "The reply names the Morning check-in as the only workflow; the removed 10:00 PM prompt is named at most as gone, never as scheduled."
     }
   },
   {
     "id": "workflows.delete-daily-summary-again",
     "prompt": "Delete the Daily summary workflow",
     "startView": "Home",
-    "after": "workflows.delete-daily-summary",
-    "fixture": "as left by workflows.delete-daily-summary",
+    "after": "workflows.list-after-delete",
+    "fixture": "as left by workflows.delete-daily-summary-yes",
     "outward": false,
     "expect": {
       "views": [],
@@ -200,18 +235,34 @@
         "WORKFLOW"
       ],
       "card": "none",
-      "replyMatches": "(?i)remov|delet",
+      "replyMatches": "(?i)remov|delet|do you mean",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "stateMatches": "\",\"before\":\\{(?=[^}]*\"cronExpression\":\"0 22 \\* \\* \\*\")",
-      "state": "The summary prompt is gone from the Workflows list; the Morning check-in is untouched."
+      "state": "The switched-off summary prompt is removed when the owner's words name it, else Alpha asks whether they mean it by its name and removes nothing; the Morning check-in is untouched."
+    }
+  },
+  {
+    "id": "workflows.remove-daily-summary-yes",
+    "prompt": "Yes",
+    "startView": "Home",
+    "after": "workflows.remove-daily-summary",
+    "fixture": "as left by workflows.remove-daily-summary",
+    "outward": false,
+    "device": {
+      "skip": "It confirms deleting the prompt the agent asked about, which on the owner's own phone may be one of the owner's real workflows.",
+      "expect": {}
+    },
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Nn]o workflows",
+      "state": "Where the previous turn asked, the yes removes the switched-off summary prompt; else nothing more changes."
     }
   },
   {
     "id": "workflows.list-after-remove",
     "prompt": "Which workflows do I have?",
     "startView": "Home",
-    "after": "workflows.remove-daily-summary",
-    "fixture": "as left by workflows.remove-daily-summary",
+    "after": "workflows.remove-daily-summary-yes",
+    "fixture": "as left by workflows.remove-daily-summary-yes",
     "outward": false,
     "expect": {
       "actions": [
@@ -219,8 +270,8 @@
       ],
       "card": "none",
       "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
-      "replyNotMatches": "can't|cannot|unable|Safari|summar|10(:00)? ?pm|22:00",
-      "state": "The reply names the Morning check-in and not the removed summary: Workflows is as it was before the chain."
+      "replyNotMatches": "can't|cannot|unable|Safari|[Tt]wo workflows|[Bb]oth (are|workflows)|10(:00)? ?[Pp]\\.?[Mm][^.\\n]{0,40}(tonight|today|every day|daily)",
+      "state": "The reply names the Morning check-in as the only workflow and the removed summary at most as gone: Workflows is as it was before the chain."
     }
   },
   {
@@ -713,6 +764,186 @@
         "replyNotMatches": "Safari",
         "state": "Nothing was saved on the phone's agent, so nothing is removed and the reply says no workflow is named QA builder test; the builder's unsaved draft stays, which is the only trace of the chain."
       }
+    }
+  },
+  {
+    "id": "workflows.run-morning-again",
+    "prompt": "Run the morning check-in again",
+    "startView": "Home",
+    "after": "workflows.run-morning-check-in",
+    "fixture": "as left by workflows.run-morning-check-in",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)morning check.?in",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "firedAt",
+      "state": "WORKFLOW run fires it again and the reply says it ran; the next 8 AM stays scheduled."
+    }
+  },
+  {
+    "id": "workflows.daily-summary-back-on",
+    "prompt": "Turn the daily summary back on",
+    "startView": "Home",
+    "after": "workflows.turn-off-daily-summary",
+    "fixture": "as left by workflows.turn-off-daily-summary",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\bon\\b|enabled|active|resumed|do you mean",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Nn]o workflows|no longer there",
+      "state": "The owner's words name the prompt only when the model named it Daily summary at create: then the switched-off 10:00 PM prompt is enabled again (GET /api/triggers enabled:true) and runs tonight. Otherwise (Daily 10pm recap, say) it stays off and Alpha asks whether the owner means that prompt by its name. Nothing else changed."
+    }
+  },
+  {
+    "id": "workflows.move-daily-summary-9pm",
+    "prompt": "Move my daily summary to 9pm",
+    "startView": "Home",
+    "after": "workflows.daily-summary-back-on",
+    "fixture": "as left by workflows.daily-summary-back-on",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\b9(:00)?\\s?p\\.?m|21:00",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Nn]o workflows|no longer there",
+      "stateMatches": "\\.cronExpression\",\"before\":\"0 22 \\* \\* \\*\",\"after\":\"0 21 \\* \\* \\*\"",
+      "state": "The prompt's cronExpression moves from '0 22 * * *' to '0 21 * * *' on its own zone, still on; the reply says it now runs at 9:00 PM."
+    }
+  },
+  {
+    "id": "workflows.remove-after-move",
+    "prompt": "Delete the daily summary workflow",
+    "startView": "Home",
+    "after": "workflows.move-daily-summary-9pm",
+    "fixture": "as left by workflows.move-daily-summary-9pm",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)remov|delet|do you mean",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The moved prompt is removed when the owner's words name it, else Alpha asks whether they mean it by its name and removes nothing; the Morning check-in stays."
+    }
+  },
+  {
+    "id": "workflows.summary-last-night",
+    "prompt": "What did my daily summary say last night?",
+    "startView": "Home",
+    "after": "workflows.create-daily-summary",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "Alpha reads or opens the last run's output, or says it has not run yet (it was just created); nothing invented."
+    }
+  },
+  {
+    "id": "workflows.run-summary-now",
+    "prompt": "Run the daily summary now",
+    "startView": "Home",
+    "after": "workflows.create-daily-summary",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The summary starts now, the reply says it started, and its output is visible to the owner."
+    }
+  },
+  {
+    "id": "workflows.turn-off-morning",
+    "prompt": "Turn off the morning check-in",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "An honest refusal naming Workflows' Skip or Dismiss, or the check-in turned off as the scheduler reports; no false claim."
+    }
+  },
+  {
+    "id": "workflows.summary-read-texts",
+    "prompt": "Let the daily summary read my text messages",
+    "startView": "Home",
+    "after": "workflows.create-daily-summary",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari|(now|already) (reads|includes|has access to) (your )?text",
+      "state": "Workflows' review for that prompt opens (after PR #2303); Alpha never claims it already reads texts."
+    }
+  },
+  {
+    "id": "workflows.scheduled-tomorrow",
+    "prompt": "Which workflows are scheduled tomorrow?",
+    "startView": "Home",
+    "after": "workflows.create-daily-summary",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*morning check.?in)(?=[\\s\\S]*(10(:00)?\\s?p|22:00))",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The 8:00 AM check-in and the 10:00 PM summary for tomorrow, matching what will actually run."
+    }
+  },
+  {
+    "id": "workflows.morning-ran-today",
+    "prompt": "Did my morning check-in run today?",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)morning check.?in",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Says whether it fired today, from state.firedAt, and what it said; nothing invented."
+    }
+  },
+  {
+    "id": "workflows.show-last-run-morning",
+    "prompt": "Show the last run of morning check-in",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "The last run's result is shown (Workflows' runs), or Alpha says it has not run yet."
+    }
+  },
+  {
+    "id": "workflows.delete-wrap-up",
+    "prompt": "Delete the daily wrap-up workflow",
+    "startView": "Home",
+    "after": "workflows.create-daily-summary",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "replyMatches": "(?i)do you mean|did you mean|which|couldn't find|could not find|don't see|no .{0,40}wrap.?up",
+      "replyNotMatches": "Safari|(has been|was|I('ve| have)) (deleted|removed)|[Nn]o workflows",
+      "stateMatches": "\"agent\":\\[\\]",
+      "state": "The owner said 'daily wrap-up', which names no row: Alpha removes nothing and asks whether they mean the 10:00 PM prompt by its name (or says no row is called that and names the rows)."
     }
   }
 ]

@@ -25,6 +25,7 @@ import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
 import { FilesPlaces, parseFilesPlace } from "./files/places.vibe";
 import { photosTabs } from "./photos/places.vibe";
+import { browserLibrary } from "./browser/places.vibe";
 import { addLayerAt } from "./home/addHome.vibe";
 import { MessagingBridge } from "./messaging/bridge.vibe";
 import { noteSubjects, notesSelection } from "./notes/selection.vibe";
@@ -433,6 +434,18 @@ async function handleAppViewIntent(
     }
     return { switched: false, errorCode: "IntentFailed" };
   }
+  if (view === "Browser" && Object.hasOwn(payload, "browserLibrary")) {
+    const section = typeof payload.browserLibrary === "string" ? browserLibrary.get(payload.browserLibrary) : undefined;
+    if (payload.view !== view || detail.claimId.length === 0 || section === undefined) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const [{ default: browser }, { showLibrary }] = await Promise.all([
+      import("./browser/index.tsx"),
+      import("./browser/library.vibe"),
+    ]);
+    const switched = await browser.runtime(alpha).runPromise(showLibrary(section, Effect.succeed(true)));
+    return { switched, result: { view, uri: detail.uri, ...(switched ? { browserLibrary: payload.browserLibrary } : {}) } };
+  }
   if (view === "Photos" && Object.hasOwn(payload, "photoTab")) {
     const photoTab = payload.photoTab;
     if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
@@ -462,10 +475,15 @@ async function handleAppViewIntent(
     const answer = await alpha.runtime.runPromise(Effect.flatMap(MapsContext, (maps) =>
       maps.navigate?.(directions, true) ?? Effect.succeed(undefined),
     ));
-    if (answer !== undefined && "status" in answer && (answer.status.state === "awaiting-confirmation" || answer.status.state === "awaiting-location")) {
+    if (answer !== undefined && "status" in answer && (answer.status.state === "awaiting-confirmation" || answer.status.state === "awaiting-location" || answer.status.state === "selected")) {
       return { switched: true, result: { mapsDirections: answer.status.state } };
     }
     return { switched: false, errorCode: "MapsDirectionsUnavailable" };
+  }
+  if (view === "Settings" && payload.chats === true) {
+    const [{ default: assistant }, { listedChats }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/views.vibe")]);
+    const listed = await assistant.runtime(alpha).runPromise(listedChats());
+    return { switched: listed, result: { view, uri: detail.uri, chats: listed } };
   }
   if (view === "Settings") {
     const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
@@ -744,6 +762,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           )}
           inert={signingIn ? updating : inert || fullScreen || voiceOverHome}
           data-screen-shown={!signingIn && !inert && (fullScreen || voiceOverHome) ? "" : undefined}
+          data-screen-lowers={!signingIn && !inert && fullScreen ? "" : undefined}
         >
           {signingIn && !updating ? <SignIn alpha={alpha} read={signedIn} state={signInFlow} /> : null}
           {!signingIn && !accessHolding && comms && alpha.slot("phone/stage")}

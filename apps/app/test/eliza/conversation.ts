@@ -9,7 +9,7 @@ import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import { at } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, only, openOver, press, underAct, until } from "../alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, only, openOver, press, underAct, until } from "../alpha.tsx";
 import { scene } from "../fakes/scene.ts";
 import { fakeWorld } from "../fakes/world.vibe";
 import { forward } from "./forward.ts";
@@ -49,6 +49,15 @@ export async function raiseConversation(alpha: Alpha, chat: Chat, sheet: (state:
   await until(alpha, chat, Conversation, (state) => state.ready);
   await press("Open conversation");
   await until(alpha, alpha.runtime, Shell, sheet);
+}
+
+// spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"
+/** Home pressed from an app and again on Home, until bare Home shows with Ask Alpha at rest. */
+export async function bareHome(alpha: Alpha) {
+  await hardware("home");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
+  await hardware("home");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
 }
 
 /** Send the draft as written, and wait for the finished turn's `reply` in the transcript, looking with `screen`. */

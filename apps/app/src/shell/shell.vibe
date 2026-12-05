@@ -96,7 +96,7 @@ export effect function back(): void!!(Shell.Machine | Layers.Machine | Backs | D
   try contained(shell.send({ type: "goBack" }), "back")
 }
 
-// spec/app/shell/index.md, "Home leaves every app and closes every layer at once"; spec/app/shell/layers.md, "Home closes every layer, unless the phone is held"
+// spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"; spec/app/shell/layers.md, "Home closes every layer, unless the phone is held"
 /** Home, from the phone: nothing while the phone is held; otherwise every layer closes and the shell goes Home. */
 export effect function home(): void!!(Shell.Machine | Layers.Machine | Backs) {
   const layers = try Layers.Machine
@@ -107,9 +107,9 @@ export effect function home(): void!!(Shell.Machine | Layers.Machine | Backs) {
   try contained((try Shell.Machine).send({ type: "goHome" }), "home")
 }
 
-// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Opening an app shows it on top and lowers Ask Alpha to its bar"
+// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
 /** Open the newest tap for this app when the shell can show it. */
-export effect function followAgentNotices<App extends NoticeLink["app"]>(
+export effect function followAgentNotices<App extends Exclude<NoticeLink["app"], "Ask">>(
   app: App,
   open: (link: NoticeLinkFor<App>) => void!!,
 ): void!!(Shell.Machine | AgentNoticeTaps) {
@@ -134,6 +134,25 @@ export effect function followAgentNotices<App extends NoticeLink["app"]>(
 effect function admitted(): void!!(Shell.Machine | Device) {
   const facts = try (try Device).capabilities()
   try contained((try Shell.Machine).send({ type: "admit", image: facts.image, contacts: facts.contacts }), "admitting")
+}
+
+// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
+/** A tap on the agent's chat notice raises Ask Alpha in full, once no text Ask Alpha visit holds the phone, and `open` opens the chat it names. */
+export effect function followAskNotices<R>(open: (link: NoticeLinkFor<"Ask">) => void!!R): void!!(Shell.Machine | AgentNoticeTaps | R) {
+  const taps = try AgentNoticeTaps
+  const shell = try Shell.Machine
+  const free = (state: Shell.Shell) => state.textAsk.tag === "NoTextAsk"
+  const available = Stream.filter(Stream.changes(Stream.map(shell.changes, free)), (shows) => shows)
+  const admit = effect {
+    const state = try shell.get()
+    if (!free(state)) return false
+    if (Shell.canRaise(state, "Full")) shell.send({ type: "raise", detent: "Full" }) catch () => undefined
+    return (try shell.get()).assistant === "Full"
+  }
+  try Stream.runForEach(Stream.merge(taps.changed, Stream.as(available, undefined)), effect () => {
+    const link = try taps.take("Ask", admit)
+    if (link !== undefined) try open(link)
+  })
 }
 
 /** What the phone admits, read at start and each time Alpha comes back to the front, and the buttons it hands over. */

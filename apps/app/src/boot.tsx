@@ -18,6 +18,7 @@ import { CalendarReviews } from "./calendar/reviews.vibe";
 import { AccountSections } from "./account/sections.vibe";
 import { FilesPlaces } from "./files/places.vibe";
 import { PhotosTabs } from "./photos/places.vibe";
+import { BrowserLibrary } from "./browser/places.vibe";
 import { ScanExports } from "./files/scanEntry.vibe";
 import { InboxCardEntry } from "./home/cards.vibe";
 import { homeFrame } from "./home/firstFrame.ts";
@@ -235,6 +236,12 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       return photos.runtime(getAlpha()).runPromise(showTab(tab, current), { signal });
     }).pipe(Effect.orElseSucceed(() => false)),
   });
+  const browserLibrary = Layer.succeed(BrowserLibrary, {
+    show: (section, current) => Effect.tryPromise(async (signal) => {
+      const [{ default: browser }, { showLibrary }] = await Promise.all([import("./browser/index.tsx"), import("./browser/library.vibe")]);
+      return browser.runtime(getAlpha()).runPromise(showLibrary(section, current), { signal });
+    }).pipe(Effect.orElseSucceed(() => false)),
+  });
   const accountSections = Layer.succeed(AccountSections, {
     show: (section) => Effect.tryPromise(async () => {
       const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
@@ -322,7 +329,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       return await calendar.runtime(getAlpha()).runPromise(decideCalendarReview(requestId, approve));
     }).pipe(Effect.orElseSucceed(() => ({ settled: false as const, note: "Could not reach Calendar right now." }))),
   });
-  return Layer.mergeAll(media, executors, fileContext, mapsContext, downloads, filesPlaces, photosTabs, accountSections, agentPages, inboxLinks, inboxCard, scans, calendarReviews);
+  return Layer.mergeAll(media, executors, fileContext, mapsContext, downloads, filesPlaces, photosTabs, browserLibrary, accountSections, agentPages, inboxLinks, inboxCard, scans, calendarReviews);
 }
 
 /**

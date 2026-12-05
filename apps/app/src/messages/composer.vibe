@@ -929,8 +929,8 @@ effect function numberForNew(draft: NewMessageDraft): number!!Conversations {
 type NewMessageHost = Messages | Shell | Drafts | Conversations | Inbox | Composer.Machine | Telephony
 
 // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft"
-/** Open the owner's separate New draft on this exact Threads visit; recipients kept without text or pictures are dropped. */
-export effect function startNewMessage(handoff?: NewMessageOpening): boolean!!NewMessageHost {
+/** Open the owner's separate New draft on this exact Threads visit, To looking for `lookingFor`; recipients kept without text or pictures are dropped. */
+export effect function startNewMessage(handoff?: NewMessageOpening, lookingFor = ""): boolean!!NewMessageHost {
   const store = try Drafts
   const messages = try Messages
   const shell = try Shell
@@ -953,7 +953,7 @@ export effect function startNewMessage(handoff?: NewMessageOpening): boolean!!Ne
       && !newDraftHeld(try (try Composer.Machine).get(), saved.revision)
     const thread = try numberForNew(saved)
     if (!(try current)) return undefined
-    try (try Inbox).set({ typed: "" })
+    try (try Inbox).set({ typed: lookingFor })
     const event = { type: "startNewDraft", revision: saved.revision, thread } as const
     const moved = messages.send(event, (state) => state.newDraft.visit === before.newDraft.visit &&
       (handoff === undefined || store.messageHandoff.get() === handoff)) catch () => undefined

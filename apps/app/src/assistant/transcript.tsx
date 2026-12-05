@@ -69,9 +69,11 @@ function turnOf(talking: Talking, label: string, writing: boolean, live: boolean
   return undefined;
 }
 
+const withdrawnBecause = { ReviewWithdrawn: "the screen changed. Ask again from this screen", ReviewSuperseded: "a newer message was sent. Ask again to review it" } as const;
+
 /** A phone step Alpha asks the owner to review, drawn again only when the card changes. */
-const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { runtime: AssistantProps["runtime"]; card: MediaCard; withdrawn: boolean }) {
-  if (withdrawn) return <AssistantCard settled card={{ kind: "decision", variant: "proposal", title: card.title, detail: `${card.detail.replace(/\.$/u, "")}. Withdrawn because the screen changed. Ask again from this screen.` }} />;
+const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { runtime: AssistantProps["runtime"]; card: MediaCard; withdrawn?: keyof typeof withdrawnBecause }) {
+  if (withdrawn !== undefined) return <AssistantCard settled card={{ kind: "decision", variant: "proposal", title: card.title, detail: `${card.detail.replace(/\.$/u, "")}. Withdrawn because ${withdrawnBecause[withdrawn]}.` }} />;
   const decide = (approve: boolean, confirmation?: "Tap", contactCreateMode?: "save" | "edit") =>
     void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation, contactCreateMode)));
   const deciding = card.decision === "Deciding";
@@ -434,10 +436,11 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
   // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"; spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
   const activeMedia = seen.media.flatMap((card) => {
-    const how = reviewShown(card.revision, talking.context.revision, card.notice !== undefined, card.decision !== undefined);
-    return talking.context.sensitive || card.asked === true || card.conversation !== shown.chosen || how === "ReviewHeld" ? [] : [{ card, withdrawn: how === "ReviewWithdrawn" }];
+    const newerSent = card.spoken === undefined && card.spokenSms === undefined && card.reviewRequest !== undefined && card.reviewRequest !== board.lastSentId;
+    const how = reviewShown(card.revision, talking.context.revision, newerSent, card.notice !== undefined, card.decision !== undefined);
+    return talking.context.sensitive || card.asked === true || card.conversation !== shown.chosen || how === "ReviewHeld" ? [] : [{ card, withdrawn: how === "ReviewLive" ? undefined : how }];
   });
-  const mediaRow = ({ card, withdrawn }: { readonly card: MediaCard; readonly withdrawn: boolean }) => ({
+  const mediaRow = ({ card, withdrawn }: { readonly card: MediaCard; readonly withdrawn?: keyof typeof withdrawnBecause }) => ({
     id: `media ${card.id}`, author: "alpha" as const, text: "", children: <DeviceReview runtime={runtime} card={card} withdrawn={withdrawn} />,
   });
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"

@@ -157,10 +157,10 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   expect(matching.map((text) => text.split("\n", 1)[0])).toEqual([prompt, next]);
 }, 300_000);
 
-it('Ask Alpha which account is signed in and how much battery is left (spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in")', async () => {
+it(`Ask Alpha which account is signed in, how much battery is left, which version is installed and what notifications it collects (spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects"; spec/app/update/index.md, "Each turn tells the agent the installed build and what the last check found: an update that installs here, nothing newer, a newer build signed with another key, a check that failed, or an install under way")`, async () => {
   const mine = owner();
   const { world } = enrolledPhone();
-  world.settings.facts = { ...world.settings.facts, batteryPercent: 43 };
+  world.settings.facts = { ...world.settings.facts, batteryPercent: 43, charging: false, plugged: true };
   const { alpha } = await openOver(fakeWorld(world, {
     agent: forward(mine.agent.origin, mine.agent.token),
     cloud: forward(mine.cloud.local, mine.key.token),
@@ -168,20 +168,31 @@ it('Ask Alpha which account is signed in and how much battery is left (spec/app/
   const chat = assistant.runtime(alpha);
   await until(alpha, alpha.runtime, Session, (state) => state.known && state.account > 0 && state.work === "Resting");
   await raiseConversation(alpha, chat);
-  for (const [prompt, reply, fact] of [
-    ["What account am I signed in with to alpha?", "You're signed in as ask@alpha.test.", /Alpha account signed in as "ask@alpha\.test"/u],
-    ["How much battery do I have left?", "Your battery is at 43%.", /battery 43%, charging/u],
-  ] as const) {
+  const carried = async (prompt: string, reply: string) => {
     await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
     await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
     await fill("Message Alpha", prompt);
     await sendAndHear(alpha, chat, reply);
-    const carried = (await mine.asked()).flatMap((request) => {
+    return (await mine.asked()).flatMap((request) => {
       const last = request.findLast((message) => message.role === "user")?.content;
       return typeof last === "string" && last.startsWith(`${prompt}\n`) ? [last] : [];
-    });
-    expect(carried.at(-1)).toMatch(fact);
-  }
+    }).at(-1);
+  };
+  for (const [prompt, reply, fact] of [
+    ["What account am I signed in with to alpha?", "You're signed in as ask@alpha.test.", /Alpha account signed in as "ask@alpha\.test"/u],
+    ["How much battery do I have left?", "Your battery is at 43% and plugged in.", /battery 43%, plugged in but not charging/u],
+    ["What version of Alpha am I on?", "You're on build 120.", /Alpha installed as (?:version "[^"]+" \(build 120\)|build 120)/u],
+    ["What notifications do I have?", "Collecting notifications is off; turn it on in Settings, General, Notifications.", /collecting other apps' notifications is off, so none are collected[^;]*Settings → General → Notifications/u],
+  ] as const) expect(await carried(prompt, reply)).toMatch(fact);
+
+  // spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects": while the phone collects, a turn says how many notifications each app has out, never their titles or text.
+  const row = (id: string, appLabel: string, title: string, source: "own" | "external") =>
+    ({ id, revision: "1", source, appLabel, title, text: `Body of ${title}`, at: 1, clearable: true, canOpen: true });
+  world.settings.mirror = { ...world.settings.mirror, enabled: true, accessGranted: true, connected: true, apps: [{ packageName: "example.chat", label: "Chat", preview: false, available: true }] };
+  world.settings.mirrorRows.push(row("1", "Chat", "Lunch at noon?", "external"), row("2", "Chat", "Running late", "external"), row("3", "Mail", "Your invoice", "external"), row("4", "Alpha", "Approval waiting", "own"));
+  const counted = await carried("What notifications do I have now?", "Two from Chat and one from Mail.");
+  expect([/other apps' notifications out now: 2 from "Chat", 1 from "Mail" \([^)]*\); 1 of Alpha's own notices out/u.test(counted ?? ""), /Lunch at noon|Running late|Your invoice|Approval waiting|Body of/u.test(counted ?? "")])
+    .toEqual([true, false]);
 }, 300_000);
 
 it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"; spec/app/account/provider.md, "Story: See where my requests go")', async () => {

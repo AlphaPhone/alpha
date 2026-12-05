@@ -1,9 +1,11 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
-import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
+import { describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
+import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { contained } from "../runtime/index.vibe"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, pressElement, screenCovered, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -90,6 +92,11 @@ function shownAs(view: string): ScreenView {
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 
+/** Whether a turn from `view` states its screen sensitive: a `sensitive` screen, and every view Alpha withholds, so the agent is told the view is private. */
+export function screenSensitive(view: string, sensitive: boolean): boolean {
+  return statesSensitive(sensitive, shownAs(view))
+}
+
 /** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view. */
 export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
   const page = frontDocument()
@@ -146,6 +153,19 @@ function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): Scre
     ? choice.control : undefined
 }
 
+function runs(found: Named, reviewed: string | boolean | undefined): boolean {
+  return screenControlRun(found.target.control, typeof reviewed === "string" || reviewed === true) === "ControlRunsNow"
+    && (typeof reviewed !== "string" || screenSpot(found.seen, found.target) === reviewed)
+}
+
+/** The control `operation` names, found again once Ask Alpha, standing at full height over the view, has lowered to its sheet as Back lowers it. */
+effect function uncovered(operation: ScreenOperation, visit: ScreenVisit) {
+  const shell = try Shell
+  if ((try shell.get()).assistant === "Full") try contained(shell.send({ type: "goBack" }, (live) => live.assistant === "Full"), "lowering Ask Alpha to its sheet")
+  try sleep(Duration.millis(settleMillis))
+  return named(operation, visit)
+}
+
 /** How `operation` may run on the screen as it is now: only the one control its exact label names runs, a consequential one only once `reviewed`. */
 export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visit: ScreenVisit | undefined): ScreenRun {
   const control = visit?.place.kind === "native" ? nativeNamed(operation, visit.place) : named(operation, visit)?.target.control
@@ -167,7 +187,7 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
     : { title: `Press “${operation.label}”`, detail: spot === "" ? "Alpha presses this control on the screen in front for you." : spot }
 }
 
-/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card. */
+/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`, lowering Ask Alpha from full height first: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card. */
 export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: string | boolean | undefined, visit: ScreenVisit | undefined, confirmPress?: ConfirmedPress) {
   const still = tryPromise(current) catch () => false
   const conversation = try Conversation
@@ -186,9 +206,10 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       : { ...target, role: "button" })
     return applied === undefined ? undefined : applied ? { kind: "applied" } as const : refused
   }
-  const found = named(operation, visit)
-  if (found === undefined || isScreenTargetProtected(found.target.element) || screenControlRun(found.target.control, isReviewed) !== "ControlRunsNow"
-    || (typeof reviewed === "string" && screenSpot(found.seen, found.target) !== reviewed)) return refused
+  const before = named(operation, visit)
+  if (before === undefined || !runs(before, reviewed)) return refused
+  const found = screenCovered(before.target.element) ? try uncovered(operation, visit) : before
+  if (found === undefined || isScreenTargetProtected(found.target.element) || !runs(found, reviewed)) return refused
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
@@ -198,8 +219,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     const press = () => {
       const ready = named(operation, visit)
       if (ready?.target.element !== target.element || isScreenTargetProtected(ready.target.element) ||
-        cameraSettingOf(ready.target.element) !== setting || screenControlRun(ready.target.control, isReviewed) !== "ControlRunsNow"
-        || (typeof reviewed === "string" && screenSpot(ready.seen, ready.target) !== reviewed)) return false
+        cameraSettingOf(ready.target.element) !== setting || !runs(ready, reviewed)) return false
       pressElement(ready.target.element)
       return true
     }

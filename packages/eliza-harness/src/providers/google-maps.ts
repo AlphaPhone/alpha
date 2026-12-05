@@ -30,16 +30,21 @@ export const qaHere: LatLng = { latitude: 38.9072, longitude: -77.0369 };
 
 const coffee = ["coffee", "cafe", "café", "espresso"];
 
-/** The places around `qaHere` a QA run's cloud finds: cafes, three Starbucks at different distances, and one address. */
+/**
+ * The places around `qaHere` a QA run's cloud finds: cafes, three Starbucks at different distances, listed farthest
+ * first so a search that does not rank by distance never hands the nearest one first, and one address; and a street
+ * address far away, which Google's text search answers as a place named by its street line.
+ */
 export const qaMaps: MapsSeed = {
   places: [
     { id: "qa-farragut-coffee", name: "Farragut Coffee Bar", address: "1101 17th St NW, Washington, DC 20036, USA", at: { latitude: 38.9080, longitude: -77.0352 }, kinds: coffee, hours: ["Monday: 6:30 AM – 6:00 PM"] },
-    { id: "qa-starbucks-16th-k", name: "Starbucks", address: "1600 K St NW, Washington, DC 20006, USA", at: { latitude: 38.9060, longitude: -77.0382 }, kinds: ["starbucks", ...coffee], phone: "+1 202-555-0141" },
     { id: "qa-scott-circle-espresso", name: "Scott Circle Espresso", address: "1500 Massachusetts Ave NW, Washington, DC 20005, USA", at: { latitude: 38.9083, longitude: -77.0331 }, kinds: coffee },
     { id: "qa-logan-cafe", name: "Logan Circle Cafe", address: "1324 P St NW, Washington, DC 20005, USA", at: { latitude: 38.9097, longitude: -77.0300 }, kinds: coffee },
-    { id: "qa-starbucks-dupont", name: "Starbucks", address: "1501 Connecticut Ave NW, Washington, DC 20036, USA", at: { latitude: 38.9101, longitude: -77.0437 }, kinds: ["starbucks", ...coffee], phone: "+1 202-555-0177" },
     { id: "qa-starbucks-metro-center", name: "Starbucks", address: "1201 F St NW, Washington, DC 20004, USA", at: { latitude: 38.8977, longitude: -77.0285 }, kinds: ["starbucks", ...coffee] },
+    { id: "qa-starbucks-dupont", name: "Starbucks", address: "1501 Connecticut Ave NW, Washington, DC 20036, USA", at: { latitude: 38.9101, longitude: -77.0437 }, kinds: ["starbucks", ...coffee], phone: "+1 202-555-0177" },
+    { id: "qa-starbucks-16th-k", name: "Starbucks", address: "1600 K St NW, Washington, DC 20006, USA", at: { latitude: 38.9060, longitude: -77.0382 }, kinds: ["starbucks", ...coffee], phone: "+1 202-555-0141" },
     { id: "qa-farragut-west-station", name: "Farragut West Station", address: "900 18th St NW, Washington, DC 20006, USA", at: { latitude: 38.9013, longitude: -77.0397 }, kinds: ["metro", "station", "subway"] },
+    { id: "qa-1-market-st-sf", name: "1 Market St", address: "1 Market St, San Francisco, CA 94105, USA", at: { latitude: 37.7941, longitude: -122.3951 }, kinds: [] },
   ],
   addresses: [{ id: "qa-address-1150-16th", formatted: "1150 16th St NW, Washington, DC 20036, USA", at: { latitude: 38.9071, longitude: -77.0368 } }],
 };

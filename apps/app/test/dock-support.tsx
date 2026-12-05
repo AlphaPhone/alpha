@@ -21,9 +21,15 @@ export async function closeAllDocks() {
   resetDocument();
 }
 
-export async function mountDock({ view = "Browser", withToast = false, flush, speech, over = scene() }: { view?: "Browser" | "Calendar" | "Home" | "Notes" | "Settings"; withToast?: boolean; flush?: (work: () => Promise<void> | void) => Promise<void>; speech?: AssistantProps["speech"]; over?: Scene } = {}) {
+const commsViews = ["Phone", "Messages", "Contacts"] as const;
+
+export async function mountDock({ view = "Browser", withToast = false, flush, speech, over = scene() }: { view?: "Browser" | "Calendar" | "Home" | "Notes" | "Settings" | typeof commsViews[number]; withToast?: boolean; flush?: (work: () => Promise<void> | void) => Promise<void>; speech?: AssistantProps["speech"]; over?: Scene } = {}) {
   const run = flush ?? (async (work: () => Promise<void> | void) => { await work(); });
-  const mounts = only("home", "assistant", "notice", "view:Browser", "view:Calendar", "view:Notes", "view:Settings");
+  const comms = commsViews.some((one) => one === view);
+  const mounts = [
+    ...only("home", "assistant", "notice", "view:Browser", "view:Calendar", "view:Notes", "view:Settings"),
+    ...(comms ? only("phone/stage", "view:Phone", "view:Messages", "view:Contacts") : []),
+  ];
   const world = { ...over, ...(speech?.onTalk ? { phone: true } : {}) };
   const alpha = boot(fakeWorld(world), mounts);
   const host = document.body.appendChild(document.createElement("div"));
@@ -45,8 +51,8 @@ export async function mountDock({ view = "Browser", withToast = false, flush, sp
     await runtime.runPromise(Effect.flatMap(Composer, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.slot === "Open"))));
   });
   await vi.waitFor(() => {
-    const hasAssistant = document.querySelector("section[aria-label='Ask Alpha']") !== null;
-    const hasHeader = view === "Home" || document.querySelector("header[data-host-chrome]") !== null;
+    const hasAssistant = document.querySelector(comms ? "[data-alpha-comms-dock]" : "section[aria-label='Ask Alpha']") !== null;
+    const hasHeader = comms || view === "Home" || document.querySelector("header[data-host-chrome]") !== null;
     const hasToast = !withToast || document.querySelectorAll("[data-host-chrome]").length >= 3;
     if (!hasAssistant || !hasHeader || !hasToast) throw new Error("dock not painted");
   }, { timeout: 10_000 });

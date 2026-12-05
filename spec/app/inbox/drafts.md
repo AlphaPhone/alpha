@@ -112,10 +112,14 @@ any or none of recipients, subject and text. A person the owner named in
 place of an address is looked up in the phone's contacts and joins the To
 line only when the phone returns one exact matching contact with one
 usable email address. The card under the reply names anyone left out.
-A lookup that returns after the owner left the view or changed accounts
-opens nothing. Where Inbox cannot take a draft
-(signed out, Gmail not connected, another draft open), nothing opens and
-the card says why and offers Inbox. Nothing is sent either way.
+A draft already open is a different message: it is set aside first, as
+the owner's Back sets it aside, and stays in Drafts. A lookup that
+returns after the owner left the view or changed accounts opens nothing.
+Where Inbox cannot take a draft (signed out, Gmail not connected, or an
+open draft that cannot be set aside: one the owner is asked to discard,
+one handed to a send, one the phone could not keep, or a full shelf),
+nothing opens and the card says why and offers Inbox. Nothing is sent
+either way.
 
 ```quint
 pure def canCompose(s: Composer, kind: L::Kind, account: int, others: int, files: int, mib: int): bool =
