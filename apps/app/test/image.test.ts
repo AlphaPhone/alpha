@@ -1703,7 +1703,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     product: "alpha_stallion_phone", device: "stallion", targetFingerprint: target.targetFingerprint, buildTimestamp: target.buildTimestamp,
   };
   const text = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
-  const zipped = (directory: string, name: string, entries: Record<string, string>) => {
+  const zipped = (directory: string, name: string, entries: Record<string, string | Buffer>) => {
     const root = join(directory, `${name}-entries`);
     for (const [entry, content] of Object.entries(entries)) {
       mkdirSync(join(root, entry, ".."), { recursive: true });
@@ -1721,6 +1721,25 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "META/liblz4.so": "incremental library",
       "SYSTEM/build.prop": "ro.system.build.type=user\n", "SYSTEM/bin/[": "tool", "SYSTEM/framework/arm64/boot@app.oat": "code",
     };
+    const firmware = "alpha-stallion-stock-firmware.avbmeta";
+    const firmwareEntry = `RADIO/${firmware}`;
+    const stock = readFileSync(place(`aosp/signing/stallion/${firmware}`));
+    const include = `--include_descriptors_from_image vendor/alphaphone/brand/image-features/verified-boot/${firmware}`;
+    const board = { ...admitted, [firmwareEntry]: stock, "META/misc_info.txt": `${misc}avb_vbmeta_args=--rollback_index 1791158400 ${include}\n` };
+    await Effect.runPromise(admitPixelTargetFiles(zipped(directory, "stock-firmware", board)));
+    for (const [name, entries] of [
+      ["missing-firmware", { ...admitted, "META/misc_info.txt": board["META/misc_info.txt"] }],
+      ["unreferenced-firmware", { ...admitted, [firmwareEntry]: stock }],
+      ["other-firmware", { ...board, [firmwareEntry]: Buffer.from(stock).fill(0, 0, 1) }],
+      ["shadowed-firmware", { ...board, [`IMAGES/${firmware}`]: stock }],
+      ["prebuilt-firmware", { ...board, [`PREBUILT_IMAGES/${firmware}`]: stock }],
+      ["flash-firmware", { ...board, "META/fastboot-info.txt": `flash firmware ${firmware}\n` }],
+      ["child-firmware", { ...board, "META/misc_info.txt": `${misc}avb_vbmeta_vendor_args=${include}\n` }],
+      ["firmware-twice", { ...board, "META/misc_info.txt": `${misc}avb_vbmeta_args=${include} ${include}\n` }],
+    ] as const) {
+      const result = await Effect.runPromiseExit(admitPixelTargetFiles(zipped(directory, name, entries)));
+      expect(Exit.isFailure(result) && Cause.squash(result.cause), name).toBeInstanceOf(ReleaseRefused);
+    }
     const portable = zipped(directory, "pixel-user", admitted);
     const contents = join(directory, "pixel-user-entries");
     symlinkSync("[", join(contents, "SYSTEM/bin/sh"));
@@ -1767,7 +1786,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     expect(osSign.ok ? "" : osSign.said).toContain("\"inputs\":false");
   });
 
-  it("signs from a build that keeps its keys and its phone's data, and from no build that replaces data or brings a hook", () => {
+  it("signs from a build that keeps its keys and its phone's data, and from no build that replaces data or brings a hook", async () => {
     const directory = scratch();
     const signers = 'name="Settings.apk" certificate="build/make/target/product/security/platform.x509.pem" private_key="build/make/target/product/security/platform.pk8"';
     const keptSigners = createHash("sha256").update('{"Settings.apk":{"certificate":"build/make/target/product/security/platform.x509.pem","private_key":"build/make/target/product/security/platform.pk8"}}').digest("hex");
@@ -1778,12 +1797,14 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/ab_partitions.txt": partitions, "META/apkcerts.txt": `${signers}\n`,
       "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`, ...more,
     });
-    const read = (zip: string) => osBuildOf(zip, plan, ours, ours.reviewedTargets[0]).build;
+    const read = async (zip: string) => (await osBuildOf(zip, plan, ours, ours.reviewedTargets[0])).build;
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
-    expect(read(build())).toEqual({ signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
-    expect(read(build({}, "system\nuserdata"))).toMatchObject({ dataPartitions: true });
-    expect(read(build({ "META/releasetools.py": "print()" }))).toMatchObject({ hooks: true });
-    expect(osBuildOf(build(), plan, { ...ours, avbKeyConfigurationSha256: digest("rotated") }, ours.reviewedTargets[0]).build.bootKeysKept).toBe(false);
+    expect(await read(build())).toEqual({ signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
+    expect(await read(build({}, "system\nuserdata"))).toMatchObject({ dataPartitions: true });
+    expect(await read(build({ "META/releasetools.py": "print()" }))).toMatchObject({ hooks: true });
+    expect((await osBuildOf(build(), plan, { ...ours, avbKeyConfigurationSha256: digest("rotated") }, ours.reviewedTargets[0])).build.bootKeysKept).toBe(false);
+    const unreviewed = build({ "META/misc_info.txt": "ab_update=true\navb_vbmeta_args=--include_descriptors_from_image other.avbmeta\n" });
+    await expect(read(unreviewed)).rejects.toThrow("enrolled RADIO file");
   });
 
   it("keeps no update its metadata says wipes or downgrades, nor one that no certificate signs whole", () => {
