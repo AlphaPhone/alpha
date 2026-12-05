@@ -169,6 +169,11 @@ drawn behind it; any other layer hides the page. The find bar, page history
 and leaving the Browser come after, in [Address](./address.md) and the
 [Shell](../shell/).
 
+For a normal Android tab that has committed a secure page, Ask Alpha can
+press Tabs and return with Back to page while the same tab and page visit
+remain current. This offer describes the two controls by their fixed labels
+and withholds the tab count, card titles, addresses and page content.
+
 ```quint
 pure def canCover(s: Browser, layer: Layer): bool = layer != Uncovered and layer != s.layer
 
