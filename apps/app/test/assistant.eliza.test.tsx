@@ -82,8 +82,12 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let workflows = false;
+  let view: "notes" | "workflows" | "files" = "notes";
   let prompts = false;
+  const draftName = "Reviewed Core folder";
+  const prepared: string[] = [];
+  const createdFolders: string[] = [];
+  let card: { title: string; detail: string } | undefined;
   const actions: unknown[] = [];
   const stopped: string[] = [];
   const replies: { id: string; kind: string; text?: string }[] = [];
@@ -96,12 +100,30 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         ready: async () => undefined,
         stopped: async ({ id }: { id: string }) => { stopped.push(id); },
         current: async (asked: { lease: string }) => ({ current: asked.lease === lease }),
-        review: () => new Promise((resolve) => { approve = resolve; }),
+        prepare: async (asked: { lease: string; label: string }) => {
+          if (asked.lease !== lease || asked.label !== "Create") return {};
+          const nonce = crypto.randomUUID();
+          prepared.push(nonce);
+          return { nonce, title: "Create folder", detail: `${draftName} in Documents` };
+        },
+        commit: async (asked: { lease: string; nonce: string }) => {
+          if (asked.lease !== lease || asked.nonce !== prepared.at(-1)) return { applied: false };
+          createdFolders.push(draftName);
+          lease = "";
+          return { applied: true };
+        },
+        review: (review: { title: string; detail: string }) => new Promise((resolve) => {
+          card = review;
+          approve = resolve;
+        }),
         reply: async (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); },
       };
     },
     AlphaOverlayHost: () => ({
-      getNativeScreen: async () => ({ screen: workflows ? {
+      getNativeScreen: async () => ({ screen: view === "files" ? {
+        view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
+        controls: [{ role: "button", label: "Create", consequence: "outward" }],
+      } : view === "workflows" ? {
         view: "workflows", layer: "workflows-filters", revision: actions.length + 1, lease, actionable: [0],
         controls: [
           { role: "option", label: "Prompts" },
@@ -115,7 +137,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         if (asked.lease !== lease) return { applied: false };
         actions.push(asked);
         lease = "";
-        if (workflows && asked.role === "button" && asked.label === "Prompts") prompts = true;
+        if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return { applied: false };
@@ -162,14 +184,37 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(next).toBeGreaterThan(abort);
     expect(actions).toHaveLength(2);
 
-    workflows = true;
+    view = "workflows";
     await prompt("available", "Press Prompts", { type: "screen_press", label: "Prompts" });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "available" && kind === "finished")?.text).toContain("Done."), 60_000);
     expect(prompts).toBe(true);
     await prompt("observed", "Press All types", { type: "screen_press", label: "All types" });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "observed" && kind === "finished")?.text).toBe("I can do that."), 60_000);
     expect(actions).toHaveLength(3);
-    expect(exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(3);
+    const receipts = () => exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200);
+    expect(receipts()).toHaveLength(3);
+
+    view = "files";
+    card = undefined;
+    await prompt("declined", "Press Create", { type: "screen_press", label: "Create" });
+    await onScreen(() => expect(card).toEqual({ title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
+    expect(createdFolders).toEqual([]);
+    approve?.({ approved: false });
+    await onScreen(() => expect(replies.some(({ id, kind }) => id === "declined" && kind === "finished")).toBe(true), 60_000);
+    expect(receipts()).toHaveLength(3);
+
+    card = undefined;
+    await prompt("reviewed", "Please press Create", { type: "screen_press", label: "Create" });
+    await onScreen(() => expect(card).toEqual({ title: "Create folder", detail: `${draftName} in Documents` }), 60_000);
+    expect(createdFolders).toEqual([]);
+    approve?.({ approved: true });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "reviewed" && kind === "finished")?.text).toContain("Done."), 60_000);
+    expect(createdFolders).toEqual([draftName]);
+    expect([...new Set(prepared)]).toHaveLength(2);
+    expect(receipts()).toHaveLength(4);
+    const reviewTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Please press Create"));
+    expect(reviewTurn?.asked).toContain("files-new-folder");
+    for (const privateValue of [draftName, ...prepared]) expect(reviewTurn?.asked).not.toContain(privateValue);
   } finally {
     unplug();
   }

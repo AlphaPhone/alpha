@@ -306,6 +306,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + (BuildConfig.ALPHA_CORE_HEADLESS ? "  { name: 'AlphaCoreScreen', methods: ["
                 + " { name: 'ready', rtype: 'promise' }, { name: 'current', rtype: 'promise' },"
                 + " { name: 'stopped', rtype: 'promise' },"
+                + " { name: 'prepare', rtype: 'promise' }, { name: 'commit', rtype: 'promise' },"
                 + " { name: 'review', rtype: 'promise' }, { name: 'reply', rtype: 'promise' },"
                 + " { name: 'addListener' }, { name: 'removeListener' } ]}," : "")
             + "  { name: 'ElizaActionJournal', methods: ["
@@ -610,6 +611,38 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 boolean live = enrollmentAdmitted(attachment) && (!options.has("lease")
                     || attachment.session().nativeScreen().hasLease(options.optString("lease")));
                 resolveCall(callId, jsonObject("current", live));
+            }
+            case "prepare" -> {
+                ScreenAttachment attachment = screenAttachment;
+                if (!enrollmentAdmitted(attachment)) {
+                    resolveCall(callId, new JSONObject());
+                } else {
+                    turn.prepared(null);
+                    attachment.session().nativeScreen().prepare(options.optString("lease"), options.optString("label"), preview -> {
+                        if (preview == null || !turn.current() || attachment != screenAttachment) {
+                            resolveCall(callId, new JSONObject());
+                            return;
+                        }
+                        try {
+                            JSONObject presentation = preview.reply();
+                            turn.prepared(preview);
+                            resolveCall(callId, presentation);
+                        } catch (JSONException invalid) {
+                            resolveCall(callId, new JSONObject());
+                        }
+                    });
+                }
+            }
+            case "commit" -> {
+                ScreenAttachment attachment = screenAttachment;
+                String nonce = options.optString("nonce");
+                if (!enrollmentAdmitted(attachment) || !turn.consumeReview(nonce)) {
+                    resolveCall(callId, jsonObject("applied", false));
+                } else {
+                    attachment.session().nativeScreen().commit(options.optString("lease"), nonce,
+                        applied -> resolveCall(callId, jsonObject("applied", applied)),
+                        () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
+                }
             }
             case "review" -> turn.review(options.optString("title"), options.optString("detail"),
                 approved -> resolveCall(callId, jsonObject("approved", approved)));

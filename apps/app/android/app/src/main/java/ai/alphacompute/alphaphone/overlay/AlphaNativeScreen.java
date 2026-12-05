@@ -83,7 +83,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record OfferedAction(DirectAction action, String controlId, String consequence, boolean disabled) {
+    private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled) {
         Bundle arguments(String value) {
             Bundle result = new Bundle();
             if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
@@ -113,7 +113,7 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
-                byControl.put(control, new OfferedAction(action, null, consequence(app, place, control), false));
+                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false));
                 revision = version;
                 layer = place;
             }
@@ -133,10 +133,13 @@ final class AlphaNativeScreen {
             }
             ThinNotesObservation.Offer offer = ThinNotesObservation.offer(profile, extras.getString(ThinNotesObservation.OFFER));
             if (offer == null) return null;
+            Map<String, String> review = ThinNotesObservation.reviewOffer(profile, offer, extras.getString(ThinNotesObservation.REVIEW_OFFER));
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             for (ThinNotesObservation.Control control : offer.controls()) {
+                String reviewId = "button".equals(control.role()) ? review.get(control.label()) : null;
                 byControl.put(new Control(control.role(), control.label()), new OfferedAction(
-                    control.id() == null ? null : action, control.id(), control.consequence(), control.disabled()));
+                    control.id() == null && reviewId == null ? null : action,
+                    control.id(), reviewId, control.consequence(), control.disabled()));
             }
             return new Offer(app.view(), offer.layer(), offer.revision(), byControl, text);
         }
@@ -163,18 +166,39 @@ final class AlphaNativeScreen {
         JSONObject reply() {
             try {
                 JSONArray actionable = new JSONArray();
+                JSONArray reviewable = new JSONArray();
                 int index = 0;
                 for (OfferedAction control : offer.actions().values()) {
-                    if (control.action() != null) actionable.put(index);
+                    if (control.reviewId() != null) reviewable.put(index);
+                    else if (control.action() != null) actionable.put(index);
                     index++;
                 }
                 return new JSONObject().put("screen", described(offer).put("lease", id)
-                    .put("actionable", actionable).put("text", offer.text()));
+                    .put("actionable", actionable).put("reviewable", reviewable).put("text", offer.text()));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
         }
     }
+
+    record ReviewPreview(String nonce, String title, String detail) {
+        static ReviewPreview parse(Bundle result) {
+            if (result == null || !"prepared".equals(result.getString(ThinNotesObservation.STATUS))) return null;
+            String nonce = result.getString(ThinNotesObservation.REVIEW_NONCE);
+            String title = result.getString(ThinNotesObservation.REVIEW_TITLE);
+            String detail = result.getString(ThinNotesObservation.REVIEW_DETAIL);
+            if (nonce == null || nonce.length() != 36 || !UUID.fromString(nonce).toString().equals(nonce)
+                || title == null || title.isBlank() || title.length() > 160
+                || detail == null || detail.isBlank() || detail.length() > 4_200) return null;
+            return new ReviewPreview(nonce, title, detail);
+        }
+
+        JSONObject reply() throws JSONException {
+            return new JSONObject().put("nonce", nonce).put("title", title).put("detail", detail);
+        }
+    }
+
+    private record Prepared(Lease lease, DirectAction action, String nonce) {}
 
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
     record Description(JSONObject metadata, BooleanSupplier current) {}
@@ -232,6 +256,7 @@ final class AlphaNativeScreen {
     private Target foreground;
     private volatile long foregroundGeneration;
     private Lease lease;
+    private Prepared prepared;
     private Runnable cancelRead;
     private Runnable cancelAction;
 
@@ -387,21 +412,78 @@ final class AlphaNativeScreen {
         }
     }
 
+    void prepare(String leaseId, String label, Consumer<ReviewPreview> reply) {
+        Lease offered = lease;
+        if (!hasLease(leaseId) || cancelAction != null || offered == null) {
+            reply.accept(null);
+            return;
+        }
+        prepared = null;
+        OfferedAction action = offered.offer().actions().get(new Control("button", label));
+        if (action == null || action.reviewId() == null || action.action() == null) {
+            reply.accept(null);
+            return;
+        }
+        Bundle arguments = new Bundle();
+        arguments.putString(ThinNotesObservation.PREPARE, action.reviewId());
+        dispatch(action.action(), arguments, result -> {
+            try {
+                ReviewPreview preview = hasLease(leaseId) && lease == offered ? ReviewPreview.parse(result) : null;
+                if (preview != null) prepared = new Prepared(offered, action.action(), preview.nonce());
+                reply.accept(preview);
+            } catch (RuntimeException malformed) {
+                reply.accept(null);
+            }
+        }, () -> reply.accept(null));
+    }
+
+    void commit(String leaseId, String nonce, Consumer<Boolean> reply, Runnable unconfirmed) {
+        Prepared pending = prepared;
+        if (pending == null || !pending.nonce().equals(nonce) || pending.lease() != lease
+            || !hasLease(leaseId) || cancelAction != null) {
+            reply.accept(false);
+            return;
+        }
+        prepared = null;
+        lease = null;
+        Bundle arguments = new Bundle();
+        arguments.putString(ThinNotesObservation.COMMIT, nonce);
+        dispatch(pending.action(), arguments, result -> completeAction(result, reply, unconfirmed), unconfirmed);
+    }
+
     void perform(JSONObject input, Consumer<Boolean> reply, Runnable unconfirmed) {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
         if (offered == null || operation == null || !offered.id().equals(operation.lease())
-            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.target())) {
+            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.target()) || cancelAction != null) {
             reply.accept(false);
             return;
         }
         lease = null;
+        prepared = null;
         OfferedAction action = offered.offer().actions().entrySet().stream()
             .filter(entry -> operation.names(entry.getKey())).map(Map.Entry::getValue).findFirst().orElse(null);
-        if (action == null || action.action() == null || action.disabled()) {
+        if (action == null || action.action() == null || action.reviewId() != null || action.disabled()) {
             reply.accept(false);
             return;
         }
+        dispatch(action.action(), action.arguments(operation.value()), result -> completeAction(result, reply, unconfirmed), unconfirmed);
+    }
+
+    private static void completeAction(Bundle result, Consumer<Boolean> reply, Runnable unconfirmed) {
+        String status;
+        try {
+            status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
+        } catch (RuntimeException malformed) {
+            unconfirmed.run();
+            return;
+        }
+        if ("applied".equals(status)) reply.accept(true);
+        else if ("refused".equals(status)) reply.accept(false);
+        else unconfirmed.run();
+    }
+
+    private void dispatch(DirectAction action, Bundle arguments, Consumer<Bundle> reply, Runnable unconfirmed) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelAction = null;
@@ -411,20 +493,11 @@ final class AlphaNativeScreen {
         cancelAction = timeout;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
         try {
-            session.performDirectAction(action.action(), action.arguments(operation.value()), signal, context.getMainExecutor(), result -> {
+            session.performDirectAction(action, arguments, signal, context.getMainExecutor(), result -> {
                 if (cancelAction != timeout) return;
                 handler.removeCallbacks(timeout);
                 cancelAction = null;
-                String status;
-                try {
-                    status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
-                } catch (RuntimeException malformed) {
-                    unconfirmed.run();
-                    return;
-                }
-                if ("applied".equals(status)) reply.accept(true);
-                else if ("refused".equals(status)) reply.accept(false);
-                else unconfirmed.run();
+                reply.accept(result);
             });
         } catch (RuntimeException unavailable) {
             if (cancelAction == timeout) runNow(timeout);
@@ -453,6 +526,7 @@ final class AlphaNativeScreen {
     private void invalidateOffer() {
         foregroundGeneration += 1;
         lease = null;
+        prepared = null;
         if (cancelRead != null) runNow(cancelRead);
     }
 

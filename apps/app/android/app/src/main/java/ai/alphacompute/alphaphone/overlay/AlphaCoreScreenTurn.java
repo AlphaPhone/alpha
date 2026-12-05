@@ -27,6 +27,8 @@ final class AlphaCoreScreenTurn {
     private final String stopRoute;
     private final String id = UUID.randomUUID().toString();
     final CompletableFuture<Result> result = new CompletableFuture<>();
+    private AlphaNativeScreen.ReviewPreview preparedReview;
+    private String approvedNonce;
 
     AlphaCoreScreenTurn(String conversation, String room, String text,
         BooleanSupplier current, Consumer<String> preview, Review review) throws JSONException {
@@ -59,7 +61,26 @@ final class AlphaCoreScreenTurn {
             choose.accept(false);
             return;
         }
-        review.show(title, detail, allowed -> choose.accept(allowed && current()));
+        AlphaNativeScreen.ReviewPreview prepared = preparedReview;
+        review.show(title, detail, allowed -> {
+            boolean approved = allowed && current();
+            if (approved && prepared != null && preparedReview == prepared
+                && prepared.title().equals(title) && prepared.detail().equals(detail)) {
+                approvedNonce = prepared.nonce();
+            }
+            choose.accept(approved);
+        });
+    }
+
+    void prepared(AlphaNativeScreen.ReviewPreview preview) {
+        preparedReview = preview;
+        approvedNonce = null;
+    }
+
+    boolean consumeReview(String nonce) {
+        if (!current() || approvedNonce == null || !approvedNonce.equals(nonce)) return false;
+        prepared(null);
+        return true;
     }
 
     void reply(JSONObject reply) {

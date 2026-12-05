@@ -1,5 +1,5 @@
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead } from "@elizaos/agent"
+import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall } from "@elizaos/agent"
 import { Agent, relayedAgent } from "../platform/agent.vibe"
 import { getNativeScreen, performNativeScreenAction } from "../platform/contextBridge.vibe"
 import { choicesDocument, preferenceKeys } from "../platform/preferenceDocuments.vibe"
@@ -14,6 +14,8 @@ module native {
     ready(): Promise<void>
     stopped(input: { id: string }): Promise<void>
     current(input: { id: string; lease: string }): Promise<{ current: boolean }>
+    prepare(input: { id: string; lease: string; label: string }): Promise<unknown>
+    commit(input: { id: string; lease: string; nonce: string }): Promise<{ applied: boolean }>
     review(input: { id: string; title: string; detail: string }): Promise<{ approved: boolean }>
     reply(input: { id: string; kind: "preview" | "finished" | "unavailable" | "failed"; text?: string }): Promise<void>
   }
@@ -47,6 +49,11 @@ schema CoreTurn {
 }
 
 const turn = Schema.decodeUnknownOption(CoreTurn)
+const preparedReview = Schema.decodeUnknownOption(Schema.Struct({
+  nonce: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
+  title: Schema.NonEmptyString.check(Schema.isMaxLength(160)),
+  detail: Schema.NonEmptyString.check(Schema.isMaxLength(4_200)),
+}))
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 
 effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
@@ -60,9 +67,17 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const visit = screenVisit(captured, input.text)
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
   let dispatched = false
-  const execute = (operation: ScreenOperation) => Effect.runPromise(effect {
+  let approvedReview: { readonly proposalId: string; readonly label: string; readonly nonce: string } | undefined
+  const execute = (operation: ScreenOperation, call: ExecutorCall) => Effect.runPromise(effect {
     if (dispatched || !(try tryPromise(current))) return refused
     dispatched = true
+    const bound = approvedReview
+    if (bound !== undefined) {
+      approvedReview = undefined
+      if (call.proposalId !== bound.proposalId || call.attemptId <= 0 || operation.type !== "screen_press" || operation.label !== bound.label) return refused
+      const receipt = tryPromise(() => port.commit({ id: input.id, lease: offer.lease, nonce: bound.nonce })) catch () => undefined
+      return receipt === undefined ? undefined : receipt.applied ? { kind: "applied" } as const : refused
+    }
     const target = { lease: offer.lease, label: operation.label }
     const applied = try performNativeScreenAction(operation.type === "screen_fill"
       ? { ...target, role: "field", value: operation.value }
@@ -90,17 +105,29 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const offers = try tryPromise(() => enrolled.offered(result.reply.userMessageId, result.reply.actionResults))
   if (offers.length !== 1 || !(try tryPromise(current))) return finished
   const proposal = offers[0]
-  if (proposal === undefined || screenRunNow(proposal.operation, false, visit) === "ControlNotRun" || proposal.expiresAt <= (try Clock.currentTimeMillis)) return finished
-  const checked = readOperation(proposal.operation)
-  const direct = proposal.direct && checked !== undefined && mayRunDirectly(checked, "NoBinding", true)
-    && (proposal.operation.type === "screen_press" || !askBeforeActing)
-    && screenRunNow(proposal.operation, false, visit) === "ControlRunsNow"
-  const approved = direct || (try tryPromise(() => port.review({ id: input.id, ...screenWords(proposal.operation, visit) }))).approved === true
+  if (proposal === undefined || proposal.expiresAt <= (try Clock.currentTimeMillis)) return finished
+  const operation = proposal.operation
+  const needsPreparation = operation.type === "screen_press" && offer.reviewable?.some((index) => {
+    const control = offer.controls[index]
+    return control?.role === "button" && control.label === operation.label && control.consequence !== undefined && !control.disabled
+  }) === true
+  const run = screenRunNow(operation, false, visit)
+  if (run === "ControlNotRun" && !needsPreparation) return finished
+  const prepared = needsPreparation
+    ? preparedReview(try tryPromise(() => port.prepare({ id: input.id, lease: offer.lease, label: operation.label })))
+    : Option.none()
+  if (needsPreparation && (Option.isNone(prepared) || !(try tryPromise(current)))) return finished
+  const words = Option.isSome(prepared) ? { title: prepared.value.title, detail: prepared.value.detail } : screenWords(operation, visit)
+  const checked = readOperation(operation)
+  const direct = !needsPreparation && proposal.direct && checked !== undefined && mayRunDirectly(checked, "NoBinding", true)
+    && (operation.type === "screen_press" || !askBeforeActing) && run === "ControlRunsNow"
+  const approved = direct || (try tryPromise(() => port.review({ id: input.id, ...words }))).approved === true
   if (!(try tryPromise(current)) || !(try tryPromise(enrolled.sameOwner))) return finished
   if (!approved) {
     try ignore(tryPromise(() => enrolled.decide(proposal.id, { digest: proposal.digest, approved: false })))
     return finished
   }
+  if (Option.isSome(prepared)) approvedReview = { proposalId: proposal.id, label: operation.label, nonce: prepared.value.nonce }
   const outcome = try tryPromise(() => enrolled.execute.approve(proposal, {
     live: true, nonsensitive: true, exact: true, forceReview: !direct, requestEligible: direct, reviewed: !direct,
   }))

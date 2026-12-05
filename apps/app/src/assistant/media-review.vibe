@@ -1017,7 +1017,7 @@ effect function enrolled(
 
 /** The same phone enrollment and receipt journal, limited to the active Core screen turn. */
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
-export effect function coreScreenEnrollment(runtime: Runtime, current: () => Promise<boolean>, executeScreen: (operation: ScreenOperation) => Promise<unknown>) {
+export effect function coreScreenEnrollment(runtime: Runtime, current: () => Promise<boolean>, executeScreen: (operation: ScreenOperation, call: ExecutorCall) => Promise<unknown>) {
   const offered = try Schema.decodeUnknownEffect(protocol)(try tryPromise(() => runtime.request(`${prefix}/capabilities`)))
   if (!offered.deviceActions.capabilities.includes(screenControlCapability) || !(try tryPromise(current))) return undefined
   const origin = "https://device.alpha.invalid"
@@ -1047,7 +1047,7 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
       const found = readOperation(value)?.operation
       return found !== undefined && isScreenOperation(found) ? found : undefined
     },
-    execute: async (operation) => (await current()) ? executeScreen(operation) : { kind: "refused", code: NOT_DISPATCHED },
+    execute: async (operation, call) => (await current()) ? executeScreen(operation, call) : { kind: "refused", code: NOT_DISPATCHED },
     readBack: () => Promise.resolve(undefined),
   })
   return {
