@@ -641,10 +641,10 @@ The packaged Phone and Messages views offer local Phone tab navigation and a Mes
 search draft. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. Browser can fill a blank tab's address and
 open a new tab through its own controls. On a current normal secure loaded
-tab, Edit address opens the local Address draft. Clear address empties it
-in place and Cancel editing returns to the same page. The screen offer
-withholds original and draft addresses, suggestions and page contents.
-The owner submits the address.
+tab, Edit address opens the local Address draft. Clear address empties the
+current draft in place on a blank or loaded tab. Cancel editing returns to
+the same tab and page, if any. The screen offer withholds original and draft
+addresses, suggestions and page contents. The owner submits the address.
 The loaded tab's switcher can open a new normal tab at its blank Address
 editor, with the previous tabs and their pages kept.
 The loaded Browser menu offers Close menu, which returns to the same page.

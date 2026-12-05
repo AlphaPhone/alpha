@@ -89,7 +89,7 @@ public final class ThinNotesObservation {
             boolean fileDetails = files && "files-preview-details".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
-            boolean browserAddress = "browser-loaded-address".equals(layer);
+            boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
             boolean browserMenu = "browser-menu".equals(layer);
             boolean browserFind = "browser-find".equals(layer);
@@ -122,7 +122,7 @@ public final class ThinNotesObservation {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
-                case "browser-loaded-address" -> "Edit address";
+                case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
                 case "browser-find" -> "Find in page";
