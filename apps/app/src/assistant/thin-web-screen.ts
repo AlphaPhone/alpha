@@ -119,7 +119,15 @@ function noteDraftConsequence(view: string, layer: string, { role, label }: Scre
   return role === "button" && label === "Back to notes" ? "destructive" : undefined;
 }
 
-function noteDraftValues(displayed: Displayed): string {
+function isMessageComposer(view: string, layer: string): boolean {
+  return (view === "slack" && layer === "slack-composer") || (view === "telegram" && layer === "telegram-composer");
+}
+
+function messageField({ control, element }: SeenControl): boolean {
+  return control.role === "field" && element instanceof HTMLTextAreaElement && element.placeholder === "Message";
+}
+
+function draftValues(displayed: Displayed): string {
   return JSON.stringify(displayed.controls.flatMap(({ control, element }) =>
     control.role === "field" && (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
       ? [{ label: control.label, value: element.value }] : []));
@@ -135,7 +143,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   let revision = 0;
   type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
   type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>;
-    readonly review: ReadonlyMap<string, ReviewTarget>; readonly notesDraft?: string };
+    readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string };
   let offered: Capture | undefined;
   let readback: { readonly id: string; readonly confirmed: (screen: Displayed) => boolean; readonly expires: number } | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
@@ -156,7 +164,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
       "data-alpha-sensitive", layerMarker, controlMarker, readinessMarker,
-      "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert"] });
+      "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "placeholder"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 
   const bridge: ThinWebScreenBridge = {
@@ -164,12 +172,15 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       leave();
       const displayed = current();
       if (!displayed) return null;
+      const messageComposer = isMessageComposer(wireView, displayed.layer);
+      if (messageComposer && (displayed.controls.length !== 1 || !displayed.controls.every(messageField))) return null;
       const labels = wireView === "notes" ? legacyNotesLabels(displayed) : undefined;
       const handles = new Map<string, Target>();
       const review = new Map<string, ReviewTarget>();
       const controls = displayed.controls.map((seen): OfferedControl => {
-        const { role, label, disabled } = seen.control;
-        const reviewed = noteDraftConsequence(wireView, displayed.layer, seen.control);
+        const { role, disabled } = seen.control;
+        const label = messageComposer ? "Message" : seen.control.label;
+        const reviewed = messageComposer ? "destructive" : noteDraftConsequence(wireView, displayed.layer, seen.control);
         const consequence = reviewed ?? seen.control.consequence;
         const action = actionOf(seen);
         const id = action ? host.crypto.randomUUID() : undefined;
@@ -189,9 +200,9 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
-      const notesDraft = wireView === "notes" && displayed.layer === "notes-editor" ? noteDraftValues(displayed) : undefined;
+      const draft = messageComposer || (wireView === "notes" && displayed.layer === "notes-editor") ? draftValues(displayed) : undefined;
       if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map(),
-        ...(notesDraft === undefined ? {} : { notesDraft }) };
+        ...(draft === undefined ? {} : { draft }) };
       return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
     },
     perform(id, value, reviewed) {
@@ -204,7 +215,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const live = screen?.controls.find(({ element }) => element === target.seen.element);
       const action = live && actionOf(live);
       if (!screen || !live || !action || !sameVisit(screen, capture)
-        || (target.ownerReview && noteDraftValues(screen) !== capture.notesDraft)
+        || (isMessageComposer(wireView, screen.layer) && !messageField(live))
+        || (target.ownerReview && draftValues(screen) !== capture.draft)
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
       if (action.kind === "fill") {

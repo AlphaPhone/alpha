@@ -1127,6 +1127,7 @@ function ChatFooter({
   draft,
   editing,
   replying,
+  thinDraft,
   onDraftChange,
   onClearEdit,
   onOpenAlpha,
@@ -1143,6 +1144,7 @@ function ChatFooter({
   draft: string;
   editing: { readonly id: number; readonly text: string } | undefined;
   replying: TelegramMessage | undefined;
+  thinDraft: boolean;
   onDraftChange: (value: string) => void;
   onClearEdit: () => void;
   onOpenAlpha: () => void;
@@ -1163,6 +1165,7 @@ function ChatFooter({
   return (
     <ChatComposer
       unified
+      thinDraftLayer={thinDraft ? "telegram-composer" : undefined}
       onSwapTarget={onOpenAlpha}
       onAttach={onOpenAttach}
       attachLabel="Attach media"
@@ -1489,6 +1492,9 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
     };
   }, [bindScroll, bindJumpScroller]);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
+  const thinDraft = shown.status?.auth.stage === "Authenticated" && composable && state.kind !== "BroadcastChannel"
+    && state.replyTo === 0 && editing === undefined && !attaching && !searchingInChat && profile === undefined
+    && forwarding === undefined && photoPreview === undefined && openedDocument === undefined && shown.proposal === undefined;
   const told = conversation.told;
   const headerSubtitle = handle ?? (state.kind !== "DirectMessage" || muted ? chatKindSubtitle(state.kind, saved, muted) : undefined);
   const canMessageProfile = profile !== undefined
@@ -1604,6 +1610,7 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
         draft={draft}
         editing={editing}
         replying={replying}
+        thinDraft={thinDraft}
         onDraftChange={setDraft}
         onClearEdit={() => setEditing(undefined)}
         onOpenAlpha={openAlpha}
@@ -1653,7 +1660,7 @@ export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   return (
     <>
       {shown.conversation.state.chat !== ""
-        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} />
+        ? <Chat key={`${shown.status.auth.account}:${shown.status.auth.credentialRev}:${shown.conversation.state.chat}`} runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} />
         : <Chats runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} onSignOut={() => setLeaving(true)} />}
       <ConfirmDialog
         open={leaving}

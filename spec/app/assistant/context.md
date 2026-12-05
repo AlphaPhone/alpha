@@ -558,6 +558,14 @@ editors, deletion, and review surfaces stay on the phone.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.
+The packaged Slack and Telegram apps can offer Message in the ordinary
+composer of the conversation open on the phone. Filling it replaces the
+unsent text through the field's own handler after review of the exact
+value. Review ends if the account, conversation, draft, or foreground
+visit changes. The offer carries only the field label. Account and
+conversation names, message history, typed values, thread and reply
+composers, edits, attachments, in-flight sends, and review panels stay on
+the phone.
 The packaged apps use the suite's exact application and view identity
 for these offers. The app marks the scope and the controls it can offer
 in that scope. The labels, roles, disabled state and consequence come

@@ -95,6 +95,8 @@ export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChan
   onFocusField?: () => void;
   /** Ref forwarded to the underlying `Textarea`. */
   fieldRef?: Ref<HTMLTextAreaElement>;
+  /** The standalone chat scope that can offer its ordinary message field after review. */
+  thinDraftLayer?: "slack-composer" | "telegram-composer";
   /**
    * Renders as the single unified floating dock pill (matching Alpha's Messages bar) and hides the resting Ask Alpha
    * pill underneath while keeping open Ask Alpha sheets visible.
@@ -133,6 +135,7 @@ export function ChatComposer({
   onTalk,
   onFocusField,
   fieldRef,
+  thinDraftLayer,
   unified = false,
   className,
   ...props
@@ -142,10 +145,12 @@ export function ChatComposer({
   const written = value.trim() !== "";
   const fieldLabel = label ?? placeholder ?? (target === "alpha" ? "Ask Alpha" : "Message");
   const swapLabel = targetSwapLabel ?? (target === "alpha" ? `Back to ${targetAvatar?.name ?? "chat"}` : "Ask Alpha");
+  const draftLayer = target === "chat" && !disabled && !sending && context === undefined && stagedDraft === undefined ? thinDraftLayer : undefined;
   return (
     <div
       ref={unified ? coversDock : undefined}
       data-alpha-unified-composer={unified ? "" : undefined}
+      data-alpha-thin-layer={draftLayer}
       className={cn(
         "flex shrink-0 flex-col gap-2 bg-background",
         unified
@@ -258,6 +263,7 @@ export function ChatComposer({
         ) : null}
         <Textarea
           ref={fieldRef}
+          data-alpha-thin-control={draftLayer === undefined ? undefined : ""}
           aria-label={fieldLabel}
           placeholder={placeholder}
           rows={1}
