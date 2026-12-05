@@ -21,6 +21,7 @@ type Port = {
   readonly open: () => Promise<void>;
   readonly admit: (current: PixelPublication, prior?: PixelPublication) => Promise<void>;
   readonly publish: (current: PixelPublication, observed?: PixelPublication) => Promise<void>;
+  readonly readback: (current: PixelPublication) => Promise<void>;
 };
 
 const digest = /^[0-9a-f]{64}$/;
@@ -74,6 +75,7 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     if (!prior || ota(prior.publication) !== sha || !await completed(prior)) throw mismatch();
     return prior.publication;
   };
+  let verified: string | undefined;
   const finish = async (claim: Claim, prior?: PixelPublication) => {
     const target = ota(claim.publication);
     await port.admit(claim.publication, prior);
@@ -91,6 +93,7 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     const live = await port.channel();
     if (live?.ota !== target || !isDeepStrictEqual(live.manifest, claim.publication.manifest)) throw mismatch();
     await receipts.create("published/" + target, { parent: claim.parent });
+    verified = target;
   };
   let live = await port.channel();
   let current: PixelPublication | undefined;
@@ -122,6 +125,7 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
   }
   if (current && parent === ota(incoming)) {
     if (!isDeepStrictEqual(current, incoming)) throw mismatch();
+    if (verified !== parent) await port.readback(current);
     return { sha256: parent };
   }
   await port.admit(incoming, current);

@@ -263,7 +263,7 @@ function bundleInputs({ pins, delivery, build, sign, manifest }: PixelPublicatio
   });
 }
 
-async function finalize(dir: string, root: string, publication: PixelPublication, checkOnly: boolean) {
+async function finalize(dir: string, root: string, publication: PixelPublication, operation: "check" | "publish" | "readback") {
   const input = bundleInputs(publication);
   const { pins } = publication;
   const { apk, avb, image, ota, source, version } = input;
@@ -290,9 +290,10 @@ async function finalize(dir: string, root: string, publication: PixelPublication
       const osTag = "alpha-os-" + input.buildNumber;
       const found = releaseFor(root, osTag, source);
       if (found) release = found;
-      else if (checkOnly) {
+      else if (operation === "check") {
         return { version, source, osCI: pixelSourceCI(source, verified), tag: osTag, signedOta: ota.sha256 };
       } else {
+        if (operation === "readback") throw new Error("The completed versioned Pixel release is missing");
         const posted = api("releases", { tag_name: osTag, target_commitish: source, name: "Alpha Pixel 10a " + input.buildNumber, draft: true });
         const created = releaseFor(root, osTag, source);
         if (!created?.draft || created.id !== posted.id) throw new Error("Could not create exact OS release draft");
@@ -300,6 +301,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
       }
     }
   }
+  if (operation === "readback" && release.draft) throw new Error("The completed versioned Pixel release is no longer public");
   const current = assets(release);
   const oldCI = current.some(a => a.name === bundleName && a.state === "uploaded") ? record(record(smallAsset(current, bundleName).data.pixel).ci) : undefined;
   const osCI = pixelSourceCI(source, verified, oldCI);
@@ -318,7 +320,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
       throw new Error("Conflicting release asset: " + item.name);
     }
   }
-  if (checkOnly) return { version, source, osCI, tag: release.tag, signedOta: ota.sha256 };
+  if (operation === "check") return { version, source, osCI, tag: release.tag, signedOta: ota.sha256 };
   await anonymous(ota.tag, { name: path.posix.basename(ota.url), bytes: ota.bytes, sha256: ota.sha256 });
   const space = await statfs(dir, { bigint: true });
   const needed = BigInt(apk.bytes + image.bytes + avb.bytes + (input.signedRecord?.bytes ?? 0) + Math.min(image.bytes, partBytes));
@@ -448,36 +450,38 @@ async function stableRollout(dir: string, root: string, incoming: PixelPublicati
     }
     return file;
   };
+  const downloads = async (current: PixelPublication, operation: "publish" | "readback", previous?: PixelPublication) => {
+    const work = await mkdtemp(path.join(dir, "publish-"));
+    try {
+      const input = bundleInputs(current);
+      const manifestFile = path.join(work, pointerName);
+      await writeFile(manifestFile, formatManifest(current.manifest), { flag: "wx" });
+      if (operation === "publish" && (await stablePointer(root))?.ota !== input.ota.sha256) {
+        let otaFile = incomingOta;
+        if (input.ota.sha256 !== incoming.manifest.sha256) {
+          await getObject(input.ota, work);
+          otaFile = path.join(work, input.ota.name);
+        }
+        const ledger = path.join(work, "os-run.json");
+        appTool("release.ts", ["os-publish", "--tag", stableTag, "--expected-pointer", previous ? hash(formatManifest(previous.manifest)) : "genesis",
+          "--manifest", manifestFile, "--ota", otaFile, "--run", ledger, "--execute"]);
+        if (input.ota.sha256 === incoming.manifest.sha256) await copyFile(ledger, path.join(path.dirname(incomingOta), "os-run.json"));
+      }
+      appTool("release.ts", ["os-status", "--tag", stableTag, "--manifest", manifestFile]);
+      await finalize(work, root, current, operation);
+    } finally { await rm(work, { recursive: true, force: true }); }
+  };
   return publishStable(incoming, {
     receipts: stablePublicationReceipts(storageToken), channel: () => stablePointer(root),
     open: () => openStable(root, bundleInputs(incoming).source),
     async admit(current, previous) {
       const work = await mkdtemp(path.join(dir, "preflight-"));
-      await finalize(work, root, current, true);
+      await finalize(work, root, current, "check");
       const file = await signedRecord(current);
       appTool("aosp.ts", ["publication-check", "--candidate", file, ...(previous ? ["--prior", await signedRecord(previous)] : [])]);
     },
-    async publish(current, previous) {
-      const work = await mkdtemp(path.join(dir, "publish-"));
-      try {
-        const input = bundleInputs(current);
-        const manifestFile = path.join(work, pointerName);
-        await writeFile(manifestFile, formatManifest(current.manifest), { flag: "wx" });
-        if ((await stablePointer(root))?.ota !== input.ota.sha256) {
-          let otaFile = incomingOta;
-          if (input.ota.sha256 !== incoming.manifest.sha256) {
-            await getObject(input.ota, work);
-            otaFile = path.join(work, input.ota.name);
-          }
-          const ledger = path.join(work, "os-run.json");
-          appTool("release.ts", ["os-publish", "--tag", stableTag, "--expected-pointer", previous ? hash(formatManifest(previous.manifest)) : "genesis",
-            "--manifest", manifestFile, "--ota", otaFile, "--run", ledger, "--execute"]);
-          if (input.ota.sha256 === incoming.manifest.sha256) await copyFile(ledger, path.join(path.dirname(incomingOta), "os-run.json"));
-        }
-        appTool("release.ts", ["os-status", "--tag", stableTag, "--manifest", manifestFile]);
-        await finalize(work, root, current, false);
-      } finally { await rm(work, { recursive: true, force: true }); }
-    },
+    publish: (current, prior) => downloads(current, "publish", prior),
+    readback: current => downloads(current, "readback"),
   });
 }
 
@@ -500,7 +504,7 @@ export const pixelBundleCommand = defineCommand({
       }
       if (flags["stable-ota"] && flags.check) throw new Error("Choose stable publication or a read-only check");
       return { ok: true, data: flags["stable-ota"] ? await stableRollout(dir, ctx.rootDir, input, path.resolve(ctx.cwd, flags["stable-ota"])) :
-        await finalize(dir, ctx.rootDir, input, flags.check) };
+        await finalize(dir, ctx.rootDir, input, flags.check ? "check" : "publish") };
     }
     finally { await rm(dir, { recursive: true, force: true }); }
   },

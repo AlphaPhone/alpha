@@ -147,6 +147,7 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
     const first = candidate(1), second = candidate(2), third = candidate(3), fourth = candidate(4);
     let live: PixelPublication | undefined;
     let fail = "";
+    let readbacks = 0;
     let bootstraps = 0;
     let enterRace: (() => void) | undefined;
     let raceBarrier: Promise<void> | undefined;
@@ -156,6 +157,10 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
       receipts: stablePublicationReceipts(() => "test-publisher"),
       channel: async () => live && { ota: String(live.manifest.sha256), manifest: live.manifest },
       open: async () => { bootstraps++; },
+      readback: async (current: PixelPublication) => {
+        readbacks++;
+        if (!seen.has(String(current.manifest.sha256))) throw new Error("The published download is missing");
+      },
       admit: async (next: PixelPublication, prior?: PixelPublication) => {
         if (raceBarrier && prior === undefined) throw new Error("Concurrent bootstrap was not expected");
         if (raceBarrier && raced < 2) {
@@ -192,6 +197,11 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
       await publishStable(fourth, port);
       expect(published).toEqual([1, 2, 3, 4]);
       await publishStable(fourth, port);
+      expect(readbacks).toBe(1);
+      seen.delete(String(fourth.manifest.sha256));
+      await expect(publishStable(fourth, port)).rejects.toThrow("The published download is missing");
+      expect(published).toEqual([1, 2, 3, 4]);
+      seen.add(String(fourth.manifest.sha256));
       expect(bootstraps).toBe(1);
       live = first;
       await expect(publishStable(candidate(5), port)).rejects.toThrow("protected publication history");

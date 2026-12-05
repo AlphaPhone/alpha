@@ -692,6 +692,12 @@ sys.exit(2)
       expect(downloaded.sort()).toEqual(["alpha-phone-1009.apk", "alpha-pixel10a-alpha.77.1-fastboot.zip", "alpha-release-bundle.json", "alpha-release-source.json", "avb_pkmd.bin", "release-record.json"]);
       expect((await execute()).code).toBe(0);
       expect(githubState().writes).toEqual(before);
+      put("github.json", { ...first, releases: first.releases.map(release => ({
+        ...release, assets: release.assets.filter(asset => asset.name !== "release-record.json"),
+      })) });
+      expect((await execute()).message).toContain("Incomplete public release");
+      expect(githubState().writes).toEqual(before);
+      put("github.json", first);
       prepare("78", { buildAttempt: "2", signAttempt: "3" });
       expect((await execute()).code).toBe(0);
       const final = githubState();
