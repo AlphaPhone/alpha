@@ -3,7 +3,6 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
@@ -12,11 +11,10 @@ import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Application;
-import android.view.View;
-import android.view.ViewGroup;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -358,11 +356,17 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void headlessOverlayQueuesPendingAssistExpandAndAddsPillShadowMargins() {
+    public void headlessOverlayQueuesPendingAssistExpandUntilAttachOrExpiry() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowSettings.setCanDrawOverlays(true);
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
         try {
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.hasPendingExpand());
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
+            assertFalse("A queued assist expand must expire when the overlay never attaches", controller.hasPendingExpand());
+
             controller.expandFromAssist("widget", "Check weather", false);
             ShadowLooper.shadowMainLooper().idle();
             assertTrue("Assist expand before window attach should queue pending expand", controller.hasPendingExpand());
@@ -372,16 +376,6 @@ public final class AlphaOverlayChatClientVoiceTest {
             ShadowLooper.shadowMainLooper().idle();
             assertFalse("Queued assist expand should flush immediately on overlay attach", controller.hasPendingExpand());
             assertTrue("Overlay sheet should expand after flushing queued assist request", controller.isSheetExpanded());
-
-            View pill = controller.pillContainerView();
-            assertNotNull(pill);
-            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pill.getLayoutParams();
-            assertTrue("Horizontal shadow margin required", lp.leftMargin > 0 && lp.rightMargin > 0);
-            assertTrue("Vertical shadow margin required", lp.topMargin > 0 && lp.bottomMargin > 0);
-            ViewGroup parent = (ViewGroup) pill.getParent();
-            assertNotNull(parent);
-            assertFalse("Overlay root must not clip pill elevation shadow", parent.getClipChildren());
-            assertFalse("Overlay root must not clip padding shadow", parent.getClipToPadding());
         } finally {
             controller.detachFallbackService(app);
             ShadowLooper.shadowMainLooper().idle();

@@ -14,7 +14,6 @@ import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { releaseBlockedByLicences } from "../gen/app__image__licences.ts";
 import { assertSafeZipEntry, buildTool, deployDisabled, keepGzipAssets } from "./apk-tools.ts";
-export { keepGzipAssets };
 import { inventory as licenceInventory } from "./licences.ts";
 import { localOcrAssets } from "./ocr-assets.ts";
 

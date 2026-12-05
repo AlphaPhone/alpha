@@ -71,6 +71,7 @@ public final class AlphaFloatingOverlayController implements
     private static final int PILL_SHADOW_INSET_BOTTOM_DP = 10;
     private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final long KEYGUARD_POLL_MS = 1_000L;
+    static final long PENDING_EXPAND_TTL_MS = 5_000L;
 
     private static final Set<String> ALWAYS_HIDE_PACKAGES = Set.of(
         "com.android.permissioncontroller",
@@ -133,6 +134,7 @@ public final class AlphaFloatingOverlayController implements
     private WindowManager.LayoutParams layoutParams;
     private OnBackInvokedCallback backInvokedCallback;
     private PendingExpand pendingExpand;
+    private final Runnable expirePendingExpand = this::clearPendingExpand;
 
     private LinearLayout pillContainer;
     private TextView pillLabel;
@@ -242,14 +244,18 @@ public final class AlphaFloatingOverlayController implements
                 return;
             }
             if (rootView == null) {
-                if (Settings.canDrawOverlays(appContext) || AlphaAccessibilityService.live() != null) {
-                    coreAssistVisit = null;
-                    pendingExpand = new PendingExpand(initialQuery, startVoice, visit);
-                    if (BuildConfig.ALPHA_CORE_HEADLESS && fallbackServiceHost == null && Settings.canDrawOverlays(appContext)) {
-                        AlphaFloatingOverlayService.start(appContext);
-                    }
-                } else {
+                boolean serviceComing = fallbackServiceHost == null && Settings.canDrawOverlays(appContext);
+                boolean hostComing = BuildConfig.ALPHA_CORE_HEADLESS && accessibilityHost == null
+                    && (serviceComing || AlphaAccessibilityService.live() != null);
+                if (!hostComing) {
                     endAssist();
+                    return;
+                }
+                coreAssistVisit = null;
+                queuePendingExpand(new PendingExpand(initialQuery, startVoice, visit));
+                if (serviceComing && !AlphaFloatingOverlayService.start(appContext)
+                    && AlphaAccessibilityService.live() == null) {
+                    clearPendingExpand();
                 }
                 return;
             }
@@ -257,10 +263,22 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
-    private void flushPendingExpandIfAttached() {
+    private void queuePendingExpand(PendingExpand request) {
+        pendingExpand = request;
+        mainHandler.postDelayed(expirePendingExpand, PENDING_EXPAND_TTL_MS);
+    }
+
+    private PendingExpand takePendingExpand() {
         PendingExpand queued = pendingExpand;
-        if (queued == null || rootView == null) return;
         pendingExpand = null;
+        mainHandler.removeCallbacks(expirePendingExpand);
+        return queued;
+    }
+
+    private void flushPendingExpandIfAttached() {
+        if (rootView == null) return;
+        PendingExpand queued = takePendingExpand();
+        if (queued == null) return;
         if (queued.visit() != null && !queued.visit().open()) {
             return;
         }
@@ -276,8 +294,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearPendingExpand() {
-        PendingExpand queued = pendingExpand;
-        pendingExpand = null;
+        PendingExpand queued = takePendingExpand();
         if (queued != null && queued.visit() != null) {
             queued.visit().dismiss();
         }
@@ -285,7 +302,7 @@ public final class AlphaFloatingOverlayController implements
 
     void endAssist(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
         if (pendingExpand != null && pendingExpand.visit() == visit) {
-            pendingExpand = null;
+            takePendingExpand();
             return;
         }
         if (coreAssistVisit != visit) return;
@@ -299,10 +316,6 @@ public final class AlphaFloatingOverlayController implements
 
     boolean isSheetExpanded() {
         return mode == Mode.SHEET;
-    }
-
-    View pillContainerView() {
-        return pillContainer;
     }
 
     private void endAssist() {
@@ -540,6 +553,7 @@ public final class AlphaFloatingOverlayController implements
             Log.i(TAG, "Attached native Ask Alpha overlay (windowType=" + windowType + ", navBottomPx=" + navBottomInsetPx + ")");
         } catch (RuntimeException failed) {
             Log.w(TAG, "Failed to attach floating overlay (windowType=" + windowType + "): " + failed.getMessage());
+            clearPendingExpand();
         }
     }
 
