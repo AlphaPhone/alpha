@@ -1014,6 +1014,8 @@ describe("Browser hit-test", () => {
     const library = { ...scene(), phone: true };
     const unindexedName = "Unindexed download.txt";
     library.files.stored.push({ volume: "primary", path: `Download/${unindexedName}`, directory: false, mimeType: "text/plain", size: 6, modified: 8, indexed: false });
+    const folderName = "Private download folder";
+    library.files.stored.push({ volume: "primary", path: `Download/${folderName}`, directory: true, mimeType: "", size: 0, modified: 4 });
     const paths = () => library.files.stored.map(({ volume, path }) => [volume, path]);
     const original = paths();
     const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
@@ -1080,15 +1082,22 @@ describe("Browser hit-test", () => {
     await actThin("Files options");
     const gridView = page.getByRole("menuitem", { name: "Grid view", exact: true });
     await expect.element(gridView).toBeEnabled();
+    const oldest = page.getByRole("menuitem", { name: "Oldest first", exact: true });
+    await expect.element(oldest).toBeEnabled();
     const gridOffer = thinOffer();
     const staleGrid = gridOffer?.controls.find(({ label }) => label === "Grid view");
+    const staleSort = gridOffer?.controls.find(({ label }) => label === "Oldest first");
     expect(staleGrid).toMatchObject({ role: "button", label: "Grid view", id: expect.any(String) });
-    expect(JSON.stringify(gridOffer)).not.toContain(unindexedName);
+    expect(staleSort).toMatchObject({ role: "button", label: "Oldest first", id: expect.any(String) });
+    expect(gridOffer?.controls.filter(({ label }) => /^(Name |Newest |Oldest |Largest |Smallest )/u.test(label)).map(({ label }) => label))
+      .toEqual(["Name A–Z", "Name Z–A", "Oldest first", "Largest first", "Smallest first"]);
+    expect(JSON.stringify(gridOffer)).not.toMatch(/Unindexed download\.txt|Private download folder|lease\.pdf|beach\.jpg/u);
     await userEvent.keyboard("{Escape}");
     const rootFolder = page.getByRole("navigation", { name: "Folder path", exact: true }).getByRole("button", { name: "Internal storage", exact: true });
     await rootFolder.click();
     await currentList.getByRole("button", { name: "Documents", exact: true }).click();
     await expect.element(currentList.getByRole("button", { name: "notes.txt", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(staleSort?.id ?? "")).toBe("refused");
     expect(thinBridge()?.perform(staleGrid?.id ?? "")).toBe("refused");
     expect(getComputedStyle(currentList.element()).display).toBe("block");
     await rootFolder.click();
@@ -1097,10 +1106,25 @@ describe("Browser hit-test", () => {
 
     const folderListing = currentList.element();
     const scroll = folderListing.parentElement;
-    const names = () => [...currentList.element().querySelectorAll("button[aria-label]")].map((button) => button.getAttribute("aria-label"));
+    const names = () => Array.from(currentList.element().children, (row) => row.querySelector("button[aria-label]")?.getAttribute("aria-label"));
     const namesBefore = names();
-    const callsBeforeLayout = library.files.calls.length;
+    const callsBeforeDisplay = library.files.calls.length;
     await actThin("Files options");
+    const displayOrders = [
+      ["Name A–Z", [folderName, "beach.jpg", "lease.pdf", unindexedName]],
+      ["Oldest first", [folderName, "lease.pdf", "beach.jpg", unindexedName]],
+      ["Name Z–A", [folderName, unindexedName, "lease.pdf", "beach.jpg"]],
+      ["Smallest first", [folderName, unindexedName, "lease.pdf", "beach.jpg"]],
+      ["Largest first", [folderName, "beach.jpg", "lease.pdf", unindexedName]],
+      ["Newest first", namesBefore],
+    ] as const;
+    for (const [name, expected] of displayOrders) {
+      await actThin(name);
+      expect([names(), currentList.element() === folderListing, currentList.element().parentElement === scroll]).toEqual([expected, true, true]);
+      await actThin("Files options");
+      await expect.element(page.getByRole("menuitem", { name, exact: true })).toHaveAttribute("aria-checked", "true");
+      expect(thinOffer()?.controls.find(({ label }) => label === name)).toBeUndefined();
+    }
     await actThin("Grid view");
     expect(getComputedStyle(currentList.element()).display).toBe("grid");
     expect([names(), currentList.element() === folderListing, currentList.element().parentElement === scroll]).toEqual([namesBefore, true, true]);
@@ -1108,7 +1132,7 @@ describe("Browser hit-test", () => {
     await actThin("List view");
     expect(getComputedStyle(currentList.element()).display).toBe("block");
     expect([names(), currentList.element() === folderListing, currentList.element().parentElement === scroll]).toEqual([namesBefore, true, true]);
-    expect(library.files.calls.slice(callsBeforeLayout)).toEqual([]);
+    expect(library.files.calls.slice(callsBeforeDisplay)).toEqual([]);
     await openFilter("Files options");
     await actThin("Filter", "unindexed download");
     await actThin("Apply filter");

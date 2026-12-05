@@ -206,6 +206,7 @@
     {"id":"files.apply-filter","area":"files","kind":"button","what":"Apply the visible standalone Files filter and report the finished search","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"files.clear-filter","area":"files","kind":"button","what":"Clear the applied standalone Files filter and restore the same unfiltered folder","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"files.standalone-folder-layout","area":"files","kind":"flow","what":"Switch Grid and List in the current standalone Files folder","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"files.standalone-folder-sort","area":"files","kind":"button","what":"Choose the visible sort order and direction in the current standalone Files folder","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"files.pdf-pages","area":"files","kind":"button","what":"Turn to the previous or next rendered page of the open standalone PDF","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"files.share","area":"files","kind":"flow","what":"Share a file after a review","cases":["notes-files.files-share-lease"],"journeys":["files.test.tsx"]},
     {"id":"files.move","area":"files","kind":"crud-update","resource":"file","what":"Move a file","cases":["notes-files.files-move-qa-folder"],"journeys":["files.test.tsx"]},
