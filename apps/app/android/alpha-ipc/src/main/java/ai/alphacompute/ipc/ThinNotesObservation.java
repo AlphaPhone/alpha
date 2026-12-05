@@ -92,6 +92,7 @@ public final class ThinNotesObservation {
             boolean browserAddress = "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
             boolean browserMenu = "browser-menu".equals(layer);
+            boolean browserFind = "browser-find".equals(layer);
             boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
             String settingsTitle = SETTINGS_GENERAL_CHILD_TITLES.get(layer);
@@ -99,8 +100,8 @@ public final class ThinNotesObservation {
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             if (fileFilter && !files) return null;
-            if (browserAddress && (!browser || controls.length() > 3)) return null;
-            if ((browserSwitcher || browserMenu) && (!browser || controls.length() > 2)) return null;
+            if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
+            if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (photoAlbum && (!photos || controls.length() > 1)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
@@ -120,6 +121,7 @@ public final class ThinNotesObservation {
                 case "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
+                case "browser-find" -> "Find in page";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "photos-album-grid" -> "Photo album";
@@ -141,7 +143,10 @@ public final class ThinNotesObservation {
                 if (browserAddress && !("field".equals(role) && "Address".equals(label))
                     && !("button".equals(role) && ("Clear address".equals(label) || "Cancel editing".equals(label)))) return null;
                 if (browserSwitcher && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
-                if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "Library, bookmarks and history".equals(label)))) return null;
+                if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "Find in page".equals(label)
+                    || "Library, bookmarks and history".equals(label)))) return null;
+                if (browserFind && !("field".equals(role) && "Find in page".equals(label))
+                    && !("button".equals(role) && "Close find in page".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
