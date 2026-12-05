@@ -1,7 +1,8 @@
-import { nativeApprovalNotices, workflowNoteOffer } from "../../fakes/workflows.ts";
 import type { AreaFlows } from "../flow.ts";
+import { awayAndBack } from "../steps.ts";
 import { agentActivity, control, field, openChat, send, shows, write } from "./assistant.ts";
 import { digestsPanel } from "./digests.ts";
+import { deviceNoteWorld, deviceNoticesPhone, startStatementDeviceReview } from "./workflows.ts";
 
 export const agent: AreaFlows = {
   area: "agent",
@@ -47,13 +48,7 @@ export const agent: AreaFlows = {
         await openChat(page);
         await page.waitForTimeout(2500);
         await capture.shot("Ask Alpha after Try again: still Messages did not load, Send still dimmed");
-        for (const state of ["hidden", "visible"]) {
-          await page.evaluate((shown) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => shown });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(1500);
-        }
+        await awayAndBack(page, 1500);
         await page.waitForTimeout(2000);
         await capture.shot("Alpha hidden and shown again: the conversation remembered, Send offered");
       },
@@ -130,25 +125,11 @@ export const agent: AreaFlows = {
       id: "workflow-phone-step",
       title: "A workflow takes a step on this phone, through the agent's workflow-device service",
       stories: ['spec/agent/index.md, "Story: Give the plugins the phone\'s device services, and say plainly which it cannot give yet"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        world.workflows.nativeNotices = nativeApprovalNotices();
-        void workflowNoteOffer(world.workflows, world.notes.owner).then((offer) => {
-          world.telephony.textReview = offer;
-        });
-      },
-      phone: (world) => {
-        world.workflows.nativeNotices = { posted: [], results: [], consumed: [], withdrawn: [], tap() {}, tapResult() {} };
-      },
+      world: deviceNoteWorld,
+      phone: deviceNoticesPhone,
       async run(capture) {
         const { page, world } = capture;
-        await capture.open("Workflows");
-        await page.getByRole("list", { name: "Workflows" }).getByRole("button", { name: /^Monthly statement/ }).click();
-        await page.getByRole("heading", { name: "Monthly statement", exact: true }).first().waitFor();
-        await page.getByRole("button", { name: "Run now" }).click();
-        await page.getByRole("button", { name: "Confirm run" }).click();
-        await page.getByRole("region", { name: "Run history" }).getByRole("button").first().click();
-        await page.getByRole("region", { name: "Review device action" }).waitFor({ timeout: 60_000 });
+        await startStatementDeviceReview(capture, () => capture.open("Workflows"));
         await capture.shot("the workflow's step on this phone, waiting for the owner");
         await page.getByRole("button", { name: "Approve device action" }).click();
         await page.getByRole("button", { name: "Approve device action" }).waitFor({ state: "detached" });
