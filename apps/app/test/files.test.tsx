@@ -1354,7 +1354,11 @@ describe("Files on a phone", () => {
     await fill("Name", "renamed-file.txt");
     const rename = seeScreen(document);
     if (rename === undefined) throw new Error("The rename card has no screen reading");
-    expect(JSON.stringify(describeScreen(rename, "files", 1)).includes("renamed-file.txt")).toBe(!secret);
+    const namedControls = describeScreen(rename, "files", 1).controls;
+    expect(namedControls).toEqual(secret ? [] : expect.arrayContaining([
+      expect.objectContaining({ label: "Name", role: "field", value: "renamed-file.txt" }),
+      expect.objectContaining({ label: "Rename", role: "button", consequence: "outward" }),
+    ]));
   });
 
   it('Navigates directly between Downloads, All files, Documents, and Trash via showPlace (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/files/index.md, "The top offers the Trash, which shows until the owner goes back or anywhere else")', async () => {

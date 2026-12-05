@@ -5,8 +5,8 @@ import { Dialog, DialogClose, DialogContent, type DialogContentProps, DialogTitl
 export type FilesCardProps = {
   /** Whether the card is showing; the parent keeps it. */
   open: boolean;
-  /** Keeps the portaled card and its facts out of screen descriptions. */
-  withheld?: boolean;
+  /** Withholds the card from screen descriptions, or admits its draft fields while requiring review of its confirm action. */
+  screen?: "withheld" | "draft";
   /** Called with `false` when Escape or a press on the dimmed page closes it. */
   onOpenChange: (open: boolean) => void;
   /** The card's heading and accessible name: what it asks or which item it is about. */
@@ -39,17 +39,18 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, withheld, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+  const draft = screen === "draft";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-screen-withheld={withheld ? "" : undefined} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
+      <DialogContent withAskAlpha={draft} data-screen-withheld={screen === "withheld" ? "" : undefined} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
         <DialogTitle className="mb-1.5 leading-field">{title}</DialogTitle>
         {message ? <p className="mb-3 text-base leading-chat wrap-anywhere text-muted-foreground">{message}</p> : null}
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
             {cancelLabel ? <DialogClose className={filesCardCancel}>{cancelLabel}</DialogClose> : null}
-            {confirmLabel ? <button type="button" className={filesCardConfirm} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
+            {confirmLabel ? <button type="button" className={filesCardConfirm} data-consequence={draft ? "outward" : undefined} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}
       </DialogContent>

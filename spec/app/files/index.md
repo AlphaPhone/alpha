@@ -944,6 +944,11 @@ pure def sometimesTheAgentFiltered(s: Files): bool = S::finding(s.search) == S::
 > copy, share or delete them, one change at a time, a deletion only after I
 > confirmed what goes, and the agent's request only as I approved it.
 
+The New folder and Rename dialogs keep Ask Alpha beside the Name field so
+the owner can change the draft. Creating or renaming through Ask Alpha needs
+review. The private file preview’s Rename dialog shares neither its contents
+nor its controls with Ask Alpha.
+
 ### A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows
 
 A share, move, deletion or new folder the agent proposes while Files is not

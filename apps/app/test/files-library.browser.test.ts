@@ -2,12 +2,17 @@ import { createScanPdf } from "@elizaos/plugin-files-client";
 import { Effect, ManagedRuntime, Option } from "effect";
 import { expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
 import { changeDraft, readDraft, type StoredPage } from "../src/files/scanStore.vibe";
 import { Documents } from "../src/platform/documents.vibe";
 import { Files } from "../src/platform/files.vibe";
 import { browserLibrary } from "../src/platform/library.vibe";
-import { closeAll, coverLifted, later, only, open } from "./alpha.tsx";
-import { scene } from "./fakes/scene.ts";
+import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 function choose(input: HTMLInputElement, file: File): void {
@@ -93,6 +98,66 @@ it("draws the selected PDF one page at a time", async () => {
     await expect(fetch(second.imageUri)).rejects.toThrow();
   } finally {
     await runtime.dispose();
+  }
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Fill a folder draft and review Create from its dialog (spec/app/files/index.md, "Story: Change my files")', async () => {
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const review = textReview(world.notes.owner, "fill-folder-draft", { type: "screen_fill", label: "Name", value: "Weekend plans" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+  const stored = () => world.files.stored.map(({ volume, path }) => ({ volume, path }));
+  const original = stored();
+  try {
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    await page.getByRole("button", { name: "Files tools", exact: true }).click();
+    await page.getByRole("menuitem", { name: "New folder", exact: true }).click();
+    const draft = page.getByRole("dialog", { name: "New folder", exact: true });
+    const name = draft.getByRole("textbox", { name: "Name", exact: true });
+    const dock = draft.getByRole("region", { name: "Ask Alpha", exact: true });
+    const composer = dock.getByRole("textbox", { name: "Message Alpha", exact: true });
+    const send = dock.getByRole("button", { name: "Send", exact: true });
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    await composer.fill("Fill Name with Weekend plans");
+    await expect.element(name).toHaveValue("");
+
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Filling the folder name."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await send.click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-folder-draft" })]);
+    await expect.element(name).toHaveValue("Weekend plans");
+    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "New folder", controls: expect.arrayContaining([
+      expect.objectContaining({ label: "Name", role: "field" }),
+    ]) } });
+    expect(stored()).toEqual(original);
+
+    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    world.ask.nextReplyChunks = ["Review creating the folder on your phone."];
+    world.ask.nextActions = () => {
+      alsoPending(review, "review-create-folder", { type: "screen_press", label: "Create" }, lastOwnerTurn(world).messageId);
+      return [directProposal("review-create-folder")];
+    };
+    await composer.fill("Press Create");
+    await send.click();
+    const approve = dock.getByRole("button", { name: "Approve", exact: true });
+    await expect.element(approve).toBeVisible();
+    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+      expect.objectContaining({ label: "Create", role: "button", consequence: "outward" }),
+    ]));
+    await dock.getByRole("button", { name: "Decline", exact: true }).click();
+    await expect.element(approve).not.toBeInTheDocument();
+    await expect.element(name).toHaveValue("Weekend plans");
+    await draft.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(draft).not.toBeInTheDocument();
+    expect(stored()).toEqual(original);
+  } finally {
+    await closeAll();
   }
 });
 
