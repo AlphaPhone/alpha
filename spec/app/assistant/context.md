@@ -621,7 +621,9 @@ ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
 held as typing does and submits nothing, and never into a read-only field,
 so the view's own handlers, and every guard of its machine, decide what
-happens.
+happens. A fill of a closed chooser uses its own selection handler for one
+unique, enabled option by its displayed name. The phone checks the value
+drawn by the same chooser before reporting the selection applied.
 
 A press or fill of a control that is not consequential, proposed for the
 owner's own message whose words name it or supply the text to fill, runs

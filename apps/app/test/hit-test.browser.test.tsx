@@ -1,3 +1,4 @@
+import { NOT_DISPATCHED } from "@elizaos/agent";
 import { Effect, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -34,8 +35,8 @@ function numericZIndex(element: Element | null): number {
 }
 
 describe("Browser hit-test", () => {
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  it('Asks from the Alarm editor and snooze choices (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it('Asks inside the alarm draft (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
@@ -97,7 +98,7 @@ describe("Browser hit-test", () => {
     expect(draftComposer.element()).toBe(sameComposer);
     const draftLabel = alarm.getByRole("textbox", { name: "Alarm label", exact: true });
     const draftMinute = alarm.getByLabelText("Selected minute", { exact: true });
-    const askFrom = async (at: typeof draftDock, id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>) => {
+    const askFrom = async (at: typeof draftDock, id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>, outcome: "applied" | "failed" = "applied") => {
       const count = review.receipts.length;
       const prompt = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
       world.ask.nextReplyChunks = ["Changing the alarm draft."];
@@ -108,7 +109,9 @@ describe("Browser hit-test", () => {
       await at.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(prompt);
       await at.getByRole("button", { name: "Send", exact: true }).click();
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
-      expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
+      expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id,
+        ...(outcome === "failed" ? { code: NOT_DISPATCHED } : {}),
+      });
       return world.ask.metadata?.at(-1);
     };
     const alarmScreen = { view: "clock", layer: "New alarm" };
@@ -139,6 +142,14 @@ describe("Browser hit-test", () => {
     ]) } });
     await expect.element(soundChoices).not.toBeInTheDocument();
     await expect.element(sound).toHaveTextContent("Chime");
+    const closedSound = await askFrom(draftDock, "fill-alarm-sound", { type: "screen_fill", label: "Alarm sound", value: "Pulse" });
+    expect(closedSound).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
+      expect.objectContaining({ role: "field", label: "Alarm sound", value: "Chime" }),
+    ]) } });
+    await expect.element(sound).toHaveTextContent("Pulse");
+    await expect.element(soundChoices).not.toBeInTheDocument();
+    await askFrom(draftDock, "refuse-alarm-sound-prefix", { type: "screen_fill", label: "Alarm sound", value: "Ra" }, "failed");
+    await expect.element(sound).toHaveTextContent("Pulse");
     await expect.element(draftLabel).toHaveValue("Morning walk");
     expect(world.clock.alarms).toEqual([]);
     await alarm.getByRole("button", { name: "Cancel", exact: true }).click();

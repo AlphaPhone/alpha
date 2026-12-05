@@ -1,5 +1,6 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
+import { fillNamedChoice } from "@repo/ui"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
@@ -194,6 +195,13 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
+    const choice = fillNamedChoice(target.element, operation.value)
+    if (choice !== undefined) {
+      if (choice.kind === "refused") return refused
+      try sleep(Duration.millis(settleMillis))
+      const selected = Effect.try(choice.selected) catch () => false
+      return selected && named(operation, visit)?.target.element === target.element ? { kind: "applied" } as const : undefined
+    }
     if (!fillElement(target.element, operation.value)) return refused
   } else if (setting !== null) {
     if (confirmPress === undefined) return refused

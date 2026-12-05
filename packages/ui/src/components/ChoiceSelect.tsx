@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useRef } from "react";
+import { type KeyboardEvent, useCallback, useRef } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "../lib/cn.ts";
 import { choiceField, floatingRow } from "../lib/styles.ts";
@@ -17,6 +17,46 @@ export interface ChoiceSelectProps {
   readonly choices: readonly Choice[];
   readonly onValueChange: (value: string) => void;
   readonly className?: string;
+}
+
+interface ChoiceField {
+  readonly owner: object;
+  readonly value: string;
+  readonly choices: readonly Choice[];
+  readonly choose: (choice: Choice) => void;
+}
+
+type ChoiceFill = { readonly kind: "refused" } | { readonly kind: "started"; readonly selected: () => boolean };
+
+const choiceFields = new WeakMap<HTMLButtonElement, ChoiceField>();
+
+const choiceWords = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
+
+function choiceNamed(choices: readonly Choice[], label: string): Choice | undefined {
+  const words = choiceWords(label);
+  if (words === "") return undefined;
+  const matches = choices.filter((choice) => choiceWords(choice.label) === words);
+  const [choice] = matches;
+  return choice !== undefined && matches.length === 1 && !choice.disabled
+    && choices.filter(({ value }) => value === choice.value).length === 1 ? choice : undefined;
+}
+
+/** Selects the one enabled choice named in a closed chooser through its owner. Checks the committed selection after rendering. @throws {never} */
+export function fillNamedChoice(element: HTMLElement, label: string): ChoiceFill | undefined {
+  if (!(element instanceof HTMLButtonElement)) return undefined;
+  const field = choiceFields.get(element);
+  if (field === undefined) return undefined;
+  const choice = choiceNamed(field.choices, label);
+  if (choice === undefined || !element.isConnected || element.disabled || element.getAttribute("aria-expanded") !== "false") return { kind: "refused" };
+  field.choose(choice);
+  return {
+    kind: "started",
+    selected: () => {
+      const drawn = choiceFields.get(element);
+      return element.isConnected && element.getAttribute("aria-expanded") === "false" && drawn?.owner === field.owner
+        && drawn.value === choice.value && choiceNamed(drawn.choices, label)?.value === choice.value;
+    },
+  };
 }
 
 interface Typeahead {
@@ -47,13 +87,20 @@ function focus(option: HTMLButtonElement | undefined) {
 
 /** A named choice that opens its own dialog and can offer the current Ask Alpha composer beside the options. */
 export function ChoiceSelect({ id, label, value, choices, onValueChange, className }: ChoiceSelectProps) {
+  const owner = useRef({});
   const listRef = useRef<HTMLDivElement>(null);
   const typedRef = useRef({ text: "", at: 0 });
   const selected = choices.find((choice) => choice.value === value);
   const available = choices.filter((choice) => !choice.disabled);
   const first = selected && !selected.disabled ? selected : available[0];
   const enabledButtons = () => Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>("button[role='option']:not(:disabled)") ?? []);
-  const choose = (choice: Choice) => { if (choice.value !== value) onValueChange(choice.value); };
+  const choose = useCallback((choice: Choice) => { if (choice.value !== value) onValueChange(choice.value); }, [value, onValueChange]);
+  const register = useCallback((trigger: HTMLButtonElement | null) => {
+    if (trigger === null) return undefined;
+    const field = { owner, value, choices, choose };
+    choiceFields.set(trigger, field);
+    return () => { if (choiceFields.get(trigger) === field) choiceFields.delete(trigger); };
+  }, [owner, value, choices, choose]);
   const readKeys = (event: KeyboardEvent) => {
     const next = keyText(event, typedRef.current);
     if (next !== undefined) typedRef.current = next;
@@ -90,7 +137,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
   return (
     <Dialog onOpenChange={() => { typedRef.current = { text: "", at: 0 }; }}>
       <DialogTrigger asChild>
-        <button id={id} type="button" role="combobox" aria-label={label} onKeyDown={triggerKeys}
+        <button ref={register} id={id} type="button" role="combobox" aria-label={label} onKeyDown={triggerKeys}
           className={cn(choiceField, "flex h-12 items-center justify-between gap-2 text-left", className)}>
           <span className="truncate">{selected?.label}</span>
           <ChevronDown aria-hidden className="size-5 shrink-0 text-muted-foreground" />
