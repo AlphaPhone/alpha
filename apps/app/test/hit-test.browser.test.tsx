@@ -378,6 +378,30 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   });
 
+  // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
+  it('Chooses a standalone Calendar date (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+    world.calendar.granted = true;
+    const begins = dayStart(civilDay(new Date(2026, 11, 8, 8).getTime())) + 9 * 3_600_000;
+    world.calendar.phoneEvents.push({ id: "date-proof", calendarId: "local", title: "December date fixture", begin: begins, end: begins + 3_600_000, allDay: false, recurring: false });
+    await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    await expect.element(page.getByRole("button", { name: "Choose date: November", exact: true })).toBeEnabled();
+    await actThin("Choose date: November");
+    const chooser = page.getByRole("dialog", { name: "Choose calendar date", exact: true });
+    await expect.element(chooser).toBeVisible();
+    expect(thinOffer()?.layer).toBe("calendar-date");
+    await actThin("Calendar year", "2027");
+    await expect.element(chooser.getByRole("combobox", { name: "Calendar year", exact: true })).toHaveValue("2027");
+    await actThin("Calendar year", "2026");
+    await actThin("Calendar month", "December");
+    await expect.element(chooser.getByRole("combobox", { name: "Calendar month", exact: true })).toHaveValue("11");
+    await actThin("Tuesday December 8");
+    await expect.element(chooser).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /^December date fixture,/ })).toBeVisible();
+    expect(world.calendar.phoneEvents).toHaveLength(1);
+  });
+
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
     await page.viewport(390, 844);

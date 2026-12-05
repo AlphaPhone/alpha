@@ -36,6 +36,8 @@ export type CalendarMonthPanelProps = Omit<ComponentProps<"div">, "children"> & 
   onClose: () => void;
   /** Returns keyboard focus to the opener once the panel closes. */
   onRestoreFocus?: () => void;
+  /** Standalone screen scope after picking a day or closing the chooser. */
+  closeLayer?: string;
   /** The weeks of the month shown, Monday first. */
   days: ReadonlyArray<CalendarMonthDay>;
   /** Under the grid: the layouts and what else the calendar offers. */
@@ -45,7 +47,7 @@ export type CalendarMonthPanelProps = Omit<ComponentProps<"div">, "children"> & 
 };
 
 /** The month dialog under Calendar's title: choose a month and a year, step through months, and pick a day. */
-export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear, onPrevious, onNext, onClose, onRestoreFocus, days, wide, className, children, ...props }: CalendarMonthPanelProps) {
+export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear, onPrevious, onNext, onClose, onRestoreFocus, closeLayer, days, wide, className, children, ...props }: CalendarMonthPanelProps) {
   const select = cn(focusRing, "min-h-11 min-w-0 rounded-sm border-0 bg-transparent text-lead leading-plain text-foreground");
   const icon = cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent [&_svg]:size-5.5");
   return (
@@ -60,19 +62,19 @@ export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear
         <DialogTitle className="sr-only">Choose calendar date</DialogTitle>
         <div className="min-h-0 overflow-auto overscroll-contain">
           <div className="mb-3 flex items-center gap-1">
-            <select aria-label="Calendar month" value={month} onChange={(event) => onMonth(Number(event.target.value))} className={cn(select, "flex-1")}>
+            <select aria-label="Calendar month" data-alpha-thin-control={closeLayer === undefined ? undefined : ""} value={month} onChange={(event) => onMonth(Number(event.target.value))} className={cn(select, "flex-1")}>
               {months.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
             </select>
-            <select aria-label="Calendar year" value={year} onChange={(event) => onYear(Number(event.target.value))} className={cn(select, "w-auto min-w-18.5")}>
+            <select aria-label="Calendar year" data-alpha-thin-control={closeLayer === undefined ? undefined : ""} value={year} onChange={(event) => onYear(Number(event.target.value))} className={cn(select, "w-auto min-w-18.5")}>
               {years.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
             </select>
             <button type="button" aria-label="Previous month" onClick={onPrevious} className={icon}><ChevronLeft aria-hidden /></button>
             <button type="button" aria-label="Next month" onClick={onNext} className={icon}><ChevronRight aria-hidden /></button>
-            <DialogClose className={icon} aria-label="Close month"><X aria-hidden /></DialogClose>
+            <DialogClose className={icon} aria-label="Close month" data-alpha-thin-control={closeLayer}><X aria-hidden /></DialogClose>
           </div>
           <div className="grid grid-cols-7 gap-y-0.5">
             {days.map((day) => (
-              <button key={day.key} type="button" aria-label={day.label} aria-current={day.selected ? "date" : undefined} disabled={!day.onPick} onClick={day.onPick}
+              <button key={day.key} type="button" aria-label={day.label} aria-current={day.selected ? "date" : undefined} disabled={!day.onPick} onClick={day.onPick} data-alpha-thin-control={closeLayer}
                 className={cn(focusRing, "flex flex-col items-center gap-0.5 rounded-lg py-0.5 disabled:cursor-default")}>
                 <span className={cn("flex size-9.5 items-center justify-center rounded-full text-sm leading-plain font-semibold",
                   day.today ? "bg-alpha text-alpha-foreground" : day.selected && "ring-[1.5px] ring-foreground ring-inset", day.outside && !day.today && "text-muted-foreground")}>{day.date}</span>
