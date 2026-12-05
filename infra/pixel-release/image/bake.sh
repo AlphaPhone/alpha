@@ -23,9 +23,9 @@ have() {
 same() {
   local field=$1 first value
   shift
-  first=$("$field" "$1")
+  first=$("$field" "$1") || return 1
   for commit in "$@"; do
-    value=$("$field" "$commit")
+    value=$("$field" "$commit") || return 1
     [[ "$value" == "$first" ]] || { echo "Pixel product $commit differs from controller $1 in $field ($value, $first)" >&2; exit 1; }
   done
   printf '%s\n' "$first"
