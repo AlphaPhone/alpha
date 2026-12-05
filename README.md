@@ -162,6 +162,11 @@ loaded HTTPS page. It also opened the address editor, filled Address, cleared
 it and cancelled back to the loaded page. The resident received the menu,
 Library and address-editor control labels. These journeys check the rendered
 control or view after each action.
+With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
+opened Edit address on an existing blank tab, filled the Address field, and
+cleared it through the visible controls. It named the open panel and its
+Address, Clear address, and Cancel editing controls. Cancel editing returned
+to the same blank tab with the original tab count and no page load.
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core.
 On Android, a text-only manual Workflows run finished with its expected
