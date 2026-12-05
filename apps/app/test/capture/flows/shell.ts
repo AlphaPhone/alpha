@@ -57,7 +57,7 @@ export async function hold(page: Page, target: Locator, duration = 1300) {
 }
 
 /** Settings' Display page, opened from Home. */
-async function display(page: Page, open: (app: string) => Promise<void>) {
+export async function display(page: Page, open: (app: string) => Promise<void>) {
   await open("Settings");
   await page.getByRole("button", { name: /^General/ }).first().click();
   await page.getByRole("button", { name: /^Display/ }).first().click();

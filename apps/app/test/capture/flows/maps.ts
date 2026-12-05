@@ -5,7 +5,8 @@ import { cloudPlace, cloudRoute, gallery, harbour } from "../../fakes/maps.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
-import { asLauncher, hidden } from "./camera.ts";
+import { hidden } from "./camera.ts";
+import { asLauncher } from "./shell.ts";
 
 const start = { latitude: 43.73, longitude: 7.42 };
 

@@ -6,7 +6,7 @@ import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
 import { control } from "./assistant.ts";
 import { addToHome } from "./clock.ts";
 import { steady } from "./kit.ts";
-import { away } from "./shell.ts";
+import { away, display } from "./shell.ts";
 
 const earlier = 'spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"' as const;
 
@@ -534,15 +534,12 @@ export const platform: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, open, press } = capture;
-        const display = async () => {
-          await open("Settings");
-          await page.getByRole("button", { name: /^General/ }).first().click();
-          await page.getByRole("button", { name: /^Display/ }).first().click();
-          await page.getByRole("group", { name: "Text size" }).waitFor();
+        const showDisplay = async () => {
+          await display(page, open);
           await page.waitForTimeout(800);
         };
         await shot("Home in the dark theme the earlier Alpha kept");
-        await display();
+        await showDisplay();
         await shot("Display: Dark, as it was");
         await press("home");
         await homeOf(page).first().waitFor();
@@ -560,7 +557,7 @@ export const platform: AreaFlows = {
         await shot("Maps: the places the earlier Alpha saved, Office and Grandma");
         await press("home");
         await homeOf(page).first().waitFor();
-        await display();
+        await showDisplay();
         await page.getByRole("radio", { name: "Light" }).or(page.getByRole("button", { name: "Light", exact: true })).first().click();
         await page.waitForTimeout(1500);
         await shot("Light chosen since");

@@ -43,3 +43,10 @@ export const accountPerUser = (world: PhoneWorld) => {
     },
   };
 };
+
+export const selectPicture = (world: PhoneWorld) => {
+  world.photos.selectedPicture = (picture) => {
+    const found = world.photos.rows.find((one) => one.id === picture.id);
+    return Promise.resolve({ name: found?.name ?? "Photo.png", mimeType: "image/png", size: 68, dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=" });
+  };
+};

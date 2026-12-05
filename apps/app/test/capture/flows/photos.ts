@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import type { Scene } from "../../fakes/scene.ts";
 import type { textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
+import { selectPicture } from "../steps.ts";
 import { proposes as reviewProposed, reviewed } from "./notes.ts";
 
 const picture = (name: string) => path.resolve(import.meta.dirname, "../../fakes/img", name);
@@ -1331,12 +1332,7 @@ export const photos: AreaFlows = {
       id: "share",
       title: "Share, use and delete what I am looking at",
       stories: ['spec/app/photos/viewer.md, "Story: Share what I am looking at"'],
-      phone: (world) => {
-        world.photos.selectedPicture = (picture) => {
-          const found = world.photos.rows.find((one) => one.id === picture.id);
-          return Promise.resolve({ name: found?.name ?? "Photo.png", mimeType: "image/png", size: 68, dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=" });
-        };
-      },
+      phone: selectPicture,
       async run(capture) {
         const { page, shot, onPhone } = capture;
         await answered(capture);

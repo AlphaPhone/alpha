@@ -5,7 +5,7 @@ import type { Page } from "playwright";
 import { letter } from "../../fakes/inbox.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { awayAndBack } from "../steps.ts";
+import { awayAndBack, selectPicture } from "../steps.ts";
 
 const list = (page: Page) => page.locator("ul[aria-label='Email messages']");
 const row = (page: Page, subject: string) => list(page).locator("button").filter({ has: page.locator("[data-inbox-subject]", { hasText: subject }) }).first();
@@ -1775,16 +1775,13 @@ const flows: Flow[] = [
     title: "A photo handed to Inbox, a file too large, and Contacts not allowed",
     stories: ['spec/app/inbox/adding.md, "Story: Add files and people to my draft"', 'spec/app/inbox/drafts.md, "Story: Write a message"'],
     phone: (world) => {
-      world.photos.selectedPicture = (picture) => {
-        const found = world.photos.rows.find((one) => one.id === picture.id);
-        return Promise.resolve({ name: found?.name ?? "Photo.png", mimeType: "image/png", size: 68, dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=" });
-      };
       Object.defineProperty(world.telephony, "contacts", { get: () => false, set: () => undefined, configurable: true });
       const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=";
       world.photos.rows.unshift({ ...world.photos.rows[0], id: "m:external_primary:i:99", name: "Site visit.png", owned: true, kind: "image", image: pixel, date: Date.now() - 60_000, width: 1200, height: 800, size: 240_000, revision: "rev-image-99", mutationRevision: "rev-image-99" });
     },
     async run(capture) {
       const { page, shot } = capture;
+      await capture.onPhone(selectPicture);
       await capture.open("Photos");
       await page.getByRole("button", { name: "Site visit.png" }).first().click();
       await named(page, "Photo actions").click();
