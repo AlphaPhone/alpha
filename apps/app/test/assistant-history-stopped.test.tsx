@@ -12,8 +12,9 @@ import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { Agent } from "../src/platform/index.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, later, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, later, open, press, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
+import { submitTyped } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
@@ -34,9 +35,7 @@ const stored = () => Array.from(document.querySelectorAll("section[aria-label='A
 /** Write `text` in the composer and send it, as the owner does. */
 async function send(alpha: Alpha, runtime: ReturnType<typeof assistant.runtime>, text: string) {
   await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free" && !s.unsettled);
-  await fill("Message Alpha", text);
-  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
-  await press("Send");
+  await submitTyped(alpha, runtime, text);
 }
 
 /** Stop the reply being written, as the owner does, and wait for the check of the stopped reply to end. */

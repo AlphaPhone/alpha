@@ -65,19 +65,24 @@ interface AgentNoticesPlugin {
   addListener(event: "noticeOpen", listener: () => void): Promise<{ remove(): Promise<void> }>
 }
 
+interface PendingNotice<App extends NoticeLink["app"]> {
+  readonly link: NoticeLinkFor<App>
+  takeIf<R>(admit: boolean!!R): boolean!!R
+}
+
 /** The phone's taps on the agent's notices: each app takes the newest one that is about it. */
 export service AgentNoticeTaps {
   /** Says a tap may be waiting, once as soon as it listens and again on each tap. */
   readonly changed: Stream.Stream<void>
-  /** Takes the newest tap for this app after the shell admits it, if its token still matches. */
-  take<App extends NoticeLink["app"]>(app: App, admit: boolean!!): (NoticeLinkFor<App> | undefined)!!
+  /** The latest tap for this app, acknowledged only when its token still matches and its destination accepts it. */
+  pending<App extends NoticeLink["app"]>(app: App): (PendingNotice<App> | undefined)!!
 }
 
 export const phoneAgentNoticeTaps = Layer.effect(AgentNoticeTaps, effect {
   const host = () => plugin<AgentNoticesPlugin>("AlphaAgentNotices")
-  if (!registered("AlphaAgentNotices")) return { changed: Stream.empty, take: () => succeed(undefined) }
+  if (!registered("AlphaAgentNotices")) return { changed: Stream.empty, pending: () => succeed(undefined) }
   const routing = try Semaphore.make(1)
-  const pending = effect {
+  const readTap = effect {
     const answer = tryPromise(() => host().pendingTap()) catch () => undefined
     const tap = Option.getOrUndefined(Schema.decodeUnknownOption(WaitingTap)(answer))
     const link = tap === undefined ? undefined : noticeLink(tap.link)
@@ -88,15 +93,19 @@ export const phoneAgentNoticeTaps = Layer.effect(AgentNoticeTaps, effect {
       notify()
       return listening
     })),
-    effect take<App extends NoticeLink["app"]>(app: App, admit: boolean!!): (NoticeLinkFor<App> | undefined)!! {
-      return try Semaphore.withPermit(routing, effect {
-        const tap = try pending
-        if (tap === undefined || !noticeFor(tap.link, app) || !(try admit)) return undefined
-        const answer = tryPromise(() => host().consumeTap({ token: tap.token })) catch () => undefined
-        return Option.getOrUndefined(Schema.decodeUnknownOption(TakenTap)(answer))?.taken === true ? tap.link : undefined
-      })
+    effect pending<App extends NoticeLink["app"]>(app: App): (PendingNotice<App> | undefined)!! {
+      const tap = try readTap
+      if (tap === undefined || !noticeFor(tap.link, app)) return undefined
+      return {
+        link: tap.link,
+        takeIf: <R>(admit: boolean!!R) => Semaphore.withPermit(routing, effect {
+          if ((try readTap)?.token !== tap.token || !(try admit)) return false
+          const answer = tryPromise(() => host().consumeTap({ token: tap.token })) catch () => undefined
+          return Option.getOrUndefined(Schema.decodeUnknownOption(TakenTap)(answer))?.taken === true
+        }),
+      }
     },
   }
 })
 
-export const browserAgentNoticeTaps = Layer.succeed(AgentNoticeTaps, { changed: Stream.empty, take: () => succeed(undefined) })
+export const browserAgentNoticeTaps = Layer.succeed(AgentNoticeTaps, { changed: Stream.empty, pending: () => succeed(undefined) })

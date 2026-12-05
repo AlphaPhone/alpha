@@ -960,6 +960,8 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
 /** A successful complete Node test run, also restored by the Turbo test task. */
 export const testReceipt = (root: string, mode: TestProfile = "normal") => path.join(root, ".cache", `test-result-${mode}.json`);
 
+export const testInventory = (modules: Iterable<string>) => digest(JSON.stringify([...modules].sort()));
+
 const specDirContext = new AsyncLocalStorage<string>();
 export const withSpecDir = <T>(specDir: string, run: () => T): T => specDirContext.run(specDir, run);
 

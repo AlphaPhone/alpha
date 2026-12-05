@@ -1442,6 +1442,11 @@ pure def sometimesFellBackToThePhone(v: Voice): bool = v.phase == Listening and 
 
 pure def sometimesAReplyFinishesOnThePhone(v: Voice): bool = v.phase == Speaking and not(v.network) and v.route.holdUntil > 0 and v.session == 1
 
+pure val eval_witness_sometimesAReplyFinishesOnThePhone = (
+  ("accountChanged", R::CloudAccount, 1), ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, false),
+  ("speechHeard", 1), ("turnEnded", 1), ("micClosed", 1), ("sentence", 1, 1), ("speechFailed", 1, R::Brief, 0, true, 0)
+)
+
 pure def stepAReplyUnderWayKeepsItsTurn(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
   (via == "speechFailed" and before.network and not(after.network) and (before.phase == Thinking or before.phase == Speaking) and talking(after))
     implies (after.session == before.session and after.turn == before.turn and after.phase == before.phase

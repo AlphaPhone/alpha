@@ -126,21 +126,21 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
     const objects = new Map<string, string>();
     const seen = new Set<string>();
     let unavailable = false;
+    const reply = (body: string, status = 200) => Promise.resolve(new Response(body, { status }));
     const storage = vi.spyOn(globalThis, "fetch").mockImplementation((resource, options) => {
-      const rawUrl = typeof resource === "string" ? resource : resource instanceof URL ? resource.href : resource.url;
-      const url = new URL(rawUrl);
+      const url = new URL(resource instanceof Request ? resource.url : resource);
       expect(new Headers(options?.headers).get("authorization")).toBe("Bearer test-publisher");
-      if (unavailable) return Promise.resolve(new Response("", { status: 403 }));
+      if (unavailable) return reply("", 403);
       if (options?.method === "POST") {
         expect(url.searchParams.get("ifGenerationMatch")).toBe("0");
         const name = url.searchParams.get("name");
-        if (!name || typeof options.body !== "string") return Promise.resolve(new Response("", { status: 400 }));
-        if (objects.has(name)) return Promise.resolve(new Response("", { status: 403 }));
+        if (!name || typeof options.body !== "string") return reply("", 400);
+        if (objects.has(name)) return reply("", 403);
         objects.set(name, options.body);
-        return Promise.resolve(new Response("{}"));
+        return reply("{}");
       }
       const value = objects.get(decodeURIComponent(url.pathname.split("/o/")[1]));
-      return Promise.resolve(value === undefined ? new Response("", { status: 404 }) : new Response(value));
+      return value === undefined ? reply("", 404) : reply(value);
     });
     const candidate = (build: number): PixelPublication => ({
       manifest: { sha256: shaOf("signed-" + build), buildTimestamp: build }, pins: {}, delivery: {}, build: {}, sign: {},
@@ -160,9 +160,7 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
       open: () => { bootstraps++; return Promise.resolve(); },
       readback: (current: PixelPublication) => {
         readbacks++;
-        return seen.has(String(current.manifest.sha256))
-          ? Promise.resolve()
-          : Promise.reject(new Error("The published download is missing"));
+        return seen.has(String(current.manifest.sha256)) ? Promise.resolve() : Promise.reject(new Error("The published download is missing"));
       },
       admit: async (next: PixelPublication, prior?: PixelPublication) => {
         if (raceBarrier && prior === undefined) throw new Error("Concurrent bootstrap was not expected");

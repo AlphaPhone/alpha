@@ -5,7 +5,7 @@ import type { Reporter } from "vitest/node";
 import type { PluginOption } from "vite";
 import { withCheckMemo } from "../installed.ts";
 import { escapeRegex } from "../run.ts";
-import { manifest, packageFiles, testInputs, testReceipt, workspacePackages, writeWhole } from "../util.ts";
+import { manifest, packageFiles, testInputs, testInventory, testReceipt, workspacePackages, writeWhole } from "../util.ts";
 
 export interface Project {
   root: string;
@@ -86,29 +86,35 @@ export const project = ({ root, tests = TESTS, plugins = [], generated = true }:
         const config = ctx.config as typeof ctx.config & { _cliFilters?: readonly string[]; standalone?: boolean };
         vitestCtx = ctx as typeof ctx & { filenamePattern?: readonly string[] };
         if ((mode !== "test" && mode !== "nightly") || config.project.some((name) => name !== "node" && name !== "!browser")) return;
-        activeShard = config.shard && Number.isInteger(config.shard.index) && Number.isInteger(config.shard.count) && config.shard.index >= 1 && config.shard.count >= 1
+        activeShard = config.shard && Number.isInteger(config.shard.index) && Number.isInteger(config.shard.count) && config.shard.index >= 1 && config.shard.index <= config.shard.count
           ? { index: config.shard.index, count: config.shard.count } : undefined;
         const targetReceipt = activeShard
           ? path.join(root, ".cache", `test-result-${selected}-shard-${activeShard.index}-of-${activeShard.count}.json`)
           : receipt;
         fs.rmSync(targetReceipt, { force: true });
         if (underSpecCheck || config.allowOnly || config.watch || config.standalone || config.filters?.length || config._cliFilters?.length || vitestCtx.filenamePattern?.length
-          || config.testNamePattern || config.related?.length || config.changed || config.cliExclude?.length || config.tagsFilter?.length) return;
+          || config.testNamePattern || config.related?.length || config.changed || config.cliExclude?.length || config.tagsFilter?.length
+          || config.cliOptions.lastFailed || config.cliOptions.config || config.cliOptions.dir) return;
         fingerprint = withCheckMemo(() => testInputs(root, selected));
       },
       onTestRunStart(specifications) {
         scheduled.clear();
-        complete = fingerprint !== undefined && !vitestCtx?.filenamePattern?.length && specifications.every((specification) => specification.project.name === "node"
-          && !specification.testLines && !specification.testNamePattern && !specification.testIds && !specification.testTagsFilter);
         for (const specification of specifications) scheduled.add(specification.moduleId);
+        complete = scheduled.size === specifications.length && fingerprint !== undefined && !vitestCtx?.filenamePattern?.length && specifications.every((specification) => specification.project.name === "node"
+          && !specification.testLines && !specification.testNamePattern && !specification.testIds && !specification.testTagsFilter);
       },
       onTestRunEnd(modules, errors, reason) {
-        if (!complete || reason !== "passed" || errors.length || modules.length !== scheduled.size
-          || modules.some((module) => !module.ok() || !scheduled.has(module.moduleId))
+        if (!complete || reason !== "passed" || errors.length || (!activeShard && modules.length !== scheduled.size)
+          || new Set(modules.map((module) => module.moduleId)).size !== modules.length
+          || modules.some((module) => module.project.name !== "node" || !module.ok() || !scheduled.has(module.moduleId))
           || fingerprint !== withCheckMemo(() => testInputs(root, selected))) return;
         if (activeShard) {
           const shardReceipt = path.join(root, ".cache", `test-result-${selected}-shard-${activeShard.index}-of-${activeShard.count}.json`);
-          writeWhole(shardReceipt, JSON.stringify({ fingerprint, shard: activeShard.index, count: activeShard.count }));
+          const relative = (id: string) => path.relative(root, id).split(path.sep).join("/");
+          writeWhole(shardReceipt, JSON.stringify({
+            fingerprint, shard: activeShard.index, count: activeShard.count,
+            inventory: testInventory([...scheduled].map(relative)), modules: modules.map((module) => relative(module.moduleId)).sort(),
+          }));
           return;
         }
         writeWhole(receipt, JSON.stringify({ fingerprint }));
