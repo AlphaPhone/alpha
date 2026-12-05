@@ -696,9 +696,11 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   const close = () => {
     const field = draftField.current;
     const text = field?.value;
+    const stillOpen = () => field === draftField.current && field?.value === text
+      && (!offersBack || (slackListVisit(desk.shown.get(), desk.accountShown()) === thinList
+        && field?.closest("[data-alpha-slack-conversation]")?.querySelector("[data-alpha-thin-control='slack-sections']") != null));
     setEditing(undefined);
-    run(runtime, (d) => d.act(closing, isThread ? undefined : () => field === draftField.current && field?.value === text
-      && (!offersBack || field?.closest("[data-alpha-slack-conversation]")?.querySelector("[data-alpha-thin-control='slack-sections']") != null)));
+    run(runtime, (d) => d.act(closing, isThread ? undefined : stillOpen));
   };
   const directory = directoryOf(shown, desk);
   const dmPeer = open !== undefined && "peer" in open && typeof open.peer === "string" ? directoryUserOf(directory, open.peer) : undefined;
