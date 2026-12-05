@@ -5090,12 +5090,12 @@
         "b019fa3cac77"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / The planning label shows until the first settled text, and provisional text is neither shown nor spoken": [
-        "fcadff5397a0",
+        "211cd825dabd",
         "c11bcf1a4e7f",
         "b019fa3cac77"
       ],
-      "Story: Hear a brief acknowledgment and still get the whole answer / One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs": [
-        "acf18418ec85",
+      "Story: Hear a brief acknowledgment and still get the whole answer / A turn accepts one brief acknowledgment before its first tool": [
+        "a0561fe391be",
         "1dd50b685b2d",
         "7db4f6c1ad66"
       ],
@@ -5109,9 +5109,9 @@
         "5cca82de10ca",
         "b019fa3cac77"
       ],
-      "Story: Hear a brief acknowledgment and still get the whole answer / A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": [
-        "5ac750624f5e",
-        "39c7d4a63c11"
+      "Story: Hear a brief acknowledgment and still get the whole answer / Spoken action feedback starts at once and gives way to the reply within 2.5 s": [
+        "5859fe56f66e",
+        "2485e80c8ac7"
       ],
       "## Story: Understand why a reply did not finish": [
         "ec5e476badec"
@@ -23485,7 +23485,7 @@
         "fb591b055a14"
       ],
       "Story: Hold a spoken conversation / What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": [
-        "c39ba16882bd",
+        "01a635563b9c",
         "0b7b76e0ffbc",
         "4c769db10ca7"
       ],
