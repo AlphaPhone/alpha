@@ -1810,14 +1810,23 @@ describe("on a phone", () => {
 
   it(`Signing out forgets the name the agent listed for the owner before, so the next card reads the list again (spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"; spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it")`, async () => {
     const { named } = await namesAfterOwnerChange("approval-signed-out", async (world, alpha, agent) => {
+      await openCalendar(alpha);
+      await until(alpha, agent, View, (state) => state.googleRows === 2 && state.front);
+      await tap("Team lunch");
+      await until(alpha, agent, View, (state) => state.open !== 0 && state.place);
+      const lunch = (await agent.runPromise(View.use((view) => view.get()))).open;
+      await press("Open Cafe in Maps");
+      await until(alpha, agent, View, (state) => state.detail === "InMaps");
       world.calendar.holdFeed = true;
-      await agent.runPromise(View.use((view) => view.send({ type: "refresh" })));
-      await vi.waitFor(() => expect(world.calendar.heldFeed.length).toBeGreaterThan(0));
+      await hardware("back");
+      await until(alpha, agent, View, (state) => state.detail === "Rereading" && state.google.status === "Loading");
+      await vi.waitFor(() => expect(world.calendar.heldFeed).toHaveLength(2));
+      await hardware("home");
       world.calendar.summary = undefined;
       await reopenSignedOut(world, alpha, agent);
       world.calendar.holdFeed = false;
       await drawn(() => world.calendar.heldFeed.splice(0).forEach((release) => release()));
-      expect(shown.all("Google")).toEqual([]);
+      expect([shown.all("Google"), shown.lastSeen(lunch)]).toEqual([[], undefined]);
     });
     expect(named).toEqual([true, false, false]);
   });
