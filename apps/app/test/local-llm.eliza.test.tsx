@@ -214,6 +214,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
+    const phone = "+1 415 555 0102";
+    const email = "ada@example.com";
     const exactScreenRequests = [
       {
         text: "Press 20m", view: "clock", layer: "Snooze duration",
@@ -225,8 +227,19 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         controls: [{ role: "field", label: "Search your notes" }],
         operation: { type: "screen_fill", label: "Search your notes", value: "Tokyo + Paris" },
       },
+      {
+        text: `Fill Phone with ${phone}`, view: "phone", layer: "phone-new-contact",
+        controls: [{ role: "field", label: "Name" }, { role: "field", label: "Phone" }, { role: "button", label: "Cancel" }],
+        operation: { type: "screen_fill", label: "Phone", value: phone },
+      },
+      {
+        text: `Fill Search your notes with ${email}`, view: "notes", layer: "notes-list",
+        controls: [{ role: "field", label: "Search your notes" }],
+        operation: { type: "screen_fill", label: "Search your notes", value: email },
+      },
     ] as const;
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
+    const contactWitnesses: string[] = [];
     let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
 
@@ -273,6 +286,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
               }
             }
             const joined = (req.messages ?? []).map((m) => `${m.role ?? ""}:${m.content ?? ""}`).join("\n");
+            if (joined.includes("What contact formats are")) contactWitnesses.push(joined);
             const wantsControl = joined.includes("Click More information in Firefox") && !joined.includes("role=tool") && !toolDispatched;
             if (wantsControl) {
               toolDispatched = true;
@@ -305,6 +319,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       ALPHA_AI_MODE: "local",
       ALPHA_LOCAL_MODEL: "gemma-4-e2b-it-q4",
       ALPHA_LOCAL_LLM_SOCKET: localLlmSocket,
+      ELIZA_SECRET_SWAP_ENABLED: "true",
     });
     const agent = startOfflineLocalAgent(stateDir, launchFile);
 
@@ -371,6 +386,13 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const identity = await agentCall(agent, "GET", "/api/client-devices/context", undefined, deviceHeaders);
       expect(identity.status).toBe(200);
       const { enrollmentId } = Schema.decodeUnknownSync(Schema.Struct({ enrollmentId: Schema.NonEmptyString }))(identity.body);
+      const witness = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+        text: `What contact formats are ${phone} and ${email}?`,
+      }, deviceHeaders);
+      expect(witness.status).toBe(200);
+      expect(contactWitnesses.join("\n")).toMatch(/What contact formats are __ELIZA_CONTACT_[\da-f]+_\d+__ and __ELIZA_CONTACT_[\da-f]+_\d+__\?/u);
+      expect(contactWitnesses.join("\n")).not.toContain(phone);
+      expect(contactWitnesses.join("\n")).not.toContain(email);
       const requestMessageIds: string[] = [];
       for (const [index, request] of exactScreenRequests.entries()) {
         const revision = index + 1;
@@ -397,10 +419,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(inferredExactRequests).toEqual([]);
       const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
       expect(listed.status).toBe(200);
-      expect(listed.body).toMatchObject({ proposals: expect.arrayContaining(exactScreenRequests.map(({ operation }, index) => expect.objectContaining({
+      const { proposals } = Schema.decodeUnknownSync(Schema.Struct({ proposals: Schema.Array(Schema.Unknown) }))(listed.body);
+      expect(proposals).toHaveLength(exactScreenRequests.length);
+      expect(proposals).toEqual(expect.arrayContaining(exactScreenRequests.map(({ operation }, index) => expect.objectContaining({
         state: "pending", id: expect.any(String), digest: expect.any(String),
         payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }),
-      }))) });
+      }))));
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>
         agentCall(agent, "POST", "/api/alpha-control/observe", {
