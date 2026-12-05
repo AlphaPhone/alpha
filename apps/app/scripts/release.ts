@@ -1562,7 +1562,7 @@ function installerHistory(adb: Adb, user: string) {
 function installEvidence(before: Observed, offer: Offer, readback: Readback, user: string, installer: string, history: ReturnType<typeof installerHistory>) {
   const baseline = before.installerWindow;
   const unknown = { method: "Indeterminate", sessionId: null } as const;
-  if (!history || !baseline || installer !== PACKAGE || history.window.device !== baseline.device
+  if (!history || !baseline || !readback.sameInstall || installer !== PACKAGE || history.window.device !== baseline.device
     || history.window.signer !== offer.signerSha256 || baseline.signer !== offer.signerSha256 || !Number.isSafeInteger(baseline.atMillis)
     || baseline.atMillis <= 0 || baseline.atMillis >= history.window.atMillis || !Array.isArray(baseline.sessionIds)
     || !/^[0-9a-f]{64}$/.test(before.sha256) || !Number.isSafeInteger(before.versionCode) || before.versionCode <= 0) return unknown;
@@ -1631,7 +1631,7 @@ export function readBack({ adb, offer, before, unattended = false }: { readonly 
     : { observed, readback: undefined, passed: false };
   const readback: Readback = {
     sameInstall: hasInstallIdentity(observed.identity)
-      && observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall,
+      && observed.identity.uid === before.identity?.uid && observed.identity.firstInstall === before.identity.firstInstall,
     advanced: before.versionCode < offer.versionCode && observed.versionCode === offer.versionCode,
     exact: observed.sha256 === offer.sha256,
     selfInitiated: observed.initiator === PACKAGE,
