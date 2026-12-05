@@ -2022,6 +2022,53 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toBeUndefined();
   }, 30_000);
 
+  // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Returns from Agent activity (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    const entry = textReview(world.notes.owner, "private-journal-id", {
+      type: "sms_compose", query: "Private journal contact", body: "Private journal text",
+    });
+    world.telephony.textReview = entry;
+    const app = await openOver(fakeWorld(world), only("view:Settings", "notice"), { world, surface: { mode: "app", view: "Settings" } });
+    await actThin("About");
+    const activity = page.getByRole("button", { name: "Agent activity", exact: true });
+    await expect.element(activity).toBeEnabled();
+    await actThin("Agent activity");
+    await expect.element(page.getByRole("heading", { name: "Agent activity", exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
+    const captured = thinBridge()?.read();
+    expect(captured?.offer).toMatchObject({ view: "settings", layer: "settings-activity", controls: [
+      { role: "button", label: "Back to About", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(captured)).not.toMatch(/Decline|private-journal-id|Private journal contact|Private journal text/u);
+    const retired = captured?.offer?.controls[0]?.id ?? "";
+    await page.getByRole("button", { name: "Back to About", exact: true }).click();
+    await expect.element(activity).toBeVisible();
+    await actThin("Agent activity");
+    await expect.element(page.getByRole("heading", { name: "Agent activity", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(retired)).toBe("refused");
+    await actThin("Back to About");
+    await expect.element(activity).toBeVisible();
+    expect([entry.proposal.state, entry.decisions, entry.rejections, world.settings.opened]).toEqual(["pending", [], [], []]);
+    await app.close();
+
+    const recovery = { retained: 3, archived: 3, starts: 0, tokens: [] as string[] };
+    const blocked = { ...scene(), phone: true };
+    blocked.settings.recovery = recovery;
+    await openOver(fakeWorld(blocked), only("view:Settings", "notice"), { world: blocked, surface: { mode: "app", view: "Settings" } });
+    await actThin("About");
+    await expect.element(activity).toBeEnabled();
+    expect(thinOffer()?.controls.map(({ label }) => label)).not.toContain("Agent activity");
+    await activity.click();
+    await page.getByRole("button", { name: "Restart Alpha", exact: true }).click();
+    const review = page.getByRole("alertdialog", { name: "Restart Alpha?", exact: true });
+    await expect.element(review).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect([recovery.starts, recovery.tokens]).toEqual([0, []]);
+  }, 30_000);
+
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Uses thin messaging tabs and drafts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {

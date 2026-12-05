@@ -44,7 +44,7 @@ import {
 import type { ManagedRuntime } from "effect";
 import { ExternalLink, Smartphone } from "lucide-react";
 import type { MailBackgroundStatus } from "@elizaos/plugin-inbox-client";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, use, useCallback, useMemo, useState } from "react";
 import * as Records from "../../gen/app__account__records.ts";
 import { useMachine as useRecords } from "../../gen/app__account__records.react.ts";
 import type { Machine as RecordsMachine } from "../../gen/app__account__records.effect.vibe";
@@ -70,6 +70,7 @@ import { useMachine as useDeveloper } from "../../gen/app__settings__developer.r
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
+import { StandaloneView } from "../surface.ts";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
@@ -532,11 +533,20 @@ function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPage
   );
 }
 
+function offersActivityNavigation(activity: ActivityGen.Activity | undefined, records: Records.Records | undefined): boolean {
+  return activity?.connection === "Ready" && !activity.recovering && records !== undefined
+    && !records.showing && records.attempt.outcome !== "Sent" && !Records.phoneMustRestart(records);
+}
+
 function About({ runtime, alpha, common }: PageProps) {
   const facts = useFacts(runtime).state;
   const phone = usePagesValue(runtime, phoneOf) ?? false;
+  const activity = useActivity(runtime).state;
+  const records = useRecords(runtime).state;
+  const standalone = use(StandaloneView) === "Settings";
   return (
-    <SettingsAboutPage {...common} onPhone={phone} alphaVersion={reading(facts, "Versions")} androidVersion={reading(facts, "AndroidVersion")}>
+    <SettingsAboutPage {...common} onPhone={phone} alphaVersion={reading(facts, "Versions")} androidVersion={reading(facts, "AndroidVersion")}
+      thinActivity={standalone && offersActivityNavigation(activity, records)}>
       {alpha.slot("settings/about")}
     </SettingsAboutPage>
   );
@@ -568,6 +578,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
   const send = (event: ActivityGen.Event) => sends(event, From.owner);
   const records = useRecords(runtime);
   const held = useLayersValue(runtime, heldUnder);
+  const standalone = use(StandaloneView) === "Settings";
   if (!state || !records.state || held === undefined) return null;
   const recovery = { type: "recover", how: state.connection === "NeedsRestart" ? "Restart" : "Retry", connection: state.connection } as const;
   const review = records.state;
@@ -584,6 +595,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
   return (
     <SettingsActivityPage
       onBack={common.onBack}
+      thinBack={standalone && !held && common.onBack !== undefined && offersActivityNavigation(state, review)}
       connection={connections[state.connection]}
       actions={state.rows.map((row) => ({ ...row, declinable: can(decline(row.proposal)), unsettled: can(settle(row.proposal, true)) }))}
       reading={state.connection === "Ready" && (state.journal.read.status === "Idle" || state.journal.read.status === "Loading")}
