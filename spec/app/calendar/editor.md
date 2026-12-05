@@ -33,6 +33,10 @@ ordinary local editor. Fields the form can change carry their fixed
 labels. Back returns to the same event and keeps any draft as Calendar
 normally does. Calendar keeps the stored and typed values on the phone.
 The owner controls Save, recurrence scope, and any conflict.
+In either of these open event drafts, Ask Alpha can open Add people, fill
+Name or email and close the picker back to that draft. This input is local
+to the picker. Calendar keeps the address and attendee controls out of the
+screen description, and adding or removing people is the owner's action.
 
 ### The editor holds the form and the event it edits, the form's draft and recovery banner, the one write in flight, and what is in doubt
 
