@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { typingPause } from "../gen/kit__read.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
-import { closeAll, coverLifted, only, open, openOver, until } from "./alpha.tsx";
+import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -379,7 +380,7 @@ describe("Browser hit-test", () => {
     await phoneView.close();
 
     const messages = { ...scene(), phone: true, image: true };
-    await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    const { alpha } = await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
     await expect.element(page.getByRole("button", { name: "Search messages", exact: true })).toBeEnabled();
     expect(JSON.stringify(thinOffer())).not.toContain("See you at five");
     await actThin("Search messages");
@@ -387,6 +388,7 @@ describe("Browser hit-test", () => {
     await expect.element(query).toBeVisible();
     await actThin("Search conversations", "unmatched private query");
     await expect.element(query).toHaveValue("unmatched private query");
+    await later(alpha, typingPause);
     await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain("unmatched private query");
     await actThin("Back to messages");
