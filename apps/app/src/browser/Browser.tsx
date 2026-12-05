@@ -3,7 +3,7 @@ import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressCho
 import { sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { use, useCallback, useState, useSyncExternalStore } from "react";
 import { canCancelErase, canConfirmErase, canOpenTab } from "../../gen/app__browser.ts";
 import type { Browser as State } from "../../gen/app__browser.ts";
 import { useMachine } from "../../gen/app__browser.react.ts";
@@ -26,6 +26,7 @@ import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
 import { desktopPreview } from "../shell/index.vibe";
+import { StandaloneView } from "../surface.ts";
 import type { ManagedRuntime } from "effect";
 import { Reviewing, approve, decline } from "./agent.vibe";
 import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openDownloads, openPasswords, placed } from "./browser.vibe";
@@ -131,6 +132,7 @@ function BrowserPagePlace({ runtime }: Pick<BrowserProps, "runtime">) {
 }
 
 function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page: PageRuntime }) {
+  const standalone = use(StandaloneView) === "Browser";
   const browser = useMachine(runtime);
   const { state, can, send } = usePage(page);
   const library = useLibrary(runtime);
@@ -250,10 +252,13 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   const thinBlank = state.phase === "Blank" && !screenWithheld && shownAddress === undefined;
   const thinSearch = thinBlank && tabs.layer === "Uncovered";
-  const loadedSwitcher = !screenWithheld && !state.finding && tabs.erasing === "Kept"
+  const loadedControls = !screenWithheld && !state.finding && tabs.erasing === "Kept"
     && state.phase === "Shown" && state.secure && shownAddress !== undefined && nativePage?.navigation !== undefined;
-  const loadedLayer = !loadedSwitcher ? undefined
-    : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher" : undefined;
+  const libraryInFront = standalone && tabs.layer === "Library" && library.state?.confirming === false
+    && reviewed === undefined && readingPage === undefined;
+  const loadedLayer = !loadedControls ? undefined
+    : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher"
+      : libraryInFront ? "browser-library" : undefined;
   const loadedVisit = loadedLayer === undefined ? undefined : JSON.stringify([tab, state.load, nativePage?.navigation]);
   return (
     <div data-screen-withheld-view={screenWithheld ? "" : undefined} data-alpha-thin-layer={thinSearch ? "browser-blank" : loadedLayer}
@@ -312,7 +317,8 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
           onClose={() => { if (can({ type: "closeFind" })) void send({ type: "closeFind" }); }} />
       )}
       {tabs.layer === "Menu" && <BrowserMenu items={offered.filter((item) => item !== false)} onClose={uncover} />}
-      {tabs.layer === "Library" && <Library runtime={runtime} onBack={uncover} onOpen={submit} onResetData={tell({ type: "askErase" })} />}
+      {tabs.layer === "Library" && <Library runtime={runtime} onBack={uncover} onOpen={submit} onResetData={tell({ type: "askErase" })}
+        thinVisit={loadedLayer === "browser-library" ? loadedVisit : undefined} />}
       {libraryNotice && <p role="status" className="pointer-events-none absolute top-16 right-4 left-4 z-toast rounded-full bg-card px-5 py-3 text-center text-base shadow-menu">{libraryNotice}</p>}
       {readingNotice && <p role="status" className="pointer-events-none absolute top-16 right-4 left-4 z-toast rounded-full bg-card px-5 py-3 text-center text-base shadow-menu">{readingNotice}</p>}
       {tabs.layer === "Switcher" && (
@@ -402,7 +408,9 @@ const historyRanges = [
 
 type HistoryRange = typeof historyRanges[number];
 
-function Library({ runtime, onBack, onOpen, onResetData }: Pick<BrowserProps, "runtime"> & { onBack: () => void; onOpen: (url: string) => void; onResetData?: () => void }) {
+function Library({ runtime, onBack, onOpen, onResetData, thinVisit }: Pick<BrowserProps, "runtime"> & {
+  onBack: () => void; onOpen: (url: string) => void; onResetData?: () => void; thinVisit?: string;
+}) {
   const { state, can, send } = useLibrary(runtime);
   const [clearing, setClearing] = useState<HistoryRange>(historyRanges[0]);
   const pages = runtime.runSync(Pages);
@@ -421,7 +429,7 @@ function Library({ runtime, onBack, onOpen, onResetData }: Pick<BrowserProps, "r
   return <>
     <BrowserLibrary bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
       loading={state === undefined || state.read.status === "Loading" || state.read.status === "Idle"}
-      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} onDownloads={() => void runtime.runPromise(openDownloads)}
+      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} thinVisit={thinVisit} onDownloads={() => void runtime.runPromise(openDownloads)}
       onRemoveBookmark={can({ type: "unmark" }) ? (entry) => void runtime.runPromise(setMark(entry, false)) : undefined}
       onRemoveHistory={can({ type: "removeVisit" }) || reviewing ? ({ url }) => {
         if (!can({ type: "removeVisit" })) return;

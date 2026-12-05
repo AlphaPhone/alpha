@@ -1820,6 +1820,7 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneEvents).toEqual([event]);
   }, 30_000);
 
+  // spec/app/browser/library.md, "Story: Keep bookmarks"
   it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -1829,6 +1830,8 @@ describe("Browser hit-test", () => {
     const privateUrl = "https://private.example.com/private-fixture";
     const privateTitle = "Fixture private tab title";
     const privateContent = "Fixture private tab content";
+    const bookmark = { url: "https://archive.example/saved-fixture?from=owner", title: "Saved private reference" };
+    world.browser.bookmarks = [bookmark];
     world.browser.pages = new Map([
       [loadedUrl, { title: loadedTitle, markup: `<article>${loadedContent}</article>` }],
       [privateUrl, { title: privateTitle, markup: `<article>${privateContent}</article>` }],
@@ -1881,6 +1884,61 @@ describe("Browser hit-test", () => {
     expect(visits()).toEqual(before);
     loadedControls("browser-page", "Tabs");
 
+    const bookmarks = page.getByRole("tab", { name: "Bookmarks", exact: true });
+    const history = page.getByRole("tab", { name: "History", exact: true });
+    const backToPage = page.getByRole("button", { name: "Back to page", exact: true });
+    const openLibrary = async () => {
+      await page.getByRole("button", { name: "Menu", exact: true }).click();
+      await expect.element(page.getByRole("dialog", { name: "Browser menu", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Library, bookmarks and history", exact: true }).click();
+      await expect.element(bookmarks).toHaveAttribute("aria-selected", "true");
+      await expect.element(backToPage).toBeEnabled();
+    };
+    const libraryOffer = (selected: "Bookmarks" | "History") => {
+      const offer = thinOffer();
+      expect(offer).toMatchObject({ view: "browser", layer: "browser-library" });
+      expect(offer?.controls.map(({ label }) => label)).toEqual(["Back to page", "Bookmarks", "History"]);
+      expect(offer?.controls.find(({ label }) => label === selected)?.id).toBeUndefined();
+      expect(offer?.controls.find(({ label }) => label === (selected === "Bookmarks" ? "History" : "Bookmarks"))?.id).toBeTypeOf("string");
+      const captured = JSON.stringify(offer);
+      for (const value of [bookmark.title, "archive.example", "saved-fixture", loadedTitle, "example.com", "browser-fixture", privateUrl, privateTitle]) {
+        expect(captured).not.toContain(value);
+      }
+      return offer;
+    };
+    await openLibrary();
+    await expect.element(page.getByText(bookmark.title, { exact: true })).toBeVisible();
+    libraryOffer("Bookmarks");
+    await actThin("History");
+    await expect.element(history).toHaveAttribute("aria-selected", "true");
+    await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
+    libraryOffer("History");
+    await actThin("Bookmarks");
+    await expect.element(page.getByText(bookmark.title, { exact: true })).toBeVisible();
+    await actThin("History");
+    await page.getByRole("button", { name: "Clear history", exact: true }).click();
+    const clearOptions = page.getByRole("group", { name: "Clear history options", exact: true });
+    await expect.element(clearOptions).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await clearOptions.getByRole("button", { name: "Clear history", exact: true }).click();
+    const clearReview = page.getByRole("alertdialog", { name: "Clear history?", exact: true });
+    await expect.element(clearReview).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await clearReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await bookmarks.click();
+    await expect.element(bookmarks).toHaveAttribute("aria-selected", "true");
+    const retiredLibrary = libraryOffer("Bookmarks")?.controls.find(({ label }) => label === "Back to page")?.id ?? "";
+    expect(retiredLibrary).not.toBe("");
+    await backToPage.click();
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    await openLibrary();
+    expect(thinBridge()?.perform(retiredLibrary)).toBe("refused");
+    await actThin("Back to page");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect([visits(), world.browser.bookmarks, world.browser.handedOff, world.browser.shared, world.browser.elsewhere])
+      .toEqual([before, [bookmark], [], [], []]);
+    expect(world.browser.calls).not.toContain("clearSiteData");
+
     await actThin("Tabs");
     await expect.element(page.getByRole("button", { name: "New private tab", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "New private tab", exact: true }).click();
@@ -1891,6 +1949,9 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText("private.example.com", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
+    await openLibrary();
+    expect(thinOffer()).toBeUndefined();
+    await backToPage.click();
     await page.getByRole("button", { name: "Tabs, 3 open", exact: true }).click();
     await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
@@ -1912,6 +1973,12 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(stale)).toBe("refused");
     loadedControls("browser-page", "Tabs");
+
+    world.browser.navigateFromPage?.(loadedTab ?? "", "https://account.example.test/login");
+    await expect.element(page.getByRole("button", { name: /^Edit address .*account\.example\.test/u })).toBeVisible();
+    await openLibrary();
+    expect(thinOffer()).toBeUndefined();
+    await backToPage.click();
   }, 30_000);
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
