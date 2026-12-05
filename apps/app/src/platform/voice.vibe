@@ -1175,11 +1175,6 @@ function claimedPlayback(requests: Set<string>): Array<string | undefined> {
   return tracked.length === 0 ? [undefined] : tracked
 }
 
-/** Stop local TTS playback for every tracked request, or globally when none are tracked. */
-effect function stopLocalPlayback(requests: Set<string>): boolean!! {
-  return (try stopPlaybackOf(claimedPlayback(requests))).length === 0
-}
-
 /** Per-session sentence and acknowledgment playback with turn-scoped interruption. */
 effect function phonePlayback(
   readActiveSession: () => number,
@@ -1191,6 +1186,7 @@ effect function phonePlayback(
   let latestLocalRequest: string | undefined
   const speech = cloudTurnSpeech(reference)
   const localPlaybackRequests = new Set<string>()
+  const openingRequests = new Map<string, string>()
   const localPlaybacks = new Map<string, Deferred.Deferred<void>>()
   const playbackSettlers = new Map<string, Set<() => void>>()
 
@@ -1201,6 +1197,7 @@ effect function phonePlayback(
   }
 
   function finishLocalPlayback(playbackId: string): void {
+    openingRequests.delete(playbackId)
     settlePlayback(playbackId)
     const done = localPlaybacks.get(playbackId)
     if (done === undefined) return
@@ -1209,6 +1206,7 @@ effect function phonePlayback(
   }
 
   function finishLocalPlaybacksExcept(keep?: string): void {
+    for (const id of [...openingRequests.keys()]) if (id !== keep) openingRequests.delete(id)
     for (const id of [...playbackSettlers.keys()]) if (id !== keep) settlePlayback(id)
     for (const [id, done] of [...localPlaybacks.entries()]) {
       if (id === keep) continue
@@ -1288,6 +1286,7 @@ effect function phonePlayback(
       return () => Effect.ensuring(Effect.asVoid(Effect.timeoutOption(Deferred.await(existing), boundMs)), sync(settleRef))
     }
     if (!append) finishLocalPlaybacksExcept(playbackId)
+    openingRequests.set(playbackId, requestId)
     let done = localPlaybacks.get(playbackId)
     const created = done === undefined
     if (done === undefined) {
@@ -1334,11 +1333,20 @@ effect function phonePlayback(
     })
   }
 
+  /** Every request of what Alpha is saying, the ones that opened its playbacks first: a stop that names one of those ends each playback whole, sentences queued behind it included. */
+  function claimedSpeech(): Array<string | undefined> {
+    const opening = [...openingRequests.values()]
+    openingRequests.clear()
+    const rest = claimedPlayback(localPlaybackRequests).filter((one) => one === undefined || !opening.includes(one))
+    return opening.length === 0 ? rest : [...opening, ...rest.filter((one) => one !== undefined)]
+  }
+
   effect function hush(turn: number): void!! {
     if (!(try speech.hush(turn))) return
     latestLocalRequest = undefined
+    const speaking = claimedSpeech()
     finishLocalPlaybacksExcept()
-    try stopLocalPlayback(localPlaybackRequests)
+    try ignore(stopPlaybackOf(speaking))
   }
 
   /**
@@ -1361,8 +1369,8 @@ effect function phonePlayback(
         }
         try speech.hush(0)
         latestLocalRequest = undefined
+        left = claimedSpeech()
         finishLocalPlaybacksExcept()
-        left = claimedPlayback(localPlaybackRequests)
       } else if (left.includes(undefined) && reading()) {
         return false
       }

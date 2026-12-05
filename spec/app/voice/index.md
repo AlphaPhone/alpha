@@ -1010,6 +1010,10 @@ up the reply Alpha is thinking about. Those words start the next turn.
 Alpha's recent spoken words, including streamed sentences, are the
 reference for detecting echo. Discovered in the existing app: during streamed
 playback that reference was empty, so Alpha's own reply could interrupt it.
+A hush silences the whole reply, the sentences still waiting to be spoken
+included. Discovered on the owner's Pixel: a hush asked the phone to stop
+only the newest sentence, which was still waiting behind the one being
+spoken, so the phone ignored it and Alpha talked on for about ten seconds.
 Discovered on the owner's Pixel: Alpha sometimes heard its own reply and
 answered it, again and again. The phone's echo canceller does not promise
 to take all of Alpha's voice out of the microphone, and the last of a reply

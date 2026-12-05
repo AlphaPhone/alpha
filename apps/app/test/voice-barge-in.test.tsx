@@ -147,6 +147,29 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
     await expectNextTurn(talk, "once there was wait what time is it", "wait what time is it", { turnId: "owner" });
   });
 
+  it("silences the whole reply when the owner interrupts it, though its newest sentence still waits to be spoken", async () => {
+    const talk = await talking();
+    const { world, alpha, area, hear } = talk;
+    world.voice.appendToLastPlayback = true;
+    const playing = Promise.withResolvers<void>();
+    world.voice.playbackHold = () => playing.promise;
+    const queued = Promise.withResolvers<void>();
+    let synthesized = 0;
+    world.voice.synthesisGate = () => (++synthesized > 3 ? queued.promise : Promise.resolve());
+    world.ask.nextReplyChunks = [MAREN];
+    hear.final("Tell me a story");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
+    await drawn(() => vi.waitFor(() => expect(synthesized).toBeGreaterThan(3)));
+    expect(world.voice.sounding.size).toBe(1);
+
+    hear.soFar("wait what", { turnId: "owner" });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    expect(world.voice.sounding.size).toBe(0);
+    queued.resolve();
+    playing.resolve();
+    await expectNextTurn(talk, "Wait, what time is it?", "Wait, what time is it?", { turnId: "owner" });
+  });
+
   it("takes Alpha's stray word off the owner's words that interrupted it", async () => {
     const talk = await speaking("Captain Reyes climbed the stairs of the lighthouse.");
     await expectInterruptedAndSent(talk, "captain wait", "Captain Wait, what time? Is it?", "Wait, what time? Is it?", { turnId: "owner" });
