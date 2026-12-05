@@ -200,6 +200,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         endCoreAssistVisit();
         nativeScreen.close();
         thinNotesScreen.close();
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            super.onHide();
+            return;
+        }
         unregisterBackInvokedCallback();
         overlayFocusable = false;
         applyFocusableFlag(false);
