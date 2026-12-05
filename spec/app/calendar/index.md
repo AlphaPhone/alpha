@@ -149,7 +149,8 @@ pure def refresh(s: Calendar): Viewed = readFor(s.anchor, s)
 ### Only the newest answer for each source is shown, and only while it may still be read
 
 An answer the phone sends after its permission was withdrawn, or Google
-after the account was disconnected, is refused. A failed read shows no rows,
+after the account was disconnected, is refused. A late answer that says access
+was lost cannot disconnect a newer read. A failed read shows no rows,
 never older ones. A feed the agent gives for another window or for another
 agent than the one asked is no answer: the read failed.
 
@@ -194,12 +195,13 @@ pure def alwaysRowsAreForTheAnchoredDay(s: Calendar): bool =
 
 Every move of the anchor asks again, and so does gaining the permission or
 an account, so a late answer for another date is refused rather than shown
-under this one. Discovered by the proof: without it, an answer could arrive
+under this one. Only a source Calendar still has access to can have a read in flight. Discovered by the proof: without it, an answer could arrive
 for a read asked before the anchor moved.
 
 ```quint
 pure def alwaysAReadableSourceWasAskedForTheAnchoredDay(s: Calendar): bool =
   (P::allows(s.access) implies s.phoneDay == s.anchor) and (s.connected implies s.googleDay == s.anchor)
+    and (s.phone.status == R::Loading implies P::allows(s.access)) and (s.google.status == R::Loading implies s.connected)
 ```
 
 ### Row and reminder counts are never negative
@@ -416,13 +418,13 @@ pure def askAccess(s: Calendar): Viewed = { state: { ...s, access: P::ask(s.acce
 ### What Android answers replaces what Calendar believed; granted, the day is read, withdrawn, the phone's rows go
 
 Calendar reads the current grant when it comes into view or the phone
-returns to it. That read asks for no permission. Losing the grant closes
-an open phone event.
+returns to it. That read asks for no permission. Losing the grant drops
+the phone’s day read and closes an open phone event. Google’s read continues.
 
 ```quint
 pure def accessAnswered(s: Calendar, grant: P::Grant): Viewed =
   val observed = P::observe(s.access, grant)
-  val seen = { ...s, access: observed,
+  val seen = { ...s, access: observed, phone: if (P::allows(observed)) s.phone else R::drop(s.phone),
     inspection: if (P::allows(observed) == P::allows(s.access)) s.inspection else retiredInspection(s.inspection) }
   val told = if (not(P::allows(seen.access)) and s.local) closeEvent(seen) else seen
   if (P::allows(told.access) and not(P::allows(s.access))) readFor(s.anchor, told)
@@ -453,14 +455,23 @@ pure def sometimesSettingsWhileGoogleShows(s: Calendar): bool = P::needsSettings
 The account belongs to the accounts area, which says when it changes; only
 an owner who is signed in has one. The agent saying it has no Google
 account, or refusing access to it, is a disconnect: the copy Calendar kept
-of that account's events is dropped with its rows.
+of that account's events and its day read are dropped together. An open
+Google event closes. The phone's own rows and outstanding read stay current.
 
 ```quint
 pure def canGoogleChanged(s: Calendar, connected: bool): bool = connected != s.connected and (not(connected) or s.owner > 0)
 
 pure def googleChanged(s: Calendar, connected: bool): Viewed =
   val told = { ...s, connected: connected }
-  if (connected) readFor(s.anchor, told) else { state: { ...told, googleRows: 0, googleLimited: false }, out: List() }
+  val left = if (not(connected) and s.open != 0 and not(s.local)) closeEvent(told) else told
+  if (connected) readFor(s.anchor, told)
+  else { state: { ...left, google: R::drop(s.google), googleRows: 0, googleLimited: false }, out: List() }
+
+pure def canSourceUnavailable(s: Calendar, source: Source, ticket: int): bool =
+  if (source == Phone) canPhoneAnswered(s, ticket) else canGoogleAnswered(s, ticket)
+
+pure def sourceUnavailable(s: Calendar, source: Source, ticket: int): Viewed =
+  if (source == Phone) accessAnswered(s, P::Denied) else googleChanged(s, false)
 ```
 
 ### Without an account the phone's calendar still shows
@@ -826,7 +837,8 @@ pure def sometimesSearching(s: Calendar): bool = s.overlay == Search and s.phone
 
 ### A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars
 
-The phone's calendar is the phone's and stays. The new owner's account is
+The phone's calendar and its current read stay. The former owner's Google
+read is dropped with its rows. The new owner's account is
 told afterwards, and only then is Google read for it, so an answer read for
 the owner before is refused.
 
@@ -834,7 +846,7 @@ the owner before is refused.
 pure def canOwnerChanged(s: Calendar, owner: int, hidden: Set[int]): bool = owner != s.owner and owner >= 0
 
 pure def ownerChanged(s: Calendar, owner: int, hidden: Set[int]): Calendar =
-  { ...s, owner: owner, hidden: hidden, connected: false, googleRows: 0, googleLimited: false,
+  { ...s, owner: owner, hidden: hidden, connected: false, google: R::drop(s.google), googleRows: 0, googleLimited: false,
     open: 0, reminder: 0, local: false, web: false, place: false, video: false, detail: Showing, inspection: retiredInspection(s.inspection),
     overlay: if (s.overlay == CalendarsSheet) NoOverlay else s.overlay }
 ```
