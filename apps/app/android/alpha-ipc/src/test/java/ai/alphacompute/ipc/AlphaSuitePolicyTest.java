@@ -151,25 +151,35 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, details.replace("\"view\":\"workflows\"", "\"view\":\"photos\"")));
     }
 
-    @Test public void admitsThePackagedSoundTitleAndBackWithoutAudioFactsOrHandoffs() {
+    @Test public void admitsOnlyThePackagedSettingsPageTitleAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(settings.app(), ThinNotesObservation.ACTION);
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
-        String offered = """
-            {"protocol":"ai.alphacompute.screen.v1","view":"settings","layer":"settings-sound","revision":8,
-             "controls":[{"role":"button","label":"Back to General","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+        String back = """
+            {"role":"button","label":"Back to General","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}
+            """.strip();
+        String page = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"settings","layer":"settings-%s","revision":8,
+             "controls":[%s]}
             """;
-        var sound = ThinNotesObservation.offer(settings, offered);
-        assertNotNull(sound);
-        assertEquals("Sound", sound.publicTitle());
-        assertEquals("Back to General", sound.controls().getFirst().label());
-        assertNotNull(sound.controls().getFirst().id());
-        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
-        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
-        assertNull(ThinNotesObservation.offer(settings, offered.replace("Back to General", "Sound settings")));
-        assertNull(ThinNotesObservation.offer(settings, offered.replace("Back to General", "Do Not Disturb")));
-        assertNull(ThinNotesObservation.offer(settings, offered.replace("\"label\":\"Back to General\"", "\"label\":\"Back to General\",\"value\":\"40%\"")));
+        for (var section : Map.of("sound", "Sound", "battery", "Battery", "notifications", "Notifications").entrySet()) {
+            String offered = page.formatted(section.getKey(), back);
+            var accepted = ThinNotesObservation.offer(settings, offered);
+            assertNotNull(accepted);
+            assertEquals(section.getValue(), accepted.publicTitle());
+            assertEquals(List.of(new ThinNotesObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c2", "button", "Back to General", null, false)), accepted.controls());
+            assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+            assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+            assertNull(ThinNotesObservation.offer(settings, page.formatted(section.getKey(), "")));
+            assertNull(ThinNotesObservation.offer(settings, offered.replace(back, "{\"role\":\"button\",\"label\":\"Back to General\"}")));
+            assertNull(ThinNotesObservation.offer(settings, offered.replace("\"button\"", "\"field\"")));
+            assertNull(ThinNotesObservation.offer(settings, offered.replace("Back to General", "Back to Privacy")));
+            assertNull(ThinNotesObservation.offer(settings, offered.replace("\"label\":\"Back to General\"", "\"label\":\"Back to General\",\"value\":\"40%\"")));
+        }
+        assertNull(ThinNotesObservation.offer(settings, page.formatted("sound", back.replace("Back to General", "Sound settings"))));
+        assertNull(ThinNotesObservation.offer(settings, page.formatted("battery", back.replace("Back to General", "Battery saver"))));
+        assertNull(ThinNotesObservation.offer(settings, page.formatted("notifications", back.replace("Back to General", "Fixture private channel"))));
     }
 
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {

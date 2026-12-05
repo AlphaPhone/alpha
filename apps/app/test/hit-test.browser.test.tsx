@@ -17,7 +17,9 @@ import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
+import type { Faked } from "./fakes/phone.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
+import { elizaSystem } from "./fakes/settings.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
@@ -1634,6 +1636,16 @@ describe("Browser hit-test", () => {
     await photosView.close();
 
     const settings = { ...scene(), phone: true };
+    settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
+    const androidOpened = Promise.withResolvers<void>();
+    const ElizaSystem: Faked = (emit, onUnplug) => ({
+      ...elizaSystem(settings.launcher, settings.settings)(emit, onUnplug),
+      openSettingsPage: async ({ page: target }: { page: string }) => {
+        settings.settings.opened.push(target);
+        await androidOpened.promise;
+        return { status: "opened", page: target, specific: true };
+      },
+    });
     const preferences = new Map<string, string>();
     const refusal = Promise.withResolvers<boolean>();
     let refuseAppearance = false;
@@ -1648,7 +1660,7 @@ describe("Browser hit-test", () => {
         return { ok };
       },
     });
-    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences } }), only("view:Settings", "notice"), {
+    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem } }), only("view:Settings", "notice"), {
       world: settings, surface: { mode: "app", view: "Settings" },
     });
     const general = page.getByRole("heading", { name: "General", exact: true });
@@ -1672,6 +1684,56 @@ describe("Browser hit-test", () => {
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
     expect([settings.settings.opened, settings.settings.volumeAsks]).toEqual([[], []]);
+
+    const statusPages = [
+      { label: "Notifications", layer: "settings-notifications", row: /^Notifications\b/, ownerControl: /^Fixture private channel\b/ },
+      { label: "Battery", layer: "settings-battery", row: /^Battery$/, ownerControl: /^Battery saver\b/ },
+    ];
+    const generalStatus = thinOffer();
+    const statusOffers = [];
+    for (const { label, row, ownerControl } of statusPages) {
+      await page.getByRole("button", { name: row }).click();
+      await expect.element(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: ownerControl })).toBeEnabled();
+      if (label === "Battery") await expect.element(page.getByText("80%, charging", { exact: true })).toBeVisible();
+      statusOffers.push(thinOffer());
+      await page.getByRole("button", { name: "Back to General", exact: true }).click();
+      await expect.element(general).toBeVisible();
+    }
+    expect(statusOffers.map((offer) => offer?.layer)).toEqual(statusPages.map(({ layer }) => layer));
+    expect(generalStatus?.controls.filter(({ label }) => statusPages.some((status) => status.label === label))).toEqual(
+      statusPages.map(({ label }) => ({ role: "button", label, id: expect.any(String) })),
+    );
+    for (const { label, layer, row } of statusPages) {
+      await actThin(label);
+      await expect.element(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+      const shown = thinOffer();
+      expect(shown).toEqual({
+        protocol: "ai.alphacompute.screen.v1", view: "settings", layer, revision: expect.any(Number),
+        controls: [{ role: "button", label: "Back to General", id: expect.any(String) }],
+      });
+      const oldBack = shown?.controls[0]?.id ?? "";
+      await page.getByRole("button", { name: "Back to General", exact: true }).click();
+      await expect.element(general).toBeVisible();
+      await page.getByRole("button", { name: row }).click();
+      await expect.element(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+      expect(thinBridge()?.perform(oldBack)).toBe("refused");
+      await actThin("Back to General");
+      await expect.element(general).toBeVisible();
+    }
+    expect(settings.settings.opened).toEqual([]);
+    await actThin("Battery");
+    const beforeHandoff = thinOffer()?.controls[0]?.id ?? "";
+    try {
+      await page.getByRole("button", { name: /^Battery saver\b/ }).click();
+      await expect.poll(() => settings.settings.opened).toEqual(["battery"]);
+      expect(thinBridge()?.perform(beforeHandoff)).toBe("refused");
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      androidOpened.resolve();
+    }
+    await actThin("Back to General");
+    await expect.element(general).toBeVisible();
     await actThin("Display");
     await expect.element(page.getByRole("heading", { name: "Display", exact: true })).toBeVisible();
     const dark = page.getByRole("radio", { name: "Dark", exact: true });
@@ -1733,6 +1795,13 @@ describe("Browser hit-test", () => {
     await expect.element(licenceSearch).toHaveValue(component);
     await actThin("Back to About");
     await actThin("Back to Settings");
+
+    await page.getByRole("button", { name: "Privacy", exact: true }).click();
+    await page.getByRole("button", { name: "Permissions", exact: true }).click();
+    await page.getByRole("button", { name: /^Notifications\b/ }).click();
+    await expect.element(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Back to Privacy", exact: true })).toBeEnabled();
+    expect(thinOffer()).toBeUndefined();
   }, 30_000);
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
