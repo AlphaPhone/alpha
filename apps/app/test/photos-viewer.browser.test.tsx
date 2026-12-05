@@ -220,7 +220,7 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   await send("Press Rotate video", () => bindDirect(world, review));
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "rotate-visible-clip", outcome: "applied" })]);
   await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", heading: "Edit video", controls: expect.arrayContaining([
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", text: expect.stringContaining("Edit video"), controls: expect.arrayContaining([
     expect.objectContaining({ label: "Start seconds", role: "field" }),
     expect.objectContaining({ label: "End seconds", role: "field" }),
     expect.objectContaining({ label: "Rotate video", role: "button" }),
