@@ -88,8 +88,10 @@ public final class ThinNotesObservation {
             boolean fileFilter = "files-filter".equals(layer);
             boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
+            boolean settingsSound = "settings-sound".equals(layer);
             if (fileFilter && !files) return null;
             if (photoAlbum && (!photos || controls.length() != 0)) return null;
+            if (settingsSound && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
@@ -105,6 +107,7 @@ public final class ThinNotesObservation {
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "photos-album-grid" -> "Photo album";
+                case "settings-sound" -> "Sound";
                 default -> mediaInfoTitle;
             };
             Set<String> ids = new HashSet<>();
@@ -119,6 +122,7 @@ public final class ThinNotesObservation {
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
                     && !("button".equals(role) && "Close filter controls".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
+                if (settingsSound && !("button".equals(role) && "Back to General".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;

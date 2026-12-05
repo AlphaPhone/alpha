@@ -80,7 +80,7 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
         <SettingsNavRow title="Notifications" icon={<Bell />} detail={alerts ? <SettingsReading reading={alerts} /> : undefined} onOpen={onOpen && (() => onOpen("notifications"))} {...at(2)} />
         {onPhone ? (
           <>
-            <SettingsNavRow title="Sound" icon={<Volume2 />} onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
+            <SettingsNavRow title="Sound" icon={<Volume2 />} data-alpha-thin-control="settings-sound" onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
             <SettingsNavRow title="Battery" icon={<Battery />} onOpen={onOpen && (() => onOpen("battery"))} {...at(3)} />
           </>
         ) : null}

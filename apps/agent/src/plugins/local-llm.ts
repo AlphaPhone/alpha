@@ -664,11 +664,13 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const menu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
+  const sound = screen.view === "settings" && screen.layer === "settings-sound" && screen.text === "Sound";
   const labels = screen.controls.map(({ label, disabled }) => disabled ? `${label} (disabled)` : label);
   const scene = album ? "A photo album is open in Photos."
     : menu === undefined ? `The current view is ${view}.` : `I can see the ${menu} menu in ${view}.`;
-  const visible = labels.length > 0 ? `In ${view}, I can see ${controlList.format(labels)}.`
-    : scene;
+  const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;
+  const visible = sound ? `Sound is open in Settings.${listed === undefined ? "" : ` ${listed}`}`
+    : listed === undefined ? scene : `In ${view}, ${listed}`;
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
 }
 

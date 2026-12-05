@@ -1481,6 +1481,23 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "General", exact: true })).toBeVisible();
     await actThin("General");
     await expect.element(general).toBeVisible();
+    await actThin("Sound");
+    await expect.element(page.getByRole("heading", { name: "Sound", exact: true })).toBeVisible();
+    await expect.element(page.getByText("40%", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /^Sound settings\b/ })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: /^Do Not Disturb\b/ })).toBeEnabled();
+    const sound = thinOffer();
+    expect(sound).toMatchObject({ view: "settings", layer: "settings-sound", controls: [
+      { role: "button", label: "Back to General", id: expect.any(String) },
+    ] });
+    const soundBack = sound?.controls[0]?.id ?? "";
+    await page.getByRole("button", { name: "Back to General", exact: true }).click();
+    await expect.element(general).toBeVisible();
+    expect(thinBridge()?.perform(soundBack)).toBe("refused");
+    await actThin("Sound");
+    await actThin("Back to General");
+    await expect.element(general).toBeVisible();
+    expect([settings.settings.opened, settings.settings.volumeAsks]).toEqual([[], []]);
     await actThin("Display");
     await expect.element(page.getByRole("heading", { name: "Display", exact: true })).toBeVisible();
     const dark = page.getByRole("radio", { name: "Dark", exact: true });

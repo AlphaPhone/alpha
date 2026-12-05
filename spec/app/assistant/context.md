@@ -628,9 +628,11 @@ pick a day without changing any event.
 Photos can switch between its Library and Albums. On an open clip, the
 floating sheet yields focus so Photos can open Edit video for that same
 clip and confirm when its new editor is ready. Settings can open
-General, Display, About, and Licenses, fill Search components, open a
-visible public license and go Back to the same search. The packaged
-Phone and Messages views offer local Phone tab navigation and a Messages
+General, Display, Sound, About, and Licenses, fill Search components, open a
+visible public license and go Back to the same search. The standalone Sound
+page shares its fixed title and Back to General. The owner reads the audio
+facts and starts Android's Sound settings and Do Not Disturb from the page.
+The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. Browser can fill an address without
 submitting it and open a new tab from its own blank-tab controls. Loaded

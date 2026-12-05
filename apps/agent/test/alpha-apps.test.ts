@@ -1753,6 +1753,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What is on this screen", { ...album, reading: { ...album.reading, text: "Private album fixture" } })).toMatchObject({
           text: "[answer] The current view is Photos.", toolCalls: [], finishReason: "stop",
         });
+        const sound = { view: "settings", displayed: [{ role: "button", label: "Back to General" }], signed: false, reading: {
+          layer: "settings-sound", text: "Sound",
+        } } as const;
+        expect(await ask("What is on this screen", sound)).toMatchObject({
+          text: "[answer] Sound is open in Settings. I can see Back to General.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...sound, reading: { ...sound.reading, text: "Media 40%" } })).toMatchObject({
+          text: "[answer] In Settings, I can see Back to General.", toolCalls: [], finishReason: "stop",
+        });
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
