@@ -26,6 +26,10 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "field", "Edit video"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Save video copy"));
         assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-viewer", "button", "Edit photo"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Rotate"));
+        assertFalse(ThinNotesObservation.needsActionFocus(files, "photos-still-editor", "button", "Rotate"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-viewer", "button", "Rotate"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "field", "Rotate"));
         for (String label : List.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir")) {
             assertTrue(label, ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", label));
         }
