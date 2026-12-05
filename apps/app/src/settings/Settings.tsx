@@ -704,6 +704,8 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const android = useTimed(runtime, useFrameAndroid);
   const facts = useTimed(runtime, useFrameFacts);
   const account = useLayers(runtime, accountAt);
+  const held = useLayersValue(runtime, heldUnder);
+  const standalone = use(StandaloneView) === "Settings";
   const [entered, setEntered] = useState<{ page?: Page; depth: number; opened: boolean; mounts: number; layers: Partial<Record<Page, Layer>> }>({ depth: 0, opened: false, mounts: 0, layers: {} });
   let currentMount = entered.mounts;
   if (state && entered.page !== state.page) {
@@ -772,7 +774,10 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
   const leavingForAndroid = start !== undefined && (page === "Sound" || page === "Battery" || page === "Notifications");
-  const visibleSettings = account.state === true || leavingForAndroid ? undefined : thinSettings[page];
+  const describesPermissions = standalone && state.phone && page === "Permissions"
+    && held === false && account.state === undefined && android.state?.starting === false;
+  const visibleSettings = describesPermissions ? "settings-app-permissions"
+    : account.state === true || leavingForAndroid ? undefined : thinSettings[page];
   const watchEscape = (element: HTMLElement | null) => {
     if (!element || !escapeBack) return;
     const handle = (event: KeyboardEvent) => {
@@ -785,7 +790,8 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
     return () => element.ownerDocument.removeEventListener("keydown", handle);
   };
   return (
-    <section ref={watchEscape} aria-label="Settings" data-alpha-thin-layer={visibleSettings} className="relative flex h-full min-h-0 flex-col">
+    <section ref={watchEscape} aria-label="Settings" data-alpha-thin-layer={visibleSettings}
+      data-alpha-thin-describe={describesPermissions ? "" : undefined} className="relative flex h-full min-h-0 flex-col">
       {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />

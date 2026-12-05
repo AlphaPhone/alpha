@@ -1762,6 +1762,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What is on this screen", { ...sound, reading: { ...sound.reading, text: "Media 40%" } })).toMatchObject({
           text: "[answer] In Settings, I can see Back to General.", toolCalls: [], finishReason: "stop",
         });
+        const permissions = { view: "settings", displayed: [], signed: false, reading: {
+          layer: "settings-app-permissions", text: "App permissions",
+        } } as const;
+        expect(await ask("What is on this screen", permissions)).toMatchObject({
+          text: "[answer] App permissions is open in Settings.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...permissions, reading: { ...permissions.reading, text: "Microphone Allowed" } })).toMatchObject({
+          text: "[answer] The current view is Settings.", toolCalls: [], finishReason: "stop",
+        });
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);

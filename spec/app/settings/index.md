@@ -176,6 +176,10 @@ This replaces App permissions with the same Notifications settings found in
 General. Back returns to Privacy at the row the owner left there. A notice
 or Ask Alpha opening Notifications still goes back to General.
 
+While the standalone phone shows App permissions, Ask Alpha can describe
+its fixed title. The permission reports and Android shortcuts stay in
+Settings. The description ends during an Android handoff or access review.
+
 ```quint
 pure def canOpenPrivacyNotifications(s: Settings): bool =
   s.page == Permissions and admitted(s, PrivacyNotifications)

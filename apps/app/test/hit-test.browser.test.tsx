@@ -2175,11 +2175,12 @@ describe("Browser hit-test", () => {
     const settings = { ...scene(), phone: true };
     settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
     const androidOpened = Promise.withResolvers<void>();
+    const permissionsOpened = Promise.withResolvers<void>();
     const ElizaSystem: Faked = (emit, onUnplug) => ({
       ...elizaSystem(settings.launcher, settings.settings)(emit, onUnplug),
       openSettingsPage: async ({ page: target }: { page: string }) => {
         settings.settings.opened.push(target);
-        await androidOpened.promise;
+        await (target === "privacy" ? permissionsOpened.promise : androidOpened.promise);
         return { status: "opened", page: target, specific: true };
       },
     });
@@ -2335,6 +2336,23 @@ describe("Browser hit-test", () => {
 
     await page.getByRole("button", { name: "Privacy", exact: true }).click();
     await page.getByRole("button", { name: "Permissions", exact: true }).click();
+    await expect.element(page.getByRole("heading", { name: "App permissions", exact: true })).toBeVisible();
+    const permissionCamera = page.getByRole("button", { name: /^Camera\b/ });
+    await expect.element(permissionCamera).toBeEnabled();
+    const beforePermissions = settings.settings.opened.length;
+    await expect.poll(thinOffer).toEqual({
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-app-permissions", revision: expect.any(Number), controls: [],
+    });
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    expect(settings.settings.opened).toHaveLength(beforePermissions);
+    try {
+      await permissionCamera.click();
+      await expect.poll(() => settings.settings.opened.slice(beforePermissions)).toEqual(["privacy"]);
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      permissionsOpened.resolve();
+    }
+    await expect.poll(() => thinOffer()?.layer).toBe("settings-app-permissions");
     await page.getByRole("button", { name: /^Notifications\b/ }).click();
     await expect.element(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Back to Privacy", exact: true })).toBeEnabled();

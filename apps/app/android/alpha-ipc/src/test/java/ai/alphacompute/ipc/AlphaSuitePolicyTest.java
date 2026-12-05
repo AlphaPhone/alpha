@@ -104,6 +104,25 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, filter.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
+    @Test public void describesSettingsAppPermissionsWithoutControlsOrPermissionReports() {
+        var policy = AlphaSuitePolicy.defaults();
+        var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(settings.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"settings","layer":"settings-app-permissions","revision":8,"controls":[]}
+            """;
+        var permissions = ThinNotesObservation.offer(settings, offered);
+        assertNotNull(permissions);
+        assertEquals("App permissions", permissions.publicTitle());
+        assertTrue(permissions.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, offered.replace("settings-app-permissions", "settings-privacy")));
+        assertNull(ThinNotesObservation.offer(settings, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"Microphone Allowed\"")));
+        assertNull(ThinNotesObservation.offer(settings, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Back to General\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}]")));
+    }
+
     @Test public void describesTheOpenPhotoAlbumWithOnlyItsPublicBackControl() {
         var photos = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
