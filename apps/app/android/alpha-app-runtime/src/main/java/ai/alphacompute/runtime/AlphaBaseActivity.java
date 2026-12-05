@@ -1,5 +1,6 @@
 package ai.alphacompute.runtime;
 
+import ai.alphacompute.alphaphone.AlphaCallStatePlugin;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.ThinNotesObservation;
@@ -136,7 +137,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerPlugin(RemoteResetPlugin.class);
         registerPlugin(RemoteLocalLlmPlugin.class);
         registerPlugin(RemoteAssistantDraftPlugin.class);
-        registerPlugin(RemoteCallStatePlugin.class);
+        registerPlugin("phone".equals(alphaAppId()) ? AlphaCallStatePlugin.class : RemoteCallStatePlugin.class);
         registerPlugin(RemoteCarrierSetupPlugin.class);
         registerPlugin(RemoteNetworkPolicyPlugin.class);
         registerAppPlugins();
@@ -213,7 +214,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 extras.putString(ThinNotesObservation.LABELS, labels.toString());
             }
             var offered = payload == null ? null : ThinNotesObservation.offer(profile, payload.toString());
-            if (offered != null) {
+            if (offered != null && thinLayerCurrent(offered)) {
                 extras.putString(ThinNotesObservation.OFFER, payload.toString());
                 var review = description.optJSONObject(ThinNotesObservation.REVIEW_OFFER);
                 var reviews = ThinNotesObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
@@ -317,7 +318,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {
         return SystemClock.elapsedRealtime() < offered.expiry()
-            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal);
+            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
+            && thinLayerCurrent(offered.offer());
+    }
+
+    private boolean thinLayerCurrent(ThinNotesObservation.Offer offer) {
+        return !"phone-keypad".equals(offer.layer())
+            || ("phone".equals(alphaAppId()) && AlphaCallStatePlugin.confirmedIdle(this));
     }
 
     private void checkThinPreparation(ThinScreenOffer offered, long request, String script, String readback, long expires,

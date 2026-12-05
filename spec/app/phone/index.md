@@ -573,6 +573,9 @@ A call whose kind the phone cannot rule out as an emergency call may be
 one; without phone-state access Alpha does not know whether a call is live.
 The carrier is ready only when Android reports an active voice line in service.
 If Android cannot provide a reading, carrier availability is unknown.
+Standalone Phone uses the same Android call-state reader as Alpha's launcher
+with its own phone-state access. The packaged keypad verifies a fresh idle
+reading before offering an action and before accepting its handle.
 
 ```quint
 pure def telecomReported(s: Phone, telecom: Telecom, carrier: Carrier): Phone = { ...s, telecom: telecom, carrier: carrier }
