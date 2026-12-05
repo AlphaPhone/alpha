@@ -89,10 +89,15 @@ public final class ThinNotesObservation {
             boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
             boolean settingsSound = "settings-sound".equals(layer);
+            boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean runHistory = "workflows-run-history".equals(layer);
+            boolean runDetails = "workflows-run-details".equals(layer);
             if (fileFilter && !files) return null;
             if (photoAlbum && (!photos || controls.length() != 0)) return null;
             if (settingsSound && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
-            if (controls.length() == 0 && !fileActions && !photoAlbum) return null;
+            if (runHistory && (!workflows || controls.length() != 0)) return null;
+            if (runDetails && (!workflows || controls.length() > 1)) return null;
+            if (controls.length() == 0 && !fileActions && !photoAlbum && !runHistory && !runDetails) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -108,6 +113,8 @@ public final class ThinNotesObservation {
                 case "maps-place-name" -> "Rename place";
                 case "photos-album-grid" -> "Photo album";
                 case "settings-sound" -> "Sound";
+                case "workflows-run-history" -> "Run history";
+                case "workflows-run-details" -> "Run details";
                 default -> mediaInfoTitle;
             };
             Set<String> ids = new HashSet<>();
@@ -123,11 +130,13 @@ public final class ThinNotesObservation {
                     && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (settingsSound && !("button".equals(role) && "Back to General".equals(label))) return null;
+                if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    || (runDetails && (id == null || disabled || consequence != null))
                     || ((notesEditor(profile, layer) || messageComposer(profile, layer)) && requiredReview == null)
                     || !mapsPlaceControl(profile, layer, role, label)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))

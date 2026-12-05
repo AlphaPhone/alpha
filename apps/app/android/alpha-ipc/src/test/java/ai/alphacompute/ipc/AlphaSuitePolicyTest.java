@@ -119,6 +119,38 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, offer.replace("\"view\":\"photos\"", "\"view\":\"files\"")));
     }
 
+    @Test public void admitsOnlyTheWorkflowsRunTitlesAndDone() {
+        var policy = AlphaSuitePolicy.defaults();
+        var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        String history = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-run-history","revision":8,"controls":[]}
+            """;
+        var retained = ThinNotesObservation.offer(workflows, history);
+        assertNotNull(retained);
+        assertEquals("Run history", retained.publicTitle());
+        assertTrue(retained.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(workflows, history.replace("[]", "[{\"role\":\"button\",\"label\":\"Finished execution\"}]")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, history));
+
+        String done = "{\"role\":\"button\",\"label\":\"Done\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}";
+        String details = history.replace("workflows-run-history", "workflows-run-details").replace("[]", "[" + done + "]");
+        var finished = ThinNotesObservation.offer(workflows, details);
+        assertNotNull(finished);
+        assertEquals("Run details", finished.publicTitle());
+        assertEquals("c54c40df-7eb4-4cfe-ad11-6095294b63c2", finished.controls().getFirst().id());
+        var titleOnly = ThinNotesObservation.offer(workflows, history.replace("workflows-run-history", "workflows-run-details"));
+        assertNotNull(titleOnly);
+        assertEquals("Run details", titleOnly.publicTitle());
+        assertTrue(titleOnly.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(workflows, details.replace("Done", "Approve")));
+        assertNull(ThinNotesObservation.offer(workflows, details.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(workflows, details.replace(done, "{\"role\":\"button\",\"label\":\"Done\"}")));
+        assertNull(ThinNotesObservation.offer(workflows, details.replace("\"revision\":8", "\"revision\":8,\"output\":\"private result\"")));
+        assertNull(ThinNotesObservation.offer(photos, details.replace("\"view\":\"workflows\"", "\"view\":\"photos\"")));
+    }
+
     @Test public void admitsThePackagedSoundTitleAndBackWithoutAudioFactsOrHandoffs() {
         var policy = AlphaSuitePolicy.defaults();
         var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
