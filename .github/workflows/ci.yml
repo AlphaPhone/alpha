@@ -379,7 +379,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           job: build-and-unit
-          verification: "false"
+          verification: ${{ needs.changes.outputs.vibestack != 'false' && 'true' || 'false' }}
           test-receipts: "true"
           eliza: "true"
           playwright: "true"
