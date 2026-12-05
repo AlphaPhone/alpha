@@ -1,6 +1,6 @@
-// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"
+// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 import type { ClockSound } from "@repo/launcher-records";
-import { Button, Chip, ChoiceSelect, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Switch } from "@repo/ui";
+import { Button, Chip, ChoiceSelect, Input, Label, Sheet, SheetContent, Switch } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { Minus, Plus, Trash2, Volume2 } from "lucide-react";
 import { useState } from "react";
@@ -31,6 +31,7 @@ import {
 } from "./time.ts";
 import { useClockMeta, useClockReading } from "./useClockStore.ts";
 
+const soundChoices = ALARM_SOUNDS.map(({ id, label }) => ({ value: id, label }));
 const snoozeChoices = SNOOZE_OPTIONS.map((minutes) => ({ value: String(minutes), label: `${minutes}m` }));
 
 export interface AlarmEditorSheetProps {
@@ -125,6 +126,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
       <SheetContent
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
+        withAskAlpha
         actions={
           <>
             <Button variant="ghost" disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
@@ -134,7 +136,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
                 Delete
               </Button>
             )}
-            <Button disabled={!canSave || saving} onClick={handleSave}>Save</Button>
+            <Button data-consequence="outward" disabled={!canSave || saving} onClick={handleSave}>Save</Button>
           </>
         }
       >
@@ -205,14 +207,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
           <div className="flex flex-col gap-2.5 rounded-tile bg-secondary p-3">
             <div className="flex items-center gap-2">
               <Label htmlFor="alarm-sound-select" className="w-18 shrink-0">Sound</Label>
-              <Select value={sound} onValueChange={(next) => { if (isAlarmSound(next)) setSound(next); }}>
-                <SelectTrigger id="alarm-sound-select" aria-label="Alarm sound" className="flex-1 bg-background" />
-                <SelectContent>
-                  {ALARM_SOUNDS.map((option) => (
-                    <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ChoiceSelect id="alarm-sound-select" label="Alarm sound" value={sound}
+                choices={soundChoices} className="flex-1 bg-background"
+                onValueChange={(next) => { if (isAlarmSound(next)) setSound(next); }} />
               <Button variant="ghost" size="icon" aria-label="Preview sound" onClick={() => playChimePulse(sound, false)}>
                 <Volume2 aria-hidden className="size-4.5" />
               </Button>

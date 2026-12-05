@@ -8,8 +8,8 @@ import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
 import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
-import { textReview } from "./fakes/text-review.ts";
-import { bindDirect, deviceReceipts, setAskFirst } from "./review-support.tsx";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -33,7 +33,7 @@ function numericZIndex(element: Element | null): number {
 
 describe("Browser hit-test", () => {
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  it('Asks from the Alarm snooze choices (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+  it('Asks from the Alarm editor and snooze choices (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
@@ -77,6 +77,7 @@ describe("Browser hit-test", () => {
 
     await snooze.click();
     const fresh = await openComposer();
+    const sameComposer = fresh.element();
     await fresh.fill("Press 20m");
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Setting the draft snooze duration."];
@@ -88,6 +89,55 @@ describe("Browser hit-test", () => {
     expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "20m", role: "option" })]));
     await expect.element(choice).not.toBeInTheDocument();
     await expect.element(snooze).toHaveTextContent("20m");
+    const draftDock = alarm.getByRole("region", { name: "Ask Alpha", exact: true });
+    const draftComposer = draftDock.getByRole("textbox", { name: "Message Alpha", exact: true });
+    await expect.element(draftComposer, { timeout: 2_000 }).toBeVisible();
+    expect(draftComposer.element()).toBe(sameComposer);
+    const draftLabel = alarm.getByRole("textbox", { name: "Alarm label", exact: true });
+    const draftMinute = alarm.getByLabelText("Selected minute", { exact: true });
+    const askFrom = async (at: typeof draftDock, id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>) => {
+      const count = review.receipts.length;
+      const prompt = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+      world.ask.nextReplyChunks = ["Changing the alarm draft."];
+      world.ask.nextActions = () => {
+        alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+        return [directProposal(id)];
+      };
+      await at.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(prompt);
+      await at.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toHaveLength(count + 1);
+      expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
+      return world.ask.metadata?.at(-1);
+    };
+    const alarmScreen = { view: "clock", layer: "New alarm" };
+    const fillLabel = await askFrom(draftDock, "fill-alarm-label", { type: "screen_fill", label: "Alarm label", value: "Morning walk" });
+    expect(fillLabel).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
+      expect.objectContaining({ role: "field", label: "Alarm label" }),
+      expect.objectContaining({ role: "button", label: "Save", consequence: "outward" }),
+    ]) } });
+    await expect.element(draftLabel).toHaveValue("Morning walk");
+    await expect.element(draftMinute).toHaveTextContent("00");
+    const advance = await askFrom(draftDock, "press-increase-minute", { type: "screen_press", label: "Increase minute" });
+    expect(advance).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
+      expect.objectContaining({ role: "field", label: "Alarm label", value: "Morning walk" }),
+      expect.objectContaining({ role: "button", label: "Increase minute" }),
+    ]) } });
+    await expect.element(draftMinute).toHaveTextContent("01");
+
+    const sound = alarm.getByRole("combobox", { name: "Alarm sound", exact: true });
+    await sound.click();
+    const soundChoices = page.getByRole("dialog", { name: "Alarm sound", exact: true });
+    const soundDock = soundChoices.getByRole("region", { name: "Ask Alpha", exact: true });
+    const soundComposer = soundDock.getByRole("textbox", { name: "Message Alpha", exact: true });
+    await expect.element(soundComposer).toBeVisible();
+    expect(soundComposer.element()).toBe(sameComposer);
+    const chooseSound = await askFrom(soundDock, "press-chime", { type: "screen_press", label: "Chime" });
+    expect(chooseSound).toMatchObject({ screen: { view: "clock", layer: "Alarm sound", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "option", label: "Chime" }),
+    ]) } });
+    await expect.element(soundChoices).not.toBeInTheDocument();
+    await expect.element(sound).toHaveTextContent("Chime");
+    await expect.element(draftLabel).toHaveValue("Morning walk");
     expect(world.clock.alarms).toEqual([]);
     await alarm.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(alarm).not.toBeInTheDocument();
