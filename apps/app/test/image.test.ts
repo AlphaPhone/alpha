@@ -2248,7 +2248,7 @@ describe("Stage Alpha NEXT Cuttlefish suite", () => {
     return output;
   };
 
-  /** A signed debug launcher (or headless core when `headlessCore` is true) declaring what Alpha's provisioning, telephony handlers and launcher access need, with the Node runtime for x86_64. */
+  /** A signed debug launcher declaring what Alpha's provisioning, telephony handlers and launcher access need, with the Node runtime for x86_64. */
   const fixtureLauncher = (directory: string, tools: NonNullable<typeof sdkTools>) => {
     const work = join(directory, "fixture");
     mkdirSync(join(work, "lib/x86_64"), { recursive: true });
@@ -2422,7 +2422,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     }
   });
 
-  it("stages headless core-debug.apk when --with-launcher3 owns Home and refuses headless core without --with-launcher3", async () => {
+  it('stages a headless core-debug.apk when Launcher3 holds Home, and refuses one without --with-launcher3 (spec/app/image/index.md, "A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused")', async () => {
     const directory = scratch();
     const { apksDir, source } = fixtureSuiteApks(directory, (dir) => {
       storedApk(dir, "core-debug.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
@@ -2445,6 +2445,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       "        E: intent-filter (line=6)",
       "          E: action (line=7)",
       '            A: android:name(0x01010003)="android.service.notification.NotificationListenerService" (Raw: "android.service.notification.NotificationListenerService")',
+      "      E: service (line=8)",
+      '        A: android:name(0x01010003)=".AlphaAutofillService" (Raw: ".AlphaAutofillService")',
+      '        A: android:permission(0x01010006)="android.permission.BIND_AUTOFILL_SERVICE" (Raw: "android.permission.BIND_AUTOFILL_SERVICE")',
+      "        A: android:exported(0x01010010)=(type 0x12)0xffffffff",
     ].join("\n");
     const fakeAapt = join(directory, "fake-aapt");
     writeFileSync(fakeAapt, `#!${process.execPath}\nconst mode = process.argv[3];\nprocess.stdout.write(mode === "badging" ? ${JSON.stringify(`${badging}\n`)} : ${JSON.stringify(`${xmltree}\n`)});\n`, { mode: 0o755 });
@@ -2458,7 +2462,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(existsSync(join(output, "launcher/provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
     expect(existsSync(join(output, "launcher/sepolicy/eliza_agent_socket.te"))).toBe(true);
     expect(readFileSync(join(output, "launcher/Android.bp"), "utf8")).toContain("prebuilt_priv_app_native {");
-    expect(readFileSync(join(output, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8")).toContain(`<string name="config_defaultAssistant" translatable="false">${ALPHA}</string>`);
+    const coreDefaults = readFileSync(join(output, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    expect([coreDefaults.includes(`<string name="config_defaultAssistant" translatable="false">${ALPHA}</string>`), coreDefaults.includes(`<string name="config_defaultAutofillService" translatable="false">${ALPHA}/${ALPHA}.AlphaAutofillService</string>`)]).toEqual([true, true]);
     const stagedRoles = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; defaultRoles: string[] }[] }).apps.filter(({ defaultRoles }) => defaultRoles.length > 0);
     expect(Object.fromEntries(stagedRoles.map(({ id, defaultRoles }) => [id, defaultRoles]))).toEqual({
       core: ["ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"], browser: ["ROLE_BROWSER"], notes: ["ROLE_NOTES"],

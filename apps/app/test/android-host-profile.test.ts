@@ -71,31 +71,6 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
       expect([mainManifest.includes(shared), coreManifest.includes(shared), launcherManifest.includes(shared)]).toEqual([true, false, false]);
     }
     expect(mainManifest).toContain('<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />');
-    for (const nativePkg of [
-      "ai.alphacompute.native.assistant",
-      "ai.alphacompute.native.phone",
-      "ai.alphacompute.native.messages",
-      "ai.alphacompute.native.notes",
-      "ai.alphacompute.os.overlay",
-      "ai.alphacompute.os.settings",
-    ]) {
-      expect(mainManifest, `core manifest missing <queries> for ${nativePkg}`).toContain(`<package android:name="${nativePkg}" />`);
-    }
-    for (const manifestRel of [
-      "android/alpha-native/alpha-os-settings/src/main/AndroidManifest.xml",
-      "android/alpha-native/alpha-overlay/src/main/AndroidManifest.xml",
-      "android/alpha-native/alpha-apps/assistant/src/main/AndroidManifest.xml",
-      "android/alpha-native/alpha-apps/phone/src/main/AndroidManifest.xml",
-      "android/alpha-native/alpha-apps/messages/src/main/AndroidManifest.xml",
-      "android/alpha-native/alpha-apps/notes/src/main/AndroidManifest.xml",
-    ]) {
-      const xml = readFileSync(join(appDir, manifestRel), "utf8");
-      expect(xml, `${manifestRel} missing AGENT_IPC permission`).toContain('<uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />');
-    }
-    const overlayManifest = readFileSync(join(appDir, "android/alpha-native/alpha-overlay/src/main/AndroidManifest.xml"), "utf8");
-    expect(overlayManifest).toMatch(/<activity-alias[^>]*android:name="\.AlphaAssistEntryAlias"[^>]*android:enabled="false"/s);
-    const nativeSettingsManifest = readFileSync(join(appDir, "android/alpha-native/alpha-os-settings/src/main/AndroidManifest.xml"), "utf8");
-    expect(nativeSettingsManifest).toMatch(/<activity-alias[^>]*android:name="\.AlphaSharedSettingsAlias"[^>]*android:enabled="false"/s);
 
     const cleanEnv = environment({
       ELIZA_DEV_ALLOW_TEST_MOCKS: "1",

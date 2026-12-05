@@ -46,7 +46,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Opt-in alias for ACTION_ASSIST / TEXT_ASK; disabled by default so AlphaCore owns assist without chooser collision. -->
         <activity-alias
             android:name=".AlphaAssistEntryAlias"
             android:enabled="false"

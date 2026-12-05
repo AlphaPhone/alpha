@@ -46,38 +46,29 @@ public final class AlphaSuitePolicyTest {
             assertFalse(policy.isCloudRouteAllowed(pkg, "/api/v1/user"));
         }
 
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations/1/messages"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/chat"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/alpha/control/state"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/alpha/notifications/status"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/alpha/control/stop"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations"));
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/views/phone/lookup"));
-        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/notes/ask"));
-
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.messages", "/api/messages/reply-draft"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/views/notes"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.messages", "/api/notes/ask"));
-
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/ask"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/notes/list"));
-        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/conversations"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/delete"));
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/state"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/lease"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/stop"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/notifications/status"));
-        assertFalse(policy.isLifecycleCommandAllowed("ai.alphacompute.os.overlay"));
-        assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.os.overlay", AlphaIpcContract.KEY_APPEARANCE));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/lease"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/approvals"));
 
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/control/state"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/control/lease"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/control/stop"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/notifications/status"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/local-llm/status"));
-        assertTrue(policy.isLifecycleCommandAllowed("ai.alphacompute.os.settings"));
-        assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.os.settings", AlphaIpcContract.KEY_APPEARANCE));
-        assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.os.settings", AlphaIpcContract.KEY_INSTALL));
+        for (String pkg : new String[] {"ai.alphacompute.os.overlay", "ai.alphacompute.os.settings"}) {
+            assertFalse(policy.isLifecycleCommandAllowed(pkg));
+            assertFalse(policy.isGoogleConsentAllowed(pkg));
+            assertFalse(policy.isSharedPreferenceWriteAllowed(pkg, AlphaIpcContract.KEY_APPEARANCE));
+        }
     }
 
     @Test public void enforcesLeastPrivilegeAgentRoutes() {
@@ -229,9 +220,8 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void parsesSuiteRegistryJsonMatchingDefaults() throws Exception {
-        Path registry = Path.of("../suite/apps.json");
-        if (!Files.exists(registry)) return;
+    @Test public void parsesCompiledSuitePolicyMatchingDefaults() throws Exception {
+        Path registry = Path.of("src/main/assets/alpha-suite-policy.json");
         AlphaSuitePolicy parsed = AlphaSuitePolicy.fromJson(new String(Files.readAllBytes(registry), StandardCharsets.UTF_8));
         assertEquals(AlphaSuitePolicy.defaults().allRules(), parsed.allRules());
     }

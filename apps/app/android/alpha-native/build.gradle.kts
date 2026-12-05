@@ -27,9 +27,7 @@ fun resolveSharedDebugKeystore(projectDir: File): File? {
     return null
 }
 
-// Keep linked Phase 1 library build outputs isolated inside alpha-native/build/, and sign all
-// native application modules with Alpha's shared debug/release keystore so signature-level
-// AGENT_IPC checks against AlphaCore pass identically to thin suite APKs.
+// Keep linked Phase 1 library build outputs isolated inside alpha-native/build/.
 subprojects {
     if (project.name in setOf(
             "alpha-ipc",
