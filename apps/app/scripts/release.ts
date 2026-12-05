@@ -17,7 +17,7 @@ import {
   readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
-import { Data, Effect } from "effect";
+import { Data, Effect, Schema } from "effect";
 import type { verify } from "./android.ts";
 import * as Channel from "../gen/release.ts";
 import {
@@ -1175,16 +1175,14 @@ const commands = {
     });
   }),
   status: (_argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const manifest = JSON.parse(text(yield* port.read(manifestUrl(), MANIFEST_BYTES))) as Partial<Offer> & { readonly variant?: string };
-    const version = Number.isSafeInteger(manifest.versionCode) ? manifest.versionCode ?? 0 : 0;
-    const served = yield* port.read(manifest.apkUrl ?? "", maxApkBytes);
+    const { offer, signer, kept, exact } = yield* publicOffer(port);
     const facts = {
-      launcher: manifest.variant === "launcher", signer: manifest.signerSha256 === reviewedSigner(), version,
+      launcher: offer.variant === "launcher", signer, version: offer.versionCode,
       recorded: (yield* attempt(() => signerRecord(port.recordFile))).lastRelease?.versionCode ?? 0,
-      kept: kept(manifest.apkUrl ?? "", version), exact: served.size === manifest.sizeBytes && served.sha256 === manifest.sha256,
+      kept, exact,
     };
     if (!channelHealthy(facts)) return yield* new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, legacyFloor })}` });
-    return { versionCode: version, ...facts };
+    return { versionCode: offer.versionCode, ...facts };
   }),
   pilot: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["serial", "apk", "version", "record", "stock-home"]));
@@ -1210,7 +1208,8 @@ const commands = {
     const found = yield* attempt(() => flags(argv, ["serial", "record", "before"], ["unattended"]));
     const [serial = "", out = ""] = yield* attempt(() => found.need("serial", "record"));
     const adb: Adb = (args) => execFileSync("adb", ["-s", serial, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
-    const offer = yield* publicOffer(port);
+    const { offer, signer, kept, exact } = yield* publicOffer(port);
+    if (!signer || !kept || !exact) return yield* new ReleaseRefused({ message: `the channel's offer is not an APK of Alpha's one key served exactly as described: ${JSON.stringify(offer)}` });
     const before = found.values.before === undefined ? undefined : yield* attempt(() => (JSON.parse(readFileSync(found.values.before ?? "", "utf8")) as { readonly observed: Observed }).observed);
     const unattended = found.on.has("unattended");
     if (unattended && found.values.before !== undefined && !before) return yield* new UsageError({ message: "the unattended baseline must contain an observed phone" });
@@ -1511,15 +1510,23 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
   return { state, taken, receipt, failures };
 }
 
-/** The launcher release the channel offers anyone now, its APK's bytes read back as the offer describes them. */
-export interface Offer { readonly versionCode: number; readonly sha256: string; readonly sizeBytes: number; readonly apkUrl: string; readonly signerSha256: string }
+const launcherOffer = Schema.Struct({
+  schema: Schema.Literal("alpha-update/v1"), variant: Schema.Literal("launcher"),
+  versionCode: Schema.Int, sha256: Schema.String, sizeBytes: Schema.Int, apkUrl: Schema.String, signerSha256: Schema.String,
+});
+/** The channel's public launcher offer, retained in the phone's before and after records. */
+export type Offer = Omit<typeof launcherOffer.Type, "schema" | "variant">;
+const isLauncherOffer = Schema.is(launcherOffer);
 
 const publicOffer = (port: ChannelPort) => Effect.gen(function* () {
-  const offer = JSON.parse(text(yield* port.read(manifestUrl(), MANIFEST_BYTES))) as Offer;
-  const served = yield* port.read(offer.apkUrl, maxApkBytes);
-  if (!kept(offer.apkUrl, offer.versionCode) || offer.signerSha256 !== reviewedSigner() || served.size !== offer.sizeBytes || served.sha256 !== offer.sha256)
-    return yield* new ReleaseRefused({ message: `the channel's offer is not an APK of Alpha's one key served exactly as described: ${JSON.stringify(offer)}` });
-  return offer;
+  const manifest = yield* port.read(manifestUrl(), MANIFEST_BYTES);
+  const offer = yield* attempt((): unknown => JSON.parse(text(manifest)));
+  if (!isLauncherOffer(offer) || offer.versionCode < 1 || offer.sizeBytes < 1 || offer.sizeBytes > maxApkBytes || !HEX.test(offer.sha256))
+    return yield* new ReleaseRefused({ message: "the channel is not healthy: the launcher offer is malformed" });
+  const retained = kept(offer.apkUrl, offer.versionCode);
+  const signer = offer.signerSha256 === reviewedSigner();
+  const served = retained && signer ? yield* port.read(offer.apkUrl, offer.sizeBytes) : undefined;
+  return { offer, signer, kept: retained, exact: served?.size === offer.sizeBytes && served.sha256 === offer.sha256 };
 });
 
 interface InstallerWindow {

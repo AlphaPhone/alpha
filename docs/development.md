@@ -219,6 +219,12 @@ that has the phone on ADB. Set `ANDROID_SERIAL` to that Pixel's serial from
 `adb devices -l`. After the one-time Settings update on v1174, capture a baseline
 while the phone still runs the earlier version. Keep the receipts private.
 
+If this checkout sends pnpm commands to a remote builder, use the
+[portable USB verifier and download checksum](https://github.com/AlphaPhone/alpha/issues/889#issuecomment-7442001631)
+on the workstation with the phone. It needs Node 26 and Android Platform Tools.
+The archive includes the commands for both captures and the reboot check.
+On a workstation that runs the project's release command locally, use the commands below.
+
 ```sh
 evidence=$(mktemp -d)
 pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended --record "$evidence/before.json"
@@ -226,7 +232,7 @@ pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended --reco
 
 Leave the phone on unmetered Wi-Fi and use Home normally. Leave the Update
 control untouched. Once the installed version advances, collect Android's
-completed installer session on the same phone and Android user.
+completed installer session on the same phone and Android user before rebooting.
 
 ```sh
 pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended \
@@ -237,7 +243,9 @@ jq -e '.observed.installerWindow.deviceClass == "Device" and .passed == true
 ```
 
 The second receipt checks the signed public APK and the install session's
-record of an automatic Alpha request with zero user confirmation. The
+record of an automatic Alpha request with zero user confirmation. After a normal
+reboot, capture a fresh record and compare the installed version, APK digest,
+enrolled signer, original installation identity and Home role to the second receipt. The
 [physical recovery procedure](#os-updater-enrollment-on-gcp) covers system updates.
 
 `emulator-e2e` needs two debuggable builds signed with one key, the newer with the higher version
