@@ -471,6 +471,26 @@ function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
 }
 
+interface OwnedScreenFill {
+  readonly apply: () => void;
+  readonly confirmed: () => boolean;
+}
+
+type PrepareScreenFill = (value: string) => OwnedScreenFill | undefined;
+const ownedFills = new WeakMap<HTMLElement, PrepareScreenFill>();
+
+/** Registers the mounted field's own input and readback. @throws {never} */
+export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill): () => void {
+  ownedFills.set(element, prepare);
+  return () => { if (ownedFills.get(element) === prepare) ownedFills.delete(element); };
+}
+
+/** Prepares a fill. Undefined selects the HTML path, and null records the mounted field's refusal. @throws {never} */
+export function prepareOwnedScreenFill(element: HTMLElement, value: string): OwnedScreenFill | null | undefined {
+  const prepare = ownedFills.get(element);
+  return prepare === undefined ? undefined : prepare(value) ?? null;
+}
+
 function fieldValue(element: HTMLElement, value: string): string | undefined {
   if (element.closest("[readonly],[aria-readonly='true']") !== null) return undefined;
   if (element instanceof HTMLSelectElement) {

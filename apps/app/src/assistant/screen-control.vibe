@@ -3,7 +3,7 @@ import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOpera
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -192,6 +192,13 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
+    const owned = prepareOwnedScreenFill(target.element, operation.value)
+    if (owned === null) return refused
+    if (owned !== undefined) {
+      owned.apply()
+      try sleep(Duration.millis(settleMillis))
+      return named(operation, visit)?.target.element === target.element && owned.confirmed() ? { kind: "applied" } as const : undefined
+    }
     if (!fillElement(target.element, operation.value)) return refused
   } else if (setting !== null) {
     if (confirmPress === undefined) return refused

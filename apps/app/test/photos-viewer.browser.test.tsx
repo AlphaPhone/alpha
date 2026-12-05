@@ -1,3 +1,4 @@
+import { NOT_DISPATCHED } from "@elizaos/agent";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -34,7 +35,7 @@ function seenOf(element: Element | null | undefined) {
 const viewer = () => document.querySelector("[data-alpha-subview=photos-viewer]");
 
 /** Alpha at 412 by 915 with Photos open on `name`, from the launcher or as an app of its own, with a video in the place of the first photo. */
-async function viewing(name: string, launcher: boolean, world = { ...scene(), phone: true }) {
+async function viewing(name: string, launcher: boolean, world = { ...scene(), phone: true }, clip = "https://localhost/_alpha_video_/clip.mp4") {
   await page.viewport(412, 915);
   if (launcher) world.settings.roles = world.settings.roles.map((r) => ({ ...r, held: r.role === "home" ? true : r.held }));
   const poster = world.photos.rows[0]?.image ?? "";
@@ -43,7 +44,7 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
     name: "Clip.mp4",
     kind: "video",
     owned: true,
-    path: "https://localhost/_alpha_video_/clip.mp4",
+    path: clip,
     image: poster,
     width: 1280,
     height: 720,
@@ -172,4 +173,72 @@ it('Ask Alpha to name an album from the viewer (spec/app/photos/index.md, "Story
   await expect.element(approve).not.toBeInTheDocument();
   await expect.element(name).toHaveValue(albumName);
   expect(world.photos.albums.map(({ name, count }) => [name, count])).toEqual([["Outdoor walks", 0]]);
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  world.photos.beginVideoEdit = async () => ({ sessionId: "clip-editor", operationId: "clip-editor", duration: 5, width: 480, height: 320 });
+  let saved = 0;
+  world.photos.saveVideoEdit = async () => { saved += 1; throw new Error("The clip should wait for approval"); };
+  const review = textReview(world.notes.owner, "rotate-visible-clip", { type: "screen_press", label: "Rotate video" });
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const clip = new URL("./fakes/img/clip.webm", import.meta.url).href;
+  const { alpha, runtime } = await viewing("Clip.mp4", true, world, clip);
+  const asking = assistant.runtime(alpha);
+  await setAskFirst(alpha, false);
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Photos");
+  await page.getByRole("button", { name: "Edit video", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Rotate video", exact: true })).toBeEnabled();
+  const start = page.getByRole("slider", { name: "Start seconds", exact: true });
+  const end = page.getByRole("slider", { name: "End seconds", exact: true });
+  start.element().focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(start).toHaveAttribute("aria-valuenow", "0.1");
+
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+  const send = async (prompt: string, action: () => readonly unknown[]) => {
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
+    world.ask.nextReplyChunks = ["I can work on the open clip."];
+    world.ask.nextActions = action;
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  };
+  const propose = (id: string, operation: Parameters<typeof alsoPending>[2]) => () => {
+    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+    return [directProposal(id)];
+  };
+  const fills = async (label: string, value: string, id: string, applied: boolean) => {
+    await send(`Fill ${label} with ${value}`, propose(id, { type: "screen_fill", label, value }));
+    await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({
+      operationId: id, ...(applied ? { outcome: "applied" } : { outcome: "failed", code: NOT_DISPATCHED }),
+    })]));
+  };
+
+  await send("Press Rotate video", () => bindDirect(world, review));
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "rotate-visible-clip", outcome: "applied" })]);
+  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", heading: "Edit video", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Start seconds", role: "field" }),
+    expect.objectContaining({ label: "End seconds", role: "field" }),
+    expect.objectContaining({ label: "Rotate video", role: "button" }),
+  ]) } });
+  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Photo actions" })]));
+
+  await fills("Start seconds", "1.2", "trim-clip-start", true);
+  await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  await fills("End seconds", "0.5", "refuse-crossed-trim", false);
+  await expect.element(end).toHaveAttribute("aria-valuenow", "5");
+  await fills("End seconds", "3.7", "trim-clip-end", true);
+  await expect.element(end).toHaveAttribute("aria-valuenow", "3.7");
+
+  await send("Press Save video copy", propose("review-save-clip", { type: "screen_press", label: "Save video copy" }));
+  const approve = dock.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(dock.getByText("Start seconds: 1.2 seconds", { exact: false })).toBeVisible();
+  await dock.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect.element(approve).not.toBeInTheDocument();
+  expect(saved).toBe(0);
 });
