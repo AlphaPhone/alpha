@@ -529,7 +529,7 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
         </form>
       </FilesCard>
       <Dialog open={change.clash.showing} onOpenChange={(open) => { if (!open && owner({ type: "goBack" })) tell({ type: "goBack" }); }}>
-        <DialogContent>
+        <DialogContent data-screen-withheld="">
           <DialogTitle>Name conflict</DialogTitle>
           <div className="flex flex-col gap-2">
             {owner({ type: "keepBoth" }) && <Button onClick={() => tell({ type: "keepBoth" })}>Keep both</Button>}

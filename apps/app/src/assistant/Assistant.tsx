@@ -5,7 +5,7 @@ import {
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
-import { type ReactNode, type RefObject, memo, useCallback, useMemo, useRef } from "react";
+import { type ReactNode, type RefObject, memo, use, useCallback, useMemo, useRef } from "react";
 import { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
 import { askable, inFlight } from "../../gen/app__assistant.ts";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
@@ -44,6 +44,7 @@ import type { Letters } from "../inbox/composer.vibe";
 import type { Mail } from "../inbox/gmail.vibe";
 import type { MessagingBridge } from "../messaging/bridge.vibe";
 import { type Backs, home } from "../shell/index.vibe";
+import { LayerAssistantTarget } from "../shell/ui.tsx";
 import { isCommsView } from "../shell/views.tsx";
 import type { MediaReview } from "./media-review.vibe";
 import type { Agent } from "../platform/index.vibe";
@@ -428,6 +429,7 @@ function commsDraftText(runtime: AssistantProps["runtime"], subject: string): st
 
 /** @model spec/app/assistant/index.md */
 export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview, contactReview, availabilityReview, messagingDrafts, reviewSelectedEmail }: AssistantProps) {
+  const inLayer = use(LayerAssistantTarget) !== undefined;
   const conversation = useConversation(runtime);
   const attachments = useAttachments(runtime, previewable);
   const chats = useChats(runtime);
@@ -453,7 +455,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const currentView = shell.state === undefined ? undefined : drawnView(currentSurface(), shell.state);
   const onComms = isCommsView(currentView);
   const assistantDetent = shell.state?.assistant ?? "Bar";
-  const compact = shell.state !== undefined && !onComms && dockPill(shell.state, dock.state?.tucked ?? false);
+  const compact = !inLayer && shell.state !== undefined && !onComms && dockPill(shell.state, dock.state?.tucked ?? false);
   const composerField = useCallback((element: HTMLTextAreaElement | null) => {
     composerRef.current = element;
     if (element && !compact && assistantDetent === "Typing" && focusOnRevealRef.current) {
@@ -573,25 +575,25 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const pullFromField = shell.state && browserFieldPull(shell.state, blank, draftEditable);
   const handle = (variant: DockHandleProps["variant"]) => shell.state ? <DockHandle send={dock.send} variant={variant} gesture={gesture} done={done} /> : undefined;
   const grabber = handle(open ? "handle" : "mark");
-  const scrim = !onComms && !live && !dock.state?.voice && currentView !== "Camera" && (assistantDetent === "Sheet" || assistantDetent === "Typing");
+  const scrim = !inLayer && !onComms && !live && !dock.state?.voice && currentView !== "Camera" && (assistantDetent === "Sheet" || assistantDetent === "Typing");
 
   return (
     <>
       <AssistantAttachments runtime={runtime} board={board} composerRef={composerRef} route={searchRoute} />
-      {onComms && full && <DragStrip gesture={gesture}><CommsTarget runtime={runtime} placement="strip" /></DragStrip>}
+      {!inLayer && onComms && full && <DragStrip gesture={gesture}><CommsTarget runtime={runtime} placement="strip" /></DragStrip>}
       {scrim ? <ChatScrim typing={assistantDetent === "Typing"} field={composerRef} onLower={() => { if (shell.can(back)) void shell.send(back); }} /> : null}
-      {(!onComms || open || leaving) && <AssistantConversation
+      {(inLayer || !onComms || open || leaving) && <AssistantConversation
         ref={sheetRef}
         data-alpha-dragging={live ? "true" : undefined}
         data-alpha-typing={assistantDetent === "Typing" ? "" : undefined}
         voicePanel={voicePanel}
         detent={live && !onComms ? "sheet" : assistantDetent === "Full" ? "full" : assistantDetent === "Sheet" ? "sheet" : "bar"}
-        underlay={underlay && !onComms ? currentView !== undefined && currentView !== "Browser" ? "pill" : "bar" : undefined}
+        underlay={underlay && !onComms && !inLayer ? currentView !== undefined && currentView !== "Browser" ? "pill" : "bar" : undefined}
         inert={leaving || undefined}
-        barDrag={shell.state ? { onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: compact ? "pill" : "bar",
+        barDrag={shell.state && !inLayer ? { onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: compact ? "pill" : "bar",
           onLift: () => { void dock.send({ type: "press", detent: assistantDetent, now: untimed }).then(() => dock.send({ type: "lift", now: untimed })); } } : undefined}
-        className={onComms ? (full ? "relative w-full pt-1 in-data-[alpha-native]:pt-1" : "relative w-full") : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
-        style={onComms && !live && assistantDetent === "Full" ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
+        className={inLayer ? "relative min-h-0 w-full rounded-panel shadow-none" : onComms ? (full ? "relative w-full pt-1 in-data-[alpha-native]:pt-1" : "relative w-full") : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
+        style={inLayer ? (open ? { height: "min(26dvh, 12rem)" } : undefined) : onComms && !live && full ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
         header={{
           title: seen.titles.get(shown.chosen) ?? "Ask Alpha",
           context: { view, sensitive: talking.context.sensitive },
@@ -602,10 +604,10 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             if (shell.can(back)) void shell.send(back).then((lowered) => { if (full && lowered._tag === "Success" && shell.can(back)) void shell.send(back); });
           } : undefined,
           expanded: assistantDetent === "Full",
-          onResize: textAsk ? undefined : assistantDetent === "Full"
+          onResize: textAsk || inLayer ? undefined : assistantDetent === "Full"
             ? (shell.can(back) ? () => void shell.send(back) : undefined)
             : shell.can({ type: "raise", detent: "Full" }) ? () => void shell.send({ type: "raise", detent: "Full" }) : undefined,
-          grabber: textAsk ? undefined : open ? grabber : live ? handle("handle") : undefined,
+          grabber: textAsk || inLayer ? undefined : open ? grabber : live ? handle("handle") : undefined,
         }}
         contextAction={onComms && assistantDetent === "Sheet" && onBack && returnTo !== undefined &&
           shell.can({ type: "returnCommsView", previous: returnTo }) ? (
@@ -630,7 +632,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             speech.onDictate?.();
           },
           fieldRef: composerField,
-          fieldPull: pullFromField ? {
+          fieldPull: pullFromField && !inLayer ? {
             ...gesture,
             onLift: () => { void dock.send({ type: "fieldLift", now: untimed }); },
           } : undefined,

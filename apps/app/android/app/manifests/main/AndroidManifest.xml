@@ -72,6 +72,7 @@
   <package android:name="ai.alphacompute.photos" />
   <package android:name="ai.alphacompute.maps" />
   <package android:name="ai.alphacompute.notes" />
+  <package android:name="ai.alphacompute.native.notes" />
   <package android:name="ai.alphacompute.files" />
   <package android:name="ai.alphacompute.workflows" />
   <package android:name="ai.alphacompute.wallet" />

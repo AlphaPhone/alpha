@@ -1127,13 +1127,18 @@ function bootPrototype(config = {}) {
     S.browserTabsOpen = false;
   }
 
+  function previewApp(request) {
+    const name = /^(?:(?:can|could|would) you )?(?:please )?(?:open(?: up)?|launch|bring up|switch to|go to|show) (?:the |my )?(.+?)(?: app)?(?:,? please)?[?.!]*$/iu.exec(request.trim())?.[1]?.toLowerCase();
+    if (name === "home") return "Home";
+    return P.BUILTIN_APPS.find(({ label }) => label.toLowerCase() === name)?.id;
+  }
+
   function previewReply(text) {
     const request = text.toLowerCase().replace(/[?.!]+$/u, "");
-    const app = /^(?:open(?: the)? )(browser|camera|photos)$/u.exec(request)?.[1];
+    const app = previewApp(text);
     if (app) {
-      const view = app[0].toUpperCase() + app.slice(1);
-      navTo(view);
-      return `Opening ${view}.`;
+      navTo(app);
+      return `Opened ${app}.`;
     }
     const section = /^show (?:the )?photo (albums|library)$/u.exec(request)?.[1];
     if (section) {
@@ -1272,6 +1277,7 @@ function bootPrototype(config = {}) {
     const canUseCommands = S.assistantAttachments.length === 0;
     S.assistantDraft = "";
     S.assistantAttachments = [];
+    S.assistantActivity = canUseCommands && previewApp(text) ? "Sure." : "";
     S.assistantStreaming = true;
     render();
     if (replyTimer) clearTimeout(replyTimer);

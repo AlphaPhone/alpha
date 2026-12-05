@@ -90,6 +90,72 @@ and never one as proof of another. Historical references to the pre-migration
 tree point at Alpha `develop` at
 [`bd70db55b2b`](https://github.com/eliza-research/alpha/tree/bd70db55b2b3cab4c6f0ec2f4faa28edfa83979a).
 
+### Screen awareness
+
+Ask Alpha describes visible, labeled controls in Alpha's launcher renderer
+from the view in front. A named press or fill uses that view's own handler
+and expires when the observed visit changes. The screen story defines
+the rules for withheld views, secrets and owner review.
+[Screen awareness story](spec/app/assistant/context.md#story-let-my-agent-see-the-screen-in-front-and-work-its-controls)
+
+The shared launcher composer can stay inside an ordinary menu, sheet,
+dialog or choice list that offers it. The browser journeys exercise Notes,
+Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
+The resident integration walks Home and all 18 initial launcher views. It
+checks the actual context sent for 16 ordinary surfaces, a Wallet message
+with its screen withheld, and the two blocked sign-in surfaces. It uses a
+scripted inference response.
+`pnpm cli qa surface` lists which capabilities have journeys and model
+matrix cases. A model matrix run needs a model or a queued inference
+fixture that generates the expected tool calls. The default scripted
+provider echoes an unconfigured request.
+[QA surface inventory](packages/cli/src/commands/qa/surface.json)
+
+On Android, the standalone Compose Notes list offers **Search your notes**
+and its layout button through the elected Assistant's Direct Actions
+session. The launcher Assistant can perform those controls, and AlphaCore's
+floating Assistant carries their description when **See screen** is on.
+Both apps verify the other app's signer and bind each request to the
+foreground activity. The emulator proof uses a matching debug signer and
+checks the rendered result after a fill and press. The Core test reads the
+resulting context from the on-device resident with the emulator offline.
+[Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
+
+Other standalone surfaces need app-owned control offers and installed APK
+journeys. Core needs a native UI path into the existing Eliza device-action
+client to execute named actions with owner review and receipts. The Notes
+editor and differently signed Notes APK both refused to offer controls on
+the emulator.
+
+The launcher and its optional per-view Android tasks use the same React
+screen renderer. Each task still needs an installed foreground test. The
+standalone thin APKs package views from that renderer in separate activities.
+To list the 18 thin packages, their application IDs and their build tasks, run
+`node apps/app/android/suite/build-thin.ts --all --dry-run --json`. The
+thin Notes APK reports its visible list header and buttons to Core through
+a read-only contract. On a stock Android 35 emulator, Core's resident
+received **Notes** and **Notes options** from the installed thin APK and
+received no context when the editor was open. The Chromium journey also
+covers the open menu and private folder draft.
+Compose Assistant, Phone, Messages and OS Overlay each need their own control
+offers.
+[Android suite catalog](apps/app/android/suite/apps.json) ·
+[Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
+
+Android Direct Actions let each cooperating activity define the controls it
+offers. A control that is missing from the activity's semantics needs an
+explicit offer and a handler that checks the current view. Google Play also
+restricts autonomous use of the Accessibility Service API. Third-party APKs
+need their own supported integration for dependable named control.
+[Google Play Accessibility Service policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en)
+
+The existing Phone Use flow can complement these controls with separately
+approved actions. Android AppFunctions runs functions that apps explicitly
+publish. Cross-app execution needs Android 16 and an eligible permission
+grant. The app still needs to describe the labels on its current screen.
+[Phone Use rules](spec/app/control/index.md) ·
+[Android AppFunctions](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager)
+
 ### The public site
 
 `pnpm all @repo/site#build` generates the site's spec and the design system's

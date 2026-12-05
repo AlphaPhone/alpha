@@ -4,6 +4,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
+import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
@@ -16,6 +17,7 @@ import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.Topic;
+import ai.eliza.plugins.passwords.PasswordSurfaces;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
@@ -29,6 +31,7 @@ import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
 import android.webkit.WebView;
+import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -87,6 +90,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private final AutoCloseable callStateWatch;
     private final ContentObserver preferencesObserver;
     private volatile boolean closed;
+    private volatile ScreenAttachment screenAttachment;
+
+    private record ScreenAttachment(AlphaVoiceInteractionSession session) {}
 
     private AlphaOverlayCapacitorBridge(
         Context context,
@@ -168,7 +174,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     allowedOrigins,
                     (page, message, source, mainFrame, reply) -> {
                         if (page == webView && mainFrame && bridge.isOverlayOrigin(source)) {
-                            bridge.handleMessage(message);
+                            bridge.handleMessage(message, reply);
                         }
                     }
                 );
@@ -243,6 +249,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  { name: 'AlphaOverlayHost', methods: ["
             + "   { name: 'setTouchableRegions', rtype: 'promise' }, { name: 'setFocusable', rtype: 'promise' },"
             + "   { name: 'dismiss', rtype: 'promise' }, { name: 'openAppIntent', rtype: 'promise' },"
+            + "   { name: 'getNativeScreen', rtype: 'promise' }, { name: 'performNativeScreenAction', rtype: 'promise' },"
             + "   { name: 'addListener' }, { name: 'removeListener' }"
             + "  ]},"
             + "  { name: 'AlphaVoiceCloud', methods: ["
@@ -290,6 +297,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  { name: 'AlphaAssistantDraft', methods: ["
             + "   { name: 'read', rtype: 'promise' }, { name: 'exchange', rtype: 'promise' }"
             + "  ]},"
+            + "  { name: 'AlphaMediaEnrollment', methods: ["
+            + "   { name: 'enrollmentKey', rtype: 'promise' }, { name: 'authority', rtype: 'promise' }"
+            + "  ]},"
             + "  { name: 'ElizaActionJournal', methods: ["
             + "   { name: 'reserve', rtype: 'promise' }, { name: 'markApplying', rtype: 'promise' },"
             + "   { name: 'finish', rtype: 'promise' }, { name: 'get', rtype: 'promise' },"
@@ -319,9 +329,13 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + " const pending = new Map();"
             + " const listeners = new Map();"
             + " let seq = 0;"
+            + " const receive = ({ data }) => {"
+            + "  try { window.__alphaOverlayDeliver(JSON.parse(data)); } catch (_) {}"
+            + " };"
             + " const post = (payload) => {"
             + "  const port = window." + CHANNEL_NAME + ";"
             + "  if (!port || typeof port.postMessage !== 'function') return false;"
+            + "  port.onmessage = receive;"
             + "  port.postMessage(JSON.stringify(payload));"
             + "  return true;"
             + " };"
@@ -388,16 +402,21 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         deliverEnvelope(envelope);
     }
 
-    void onSessionShow() {
+    void onSessionShow(AlphaVoiceInteractionSession session) {
+        screenAttachment = new ScreenAttachment(session);
         speechHost.onOverlayShow();
     }
 
-    void onSessionHide() {
+    void onSessionHide(AlphaVoiceInteractionSession session) {
+        ScreenAttachment attachment = screenAttachment;
+        if (attachment == null || attachment.session() != session) return;
+        screenAttachment = null;
         speechHost.onOverlayHide();
     }
 
     @Override public void close() {
         closed = true;
+        screenAttachment = null;
         AgentService.channel().abandon(owner);
         speechHost.close();
         try {
@@ -432,7 +451,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         grants.clear();
     }
 
-    private void handleMessage(WebMessageCompat message) {
+    private void handleMessage(WebMessageCompat message, JavaScriptReplyProxy source) {
         if (closed || message == null || message.getType() != WebMessageCompat.TYPE_STRING) return;
         String raw = message.getData();
         if (raw == null || raw.isEmpty() || raw.length() > MAX_MESSAGE_CHARS) return;
@@ -470,6 +489,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             case "AlphaPreferences" -> handlePreferences(callId, method, options);
             case "AlphaContext" -> handleContext(callId, method);
             case "AlphaOverlayHost" -> handleOverlayHost(callId, method, options);
+            case "AlphaMediaEnrollment" -> handleMediaEnrollment(callId, method, options, source);
             case "AlphaVoiceCloud", "ElizaCloudSpeech" -> speechHost.dispatch(
                 plugin,
                 method,
@@ -871,6 +891,57 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         rejectCall(callId, "UNIMPLEMENTED", "Unsupported AlphaContext method: " + method);
     }
 
+    private boolean sameAssistant(ScreenAttachment attachment) {
+        return !closed && attachment != null && attachment == screenAttachment
+            && AlphaOverlayHostPlugin.currentHost() == attachment.session();
+    }
+
+    private boolean enrollmentAdmitted(ScreenAttachment attachment) {
+        return sameAssistant(attachment) && !PasswordSurfaces.visible()
+            && attachment.session().nativeScreen().foregroundAvailable();
+    }
+
+    private void handleMediaEnrollment(String callId, String method, JSONObject options, JavaScriptReplyProxy source) {
+        ScreenAttachment attachment = screenAttachment;
+        switch (method) {
+            case "authority" -> resolveCall(callId, jsonObject("active", enrollmentAdmitted(attachment)));
+            case "enrollmentKey" -> {
+                if (!(options.opt("slot") instanceof String slot) || !AlphaMediaEnrollmentPlugin.validSlot(slot)) {
+                    rejectCall(callId, "INVALID", "Invalid device identity.");
+                } else if (!enrollmentAdmitted(attachment)) {
+                    rejectEnrollment(callId);
+                } else {
+                    runWorker(callId, () -> {
+                        if (!sameAssistant(attachment) || !AlphaOverlayHostPlugin.isOverlayForeground(appContext)
+                            || PasswordSurfaces.visible()) {
+                            rejectEnrollment(callId);
+                            return;
+                        }
+                        String key;
+                        try {
+                            key = AlphaMediaEnrollmentPlugin.keyForSlot(appContext, slot);
+                        } catch (AlphaMediaEnrollmentPlugin.EnrollmentLimit limit) {
+                            rejectCall(callId, "UNAVAILABLE", limit.getMessage());
+                            return;
+                        } catch (Exception unavailable) {
+                            rejectCall(callId, "UNAVAILABLE", "The enrolled phone is unavailable.");
+                            return;
+                        }
+                        appContext.getMainExecutor().execute(() -> {
+                            if (!enrollmentAdmitted(attachment)) rejectEnrollment(callId);
+                            else source.postMessage(replyData(callId, jsonObject("key", key)).toString());
+                        });
+                    });
+                }
+            }
+            default -> rejectCall(callId, "UNIMPLEMENTED", "Unsupported AlphaMediaEnrollment method: " + method);
+        }
+    }
+
+    private void rejectEnrollment(String callId) {
+        rejectCall(callId, "NOT_FOREGROUND", "Open and unlock Alpha before accessing device enrollment.");
+    }
+
     private void handleOverlayHost(String callId, String method, JSONObject options) {
         AlphaOverlayHostPlugin.HostDelegate host = AlphaOverlayHostPlugin.currentHost();
         switch (method) {
@@ -914,6 +985,21 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 boolean opened = host != null && host.openAppIntent(uri, claimId, payloadJson);
                 resolveCall(callId, jsonObject("opened", opened));
             }
+            case "getNativeScreen" -> {
+                ScreenAttachment attachment = screenAttachment;
+                if (!sameAssistant(attachment)) resolveCall(callId, new JSONObject());
+                else attachment.session().nativeScreen().read(data -> resolveCall(callId, data));
+            }
+            case "performNativeScreenAction" -> {
+                ScreenAttachment attachment = screenAttachment;
+                if (!sameAssistant(attachment)) {
+                    resolveCall(callId, jsonObject("applied", false));
+                } else {
+                    attachment.session().nativeScreen().perform(options,
+                        applied -> resolveCall(callId, jsonObject("applied", applied)),
+                        () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
+                }
+            }
             default -> rejectCall(callId, "UNIMPLEMENTED", "Unsupported AlphaOverlayHost method: " + method);
         }
     }
@@ -927,6 +1013,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     }
 
     private void resolveCall(String callId, JSONObject data) {
+        deliverEnvelope(replyData(callId, data));
+    }
+
+    private static JSONObject replyData(String callId, JSONObject data) {
         JSONObject envelope = new JSONObject();
         try {
             envelope.put("kind", "reply")
@@ -934,9 +1024,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 .put("ok", true)
                 .put("data", data == null ? new JSONObject() : data);
         } catch (JSONException impossible) {
-            return;
+            throw new IllegalStateException(impossible);
         }
-        deliverEnvelope(envelope);
+        return envelope;
     }
 
     private void rejectCall(String callId, String code, String message) {

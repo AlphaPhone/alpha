@@ -11,7 +11,8 @@ import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__
 import { showClockTab } from "../clock/clock.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
-import { readOperation } from "@elizaos/agent"
+import { appOpenAcknowledgment, readOperation } from "@elizaos/agent"
+import { catalog } from "../home/catalog.vibe"
 import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
 import { AccountSections, accountSections } from "../account/sections.vibe"
@@ -154,6 +155,11 @@ export service Views {
 /** The ids the agent declares the views of a shell that is or is not an image, and does or does not admit Contacts, by. */
 export function screenViewIds(image: boolean, contacts: boolean): readonly string[] {
   return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
+}
+
+/** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
+export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
+  return appOpenAcknowledgment(text, shown) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
 }
 
 export const handoffs = Layer.effect(Views, effect {

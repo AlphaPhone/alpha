@@ -94,6 +94,10 @@ export function scene(): Scene {
   };
 }
 
+export function holdHomeRole(world: Scene) {
+  world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+}
+
 /** An Alpha image whose host registers eliza's telephony and contacts plugins and Alpha's call plugins. */
 export const alphaImage = () => ({ ...scene(), phone: true, image: true });
 

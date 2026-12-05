@@ -196,6 +196,33 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(pressed).toEqual({ kind: "applied" });
       expect(clicks).toBe(1);
 
+      const timer = document.createElement("input");
+      timer.setAttribute("aria-label", "Timer label");
+      timer.maxLength = 4;
+      timer.value = "Tea";
+      page.querySelector("main")?.appendChild(timer);
+      const timerVisit = screenVisit(screenShown("clock", 1, false, true), "Fill Timer label");
+      const timerFill = { type: "screen_fill", label: "Timer label", value: "🚀🚀" } as const;
+      expect(await runtime.runPromise(screenAction({ ...timerFill, value: "🚀🚀x" }, owner, false, timerVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(timer.value).toBe("Tea");
+      expect(await runtime.runPromise(screenAction(timerFill, owner, false, timerVisit))).toEqual({ kind: "applied" });
+      expect(timer.value).toBe("🚀🚀");
+      timer.remove();
+
+      const cities = document.createElement("select");
+      cities.setAttribute("aria-label", "City");
+      cities.innerHTML = '<option value="home">Home</option><option value="il">Springfield</option><option value="ma">Springfield</option><optgroup disabled><option value="ny">New York</option><option value="la">Hidden</option></optgroup><option value="la">Los Angeles</option>';
+      page.querySelector("main")?.appendChild(cities);
+      const cityVisit = screenVisit(screenShown("clock", 1, false, true), "Fill City");
+      const cityFill = { type: "screen_fill", label: "City" } as const;
+      for (const value of ["New York", "Springfield", "Los Angeles"]) {
+        expect(await runtime.runPromise(screenAction({ ...cityFill, value }, owner, false, cityVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      }
+      expect(cities.value).toBe("home");
+      expect(await runtime.runPromise(screenAction({ ...cityFill, value: "il" }, owner, false, cityVisit))).toEqual({ kind: "applied" });
+      expect(cities.value).toBe("il");
+      cities.remove();
+
       page.setAttribute("inert", "");
       const whileCovered = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });
@@ -217,13 +244,35 @@ describe("screen-dom and screen-control security hardening", () => {
       const home = page.querySelector("main");
       if (home === null) throw new Error("expected foreground page");
       home.removeAttribute("data-screen-withheld-view");
+      const layer = document.createElement("section");
+      layer.setAttribute("role", "dialog");
+      layer.setAttribute("data-state", "open");
+      layer.innerHTML = '<button type="button">Next</button>';
+      let layerClicks = 0;
+      layer.querySelector("button")?.addEventListener("click", () => { layerClicks += 1; });
+      document.body.appendChild(layer);
+      try {
+        const original = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        const overlap = layer.cloneNode(true);
+        document.body.appendChild(overlap);
+        expect(screenRunNow(press, false, original)).toBe("ControlNotRun");
+        document.body.removeChild(overlap);
+        layer.setAttribute("data-state", "closed");
+        layer.setAttribute("data-state", "open");
+        expect(await runtime.runPromise(screenAction(press, owner, false, original))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+        const reopened = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        expect(await runtime.runPromise(screenAction(press, owner, false, reopened))).toEqual({ kind: "applied" });
+        expect(layerClicks).toBe(1);
+      } finally {
+        layer.remove();
+      }
       home.setAttribute("data-alpha-home-layer", "");
       const field = document.createElement("input");
       field.setAttribute("aria-label", "Search");
       home.appendChild(field);
       const fill = { type: "screen_fill", label: "Search", value: "draft" } as const;
       const seen = screenShown("home", 2, false, true);
-      expect(seen?.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
+      expect(seen?.description.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
       const refusal = { kind: "refused", code: NOT_DISPATCHED };
       const named = screenVisit(seen, "Please tap Next.");
       expect(screenRunNow(press, false, named)).toBe("ControlRunsNow");

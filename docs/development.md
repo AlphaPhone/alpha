@@ -232,7 +232,26 @@ production image queues [the OS publication](../.github/workflows/release-os-ota
 which publishes the signed OTA to the OS pilot channel and opens the versioned downloads. The
 image's own OS updater starts disabled. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
-automatic deletion if the runner disappears.
+automatic deletion if the runner disappears. Before requesting a compiler, the build job
+logs its unique instance name and records an owner ID for that job attempt. On cancellation,
+cleanup waits for the request to become visible and checks the instance's `alpha-build-owner`
+metadata before deleting it. If cleanup cannot confirm the outcome, use the logged instance
+name and owner ID to check the zone operation and the instance in `us-east1-b`.
+
+If `queue-pixel` fails, open the successful `publish` or `reconcile` job and find
+the upload step that finalized `pixel-launcher-<N>.zip`. Its artifact ID and SHA-256
+identify the archive. Use that **N** as `PUBLISH_ATTEMPT` and its workflow run ID as
+`PUBLISH_RUN`. GitHub can copy a successful job into a later attempt when only the
+waiter reruns. The copy retains the original upload log and archive name.
+
+Look in [Pixel workflow runs](https://github.com/AlphaPhone/alpha/actions/workflows/release-pixel.yml)
+for `Pixel 10a release for launcher publication <PUBLISH_RUN>.<PUBLISH_ATTEMPT>`.
+Follow that child's `admit` and build jobs. On a launcher controller containing the
+archive-based waiter, retrying just `queue-pixel` resumes the matching child or
+dispatches it if absent. An older controller still runs its original waiter on retry.
+For an older controller with an existing admitted child, follow that child through
+publication. If no child exists, use the manual dispatch below with the archive's
+attempt. [Queue recovery history](https://github.com/AlphaPhone/alpha/issues/2148)
 
 If Pixel admission reports `No successful main push CI after the launcher has the
 controller's Pixel inputs`, the launcher can already be public. Read its recorded
@@ -307,7 +326,7 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
 
 **Host images bake themselves.** [The host workflow](../.github/workflows/pixel-host.yml)
 runs on every `main` push that touches an input of the image (`eliza.lock.json`,
-`pnpm-lock.yaml`, `package.json`, `.nvmrc`, the release descriptor, the
+`pnpm-lock.yaml`, `package.json`, `.nvmrc`, the release descriptor, the selected physical source patches, the
 [bake recipe](../infra/pixel-release/image/bake.sh) or
 [guest preparation](../.github/actions/pixel-vm/guest.sh)), and the Pixel release workflow
 calls it again for each run's admitted product and `main` controller before allocating a
@@ -573,9 +592,12 @@ Android's OS updater fetches the same whole archive from its reviewed pilot mani
 
 A Pixel build for an existing launcher publication can be dispatched with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
-With the enrolled signer at `27238fff`, dispatch a fresh `release-pixel.yml` run
-to recover a failed build or signing job. Repeat the original publication, purpose
-and any explicit `delivery_run`, `os_ci_run` and `os_ci_attempt` inputs. For a
+A job retry uses the failed run's controller and signer revision. After a signer
+change, first check for a Pixel run already queued by the current controller for
+the public launcher. Follow that run if present. Otherwise dispatch a fresh
+`release-pixel.yml` run from `main` for the launcher the stable channel currently
+serves. To rebuild the same publication, repeat its purpose and any explicit
+`delivery_run`, `os_ci_run` and `os_ci_attempt` inputs. For a
 versioned release whose OS source was selected automatically, pass the successful
 main-push CI run and attempt for that recorded source to rebuild the same commit.
 The new run ID gives it a fresh create-only storage prefix and works with earlier admitted
@@ -925,8 +947,15 @@ After the change reaches `main`, the next launcher publication starts the usual
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 For an enrolled build they also verify the updater's channel URL and certificate digest.
-A stock or test-key phone first needs physical provisioning onto the production release-key
-baseline. A launcher update changes only the app.
+A stock or test-key Pixel enters Alpha OS through a backed-up, wiped factory provision.
+Before flashing, verify the signed factory asset and its enrolled AVB key, and check the
+device's installed bootloader, firmware and rollback floors against the release record.
+The first Alpha platform uses Android 17 with the June 5, 2026 security patch. Its matched
+Google factory firmware is `CP3A.261005.005`. The verified-boot counters at locations 0–4
+cover `vbmeta`, `vbmeta_system`, `boot`, `vbmeta_vendor` and `init_boot` respectively.
+Each must meet its Google factory and previous Alpha floor. A higher installed floor
+holds provisioning until there is a compatible image. Android continues to report its June platform patch date. A preserving OS OTA needs an already-provisioned
+Alpha release-key base. A launcher update changes only the app.
 Install this first signed, enabled image once on the backed-up, release-key pilot under the
 physical operator's control. Build, sign and publish a newer compatible OS release through
 the same workflow, then verify that the enrolled pilot downloads, installs and boots that

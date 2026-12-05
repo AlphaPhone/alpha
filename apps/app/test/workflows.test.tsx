@@ -30,7 +30,7 @@ import type { Alpha } from "../src/runtime/area.tsx";
 import home from "../src/home/index.tsx";
 import { fromAreas } from "../src/home/cards.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
@@ -44,19 +44,6 @@ const choose = (name: string) => drawn(() => {
   const row = rows().find((one) => one.textContent?.startsWith(name));
   if (!(row instanceof HTMLButtonElement)) throw new Error(`No workflow named ${name}`);
   row.click();
-});
-
-/** Open the workflow actions disclosure and choose its visible action. */
-const pressWorkflowAction = (name: string) => drawn(() => {
-  const opener = document.querySelector<HTMLElement>("summary[aria-label='Workflow actions']");
-  const menu = opener?.parentElement;
-  if (opener === null || !(menu instanceof HTMLDetailsElement)) throw new Error("no workflow actions disclosure");
-  expect(menu.open).toBe(false);
-  opener.click();
-  expect(menu.open).toBe(true);
-  const action = [...menu.querySelectorAll("button")].find((one) => one.textContent === name);
-  if (action === undefined) throw new Error(`no workflow action ${name}`);
-  action.click();
 });
 
 /** Press a button inside the open workflow change review. */
@@ -314,7 +301,7 @@ describe("Workflows", () => {
     for (const { id, displayName, ...timing } of existing) {
       await choose(displayName);
       await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-      await press("Edit prompt");
+      await chooseMenu("More automation actions", "Edit prompt");
       await fill("Instructions", "Review the updated details.");
       await press("Review");
       await pressOnTop("Save changes");
@@ -330,7 +317,7 @@ describe("Workflows", () => {
 
     await choose("Delivery review");
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-    await press("Edit prompt");
+    await chooseMenu("More automation actions", "Edit prompt");
     await press("Weekends");
     await press("Review");
     await pressOnTop("Save changes");
@@ -338,7 +325,7 @@ describe("Workflows", () => {
     expect(world.workflows.prompts.get("weekly-prompt")).toMatchObject({ cronExpression: "13 8 * * 0,6", revision: 3 });
 
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-    await press("Edit prompt");
+    await chooseMenu("More automation actions", "Edit prompt");
     await fill("Instructions", "One more update.");
     await press("Review");
     const current = world.workflows.prompts.get("weekly-prompt");
@@ -588,13 +575,13 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Definition, (state) => state.detail.status === "Loaded");
     await until(alpha, area, Sheet, (state) => state.history.status === "Loaded");
 
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     expect(document.querySelector("[aria-label='Review workflow change']")?.textContent).toContain("Keeps history; stops future runs.");
     await pressInReview("Cancel");
     await until(alpha, area, Definition, (state) => !state.review.showing);
     expect(world.workflows.changes).toEqual([]);
 
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     await pressInReview("Remove");
     await until(alpha, area, Definition, (state) => state.removed && state.detail.status === "Loaded" && !state.change.live);
     expect(world.workflows.changes).toEqual([{ operation: "remove", version: "monthly-statement-v3" }]);
@@ -610,7 +597,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
 
     await choose("Monthly statement");
     await until(alpha, area, Definition, (state) => state.detail.status === "Loaded" && state.removed);
-    await pressWorkflowAction("Restore workflow");
+    await chooseMenu("Workflow actions", "Restore workflow");
     expect(document.querySelector("[aria-label='Review workflow change']")?.textContent).toContain("Restore paused; review before enabling.");
     await pressInReview("Confirm restore");
     await until(alpha, area, Definition, (state) => !state.removed && state.detail.status === "Loaded" && !state.change.live);
@@ -768,7 +755,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     const changeKey = `alpha/workflows/change/${encodeURIComponent(scope)}/${encodeURIComponent("monthly-statement")}`;
     await area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) =>
       store.set(changeKey, JSON.stringify({ id: 1, mutation: "m-old", workflowId: "monthly-statement", version: "monthly-statement-v3", change: "Remove" }))));
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     await pressInReview("Remove");
     await until(alpha, area, Definition, (state) => state.change.attempt.outcome === "Sent" && !state.change.live);
     await area.runPromise(Effect.flatMap(Definition, (m) => Effect.all([
@@ -786,7 +773,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await press("Allow a different change");
     await until(alpha, area, Definition, (state) => !state.change.offered);
     await vi.waitFor(async () => expect(await area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) => store.get(changeKey)))).toBeUndefined());
-    await pressWorkflowAction("Remove workflow");
+    await chooseMenu("Workflow actions", "Remove workflow");
     await pressInReview("Remove");
     await until(alpha, area, Definition, (state) => state.change.attempt.id === 2 && state.change.attempt.outcome !== "Recorded" && !state.change.live);
     const afterChange = await area.runPromise(Effect.flatMap(Definition, (m) => m.get()));
@@ -1274,7 +1261,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Sheet, (state) => state.history.status === "Loaded" && state.shown === 1);
     expect(document.querySelector("header h1")?.textContent).toBe("Monthly statement");
 
-    await pressWorkflowAction("Change");
+    await chooseMenu("Workflow actions", "Change");
     await fill("Workflow name", "Monthly brief");
     await press("Review");
     await until(alpha, area, Definition, (state) => state.review.showing);

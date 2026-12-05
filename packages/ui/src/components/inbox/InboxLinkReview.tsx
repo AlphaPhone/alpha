@@ -37,7 +37,7 @@ export function InboxLinkReview({ open, destination, claimed, onOpen, onClose }:
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay className={cn(overlay, "z-dialog")} />
-        <AlertDialogPrimitive.Content className="fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_1.5rem)] w-110 max-w-[calc(100vw-1.5rem)] -translate-1/2 flex-col overflow-hidden rounded-action border border-border bg-background text-md leading-normal text-foreground outline-none">
+        <AlertDialogPrimitive.Content data-screen-withheld="" className="fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_1.5rem)] w-110 max-w-[calc(100vw-1.5rem)] -translate-1/2 flex-col overflow-hidden rounded-action border border-border bg-background text-md leading-normal text-foreground outline-none">
           <section aria-label="Operation details" className="min-h-0 overflow-auto p-4 [overflow-wrap:anywhere]">
             <AlertDialogPrimitive.Title className="mb-3 text-xl font-bold">Open this link in Browser?</AlertDialogPrimitive.Title>
             <AlertDialogPrimitive.Description className="whitespace-pre-wrap">

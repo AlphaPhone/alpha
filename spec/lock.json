@@ -5081,32 +5081,37 @@
         "8eac7cfcc579"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / A reply belongs to one turn, and shows its status, how much text is shown and spoken, whether that text is provisional, its acknowledgment and its final length": [
-        "0b39ba69100a",
-        "4b6cc1aa14bc"
+        "886096cc768a",
+        "3bf47dc1a324"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / A new turn starts its reply planning, and leaves the last one behind": [
         "e3b0c44298fc",
         "d5118776fb12",
-        "d1a7930d010a"
+        "b019fa3cac77"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / The planning label shows until the first settled text, and provisional text is neither shown nor spoken": [
-        "fcadff5397a0",
+        "211cd825dabd",
         "c11bcf1a4e7f",
-        "d1a7930d010a"
+        "b019fa3cac77"
       ],
-      "Story: Hear a brief acknowledgment and still get the whole answer / One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs": [
-        "acf18418ec85",
+      "Story: Hear a brief acknowledgment and still get the whole answer / A turn accepts one brief acknowledgment before its first tool": [
+        "a0561fe391be",
         "1dd50b685b2d",
-        "ce8efd57d8d5"
+        "7db4f6c1ad66"
+      ],
+      "Story: Hear a brief acknowledgment and still get the whole answer / Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done": [
+        "71005caaf97d",
+        "5cd648a8d6b6",
+        "99916a4e2801"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / The settled reply is the whole final answer, shown and spoken, never the acknowledgment": [
         "e3b0c44298fc",
         "5cca82de10ca",
-        "d1a7930d010a"
+        "b019fa3cac77"
       ],
-      "Story: Hear a brief acknowledgment and still get the whole answer / A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": [
-        "5ac750624f5e",
-        "39c7d4a63c11"
+      "Story: Hear a brief acknowledgment and still get the whole answer / Spoken action feedback starts at once and gives way to the reply within 2.5 s": [
+        "5859fe56f66e",
+        "2485e80c8ac7"
       ],
       "## Story: Understand why a reply did not finish": [
         "ec5e476badec"
@@ -5114,12 +5119,12 @@
       "Story: Understand why a reply did not finish / A failure refused before any output replaces the streamed text; any other failure is added after it": [
         "387680e7a766",
         "925b05fd05b3",
-        "d1a7930d010a"
+        "b019fa3cac77"
       ],
       "Story: Understand why a reply did not finish / Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays": [
         "9077ee21574d",
         "44c1d39f8070",
-        "d1a7930d010a"
+        "b019fa3cac77"
       ],
       "Story: Understand why a reply did not finish / Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": [
         "9544bc2c41f6",
@@ -5128,12 +5133,12 @@
       "Story: Understand why a reply did not finish / A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": [
         "04bf986894f3",
         "a94f63e53418",
-        "f96f43d0d90e"
+        "ffffbe956537"
       ],
       "Story: Understand why a reply did not finish / Out of funds is refused before any output, is never spoken, and offers only Manage plan": [
         "9b64a5b9cb58",
         "812fa3eb1aaf",
-        "6aa12cc0eee3"
+        "8dd1a524a4ca"
       ],
       "Story: Understand why a reply did not finish / A settled reply carries a plan card only to choose a plan, retry, sign in or check the provider; funding is offered only on a failure": [
         "e3b0c44298fc",
@@ -23480,7 +23485,7 @@
         "fb591b055a14"
       ],
       "Story: Hold a spoken conversation / What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": [
-        "c39ba16882bd",
+        "01a635563b9c",
         "0b7b76e0ffbc",
         "4c769db10ca7"
       ],

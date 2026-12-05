@@ -74,6 +74,7 @@ class InvalidJsonError extends Error {
   }
 }
 
+const standaloneHostNote = /^Note from the agent host(?:, not the person)?: /u;
 const ownerWords = (text: string) => text.split(/(?:^|\n+)Note from the agent host\b/u, 1)[0].trimEnd();
 const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 
@@ -341,7 +342,9 @@ export async function startProvider(
     const recorded = listed(asked, system);
     recorded.push(messages);
     if (recorded.length > MAX_ASKED_PER_SYSTEM) recorded.splice(0, recorded.length - MAX_ASKED_PER_SYSTEM);
-    const content = messages.findLast((message) => message.role === "user")?.content;
+    const userMessages = messages.filter(({ role }) => role === "user");
+    const owner = userMessages.findLast(({ content }) => typeof content !== "string" || !standaloneHostNote.test(content));
+    const content = (owner ?? userMessages.at(-1))?.content;
     const last = Array.isArray(content)
       ? content.flatMap((part: unknown) => typeof part === "object" && part !== null && "type" in part && part.type === "text"
         && "text" in part && typeof part.text === "string" ? [part.text] : []).join("\n")

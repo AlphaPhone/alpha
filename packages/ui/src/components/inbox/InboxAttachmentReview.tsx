@@ -78,6 +78,7 @@ export function InboxAttachmentReview({ open, name, size, handling, outcome = "r
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
+        data-screen-withheld={opened ? undefined : ""}
         title={opened ? name : `${verbs[handling].ask} this file?`}
         actions={
           <>

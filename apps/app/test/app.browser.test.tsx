@@ -145,7 +145,7 @@ it("Keeps a browser frame while leaving and reopening Browser", async () => {
     expect(Array.from(document.querySelectorAll("iframe[title=Website]"))).toContain(iframe);
 
     await page.getByRole("button", { name: /^Tabs\b/ }).click();
-    await page.getByRole("button", { name: `Close ${fixture.href}`, exact: true }).click();
+    await page.getByRole("button", { name: "Close current tab", exact: true }).click();
     await expect.poll(() => iframe.isConnected).toBe(false);
   } finally {
     await closeAll();

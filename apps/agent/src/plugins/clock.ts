@@ -397,7 +397,7 @@ function handleClockAlarm(
       const fireDay = todayCivilDate(created.fireAtMs, timeZone);
       const when = fireDay === today ? "today, " : fireDay === addCivilDays(today, 1) ? "tomorrow, " : "";
       const userFacingText = `Alarm set for ${when}${formatClockTime(created.fireAtMs, timeZone)}.`;
-      return { success: true, text, userFacingText, verifiedUserFacing: true, data: { ...data, safetyCopy: true } };
+      return { success: true, text, userFacingText, verifiedUserFacing: true, data };
     } catch (error) {
       if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
       throw error;

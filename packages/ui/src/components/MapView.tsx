@@ -591,7 +591,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
   return (
     <div className={cn("relative h-72 w-full overflow-hidden rounded-lg bg-muted", className)}>
       <span ref={repaint} hidden />
-      <div key={styleKey} ref={mount} role="application" aria-label={label} data-alpha-own-gesture="" className="size-full" />
+      <div key={styleKey} ref={mount} role="application" aria-label={label} data-alpha-own-gesture="" data-screen-withheld="" className="size-full" />
       {map && zoomControls && (
         <div className="absolute top-2 right-2 z-10 flex flex-col gap-1">
           <Button size="icon" variant="outline" aria-label="Zoom in" onClick={() => map.zoomIn(reducedMotion() ? { duration: 0 } : undefined)}><Plus aria-hidden /></Button>

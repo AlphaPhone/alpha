@@ -18,6 +18,7 @@ import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
+import { screenShown } from "../src/assistant/screen-control.vibe";
 import { runBrowserControl } from "../src/browser/agent.vibe";
 import { Pages, inputOf, openFindFromMenu, toggleDesktopSite } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
@@ -755,6 +756,7 @@ describe("The Browser on a phone", () => {
     });
     await until(alpha, runtime, Tabs, (s) => s.native.length === 2);
     expect([...world.browser.tabs.values()].map((one) => one.private)).toEqual([false, true]);
+    expect(screenShown("browser", 1, false, true)).toBeUndefined();
     // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"
     await press(/^Tabs\b/);
     await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
@@ -770,7 +772,13 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered" && s.selected === s.open[0]);
     // spec/app/browser/index.md, "Closing a tab closes its native tab, shows another open tab if it was the one shown, and leaves one new tab when it was the last"
     await press(/^Tabs\b/);
-    await press("Close The case for on-device agents");
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const switcher = screenShown("browser", 2, false, true)?.description;
+    expect(switcher?.controls.map(({ label }) => label)).toContain("Close current tab");
+    expect(JSON.stringify(switcher)).not.toMatch(/enclave\.example|keys-in-hardware|Keys in the chip/u);
+    expect(button("Close tab 2, Keys in the chip")).toBeDefined();
+    await press("Close current tab");
     await until(alpha, runtime, Tabs, (s) => s.open.length === 1 && s.selected === s.privates[0]);
     expect(world.browser.tabs.size).toBe(1);
     // spec/app/browser/index.md, "Cleared data takes every normal tab and the saved session with it, and keeps the private tabs"

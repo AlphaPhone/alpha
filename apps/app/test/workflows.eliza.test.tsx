@@ -158,7 +158,12 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const execution = await elizaHandle.agentSays<unknown>(`/api/triggers/${encodeURIComponent(digest.id)}/execute`, {});
   expect(execution).toEqual({ ok: true, result: { status: "success" } });
   const deviceReply = (await elizaHandle.asked()).flat().findLast(({ role, content }) => role === "tool" && typeof content === "string" && content.includes("PROPOSE_DEVICE_ACTION"));
-  expect(deviceReply?.content).toContain('"executionStatus":"not_started"');
+  const deviceResult = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+    success: Schema.Boolean,
+    effects: Schema.Array(Schema.Unknown),
+    data: Schema.Struct({ actionName: Schema.String }),
+  })))(deviceReply?.content);
+  expect(deviceResult).toEqual({ success: false, effects: [], data: { actionName: "PROPOSE_DEVICE_ACTION" } });
   const history = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
   expect(history.messages).toContainEqual({ role: "assistant", text: summary });
   const otherHistory = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(`/api/conversations/${encodeURIComponent(later.id)}/messages`));

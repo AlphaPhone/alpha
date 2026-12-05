@@ -504,15 +504,9 @@ pure def lawAGapThatEndsWhileTheMicrophoneClosesEndsTheTurnAsItCloses(session: i
 
 When the owner finishes speaking, the words heard for that turn stay in the
 open conversation as the owner's own message, and three dots under it show
-Alpha at work, as the Sunday demo build did (v119,
-apps/app/src/prototype/template.html:4721-4726). They show while that turn
-is transcribed and thought about, and while an acknowledgment is said:
-the acknowledgment is only spoken, never written there, as the Sunday demo
-build only spoke it in Talk (v119, apps/app/src/prototype/voice-adapter.ts:778,
-and model.js:6443 drew the dots until reply text came). The reply's text
-takes the dots' place in the same moment it is queued to be spoken, as the
-Sunday demo build set the spoken text and the chat text together (v119,
-apps/app/src/prototype/agent-adapter.ts:2253-2254). Words and reply go the
+Alpha at work. An acknowledgment or a narrated step replaces the dots
+as soon as the opening receipt or a fresh progress snapshot arrives and Talk prepares it for speech. The
+reply takes that line's place as soon as its words are ready. Words and reply go the
 moment the recorded message and reply take their place, the turn ends
 unsent, or Talk leaves it. They are not a draft and not history: only the
 recorded rows are kept.

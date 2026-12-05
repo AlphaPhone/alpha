@@ -9,6 +9,10 @@ on:
       - package.json
       - .nvmrc
       - apps/app/aosp/pixel10a-release.json
+      - apps/app/scripts/pixel-source.ts
+      - apps/app/aosp/branding/pixel-image-patches.json
+      - 'apps/app/aosp/branding/**/*.patch'
+      - 'apps/app/aosp/branding/**/manifest.json'
       - infra/pixel-release/image/**
       - .github/actions/pixel-vm/guest.sh
   workflow_dispatch:

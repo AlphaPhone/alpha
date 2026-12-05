@@ -20,17 +20,18 @@ keeps are here, beside the reply they precede.
 
 Lengths count UTF-16 units. A reply starts planning when its turn is
 posted; every frame names the turn it belongs to, and a frame of another
-turn is refused.
+turn is refused. It also holds how many steps the agent last listed for
+its turn.
 
 ```quint
 type Status = Idle | Planning | Streaming | Working | Settled | Interrupted | Ignored
 type Reply = {
   turn: int, status: Status, shown: int, provisional: bool, spoken: int,
-  acks: int, ackUnits: int, final: int, stopped: bool,
+  acks: int, ackUnits: int, final: int, stopped: bool, steps: int,
 }
 
 pure val initial: Reply = {
-  turn: 0, status: Idle, shown: 0, provisional: false, spoken: 0, acks: 0, ackUnits: 0, final: 0, stopped: false,
+  turn: 0, status: Idle, shown: 0, provisional: false, spoken: 0, acks: 0, ackUnits: 0, final: 0, stopped: false, steps: 0,
 }
 
 pure val ackLimit = 120
@@ -53,7 +54,11 @@ pure def begin(r: Reply, turn: int): Reply = { ...initial, turn: turn, status: P
 
 The label is the newest of the stream's status and the label of the tool
 it runs, naming the app it chose, except that once the acknowledgment is
-taken it stays the label until text or the reply arrives. Provisional text
+taken it stays the label until the client narrates a later step or the resident sends settled text.
+A narration names the completed or pending work and the step that is starting.
+It replaces the activity label for that turn. Repetition leaves the same line
+in place. A generic tool or status update cannot replace it. Only the final
+reply enters the conversation history. Provisional text
 may still be taken back: a tool call can replace it, and a check of the
 reply can revise it after it was written. So it is never shown, and the
 owner sees one reply that is never contradicted mid-turn (shown, it
@@ -61,8 +66,8 @@ visibly rewrote its first text in 10 of 130 gate turns). Settled text is
 the reply the agent decided: it arrives as soon as the agent decides it,
 after its tools and its check of the reply and ahead of the stored reply,
 and it shows and is spoken at once; the stored reply, announced ahead of
-its last frame, is settled text too. The label stays until settled text or
-the reply arrives. While a reply is still being written, with neither text
+its last frame, is settled text too. The current activity label clears when
+settled text or the reply arrives. While a reply is still being written, with neither text
 shown nor a label, it shows as replying, with the pulsing dots of a turn at
 work; once it settles or ends the dots go, though the turn may still be
 finishing.
@@ -85,17 +90,19 @@ pure def sometimesProvisionalTextIsHeldBack(r: Reply): bool = r.status == Stream
 pure def sometimesSettledTextShowsBeforeTheReply(r: Reply): bool = r.status == Streaming and not(r.provisional) and r.shown > 0 and r.final == 0
 ```
 
-### One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs
+### A turn accepts one brief acknowledgment before its first tool
 
-The agent writes its acknowledgment with its first tool calls, in at most
-120 units, and the stream then starts again with the reply. Text it
-streamed before the acknowledgment is the acknowledgment's own words: the
-acknowledgment is still taken, replaces any of that text not yet spoken,
-and the reply is read from its start. A tool frame
-never acknowledges, a second frame or one after a tool has run is refused,
-and text written before the first tool is never an acknowledgment. "Sure."
-counts only after an instruction, and a request that only navigates gets
-none: both are the agent's to decide.
+For an explicit app-opening request, the phone matches the owner's words
+against the views it offers and Home’s latest local list of unlocked installed
+app labels, using the resident’s app matcher. Home’s labels stay on the
+phone, and matching a label sends no launch instruction. Ask shows the
+receipt while its draft or new conversation is being saved. Talk queues
+the receipt before opening its conversation. A matching stream receipt
+leaves the same acknowledgment in place. Otherwise the agent
+can acknowledge the first admitted tool calls with its intended work.
+The acknowledgment fits in 120 units. It replaces any provisional words
+from the planner and leaves the full reply to follow. Each turn accepts
+one acknowledgment before the first tool. Later narrated steps come from progress snapshots and leave the acknowledgment count unchanged.
 
 ```quint
 pure def canAcknowledge(r: Reply, turn: int, units: int): bool =
@@ -124,6 +131,43 @@ pure def lawTextBeforeTheFirstToolIsNeverAnAcknowledgment(units: int): bool =
   toolStarts(token(begin(initial, 1), 1, units, false), 1).acks == 0
 ```
 
+### Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done
+
+A request of several parts runs several steps: "text Sam I'm late, move
+my three o'clock and remind me to buy milk" is three. While the turn
+works, the agent's stream tells the whole list of its steps so far each
+time one starts or ends, each with the app it uses and whether it is
+running, done, waiting for the owner's approval, or not done. The list
+shows under the label at the foot of the conversation once the turn has
+two steps, so the owner sees how far it has come ("2 of 3 done") and
+which step did not work; one step shows as its label alone, as before.
+Each list replaces the last: the stream tells a turn's lists in order, and
+one can be shorter when the agent takes back a step that was only advice to
+itself and tries again. A list of another turn is refused. The list shows
+while the reply is being written, and goes once it ends: the stored reply
+tells, part by part, what was done, what was found and what could not be
+done, and a new turn starts with none.
+
+```quint
+pure def canShowSteps(r: Reply, turn: int, told: int): bool = live(r) and turn == r.turn and told >= 0
+
+pure def showSteps(r: Reply, turn: int, told: int): Reply = { ...r, status: if (r.status == Planning) Working else r.status, steps: told }
+
+pure val toldValues = Set(0, 1, 2, 5)
+
+pure def lawANewTurnShowsNoSteps(r: Reply, turn: int): bool = canBegin(r, turn) implies begin(r, turn).steps == 0
+
+pure def lawAListOfAnotherTurnIsRefused(r: Reply, turn: int, told: int): bool = turn != r.turn implies not(canShowSteps(r, turn, told))
+
+pure def lawTheListShownIsTheLastTold(r: Reply, told: int): bool = canShowSteps(r, r.turn, told) implies showSteps(r, r.turn, told).steps == told
+
+pure def listedSteps(r: Reply): int = if (live(r)) r.steps else 0
+
+pure def lawAnEndedTurnShowsNoSteps(r: Reply): bool = not(live(r)) implies listedSteps(r) == 0
+
+pure def sometimesSeveralStepsShow(r: Reply): bool = r.status == Working and r.steps >= 2
+```
+
 ### The settled reply is the whole final answer, shown and spoken, never the acknowledgment
 
 ```quint
@@ -144,34 +188,39 @@ pure def stepAnAcknowledgmentNeverEndsTheTurn(before: Reply, via: str, after: Re
 pure def sometimesAcknowledgedThenAnsweredInFull(r: Reply): bool = r.status == Settled and r.acks == 1 and r.final > ackLimit
 ```
 
-### A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s
+### Spoken action feedback starts at once and gives way to the reply within 2.5 s
 
-In a voice turn the acknowledgment is prepared as soon as it arrives, with
-no hold, and plays on its own so the reply never queues behind it. It is
-audible at the first playback the speaker reports, never at synthesis. The
-reply is ready when its first sentence is ready to speak: an acknowledgment
-not yet audible is then dropped and never said after, and an audible one
-plays out first, but once the ready reply has waited 2.5 s it is cut and
-the reply starts. Stop, barge-in and leaving the turn cancel it at once.
+In Talk the first cue and each distinct narrated step are prepared as soon
+as they arrive. The activity line follows the current announcement. When a
+new step or a reply is ready, it supersedes unplayed progress. A cue is
+audible only when the speaker reports playback. An audible cue can finish.
+The initial acknowledgment can begin and finish after the next speech is
+ready if Alpha recognized an app-opening request locally or the resident
+reports a view-opening tool. The next speech waits at most 2.5 seconds for
+either cue. Stopping, barge-in and leaving the turn cancel pending feedback.
 
 ```quint
 type Cue = Preparing | Audible | Ended | Dropped
 
 pure val cueBoundMs = 2500
 
-pure def cueOnReply(cue: Cue): Cue = if (cue == Audible or cue == Ended) cue else Dropped
+pure def cueOnReply(cue: Cue, navigation: bool): Cue =
+  if (cue == Preparing and not(navigation)) Dropped else cue
 
-pure def replyWaitMs(cue: Cue, leftMs: int): int =
-  if (cue != Audible or leftMs < 0) 0 else if (leftMs < cueBoundMs) leftMs else cueBoundMs
+pure def replyWaitMs(cue: Cue, navigation: bool, leftMs: int): int = {
+  val kept = cueOnReply(cue, navigation)
+  if ((kept != Audible and kept != Preparing) or leftMs < 0) 0 else if (leftMs < cueBoundMs) leftMs else cueBoundMs
+}
 
 pure val leftMsValues = Set(-1, 0, 800, 2500, 6000)
 
-pure def lawACueNotYetAudibleIsDropped(cue: Cue): bool = cue == Preparing implies cueOnReply(cue) == Dropped
+pure def lawOnlyANavigationCueCanWaitBeforePlayback(navigation: bool): bool =
+  (cueOnReply(Preparing, navigation) == Preparing) iff navigation
 
-pure def lawAnAudibleCueFinishes(cue: Cue): bool = cue == Audible implies cueOnReply(cue) == Audible
+pure def lawAnAudibleCueFinishes(cue: Cue, navigation: bool): bool = cue == Audible implies cueOnReply(cue, navigation) == Audible
 
-pure def lawAReadyReplyWaitsAtMostTheBound(cue: Cue, leftMs: int): bool =
-  replyWaitMs(cue, leftMs) >= 0 and replyWaitMs(cue, leftMs) <= cueBoundMs
+pure def lawAReadyReplyWaitsAtMostTheBound(cue: Cue, navigation: bool, leftMs: int): bool =
+  replyWaitMs(cue, navigation, leftMs) >= 0 and replyWaitMs(cue, navigation, leftMs) <= cueBoundMs
 ```
 
 ## Story: Understand why a reply did not finish

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
@@ -205,6 +205,74 @@ describe("project CLI", () => {
     expect((parseJson(accounting.out()) as { data: { stale: readonly string[]; unclaimed: readonly string[] } }).data).toMatchObject({ stale: [], unclaimed: [] });
   });
 
+  test('a canceled or handed-off Pixel build deletes only its own compiler (spec/release/os.md, "Story: Sign a preserving OS update")', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiler-lifecycle-"));
+    const vm = path.join(templateRoot, ".github/actions/pixel-vm/transport.sh");
+    const file = (name: string) => path.join(root, name);
+    const run = (step: string, attempt: number, options: Record<string, string> = {}) => spawnSync("bash", [vm, step], {
+      cwd: templateRoot, encoding: "utf8", env: {
+        ...process.env, PATH: `${root}:${process.env.PATH}`, CLOUD: root, RUNNER_TEMP: file(`runner-${attempt}`),
+        GITHUB_RUN_ID: "45", PIXEL_ROLE: "build", PIXEL_ATTEMPT: "1", GITHUB_RUN_ATTEMPT: String(attempt),
+        GITHUB_SHA: "d".repeat(40), GITHUB_OUTPUT: file("output"), PIXEL_RELEASE_IMAGE_ID: "123",
+        PIXEL_RELEASE_IMAGE: "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-image",
+        ...options,
+      },
+    });
+    try {
+      fs.writeFileSync(file("sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      fs.writeFileSync(file("gcloud"), `#!/bin/bash
+set -eu
+cd "$CLOUD"
+case "$2 $3" in
+  "images describe"|"disks describe") echo 123 ;;
+  "instances create")
+    for arg; do case "$arg" in --metadata=*) owner=\${arg##*,alpha-build-owner=} ;; esac; done
+    printf '%s' "$4" > "allocated-$GITHUB_RUN_ATTEMPT"
+    printf '%s' "$owner" > "$4"
+    if [[ -n "\${CANCEL_CREATE:-}" ]]; then touch "$4.pending"; kill -TERM "$PPID"; fi
+    ;;
+  "instances describe")
+    if [[ -f "$4.pending" || ! -f "$4" ]]; then
+      [[ ! -f "$4.pending" ]] || mv "$4.pending" "$4.visible-after-miss"
+      echo "The resource 'projects/alpha-aosp-lab-20261024/zones/us-east1-b/instances/$4' was not found" >&2
+      exit 1
+    fi
+    jq -n --arg owner "$(cat "$4")" '{id:"678",metadata:{items:[{key:"alpha-build-owner",value:$owner}]}}'
+    ;;
+  "instances delete") mv "$4" "$4.deleted" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+      expect(run("create", 1, { CANCEL_CREATE: "yes" }).signal).toBe("SIGTERM");
+      const claim = (attempt: number) => fs.readFileSync(file(`runner-${attempt}/pixel-build/claim`), "utf8").trim();
+      const machine = (attempt: number) => fs.readFileSync(file(`allocated-${attempt}`), "utf8");
+      const canceled = machine(1);
+      expect(fs.existsSync(file("runner-1/pixel-build/created"))).toBe(false);
+      expect(run("create", 2).status).toBe(0);
+      const successor = machine(2);
+      expect(run("delete", 1).status).toBe(0);
+      expect([fs.existsSync(file(canceled + ".visible-after-miss")), fs.existsSync(file(canceled + ".deleted")), fs.readFileSync(file(successor), "utf8")]).toEqual([true, true, claim(2)]);
+      fs.writeFileSync(file(successor), "different-owner");
+      const output = fs.readFileSync(file("output"), "utf8").trim();
+      expect(output).toBe(`owner=${claim(2)}`);
+      const finish = () => run("delete", 3, { PIXEL_BUILD_OWNER: output.slice("owner=".length) });
+      expect(finish().status).toBe(1);
+      expect(fs.existsSync(file(successor + ".deleted"))).toBe(false);
+      fs.writeFileSync(file(successor), claim(2));
+      expect(finish().status).toBe(0);
+      expect(fs.existsSync(file(successor + ".deleted"))).toBe(true);
+      expect(finish().status).toBe(0);
+      expect(run("create", 4, { CANCEL_CREATE: "yes" }).signal).toBe("SIGTERM");
+      fs.unlinkSync(file(machine(4)));
+      const unresolved = run("delete", 4);
+      expect(unresolved.status).toBe(1);
+      expect(unresolved.stderr).toContain("Unable to confirm cleanup");
+      expect(fs.existsSync(file(machine(4) + ".deleted"))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('Pixel signing rejects public delivery and build receipts for a different attempt, purpose, plan or bucket (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-release-"));
     try {
@@ -409,19 +477,20 @@ if request == "sudo -n test -f /srv/alpha-release/keys-ready":
     sys.exit(0)
 sys.exit(2)
 `, { mode: 0o700 });
-      for (const role of ["build", "sign"]) {
-        fs.mkdirSync(path.join(root, "pixel-" + role), { recursive: true });
-        fs.writeFileSync(path.join(root, "pixel-" + role, "user"), "operator\n");
-      }
+      fs.writeFileSync(path.join(root, "pixel-sign/user"), "operator\n");
       const sentinel = "synthetic signing envelope\n";
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", GITHUB_RUN_ATTEMPT: "" })).toThrow();
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", PIXEL_ATTEMPT: "2", GITHUB_RUN_ATTEMPT: "1" })).toThrow();
-      const buildArgs = () => fs.readFileSync(path.join(root, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
-      run("transport.sh", ["build"], { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: "1" });
-      expect(buildArgs()).toEqual([product, "42", "1", "release"]);
-      run("transport.sh", ["build"], { PIXEL_ROLE: "build" });
-      expect(buildArgs()).toEqual([product, "42", "1", "release", "--job-attempt", "2"]);
-      expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject", PIXEL_ROLE: "build" }, sentinel)).toThrow();
+      for (const attempt of ["1", "2"]) {
+        const runner = path.join(root, "build-" + attempt);
+        const compiler = { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runner, GITHUB_OUTPUT: path.join(runner, "output"), TEST_BOOT_ID: "102" };
+        run("transport.sh", ["create"], compiler);
+        fs.writeFileSync(path.join(runner, "pixel-build/user"), "operator\n");
+        run("transport.sh", ["build"], compiler);
+        const buildArgs = fs.readFileSync(path.join(runner, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
+        expect(buildArgs).toEqual([product, "42", "1", "release", ...(attempt === "2" ? ["--job-attempt", "2"] : [])]);
+        expect(() => run("transport.sh", ["sign"], { ...compiler, TEST_GUEST: "reject" }, sentinel)).toThrow();
+      }
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject" }, sentinel)).toThrow();
       expect(fs.existsSync(path.join(root, "received"))).toBe(false);
       expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);

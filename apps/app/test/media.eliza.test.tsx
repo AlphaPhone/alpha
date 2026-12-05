@@ -242,7 +242,7 @@ it('Open Photos and switch between Albums and Library with the resident agent (s
   const library = photos.runtime(alpha);
   const ask = askProductivity(alpha, mine);
   const askFor = (prompt: string, view: string, reply: string) =>
-    ask(prompt, reply, { name: "VIEWS", input: { action: "show", view } });
+    ask(prompt, reply, { name: "VIEWS", input: { view } });
 
   await askFor("Open photos", "photos", "Opening Photos.");
   await until(alpha, library, Library, (state) => state.visible && state.library.status === "Loaded" && state.tab === "Library");

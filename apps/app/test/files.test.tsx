@@ -21,7 +21,7 @@ import { Machine as Inbox } from "../gen/app__inbox.effect.vibe";
 import { Machine as Drafts } from "../gen/app__inbox__drafts.effect.vibe";
 import { Letters } from "../src/inbox/composer.vibe";
 import { agentFilter, agentOpen, agentRead, approved, fileAction, offer, reviewFileAction, shownAt } from "../src/files/agent.vibe";
-import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { describeScreen, seeScreen } from "../src/assistant/screen-dom.ts";
 import { showPlace } from "../src/files/files.vibe";
 import { ScanAssets, startScan } from "../src/files/scan.vibe";
 import type { Place } from "../src/areas.ts";
@@ -1340,6 +1340,21 @@ describe("Files on a phone", () => {
     const seenScreen = seeScreen(document);
     expect(seenScreen?.text).not.toContain(text);
     expect(seenScreen?.controls.map(({ control }) => control.label)).toEqual(expect.arrayContaining(["Close", "File actions"]));
+    if (seenScreen === undefined) throw new Error("The Files preview has no screen description");
+    const description = JSON.stringify(describeScreen(seenScreen, "files", 1));
+    expect(description.includes("notes.txt")).toBe(!secret);
+    expect(description.includes("Internal storage › Documents")).toBe(!secret);
+    await choose("Details", "File actions");
+    expect(document.querySelector("[aria-label='File details']")?.textContent).toContain("Internal storage › Documents");
+    const details = seeScreen(document);
+    if (details === undefined) throw new Error("The details card has no screen reading");
+    expect(JSON.stringify(describeScreen(details, "files", 1)).includes("notes.txt")).toBe(!secret);
+    await press("Close details");
+    await press("Rename notes.txt");
+    await fill("Name", "renamed-file.txt");
+    const rename = seeScreen(document);
+    if (rename === undefined) throw new Error("The rename card has no screen reading");
+    expect(JSON.stringify(describeScreen(rename, "files", 1)).includes("renamed-file.txt")).toBe(!secret);
   });
 
   it('Navigates directly between Downloads, All files, Documents, and Trash via showPlace (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/files/index.md, "The top offers the Trash, which shows until the owner goes back or anywhere else")', async () => {
