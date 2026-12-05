@@ -30,17 +30,18 @@ export type BrowserTabsProps = {
   onNew?: () => void;
   /** Opens a new private tab; absent while no more can open. */
   onNewPrivate?: () => void;
+  thinTabs?: boolean;
 };
 
 /** Every open tab as a card, the one shown outlined, with a new tab and a new private tab. */
-export function BrowserTabs({ leading, tabs, onPick, onClose, onNew, onNewPrivate }: BrowserTabsProps) {
+export function BrowserTabs({ leading, tabs, onPick, onClose, onNew, onNewPrivate, thinTabs }: BrowserTabsProps) {
   return (
     <div className="absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise">
-      <header data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:h-14 [&>div:first-child>button]:size-13 [&>div:first-child>button]:rounded-lg">
+      <header data-host-chrome="" data-alpha-thin-layer={thinTabs ? "browser-switcher" : undefined} className="flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:h-14 [&>div:first-child>button]:size-13 [&>div:first-child>button]:rounded-lg">
         <div className="flex shrink-0">{leading}</div>
         <h1 className="min-w-0 flex-1 truncate text-xl font-semibold in-data-[alpha-launcher]:font-display in-data-[alpha-launcher]:text-home-display in-data-[alpha-launcher]:font-light">{tabs.length === 1 ? "1 tab" : `${tabs.length} tabs`}</h1>
         {onNewPrivate && <button type="button" aria-label="New private tab" onClick={onNewPrivate} className={cn(focusRing, "min-h-11 rounded-full bg-secondary px-3 py-1 text-snippet font-semibold")}>Private</button>}
-        <Button variant="ghost" size="icon" aria-label="New tab" className="size-13 rounded-lg" onClick={onNew} disabled={onNew === undefined}><Plus aria-hidden /></Button>
+        <Button variant="ghost" size="icon" aria-label="New tab" data-alpha-thin-control={thinTabs ? "browser-blank" : undefined} className="size-13 rounded-lg" onClick={onNew} disabled={onNew === undefined}><Plus aria-hidden /></Button>
       </header>
       <div className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5")}>
         <div className="grid grid-cols-2 gap-3">
