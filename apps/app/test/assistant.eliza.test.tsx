@@ -105,7 +105,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
   }, 60_000);
   const composer = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]:not(:disabled)")]
     .find((field) => field.closest("[inert], [hidden]") === null);
-  const shownDay = () => calendar.runtime(alpha).runSync(Calendar.use((machine) => machine.get())).anchor;
+  const shownDay = () => calendar.runtime(alpha).runSync(Effect.flatMap(Calendar, (machine) => machine.get())).anchor;
   for (const view of ["Home", ...SURFACE_VIEWS] as const) {
     const expected = initialObservation[view];
     if (view !== "Home") {
