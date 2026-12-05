@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import type { PhoneWorld } from "./flow.ts";
 
 export async function awayAndBack(page: Page, pause: number) {
   for (const state of ["hidden", "visible"] as const) {
@@ -11,3 +12,34 @@ export async function awayAndBack(page: Page, pause: number) {
 }
 
 export const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).last().click();
+
+export const launch = (page: Page, view: string) => page.locator(`[data-alpha-home-layer]:not([inert]) [data-home-tile="view:${view}"]`).first().click();
+
+export const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
+
+export const keepSecrets = (world: PhoneWorld) => {
+  const kept = sessionStorage.getItem("alpha-capture-secrets");
+  for (const [key, value] of kept === null ? [] : (JSON.parse(kept) as [string, string][])) world.secrets.set(key, value);
+  const set = world.secrets.set.bind(world.secrets);
+  const forget = world.secrets.delete.bind(world.secrets);
+  const save = () => sessionStorage.setItem("alpha-capture-secrets", JSON.stringify([...world.secrets]));
+  world.secrets.set = (key, value) => {
+    if ((world as unknown as { full?: boolean }).full === true && key.startsWith("sms-draft")) throw new Error("storage full");
+    set(key, value);
+    save();
+    return world.secrets;
+  };
+  world.secrets.delete = (key) => { const gone = forget(key); save(); return gone; };
+};
+
+export const accountPerUser = (world: PhoneWorld) => {
+  world.voice.startupSignIn = {
+    status: ({ environment }) => {
+      const user = sessionStorage.getItem("alpha-capture-user") ?? "user-1";
+      return Promise.resolve({
+        environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
+        account: world.signedIn ? { signedIn: true, userId: user, organizationId: world.voice.organizationId, credentialId: `${world.voice.credentialId}${user === "user-1" ? "" : "-2"}`, keyExpiresAt: 4_102_444_800_000 } : { signedIn: false },
+      });
+    },
+  };
+};

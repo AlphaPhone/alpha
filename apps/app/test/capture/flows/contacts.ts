@@ -3,7 +3,7 @@ import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
 import { onCall, report, respond } from "./phone.ts";
-import { awayAndBack } from "../steps.ts";
+import { awayAndBack, button, launch } from "../steps.ts";
 
 const browse = 'spec/app/contacts/index.md, "Story: Browse my contacts"' as const;
 const access = 'spec/app/contacts/index.md, "Story: Give Alpha access to my contacts"' as const;
@@ -16,12 +16,6 @@ const approve = 'spec/app/contacts/agent.md, "Story: Approve what the agent aske
 const ended = 'spec/app/contacts/agent.md, "Story: Learn how the request ended"' as const;
 const reads = 'spec/app/contacts/agent.md, "Story: Let the agent read what I have open"' as const;
 const suggest = 'spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"' as const;
-
-/** The app `view` opened from its tile on Home, whatever its badge adds to the tile's name. */
-const launch = (page: Page, view: string) => page.locator(`[data-alpha-home-layer]:not([inert]) [data-home-tile="view:${view}"]`).first().click();
-
-/** A button of the page by its whole name. */
-const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
 
 /** Contacts opened from Home, its list read. */
 async function contactsList({ page }: Capture) {
