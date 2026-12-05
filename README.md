@@ -144,7 +144,9 @@ filled First name, Last name, Phone, Email and Notes on a synthetic
 existing contact before Cancel restored the original contact. Other
 journeys exercised the Workflows description draft, reviewed Notes fields,
 Camera Photo flash with microphone access denied, and Photos preview
-filters. Ask Alpha filled and applied the Files filter and the completed
+filters. In native Phone, Ask Alpha opened a new contact draft, filled
+Label (optional), and cancelled the draft. Ask Alpha filled and applied the
+Files filter and the completed
 search found the synthetic Downloads file. It also used Next page and
 Previous page in Files to render pages 2 and 1 of the same three-page PDF.
 In the installed Messages app,
@@ -167,6 +169,13 @@ explicit offer and a handler that checks the current view. Google Play also
 restricts autonomous use of the Accessibility Service API. Third-party APKs
 need their own supported integration for dependable named control.
 [Google Play Accessibility Service policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en)
+
+Android Assist can provide a screen structure or screenshot when a session
+starts. Availability depends on the user's settings, device policy and
+the app window. Android UI Automator provides cross-app instrumentation
+for device tests. Alpha's named actions use fresh Direct Actions offers.
+[Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
+[Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
 
 The existing Phone Use flow can complement these controls with separately
 approved actions. Android AppFunctions runs functions that apps explicitly
