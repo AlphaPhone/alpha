@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserManager;
 import android.service.voice.VisibleActivityInfo;
@@ -174,6 +175,10 @@ final class AlphaNativeScreen {
         if (foregroundNotes != null && foregroundNotes.equals(activity)) invalidateOffer();
     }
 
+    boolean foregroundAvailable() {
+        return current(foregroundNotes);
+    }
+
     void read(Consumer<JSONObject> reply) {
         ActivityId activity = foregroundNotes;
         if (!current(activity) || cancelRead != null || cancelAction != null) {
@@ -269,7 +274,8 @@ final class AlphaNativeScreen {
         if (visibility == null || (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) return false;
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
         UserManager users = context.getSystemService(UserManager.class);
-        return users != null && users.isSystemUser() && users.isUserUnlocked()
+        PowerManager power = context.getSystemService(PowerManager.class);
+        return power != null && power.isInteractive() && users != null && users.isSystemUser() && users.isUserUnlocked()
             && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked()
             && AlphaIpcContract.hasCoreSignature(context, NOTES.getPackageName());
     }
