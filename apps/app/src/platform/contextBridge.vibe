@@ -445,7 +445,7 @@ const overlayName = "AlphaOverlayHost"
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 const NativeScreen = Schema.Struct({
   view: Schema.Literals(["notes", "phone"]),
-  layer: Schema.Literals(["notes-list", "phone-recents", "phone-contacts", "phone-keypad"]),
+  layer: Schema.Literals(["notes-list", "notes-options", "notes-folder-draft", "phone-recents", "phone-contacts", "phone-keypad"]),
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
   controls: Schema.Array(Schema.Struct({

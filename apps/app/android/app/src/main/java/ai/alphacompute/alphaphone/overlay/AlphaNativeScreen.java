@@ -69,13 +69,22 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record Offer(String view, String layer, long revision, Map<Control, DirectAction> actions, String text) {
+    private record OfferedAction(DirectAction action, String controlId) {
+        Bundle arguments(String value) {
+            Bundle result = new Bundle();
+            if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
+            if (value != null) result.putString(ThinNotesObservation.VALUE, value);
+            return result;
+        }
+    }
+
+    private record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
         @SuppressWarnings("deprecation")
         static Offer parse(Target target, List<DirectAction> actions, long generation) {
             if (actions == null || actions.isEmpty() || actions.size() > 16) return null;
             App app = target.app();
             if (app == THIN_NOTES) return thinNotes(actions, generation);
-            Map<Control, DirectAction> byControl = new LinkedHashMap<>();
+            Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
             long revision = -1;
             String layer = null;
@@ -89,7 +98,7 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
-                byControl.put(control, action);
+                byControl.put(control, new OfferedAction(action, null));
                 revision = version;
                 layer = place;
             }
@@ -102,7 +111,17 @@ final class AlphaNativeScreen {
             Bundle extras = action.getExtras();
             if (extras == null) return null;
             List<String> labels = ThinNotesObservation.labels(extras.getString(ThinNotesObservation.LABELS));
-            return labels == null ? null : new Offer("notes", "notes-list", generation, Map.of(), String.join("\n", labels));
+            String text = labels == null ? "" : String.join("\n", labels);
+            if (!extras.containsKey(ThinNotesObservation.OFFER)) {
+                return labels == null ? null : new Offer(THIN_NOTES.view(), "notes-list", generation, Map.of(), text);
+            }
+            ThinNotesObservation.Offer offer = ThinNotesObservation.offer(extras.getString(ThinNotesObservation.OFFER));
+            if (offer == null) return null;
+            Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
+            for (ThinNotesObservation.Control control : offer.controls()) {
+                byControl.put(new Control(control.role(), control.label()), new OfferedAction(action, control.id()));
+            }
+            return new Offer(THIN_NOTES.view(), offer.layer(), offer.revision(), byControl, text);
         }
 
         private static boolean admitted(App app, String layer, Control control) {
@@ -318,13 +337,11 @@ final class AlphaNativeScreen {
             return;
         }
         lease = null;
-        DirectAction action = offered.offer().actions().get(operation.control());
+        OfferedAction action = offered.offer().actions().get(operation.control());
         if (action == null) {
             reply.accept(false);
             return;
         }
-        Bundle arguments = new Bundle();
-        if (operation.value() != null) arguments.putString("value", operation.value());
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelAction = null;
@@ -334,13 +351,13 @@ final class AlphaNativeScreen {
         cancelAction = timeout;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
         try {
-            session.performDirectAction(action, arguments, signal, context.getMainExecutor(), result -> {
+            session.performDirectAction(action.action(), action.arguments(operation.value()), signal, context.getMainExecutor(), result -> {
                 if (cancelAction != timeout) return;
                 handler.removeCallbacks(timeout);
                 cancelAction = null;
                 String status;
                 try {
-                    status = result == null ? null : result.getString("status");
+                    status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
                 } catch (RuntimeException malformed) {
                     unconfirmed.run();
                     return;
