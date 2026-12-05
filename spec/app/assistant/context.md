@@ -522,8 +522,9 @@ Back also requires review because closing a blank note can remove it.
 More options opens the owner menu. While that menu or the Ask Alpha
 analysis covers the editor, the offer is withdrawn. The offer shares no
 stored note text or field values. Leaving the screen, changing the shown
-view or acting once retires the offer. The native Phone app uses the same signed foreground offer for its Recents, Contacts,
-and Keypad navigation buttons, and its labeled search field where drawn.
+view or acting once retires the offer. The native Phone app uses the same
+signed foreground offer for its Recents, Contacts, and Keypad navigation
+buttons, and its labeled search field where drawn.
 Contact records, call and keypad contents, search values, and the app's
 call and owner-review surfaces stay on the phone. Native Messages offers
 its list search and the button that opens the new conversation. The new
@@ -531,8 +532,8 @@ conversation offers the recipient and phone number draft fields and Cancel.
 A conversation can offer only its Back control, with review because leaving
 can discard an unsent draft. It withholds even that offer while the
 attachment sheet or a verification-code conversation is in front. It shares
-no address, typed value, conversation content, attachment, or send control. The packaged
-WebView Notes app can report the visible list heading and its public header
+no address, typed value, conversation content, attachment, or send control.
+The packaged WebView Notes app can report the visible list heading and its public header
 buttons through the same elected Assistant gesture. Its foreground list
 can offer Notes options, its Notes options menu can offer New folder, and
 its open new-folder draft can offer Folder name and Cancel. An offer can
@@ -545,10 +546,10 @@ picker without adding a city or sharing the search value.
 The packaged apps use the suite's exact application and view identity
 for these offers. The app marks the scope and the controls it can offer
 in that scope. The labels, roles, disabled state and consequence come
-from the drawn controls. A disabled control can be described without giving the assistant an
-action. A consequential control can require an owner review. This also lets
-Workflows change draft filters and apply them together, and Inbox choose
-which mailbox folder to show. The elected Assistant carries these
+from the drawn controls. A disabled control can be described without
+giving the assistant an action. A consequential control can require an
+owner review. Workflows can change draft filters and apply them together,
+and Inbox can choose which mailbox folder to show. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
@@ -576,7 +577,14 @@ same visible field. Any Cloud search still requires an account.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event.
 Photos can switch between its Library and Albums. Settings can open
-General and Display and return to their parents through Back.
+General and Display and return to their parents through Back. The packaged
+Phone and Messages views offer local Phone tab navigation and a Messages
+search draft. Camera can switch between Photo and Video when it has a live
+preview and confirms the mode. Browser can fill an address without
+submitting it and open a new tab from its own blank-tab controls. Loaded
+pages and private browsing withhold their thin offers. Signed-in Telegram
+and Slack can switch their public filters without sharing account values,
+counts, or message contents.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. The same
@@ -587,8 +595,8 @@ the sheet or turning See screen off ends that permission. The launcher and
 Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
-settled outcome before the phone sends a receipt. Core ends the answer
-with the actual action outcome once that press or fill is settled.
+settled outcome before the phone sends a receipt. Core shows the settled
+outcome as its answer once a press or fill is settled.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
