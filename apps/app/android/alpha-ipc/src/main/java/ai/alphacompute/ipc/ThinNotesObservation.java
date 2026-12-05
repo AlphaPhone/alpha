@@ -103,7 +103,8 @@ public final class ThinNotesObservation {
             };
             boolean savedAlarm = "clock-alarm-edit".equals(layer);
             boolean activity = "settings-activity".equals(layer);
-            String settingsTitle = activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
+            boolean appPermissions = "settings-app-permissions".equals(layer);
+            String settingsTitle = appPermissions ? "App permissions" : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
             String settingsBack = activity ? "Back to About" : "Back to General";
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean runHistory = "workflows-run-history".equals(layer);
@@ -115,10 +116,11 @@ public final class ThinNotesObservation {
             if (inboxMessage && (!"inbox".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
             if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
-            if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                || controls.length() != (appPermissions ? 0 : 1))) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
-            if (controls.length() == 0 && !fileActions && !photoAlbum && !runHistory && !runDetails) return null;
+            if (controls.length() == 0 && !fileActions && !photoAlbum && !runHistory && !runDetails && !appPermissions) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";

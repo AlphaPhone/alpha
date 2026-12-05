@@ -685,6 +685,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-battery", "Battery"],
     ["settings-notifications", "Notifications"],
     ["settings-activity", "Agent activity"],
+    ["settings-app-permissions", "App permissions"],
   ])],
   ["workflows", new Map([
     ["workflows-run-details", "Run details"],
