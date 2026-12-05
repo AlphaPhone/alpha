@@ -247,8 +247,10 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const privateNotice = tabHost.web === undefined ? undefined : "Not saved in history";
   const fullOverlay = tabs.layer === "Library" || tabs.layer === "Switcher";
   const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
+  const thinBlank = state.phase === "Blank" && !screenWithheld && shownAddress === undefined;
+  const thinSearch = thinBlank && tabs.layer === "Uncovered";
   return (
-    <div data-screen-withheld-view={screenWithheld ? "" : undefined} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
+    <div data-screen-withheld-view={screenWithheld ? "" : undefined} data-alpha-thin-layer={thinSearch ? "browser-blank" : undefined} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
@@ -266,6 +268,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
               onBack={can({ type: "goBack" }) ? () => void send({ type: "goBack" }) : undefined}
               onForward={can({ type: "goForward" }) ? () => void send({ type: "goForward" }) : undefined}
               onTabs={cover("Switcher")}
+              thinTabs={thinSearch}
               onMenu={tabs.layer === "Menu" ? uncover : browser.can({ type: "cover", layer: "Menu" }) ? menu : undefined}
             />}
         {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
@@ -280,6 +283,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
           ? <>
               <BrowserNewTab
                 private={privateTab}
+                thinSearch={thinSearch}
                 privateNotice={privateNotice}
                 compact={!privateTab && safariCopilotAvailable}
                 refusal={state.refused && !editing && refusal?.from === "NewTab" ? refusal.message : undefined}
@@ -305,8 +309,9 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       {readingNotice && <p role="status" className="pointer-events-none absolute top-16 right-4 left-4 z-toast rounded-full bg-card px-5 py-3 text-center text-base shadow-menu">{readingNotice}</p>}
       {tabs.layer === "Switcher" && (
         <BrowserTabs
-          leading={<Button variant="ghost" size="icon" aria-label="Back to page" disabled={!browser.can({ type: "uncover" })} onClick={uncover}><ChevronLeft /></Button>}
+          leading={<Button variant="ghost" size="icon" aria-label="Back to page" data-alpha-thin-control={thinBlank ? "browser-blank" : undefined} disabled={!browser.can({ type: "uncover" })} onClick={uncover}><ChevronLeft /></Button>}
           tabs={cards}
+          thinTabs={thinBlank}
           onPick={(one) => tell(one === tab ? { type: "uncover" } : { type: "pick", tab: one })?.()}
           onClose={(one) => tell({ type: "closeTab", tab: one, instead: one === tab ? (others.at(-1) ?? one) : tab })?.()}
           onNew={opening("Normal")}

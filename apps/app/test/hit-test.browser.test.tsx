@@ -472,6 +472,37 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneEvents).toHaveLength(1);
   }, 30_000);
 
+  it('Works the blank tab in the thin Browser (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    await openOver(fakeWorld(world), only("view:Browser", "notice"), { world, surface: { mode: "app", view: "Browser" } });
+    const field = page.getByRole("searchbox", { name: "Search Google or type a URL", exact: true });
+    await expect.element(field).toBeVisible();
+    await actThin("Search Google or type a URL", "private local draft");
+    await expect.element(field).toHaveValue("private local draft");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Tabs, 1 open", "Search Google or type a URL"]);
+    expect(JSON.stringify(thinOffer())).not.toContain("private local draft");
+    expect([...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual([]);
+    await actThin("Tabs, 1 open");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to page", "New tab"]);
+    await actThin("New tab");
+    await expect.element(page.getByRole("button", { name: "Tabs, 2 open", exact: true })).toBeVisible();
+    await expect.element(field).toHaveValue("");
+
+    await field.fill("https://example.com/");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.element(field).not.toBeInTheDocument();
+    await expect.poll(() => [...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual(["https://example.com/"]);
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Tabs, 2 open", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "New private tab", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "New private tab", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "Tabs, 3 open", exact: true })).toBeVisible();
+    await expect.element(field).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+  }, 30_000);
+
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
     await page.viewport(390, 844);
