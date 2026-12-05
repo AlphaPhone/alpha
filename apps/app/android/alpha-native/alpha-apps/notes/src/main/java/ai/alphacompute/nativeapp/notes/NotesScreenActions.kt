@@ -6,12 +6,14 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal const val NOTES_SEARCH_LABEL = "Search your notes"
 
-internal enum class NotesScreenControl(val label: String) {
-    NEW_NOTE("New note"),
-    BACK("Back"),
-    MORE_OPTIONS("More options"),
-    TITLE("Title"),
-    BODY("Note"),
+internal sealed interface NotesScreenControl {
+    sealed class Fixed(val label: String) : NotesScreenControl
+    data object NEW_NOTE : Fixed("New note")
+    data object BACK : Fixed("Back")
+    data object MORE_OPTIONS : Fixed("More options")
+    data object TITLE : Fixed("Title")
+    data object BODY : Fixed("Note")
+    data class ChecklistField(val itemId: String) : NotesScreenControl
 }
 
 class NotesScreenFrame internal constructor(
@@ -40,6 +42,8 @@ internal class NotesScreenFrames {
 
 internal fun notesLayoutLabel(isGridMode: Boolean) =
     if (isGridMode) "Single column view" else "Grid view"
+
+internal fun checklistItemLabel(index: Int) = "Checklist item ${index + 1}"
 
 internal val NoteEntry.showsBodyEditor: Boolean
     get() = checklist.isEmpty() || body.isNotEmpty()
@@ -75,8 +79,16 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                     uiState.value.editingNote?.body == value
                 })
             }
+            note.checklist.forEachIndexed { index, item ->
+                if (NotesScreenControl.ChecklistField(item.id) in visible) {
+                    add(ScreenControl.Field(checklistItemLabel(index), multiline = true) { value ->
+                        updateChecklistItemText(note.id, item.id, value)
+                        uiState.value.editingNote?.checklist?.firstOrNull { it.id == item.id }?.text == value
+                    })
+                }
+            }
         }
-        return controls.takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
+        return controls.take(16).takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
     }
     val controls = buildList {
         add(ScreenControl.Field(NOTES_SEARCH_LABEL) { value ->

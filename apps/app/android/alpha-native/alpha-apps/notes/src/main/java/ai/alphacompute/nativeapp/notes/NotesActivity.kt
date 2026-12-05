@@ -103,6 +103,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun currentScreen(): NotesScreenFrame? {
         val state = displayedNotes?.takeIf { it === store.uiState.value }
+        placedControls.entries.removeAll { (control, placed) ->
+            control is NotesScreenControl.ChecklistField && !placed.coordinates.isAttached
+        }
         val visible = if (state == null) emptySet() else placedControls.filterValues { placed ->
             placed.noteId == state.editingNoteId && placed.coordinates.isAttached &&
                 !placed.coordinates.boundsInRoot().isEmpty

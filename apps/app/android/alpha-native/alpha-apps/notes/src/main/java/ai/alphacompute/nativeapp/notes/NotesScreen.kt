@@ -517,6 +517,9 @@ private fun NoteEditorScreen(
             }
         },
     ) { innerPadding ->
+        val checklistOrder = remember(note.checklist) {
+            note.checklist.withIndex().associate { (index, item) -> item.id to index }
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -552,6 +555,8 @@ private fun NoteEditorScreen(
                 items(note.uncheckedItems, key = { it.id }) { item ->
                     ChecklistEditorRow(
                         item = item,
+                        label = checklistItemLabel(checklistOrder.getValue(item.id)),
+                        onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
                         onToggle = { onToggleChecklistItem(item.id) },
                         onTextChange = { onUpdateChecklistItemText(item.id, it) },
                         onRemove = { onRemoveChecklistItem(item.id) },
@@ -598,6 +603,8 @@ private fun NoteEditorScreen(
                     items(note.checkedItems, key = { it.id }) { item ->
                         ChecklistEditorRow(
                             item = item,
+                            label = checklistItemLabel(checklistOrder.getValue(item.id)),
+                            onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
                             onToggle = { onToggleChecklistItem(item.id) },
                             onTextChange = { onUpdateChecklistItemText(item.id, it) },
                             onRemove = { onRemoveChecklistItem(item.id) },
@@ -703,6 +710,8 @@ private fun NotesCover(onCoverChanged: (Any, Boolean) -> Unit) {
 @Composable
 private fun ChecklistEditorRow(
     item: ChecklistItem,
+    label: String,
+    onFieldPlaced: (LayoutCoordinates) -> Unit,
     onToggle: () -> Unit,
     onTextChange: (String) -> Unit,
     onRemove: () -> Unit,
@@ -731,7 +740,10 @@ private fun ChecklistEditorRow(
                     textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None,
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = label }
+                    .onGloballyPositioned(onFieldPlaced),
             )
         }
         IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
