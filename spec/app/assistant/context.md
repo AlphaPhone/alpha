@@ -552,7 +552,8 @@ opens the ordinary text editor. A visible text editor can offer Title,
 Note and Back to notes. Each requires review because filling can trigger
 autosave and going back can flush the current draft. The review applies to
 one current control and the exact requested value. A fill receipt confirms
-the draft was filled. The Notes editor still owns save and its result.
+the draft was filled. Filling Note keeps the line breaks and tabs in the
+requested body. The Notes editor still owns save and its result.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
 The packaged WebView Clock app can offer Add city from World Clock and

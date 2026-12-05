@@ -85,7 +85,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let view: "notes" | "workflows" | "files" = "notes";
   let notesEditor = false;
   let askFirst = true;
-  let noteTitle = "Existing draft kept on the phone";
+  let noteBody = "Existing draft kept on the phone";
   let prompts = false;
   const draftName = "Reviewed Core folder";
   const prepared: string[] = [];
@@ -134,7 +134,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         ],
       } : notesEditor ? {
         view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
-        controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
+        controls: [{ role: "field", label: "Note", value: noteBody, consequence: "outward" }],
       } : {
         view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
         controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
@@ -144,7 +144,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
-        else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
+        else if (notesEditor && asked.role === "field" && asked.label === "Note" && asked.value !== undefined) noteBody = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return { applied: false };
@@ -226,24 +226,24 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     view = "notes";
     notesEditor = true;
     askFirst = false;
-    const existingTitle = noteTitle;
-    const title = "Draft from Ask Alpha";
-    const fill = { type: "screen_fill", label: "Title", value: title } as const;
+    const existingBody = noteBody;
+    const body = "Draft from Ask Alpha\nFollow up\tThursday";
+    const fill = { type: "screen_fill", label: "Note", value: body } as const;
     card = undefined;
-    const request = "Fill the Title with Draft from Ask Alpha";
+    const request = "Fill the Note field with the two-line draft";
     await prompt("approve-note", request, fill);
-    const exact = { lease, role: "field", label: "Title", value: title };
-    await onScreen(() => expect(card).toMatchObject({ id: "approve-note", title: "Fill “Title”", action: exact }), 60_000);
-    expect(noteTitle).toBe(existingTitle);
+    const exact = { lease, role: "field", label: "Note", value: body };
+    await onScreen(() => expect(card).toMatchObject({ id: "approve-note", title: "Fill “Note”", action: exact }), 60_000);
+    expect(noteBody).toBe(existingBody);
     expect(actions).toHaveLength(3);
     approve?.({ approved: true });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "approve-note" && kind === "finished")?.text)
       .toBe("Filled the note draft."), 60_000);
     expect(actions.at(-1)).toEqual(exact);
-    expect(noteTitle).toBe(title);
+    expect(noteBody).toBe(body);
     const noteTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
     expect(noteTurn?.asked).toContain("notes-editor");
-    expect(noteTurn?.asked).not.toContain(existingTitle);
+    expect(noteTurn?.asked).not.toContain(existingBody);
   } finally {
     unplug();
   }

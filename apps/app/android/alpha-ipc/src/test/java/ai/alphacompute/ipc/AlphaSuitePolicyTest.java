@@ -72,6 +72,9 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"label\":\"Note\"", "\"label\":\"Note\",\"value\":\"Private note\"")));
         assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"label\":\"Title\"", "\"label\":\"Title\",\"disabled\":true")));
         assertTrue(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Note", "a".repeat(4_000)));
+        assertTrue(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Note", "first\nsecond\tword"));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Note", "untyped\u001b"));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Title", "first\nsecond"));
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Title", "a".repeat(241)));
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-draft", "field", "Folder name", "a".repeat(41)));
     }

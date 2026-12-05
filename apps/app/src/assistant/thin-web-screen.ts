@@ -1,5 +1,5 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
-import { screenControlRun, type ScreenControl } from "@elizaos/agent";
+import { readOperation, screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
 import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
@@ -207,7 +207,11 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
       if (action.kind === "fill") {
-        if (typeof value !== "string" || /[\p{Cc}\u2028\u2029]/u.test(value)) return "refused";
+        const label = live.control.label;
+        const multilineNote = target.ownerReview && label === "Note";
+        if (typeof value !== "string" || (multilineNote
+          ? readOperation({ type: "screen_fill", label, value }) === undefined
+          : /[\p{Cc}\u2028\u2029]/u.test(value))) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
         if (owned === null) return "refused";
         if (owned !== undefined) {

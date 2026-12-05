@@ -118,9 +118,10 @@ public final class ThinNotesObservation {
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
+        boolean multiline = editor && "Note".equals(label);
         int limit = editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
-        return value.length() <= limit
-            && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
+        return value.length() <= limit && value.codePoints().noneMatch(code ->
+            (Character.isISOControl(code) && !(multiline && (code == '\t' || code == '\n'))) || code == 0x2028 || code == 0x2029);
     }
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {

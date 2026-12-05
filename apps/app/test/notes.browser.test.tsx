@@ -90,7 +90,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(title).toHaveValue("Screen draft title");
   expect(host.alphaThinScreen?.perform(titleId, "Replay", true)).toBe("refused");
   const bodyId = offered("Note")?.id ?? "";
-  const body = "Private draft words to check through the existing Notes autosave";
+  const body = "Private draft words to check through the existing Notes autosave\nFollow up\tThursday";
   expect(host.alphaThinScreen?.perform(bodyId, body, true)).toBe("applied");
   await expect.element(note).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);
