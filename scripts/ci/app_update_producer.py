@@ -442,7 +442,7 @@ def pixel_identity_pending(run, run_id, title):
     require(isinstance(run, dict), f"GitHub returned invalid metadata for Pixel workflow {run_id}")
     expected = {"id": run_id, "event": "workflow_dispatch", "path": ".github/workflows/release-pixel.yml",
                 "head_branch": "main", "repository": REPOSITORY_ID, "head_repository": REPOSITORY_ID}
-    pending = []
+    pending = [] if run.get("status") else ["status"]
     for key, wanted in expected.items():
         value = run.get(key)
         if key in ("repository", "head_repository") and value is not None:

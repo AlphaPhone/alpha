@@ -1060,7 +1060,7 @@ file.write_text(json.dumps(state))
     const queue = () => invoke("launcher-queue-pixel");
     save({ ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
       publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixel,
-      pixelReadbacks: [null, { ...pixel, display_title: "release-pixel", head_repository: null }, pixel],
+      pixelReadbacks: [null, { ...pixel, display_title: "release-pixel", head_repository: null }, { ...pixel, status: null }, pixel],
       admission: { name: "admit", conclusion: "success" } });
     queue();
     queue();
