@@ -96,6 +96,7 @@ public final class ThinNotesObservation {
             boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
+            boolean savedAlarm = "clock-alarm-edit".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             String settingsTitle = activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
             String settingsBack = activity ? "Back to About" : "Back to General";
@@ -107,6 +108,7 @@ public final class ThinNotesObservation {
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (photoAlbum && (!photos || controls.length() > 1)) return null;
             if (inboxMessage && (!"inbox".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
@@ -162,6 +164,7 @@ public final class ThinNotesObservation {
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
+                    || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role) || !settingsBack.equals(label)))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
                     || ((notesEditor(profile, layer) || messageComposer(profile, layer)) && requiredReview == null)

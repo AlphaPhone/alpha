@@ -371,7 +371,17 @@ describe("Browser hit-test", () => {
   it('Works the alarm draft in the packaged Clock view (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    const savedAlarm = { id: "pristine-alarm", hour: 9, minute: 15, daysMask: 0, label: "Private saved alarm", sound: "radar", vibrate: true,
+      enabled: false, snoozeMinutes: 10, phase: "idle", fireAtMs: 0, snoozeUntilMs: null, missed: false, revision: 1, updatedAtMs: world.now } as const;
+    const otherAlarm = { ...savedAlarm, id: "second-alarm", hour: 10, label: "Other saved alarm", revision: 2 };
+    world.clock.alarms.push(savedAlarm, otherAlarm);
+    const clockWrites: string[] = [];
+    const { agent } = services(world);
+    await openOver(fakeWorld(world, { agent: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path.startsWith("/api/alpha/clock") && request.method !== "GET") clockWrites.push(`${request.method} ${path}`);
+      return agent(request);
+    } }), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
     const alarms = page.getByRole("tab", { name: "Alarms", exact: true });
     await expect.element(alarms).toBeEnabled();
     expect(thinOffer()).toMatchObject({ view: "clock", layer: "clock-world", controls: expect.arrayContaining([
@@ -458,7 +468,38 @@ describe("Browser hit-test", () => {
     await actThin("Cancel");
     await expect.element(draft).not.toBeInTheDocument();
     expect(thinOffer()?.layer).toBe("clock-alarms");
-    expect(world.clock.alarms).toEqual([]);
+
+    const firstSaved = page.getByRole("button", { name: /^Edit alarm .*Private saved alarm$/ });
+    const secondSaved = page.getByRole("button", { name: /^Edit alarm .*Other saved alarm$/ });
+    await expect.element(firstSaved).toBeEnabled();
+    const writesBefore = clockWrites.length;
+    const retainedAlarms = alarms.element();
+    await firstSaved.click();
+    const savedDraft = page.getByRole("dialog", { name: "Edit alarm", exact: true });
+    const cancelSaved = savedDraft.getByRole("button", { name: "Cancel", exact: true });
+    const savedLabel = savedDraft.getByRole("textbox", { name: "Alarm label", exact: true });
+    await expect.element(cancelSaved).toBeEnabled();
+    await expect.element(savedLabel).toHaveValue(savedAlarm.label);
+    const pristine = thinOffer();
+    expect(pristine).toMatchObject({ layer: "clock-alarm-edit", controls: [{ role: "button", label: "Cancel", id: expect.any(String) }] });
+    expect(JSON.stringify(pristine)).not.toContain(savedAlarm.label);
+    const staleCancel = pristine?.controls[0]?.id ?? "";
+    const dirty = "Owner alarm draft kept private";
+    await savedLabel.fill(dirty);
+    await expect.element(savedLabel).toHaveValue(dirty);
+    expect(thinBridge()?.perform(staleCancel)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await cancelSaved.click();
+    await expect.element(savedDraft).not.toBeInTheDocument();
+    await secondSaved.click();
+    await expect.element(savedLabel).toHaveValue(otherAlarm.label);
+    expect(thinBridge()?.perform(staleCancel)).toBe("refused");
+    await actThin("Cancel");
+    await expect.element(savedDraft).not.toBeInTheDocument();
+    await expect.element(firstSaved).toBeEnabled();
+    await expect.element(secondSaved).toBeEnabled();
+    expect([alarms.element() === retainedAlarms, thinOffer()?.layer]).toEqual([true, "clock-alarms"]);
+    expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

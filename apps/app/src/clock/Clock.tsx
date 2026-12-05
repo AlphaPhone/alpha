@@ -2,6 +2,7 @@
 import { Alert, Button, Tabs, TabsContent, TabsList, TabsTrigger, cn, dockClearance } from "@repo/ui";
 import { type ManagedRuntime, Option, Schema } from "effect";
 import { AlarmClock, Gauge, Globe, Timer, type LucideIcon } from "lucide-react";
+import { useRef } from "react";
 import { initial } from "../../gen/app__clock.ts";
 import { type Machine as ClockViewMachine, type Tab, Schemas } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
@@ -41,6 +42,7 @@ export function Clock({ runtime }: ClockProps) {
   const view = useClockView(runtime);
   const state = view.state;
   const delivery = useClockDelivery(runtime);
+  const tabsRef = useRef<HTMLDivElement>(null);
   if (!state) return <div aria-busy className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs activeTab={initial.tab} /></Tabs></div>;
 
   const closeSheet = () => {
@@ -62,6 +64,7 @@ export function Clock({ runtime }: ClockProps) {
         </Alert>
       ) : null}
       <Tabs
+        ref={tabsRef}
         value={state.tab}
         data-alpha-thin-layer={`clock-${state.tab.toLowerCase()}`}
         onValueChange={(next) => {
@@ -91,7 +94,7 @@ export function Clock({ runtime }: ClockProps) {
         <AlarmEditorSheet key="new" runtime={runtime} onClose={closeSheet} />
       )}
       {state.sheet.tag === "EditAlarm" && (
-        <AlarmEditorSheet key={`edit-${state.sheet.alarmId}`} runtime={runtime} alarmId={state.sheet.alarmId} onClose={closeSheet} />
+        <AlarmEditorSheet key={`edit-${state.sheet.alarmId}`} runtime={runtime} alarmId={state.sheet.alarmId} onClose={closeSheet} returnTabs={tabsRef} />
       )}
     </div>
   );
