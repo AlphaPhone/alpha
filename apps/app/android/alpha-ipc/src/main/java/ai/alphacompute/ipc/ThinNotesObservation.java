@@ -225,7 +225,8 @@ public final class ThinNotesObservation {
         if (profile == null || !"photos".equals(profile.app().id())) return false;
         return ("button".equals(role) && (
                 ("photos-clip-viewer".equals(layer) && "Edit video".equals(label))
-                    || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))))
+                    || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
+                    || ("photos-still-editor".equals(layer) && "Rotate".equals(label))))
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && STILL_FILTERS.contains(label));
     }
 

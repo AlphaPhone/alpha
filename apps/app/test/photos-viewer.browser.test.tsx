@@ -129,11 +129,13 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     { id: "album-empty", name: "Private empty album", revision: "1", count: 0, memberIds: [] },
   );
   world.photos.albumMembers = (id) => id === albumId ? [clipId] : [];
-  const originalCanvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
+  const originalCanvas = Object.assign(document.createElement("canvas"), { width: 16, height: 10 });
   const originalPixels = originalCanvas.getContext("2d");
   if (!originalPixels) throw new Error("The test photo needs a canvas");
   originalPixels.fillStyle = "#3682bf";
   originalPixels.fillRect(0, 0, originalCanvas.width, originalCanvas.height);
+  originalPixels.fillStyle = "#e93b26";
+  originalPixels.fillRect(0, 0, 4, 4);
   const original = originalCanvas.toDataURL("image/png");
   for (const row of world.photos.rows) {
     if (row.name === "Camera.jpg") Object.assign(row, { image: original, width: originalCanvas.width, height: originalCanvas.height });
@@ -144,12 +146,15 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const previews = { mono: "", warm: "" };
   world.photos.editPreview = { image: original, width: originalCanvas.width, height: originalCanvas.height };
   world.photos.previewGate = () => waiting;
-  world.photos.drawsEdit = async (picture, { filter }) => {
-    if (filter !== "mono" && filter !== "warm") return picture;
-    const frame = await renderBrowserPhoto(await (await fetch(picture.image)).blob(), { turns: 0, look: filter });
+  world.photos.drawsEdit = async (picture, { filter, rotation }) => {
+    const turns = (rotation ?? 0) / 90;
+    const look = filter === "mono" || filter === "warm" ? filter : "none";
+    if (turns === 0 && look === "none") return picture;
+    const frame = await renderBrowserPhoto(await (await fetch(picture.image)).blob(), { turns, look });
     const bytes = Array.from(new Uint8Array(await frame.file.arrayBuffer()), (byte) => String.fromCharCode(byte)).join("");
-    previews[filter] = `data:${frame.file.type};base64,${btoa(bytes)}`;
-    return { image: previews[filter], width: frame.width, height: frame.height };
+    const image = `data:${frame.file.type};base64,${btoa(bytes)}`;
+    if (turns === 0 && look !== "none") previews[look] = image;
+    return { image, width: frame.width, height: frame.height };
   };
   const clip = new URL("./fakes/img/clip.webm", import.meta.url).href;
   const { alpha, runtime } = await viewing("Camera.jpg", false, world, clip);
@@ -185,8 +190,10 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     opening.resolve();
   }
   await expect.poll(() => bridge?.status(edit)).toBe("applied");
+  await expect.element(page.getByRole("button", { name: "Rotate", exact: true })).toBeEnabled();
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-editor", controls: [
     expect.objectContaining({ label: "Cancel edit", role: "button", id: expect.any(String) }),
+    expect.objectContaining({ label: "Rotate", role: "button", id: expect.any(String) }),
     ...["Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"].map((label) =>
       expect.objectContaining({ label, role: "toggle", id: expect.any(String) })),
   ] });
@@ -234,10 +241,38 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect(warmPixel?.[0]).not.toBe(warmPixel?.[2]);
   expect(id("Warm")).toBe("");
 
+  expect([id("Crop"), id("Save copy")]).toEqual(["", ""]);
+  const staleRotation = id("Rotate");
+  expect(staleRotation).not.toBe("");
+  await page.getByRole("button", { name: "Original", exact: true }).click();
+  await expect.poll(() => mainImage?.complete && mainImage.currentSrc === original).toBe(true);
+  expect(bridge?.perform(staleRotation)).toBe("refused");
+  await expect.poll(() => id("Rotate")).not.toBe("");
+  const rotating = Promise.withResolvers<void>();
+  waiting = rotating.promise;
+  const rotate = id("Rotate");
+  try {
+    expect(bridge?.perform(rotate)).toBe("pending");
+    expect(bridge?.status(rotate)).toBe("pending");
+  } finally {
+    rotating.resolve();
+  }
+  await expect.poll(() => bridge?.status(rotate)).toBe("applied");
+  expect([mainImage?.naturalWidth, mainImage?.naturalHeight]).toEqual([originalCanvas.height, originalCanvas.width]);
+  const turned = Object.assign(document.createElement("canvas"), { width: originalCanvas.height, height: originalCanvas.width }).getContext("2d");
+  if (!turned || !mainImage) throw new Error("The rotated preview did not draw");
+  turned.drawImage(mainImage, 0, 0);
+  const clockwise = turned.getImageData(8, 1, 1, 1).data;
+  const untouched = turned.getImageData(1, 1, 1, 1).data;
+  expect([clockwise[0] > clockwise[2], untouched[0] < untouched[2]]).toEqual([true, true]);
+
   const cancel = id("Cancel edit");
   const closed = bridge?.perform(cancel);
   await expect.poll(() => closed === "pending" ? bridge?.status(cancel) : closed).toBe("applied");
-  await expect.poll(() => viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']")?.currentSrc).toBe(original);
+  await expect.poll(() => {
+    const restored = viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']");
+    return [restored?.currentSrc, restored?.naturalWidth, restored?.naturalHeight];
+  }).toEqual([original, originalCanvas.width, originalCanvas.height]);
   const after = await runtime.runPromise(Viewer.use((machine) => machine.get()));
   expect([after.open, after.read.ticket, world.photos.saves, world.photos.rows]).toEqual([before.open, before.read.ticket, [], originals]);
 

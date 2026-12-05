@@ -259,6 +259,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   };
   const backLabel = clipEditor ? "Close video editor" : state.editing ? "Cancel edit" : backToCamera ? "Back to Camera" : "Back from photo";
   const crop = { type: state.kind === "Still" ? "beginCrop" : "crop" } satisfies Event;
+  const rotate = { type: "rotate" } satisfies Event;
   const stillCropped = state.kind === "Still" && (state.edit.bounds.width < cropUnits || state.edit.bounds.height < cropUnits);
   const cropActive = state.kind === "Still" ? stillCropped : state.edit.cropped;
   function openCrop() {
@@ -297,13 +298,14 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
     ? state.editing ? "photos-still-editor" : "photos-still-viewer" : undefined;
   const itemVisit = `${state.open}:${state.read.ticket}:${state.revision}`;
   const stillOriginal = `${itemVisit}:viewer`;
-  const stillPreview = (revision: number, look: Look) => `${itemVisit}:${revision}:${look}`;
+  const stillPreview = (revision: number, look: Look, turns: number) => `${itemVisit}:${revision}:${look}:${turns}`;
   const stillSource = state.editing ? edited?.image : current.uri;
   const decodedSource = decodedStill?.readTicket === state.read.ticket && decodedStill.uri === stillSource && decodedStill.loaded;
   const stillEditReady = thinStill === "photos-still-editor" && decodedSource && edited !== undefined && edited.width > 0 && edited.height > 0
     && state.preview.showing && state.preview.shown === state.preview.revision;
+  const offersStillRotate = stillEditReady && allows(rotate);
   const offersStillOpening = thinStill === "photos-still-viewer" && chrome && decodedSource;
-  const stillReady = stillEditReady ? stillPreview(state.preview.revision, state.edit.look) : offersStillOpening ? stillOriginal : undefined;
+  const stillReady = stillEditReady ? stillPreview(state.preview.revision, state.edit.look, state.edit.turns) : offersStillOpening ? stillOriginal : undefined;
   const stillCancel = thinStill === "photos-still-editor" && allows({ type: "cancelEdit" });
   const returnGrid = (thinStill === "photos-still-viewer" || thinClip === "photos-clip-viewer") && chrome && !state.info
     && !state.secure && state.openedBy === "Owner" && state.origin === "LibraryItem" && allows({ type: "close" }) ? gridBack : undefined;
@@ -332,7 +334,6 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       if (infoButtonRef.current === button) infoButtonRef.current = null;
     };
   };
-  const rotate = { type: "rotate" } satisfies Event;
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
   if (state.cropping) return (
@@ -420,7 +421,10 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       {state.save.outcome === "Unknown" && <p role="status" className="bg-background/80 px-4 py-2 text-center text-sm">{state.lookup.status === "Loaded" ? state.found ? "Saved copy found" : "No saved copy found" : "Save unconfirmed"}</p>}
       {state.editing && state.kind === "Still" && <div aria-label="Photo edit tools" className="mt-6.5 flex shrink-0 flex-col gap-5 px-4 pb-4 landscape:mt-2 landscape:gap-2">
         <div className="flex items-center justify-center gap-4">
-          <Button variant="secondary" size="icon" className={editTool} aria-label="Rotate" disabled={!allows({ type: "rotate" })} onClick={() => action({ type: "rotate" })}><RotateCw /></Button>
+          <Button variant="secondary" size="icon" className={editTool} aria-label="Rotate" disabled={!allows(rotate)}
+            data-alpha-thin-control={offersStillRotate ? "photos-still-editor" : undefined}
+            data-alpha-thin-ready={offersStillRotate ? stillPreview(state.preview.revision + 1, state.edit.look, (state.edit.turns + 1) % 4) : undefined}
+            onClick={() => action(rotate)}><RotateCw /></Button>
           <Button ref={state.kind === "Still" ? cropButton : undefined} variant="secondary" size="icon" aria-label="Crop"
             aria-pressed={cropActive} disabled={!allows(crop)} onClick={openCrop}
             className={cropActive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : editTool}><Crop /></Button>
@@ -432,7 +436,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
             const offersFilter = stillEditReady && allows(change);
             return <Button key={look} variant="ghost" aria-label={look} aria-pressed={state.edit.look === look}
               data-alpha-thin-control={offersFilter ? "photos-still-editor" : undefined}
-              data-alpha-thin-ready={offersFilter ? stillPreview(state.preview.revision + 1, look) : undefined}
+              data-alpha-thin-ready={offersFilter ? stillPreview(state.preview.revision + 1, look, state.edit.turns) : undefined}
               className="group h-auto min-w-14.5 flex-col gap-2 rounded-xl p-0 text-caption hover:bg-transparent" disabled={state.edit.look !== look && !allows(change)} onClick={() => action(change)}>
               <span className="relative size-14.5 overflow-hidden rounded-xl bg-secondary group-aria-pressed:outline-solid group-aria-pressed:outline-focus group-aria-pressed:outline-foreground">
                 {swatchSource && <img src={swatchSource} alt="" className="absolute inset-0 size-full object-cover" style={{ filter: photoLooks[photoLook(look)], transform: `rotate(${state.edit.turns * 90}deg)` }} />}
@@ -460,7 +464,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
         {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />)}
         {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
           data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
-          data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original") : undefined}
+          data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original", 0) : undefined}
           onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
         {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={keepInfoButton} variant="ghost" size="icon" aria-label={infoLabel} data-alpha-thin-control={openInfoLayer}
           onClick={() => action({ type: "toggleInfo" })}><Info /></Button>}
