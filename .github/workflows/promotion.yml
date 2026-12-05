@@ -66,8 +66,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          job: promotion-unit
-          verification: "false"
+          job: build-and-unit-fresh
+          verification: "true"
           cache-verification: "false"
           eliza: "true"
           playwright: "true"
@@ -121,8 +121,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          job: promotion-app-test-${{ matrix.shard }}
+          job: app-test-promotion-${{ matrix.shard }}
           verification: "false"
+          test-receipts: "true"
           cache-verification: "false"
           eliza: "true"
           playwright: "true"

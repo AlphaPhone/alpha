@@ -18,9 +18,10 @@ import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.
 import { screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { closeAll, drawn, later, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, open, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import { submitTyped } from "./review-support.tsx";
 
 underAct();
 
@@ -55,17 +56,6 @@ async function askOver(world: ReturnType<typeof scene>, view: "Settings" | "Wall
   await toShell(alpha, { type: "raise", detent });
   await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, view) && s.assistant === detent);
   return { alpha, runtime };
-}
-
-/** The owner types `text` into Ask Alpha and sends it. */
-async function ask(alpha: Alpha, runtime: ReturnType<typeof assistant.runtime>, text: string) {
-  act(() => {
-    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
-    if (!box) throw new Error("no composer");
-    typeInto(box, text);
-  });
-  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
-  await press("Send");
 }
 
 function mountPage(html: string): HTMLDivElement {
@@ -375,7 +365,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
       return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
     };
-    await ask(alpha, runtime, "Press General");
+    await submitTyped(alpha, runtime, "Press General");
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Settings under the full chat is described as it draws, General not disabled.
     await vi.waitFor(() => expect((world.ask.metadata?.[0] as TurnSent | undefined)?.screen?.controls.find(({ label }) => label === "General")).toMatchObject({ label: "General" }));
     expect((world.ask.metadata?.[0] as TurnSent).screen?.controls.find(({ label }) => label === "General")?.disabled).toBeUndefined();
@@ -393,7 +383,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     const { alpha, runtime } = await askOver(world, "Wallet", "Sheet");
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Wallet is private, so I can't see it."];
-    await ask(alpha, runtime, "What do you see on screen?");
+    await submitTyped(alpha, runtime, "What do you see on screen?");
     await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
     const sent = world.ask.metadata?.[0] as TurnSent;
     expect(sent.observation).toMatchObject({ view: "wallet", sensitive: true });

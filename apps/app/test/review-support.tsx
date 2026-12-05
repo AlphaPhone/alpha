@@ -76,9 +76,8 @@ export async function openAssistant(world: Scene, mounts: readonly Mount[], { as
   return { alpha, area, close };
 }
 
-/** Type `text` into Ask Alpha's composer, send it and wait for the reply to complete. */
-export async function sendTyped(alpha: Alpha, area: Area, text: string) {
-  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+/** Type `text` into Ask Alpha's composer and press Send once the draft is kept. */
+export async function submitTyped(alpha: Alpha, area: Area, text: string) {
   act(() => {
     const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
     if (!box) throw new Error("no composer");
@@ -86,6 +85,12 @@ export async function sendTyped(alpha: Alpha, area: Area, text: string) {
   });
   await until(alpha, area, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");
+}
+
+/** Type `text` into Ask Alpha's composer, send it and wait for the reply to complete. */
+export async function sendTyped(alpha: Alpha, area: Area, text: string) {
+  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+  await submitTyped(alpha, area, text);
   await until(alpha, area, Conversation, (s) => s.turn.reply === "Complete");
 }
 

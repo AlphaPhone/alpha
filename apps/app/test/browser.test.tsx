@@ -938,7 +938,7 @@ describe("The Browser on a phone", () => {
     expect(again.runtime.runSync(Effect.flatMap(Pages, (pages) => pages.history())).map((row) => row.url)).toEqual(kept);
   });
 
-  it(`The agent's page opens only on my Open on the Browser's card, even an address I typed, and a card left from an earlier request never opens (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")`, async () => {
+  it(`The agent's page opens only on my Open on the Browser's card, even an address I typed, and a card left from an earlier request never opens (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")`, async () => {
     const world = { ...scene(), phone: true, image: true };
     const { alpha, ask, runtime } = await askingBeside(world);
     const refused = { action: "BROWSER_OPEN", data: { actionName: "BROWSER_OPEN", code: "DEVICE_BROWSER_NOT_REQUESTED" } };
@@ -1072,7 +1072,7 @@ describe("The Browser on a phone", () => {
     return { world, review, alpha, front };
   }
 
-  it(`On an enrolled phone, the agent's page proposal opens in Browser only on Open in Ask Alpha's card, and the reply's other card then says it was withdrawn (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn")`, async () => {
+  it(`On an enrolled phone, the agent's page proposal opens in Browser only on Open in Ask Alpha's card, and the reply's other card then says it was withdrawn (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password"; spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn")`, async () => {
     const url = "https://en.wikipedia.org/wiki/Eiffel_Tower";
     const { world, review, alpha, front } = await askEnrolledProposal({
       proposalId: "page-open",
@@ -1239,7 +1239,7 @@ describe("The Browser on a phone", () => {
     expect(tabIds()).toEqual([...beforeGoogle, googleTab]);
   });
 
-  it(`A page my whole message asked for opens at once, with no card, and Ask Alpha lowers to its bar over it; a page I did not ask for whole still waits for my Open (spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time")`, async () => {
+  it(`A page my whole message asked for opens at once, with no card, and Ask Alpha lowers to its bar over it; a page I did not ask for whole still waits for my Open (spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password")`, async () => {
     const world = { ...scene(), phone: true, image: true };
     const { alpha, ask, runtime } = await askingBeside(world);
     await until(alpha, alpha.runtime, Preferences, (s) => s.document.read.status === "Loaded" && !s.askFirst);

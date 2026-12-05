@@ -886,22 +886,26 @@ phone reads of itself as it is sent: the battery, the volumes, the
 appearance, the text size, the account signed in and Alpha's version and
 update"), so the agent answers "Am I up to date?", "How do I install it?"
 and "What version am I on?" from it, and an update signed with another key
-is said to be one Android cannot install on this phone. Before the first
-check nothing is said of an update.
+is said to be one Android cannot install on this phone. When the latest check
+failed, Alpha says so even if Settings still shows an offer saved earlier.
+Before the first check nothing is said of an update.
 
 ```quint
 type Finding = Unchecked | Installable | NothingNewer | OtherKey | CheckFailed | InstallingIt
 
 pure def finding(s: Updates): Finding =
   if (s.installing) InstallingIt
+  else if (s.checked == Missed) CheckFailed
   else if (applies(s)) Installable
   else if (signedForAnotherBuild(s)) OtherKey
-  else if (s.checked == Missed) CheckFailed
   else if (s.checked == Fine) NothingNewer
   else Unchecked
 
 pure def lawAnUpdateIsToldInstallableOnlyWhenItApplies(s: Updates): bool =
   finding(s) == Installable implies (applies(s) and installRowShown(s))
+
+pure def lawAFailedLatestCheckIsTold(s: Updates): bool =
+  (s.checked == Missed and not(s.installing)) implies finding(s) == CheckFailed
 ```
 
 ### What the simulator tries

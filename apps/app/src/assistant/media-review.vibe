@@ -323,7 +323,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
 }
 
 // spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"
-/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-event, volume, Photos filter and open, and field-fill operations. Appearance, text size and a plain navigation press still run directly. */
+/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-event, volume, Photos filter and open, and field-fill operations. Opening a new contact form, changing appearance or text size and a plain navigation press run directly. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean, visit: ScreenVisit | undefined): boolean {
   switch (operation?.type) {
     case "browser_navigate":
@@ -339,6 +339,7 @@ function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: bool
     case "photos_filter":
     case "photos_open":
       return atOnce
+    case "contact_create":
     case "system_appearance":
     case "system_text_size":
       return true
