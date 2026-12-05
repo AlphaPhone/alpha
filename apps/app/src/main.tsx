@@ -66,11 +66,12 @@ import.meta.hot?.accept(["./App.tsx", "./boot.tsx", "./platform/device.vibe", ".
   void show(next);
 });
 
-if (new URLSearchParams(location.search).get("surface") === "core-screen" && Capacitor.isPluginAvailable("AlphaCoreScreen")) {
+const core = new URLSearchParams(location.search).get("surface") === "core-screen" && Capacitor.isPluginAvailable("AlphaCoreScreen");
+if (!core) root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
+if (core) {
   const { attachCoreScreen } = await import("./assistant/core-screen.vibe");
   await attachCoreScreen();
 } else if (await single()) {
-  root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
   try {
     code = await opening();
     await show(code);

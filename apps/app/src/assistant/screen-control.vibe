@@ -113,7 +113,7 @@ export function nativeScreenShown(offer: NativeScreenOffer, view: string, revisi
   if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
   const { controls } = offer
   return {
-    description: { view, revision, controls, text: "", truncated: false },
+    description: { view, revision, layer: offer.layer, controls, text: "", truncated: false },
     place: { kind: "native", offer },
   }
 }

@@ -50,11 +50,13 @@ final class AlphaNativeScreen {
     private static final Set<Control> PHONE_SEARCH = Set.of(
         new Control("button", "Recents"), new Control("button", "Contacts"), new Control("button", "Keypad"),
         new Control("field", "Search contacts & places"));
-    private static final App THIN_NOTES = new App(ThinNotesObservation.COMPONENT, "Notes", Map.of());
     private static final List<App> APPS = List.of(
         new App(new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity"),
-            "Notes", Map.of("notes-list", Set.of(new Control("field", "Search your notes"),
-                new Control("button", "Single column view"), new Control("button", "Grid view")))),
+            "Notes", Map.of(
+                "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
+                    new Control("button", "Single column view"), new Control("button", "Grid view")),
+                "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
+                    new Control("button", "Back"), new Control("button", "More options")))),
         new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of("phone-recents", PHONE_SEARCH, "phone-contacts", PHONE_SEARCH, "phone-keypad", PHONE_TABS)),
         new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
@@ -62,7 +64,10 @@ final class AlphaNativeScreen {
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
                 "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     new Control("button", "Cancel")))),
-        THIN_NOTES);
+        new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
+            "Settings", Map.of("settings-os-hub", Set.of(
+                new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
+                new Control("button", "Sandboxed Google Play"), new Control("button", "Themes & navigation")))));
 
     private record Target(ActivityId activity, App app) {}
 
@@ -74,7 +79,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record OfferedAction(DirectAction action, String controlId) {
+    private record OfferedAction(DirectAction action, String controlId, String consequence) {
         Bundle arguments(String value) {
             Bundle result = new Bundle();
             if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
@@ -88,7 +93,8 @@ final class AlphaNativeScreen {
         static Offer parse(Target target, List<DirectAction> actions, long generation) {
             if (actions == null || actions.isEmpty() || actions.size() > 16) return null;
             App app = target.app();
-            if (app == THIN_NOTES) return thinNotes(actions, generation);
+            ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
+            if (thin != null) return thinWeb(app, thin, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
             long revision = -1;
@@ -103,34 +109,44 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
-                byControl.put(control, new OfferedAction(action, null));
+                byControl.put(control, new OfferedAction(action, null, consequence(app, place, control)));
                 revision = version;
                 layer = place;
             }
             return new Offer(app.view(), layer, revision, byControl, "");
         }
 
-        private static Offer thinNotes(List<DirectAction> actions, long generation) {
+        private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
             DirectAction action = actions.get(0);
-            if (actions.size() != 1 || action == null || !ThinNotesObservation.ACTION.equals(action.getId())) return null;
+            if (actions.size() != 1 || action == null || !profile.carrier().equals(action.getId())) return null;
             Bundle extras = action.getExtras();
             if (extras == null) return null;
-            List<String> labels = ThinNotesObservation.labels(extras.getString(ThinNotesObservation.LABELS));
+            List<String> labels = ThinNotesObservation.ACTION.equals(profile.carrier())
+                ? ThinNotesObservation.labels(extras.getString(ThinNotesObservation.LABELS)) : null;
             String text = labels == null ? "" : String.join("\n", labels);
             if (!extras.containsKey(ThinNotesObservation.OFFER)) {
-                return labels == null ? null : new Offer(THIN_NOTES.view(), "notes-list", generation, Map.of(), text);
+                return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), text);
             }
-            ThinNotesObservation.Offer offer = ThinNotesObservation.offer(extras.getString(ThinNotesObservation.OFFER));
+            ThinNotesObservation.Offer offer = ThinNotesObservation.offer(profile, extras.getString(ThinNotesObservation.OFFER));
             if (offer == null) return null;
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             for (ThinNotesObservation.Control control : offer.controls()) {
-                byControl.put(new Control(control.role(), control.label()), new OfferedAction(action, control.id()));
+                byControl.put(new Control(control.role(), control.label()), new OfferedAction(action, control.id(), null));
             }
-            return new Offer(THIN_NOTES.view(), offer.layer(), offer.revision(), byControl, text);
+            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, text);
         }
 
         private static boolean admitted(App app, String layer, Control control) {
             return control != null && app.layers().getOrDefault(layer, Set.of()).contains(control);
+        }
+
+        private static String consequence(App app, String layer, Control control) {
+            if (!"ai.alphacompute.native.notes".equals(app.activity().getPackageName())) return null;
+            if ("notes-editor".equals(layer)) {
+                if ("field".equals(control.role())) return "outward";
+                if ("Back".equals(control.label())) return "destructive";
+            }
+            return "notes-list".equals(layer) && "New note".equals(control.label()) ? "outward" : null;
         }
 
         private static boolean usableId(String id) {
@@ -153,8 +169,10 @@ final class AlphaNativeScreen {
 
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
-        for (Control control : offer.actions().keySet()) {
-            controls.put(new JSONObject().put("role", control.role()).put("label", control.label()));
+        for (Map.Entry<Control, OfferedAction> entry : offer.actions().entrySet()) {
+            Control control = entry.getKey();
+            controls.put(new JSONObject().put("role", control.role()).put("label", control.label())
+                .put("consequence", entry.getValue().consequence()));
         }
         return new JSONObject().put("view", offer.view()).put("layer", offer.layer())
             .put("revision", offer.revision()).put("controls", controls);
@@ -203,7 +221,16 @@ final class AlphaNativeScreen {
     }
 
     static boolean isOwnedScreenPackage(String packageName) {
-        return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName));
+        return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
+            || (packageName != null && ThinNotesObservation.profileFor(
+                new ComponentName(packageName, ThinNotesObservation.COMPONENT.getClassName())) != null);
+    }
+
+    private static App appAt(ComponentName component) {
+        App nativeApp = APPS.stream().filter(app -> app.activity().equals(component)).findFirst().orElse(null);
+        if (nativeApp != null) return nativeApp;
+        ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(component);
+        return thin == null ? null : new App(component, thin.app().view(), Map.of());
     }
 
     void show(int showFlags) {
@@ -234,7 +261,7 @@ final class AlphaNativeScreen {
     }
 
     String seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
-        App app = APPS.stream().filter(candidate -> candidate.activity().equals(component)).findFirst().orElse(null);
+        App app = appAt(component);
         if (activity == null || visibleCount != 1 || app == null || !allowed(app)
             || visibleActivities.stream().anyMatch(visible -> !visible.equals(activity))) {
             forgetForeground();

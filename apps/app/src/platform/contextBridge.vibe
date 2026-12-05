@@ -452,6 +452,7 @@ const NativeScreen = Schema.Struct({
   controls: Schema.Array(Schema.Struct({
     role: Schema.Literals(["field", "button"]),
     label: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} &]{0,119}$/u)),
+    consequence: Schema.optionalKey(Schema.Literals(["outward", "destructive"])),
   })),
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
