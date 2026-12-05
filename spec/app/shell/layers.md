@@ -26,7 +26,10 @@ neither its actions nor its focus scope with Ask Alpha.
 An ordinary sheet can offer Ask Alpha at its foot, inside the same focus
 scope as its fields. The World Clock city picker keeps its search open
 while the owner asks Alpha to fill it. Filling the search filters the
-cities and leaves the choice to the owner.
+cities and leaves the choice to the owner. An ordinary dialog can do the
+same. In the Reminders list editor, filling Name changes the draft and
+saving it through Ask Alpha needs the owner’s review. The list deletion
+confirmation belongs to the owner and shares no controls with Ask Alpha.
 
 ### The layers are the sheets, menus and dialogs open now, from the bottom, the holds on the phone, and the screens with a step of their own
 
