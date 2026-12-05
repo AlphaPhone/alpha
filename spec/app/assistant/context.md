@@ -517,6 +517,13 @@ identity and signer. Notes offers the search and layout controls by their
 visible names, without any search value, note content or editor controls. The
 offering is bound to the current activity and displayed list. Leaving the
 screen, changing the displayed list or acting once retires it.
+In AlphaCore's floating Ask Alpha sheet, a request started by the Android
+Assistant gesture can carry the same Notes list description while See
+screen is on and the sheet and foreground activity stay current. Core
+reads the offer when the owner sends and gives the resident the same
+view and revision in both the observation and the description. Closing
+the sheet or turning See screen off ends that permission. The launcher
+Assistant carries out named Notes controls through its usual review flow.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
