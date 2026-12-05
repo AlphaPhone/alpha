@@ -350,6 +350,10 @@ export const identity = contract({ input: Schema.Int, run: (value: number) => va
     onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
     fs.copyFileSync(path.join(root, "pnpm-lock.yaml"), path.join(dir, "pnpm-lock.yaml"));
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ private: true, type: "module", scripts: { test: "vitest run --project node" } }));
+    const focused = path.join(dir, "focused.config.ts");
+    fs.writeFileSync(focused, `import { project } from "../../../vitest.ts";
+export default project({ root: import.meta.dirname, tests: [".cache/generated/tests/src/math.contract.test.ts"], generated: false });
+`);
     const shardFile = (index: number) => path.join(dir, ".cache", `test-result-normal-shard-${index}-of-3.json`);
     const records: { modules: string[] }[] = [];
     for (const index of [1, 2, 3]) {
@@ -369,6 +373,10 @@ export const identity = contract({ input: Schema.Int, run: (value: number) => va
       expect(retry.status, retry.said).toBe(0);
       expect(fs.existsSync(target)).toBe(false);
     }
+    const focusedRun = await vitest(dir, {}, undefined, "normal", ["--project", "node", "--config", focused]);
+    expect(focusedRun.status, focusedRun.said).toBe(0);
+    expect(focusedRun.said).toMatch(/Tests {2}4 passed/);
+    expect(fs.existsSync(testReceipt(dir))).toBe(false);
     fs.writeFileSync(shardFile(3), JSON.stringify(records[2]));
     const filtered = await vitest(dir, {}, undefined, "normal", ["--project", "node", "--shard=3/3", "-t", "clamped"]);
     expect(filtered.status, filtered.said).toBe(0);
