@@ -140,10 +140,16 @@ passed at that revision.
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled the timer Minutes field and
 returned without starting it, edited an existing Calendar draft, and
-filled the Notes field on a synthetic existing contact before Cancel
-restored the original contact. Other journeys exercised the Workflows
-description draft, reviewed Notes fields, Camera modes after an Android
-permission grant, Files menus and details, and Photos preview filters.
+filled First name, Last name, Phone, Email and Notes on a synthetic
+existing contact before Cancel restored the original contact. Other
+journeys exercised the Workflows description draft, reviewed Notes
+fields, Camera modes after an Android permission grant, Files menus and
+details, and Photos preview filters. In the installed Messages app,
+Ask Alpha opened search, filled Search conversations and returned to the
+list. In Settings it described Sound and returned to General. In Browser,
+it switched between History and Bookmarks in the open Library and returned
+to the same loaded HTTPS page. The resident received only the three
+Library control labels.
 These journeys check the rendered control or view after each action.
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
