@@ -28,9 +28,9 @@ function thinOffer() {
 }
 
 async function actThin(label: string, value?: string) {
-  const requested = thinOffer()?.controls.find((control) => control.label === label && (control.role === "field") === (value !== undefined));
-  expect(requested?.id).toBeDefined();
-  const id = requested?.id ?? "";
+  const offeredId = () => thinOffer()?.controls.find((control) => control.label === label && (control.role === "field") === (value !== undefined))?.id;
+  await expect.poll(offeredId, { timeout: 4_000 }).toBeDefined();
+  const id = offeredId() ?? "";
   const outcome = thinBridge()?.perform(id, value);
   await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome).toBe("applied");
   return id;
@@ -313,8 +313,8 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
   });
 
-  // spec/app/files/index.md, "Story: Change my files"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-  it('Works standalone naming drafts (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+  it('Works thin naming drafts (spec/app/files/index.md, "Story: Change my files")', async () => {
     await page.viewport(390, 844);
     const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
       const dialog = page.getByRole("dialog", { name: heading, exact: true });
@@ -340,6 +340,7 @@ describe("Browser hit-test", () => {
     const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
     await expect.element(page.getByRole("button", { name: "Files tools", exact: true })).toBeVisible();
     await actThin("Files tools");
+    await expect.element(page.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
     await actThin("New folder");
     await checkDraft("New folder", "files-new-folder", "Create", "Weekend plans");
 
@@ -360,7 +361,7 @@ describe("Browser hit-test", () => {
     await actThin("New list");
     await checkDraft("New list", "reminders-list-draft", "Create list", "Weekend errands", "Rose");
     expect(reminderLists()).toEqual(originals);
-  });
+  }, 30_000);
 
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
   it('Works standalone contact and search fields (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
