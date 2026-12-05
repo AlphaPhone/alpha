@@ -48,6 +48,7 @@ jobs:
       PIXEL_ATTEMPT: ${{ inputs.attempt }}
     outputs:
       ready: ${{ steps.wait.outputs.ready }}
+      owner: ${{ steps.create.outputs.owner }}
       image_id: ${{ steps.image.outputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -61,7 +62,8 @@ jobs:
         with:
           image: ${{ needs.host.outputs.image }}
           image-id: ${{ needs.host.outputs.image_id }}
-      - run: bash "$VM" create
+      - id: create
+        run: bash "$VM" create
       - id: image
         run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
       - run: bash "$VM" connect
@@ -76,7 +78,7 @@ jobs:
           path: ${{ runner.temp }}/build-receipt.json
           if-no-files-found: error
       - if: always() && (steps.wait.outputs.ready != 'false' || failure() || cancelled())
-        run: if test -f "$RUNNER_TEMP/pixel-build/created"; then bash "$VM" delete; fi
+        run: if test -s "$RUNNER_TEMP/pixel-build/claim"; then bash "$VM" delete; fi
 
   finish-build:
     needs: [host, build]
@@ -89,6 +91,7 @@ jobs:
       id-token: write
     env:
       PIXEL_ROLE: build
+      PIXEL_BUILD_OWNER: ${{ needs.build.outputs.owner }}
       PIXEL_ATTEMPT: ${{ inputs.attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
