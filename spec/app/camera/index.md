@@ -562,7 +562,10 @@ before the answer, is not reported as applied.
 In standalone Camera, a ready native Photo viewfinder with flash offers its
 three visible flash choices with or without microphone access. Ask Alpha can
 press an inactive flash choice and confirms it from the current preview's
-write.
+write. An idle standalone viewfinder also offers its visible switch to the
+other lens with or without microphone access. Alpha confirms that switch
+only when the requested lens's next native preview is ready on the same
+visit.
 
 ```quint
 pure def confirmsControl(s: Camera, visit: int, ticket: int, applied: bool): bool =
