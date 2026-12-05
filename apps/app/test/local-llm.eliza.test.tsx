@@ -241,6 +241,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
     const contactWitnesses: string[] = [];
     const menuQuestion = "What menu is in front of this Files preview";
+    const browserMenuQuestion = "What menu is in front of this Browser screen";
     const controlsQuestion = "What controls are visible?";
     const visibleQuestion = "What can you see on this screen?";
     const inferredScreenAnswers: string[] = [];
@@ -278,7 +279,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           }
           if (op === "generate" || op === "generate_stream") {
             const subject = req.messages?.findLast(({ role }) => role === "user")?.content ?? "";
-            const screenQuestion = [menuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
+            const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
             if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
             const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
             if (repeating !== undefined && (op === "generate_stream" || canPropose)) {
@@ -417,7 +418,50 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(controlsAnswer.sseText).toContain("In Notes, I can see New note and Search your notes.");
       expect(controlsAnswer.sseText).not.toContain("Private fixture value");
 
+      const panelConversation = await agentCall(agent, "POST", "/api/conversations", { title: "Foreground panels" }, deviceHeaders);
+      expect(panelConversation.status).toBe(201);
+      const { conversation: panels } = Schema.decodeUnknownSync(Schema.Struct({
+        conversation: Schema.Struct({ id: Schema.NonEmptyString }),
+      }))(panelConversation.body);
       const visibleScreens = [
+        { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu",
+          reply: "Browser menu is open in Browser. I can see Close menu." },
+        { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu", question: browserMenuQuestion,
+          reply: "Browser menu is open." },
+        { view: "browser", layer: "browser-menu", title: "Private browser title", button: "Close menu", question: browserMenuQuestion,
+          reply: "The current view is Browser. The menu title is unavailable." },
+        { view: "browser", layer: "browser-address", title: "Edit address", button: "Cancel editing",
+          reply: "Edit address is open in Browser. I can see Cancel editing." },
+        { view: "browser", layer: "browser-loaded-address", title: "Edit address", button: "Cancel editing",
+          reply: "Edit address is open in Browser. I can see Cancel editing." },
+        { view: "browser", layer: "browser-switcher", title: "Tabs", button: "Back to page",
+          reply: "Tabs is open in Browser. I can see Back to page." },
+        { view: "browser", layer: "browser-find", title: "Find in page", button: "Close find in page",
+          reply: "Find in page is open in Browser. I can see Close find in page." },
+        { view: "browser", layer: "browser-loaded", title: "Find in page",
+          reply: "The current view is Browser." },
+        { view: "browser", layer: "browser-find", title: "Private browser page title", button: "Close find in page",
+          reply: "In Browser, I can see Close find in page." },
+        { view: "files", layer: "browser-menu", title: "Browser menu",
+          reply: "The current view is Files." },
+        { view: "files", layer: "files-preview-details", title: "File details", button: "Close details",
+          reply: "File details is open in Files. I can see Close details." },
+        { view: "files", layer: "files-filter", title: "Filter files", button: "Apply filter",
+          reply: "Filter files is open in Files. I can see Apply filter." },
+        { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",
+          reply: "Message details is open in Inbox. I can see Back to the list." },
+        { view: "maps", layer: "maps-place", title: "Place details", button: "Close place",
+          reply: "Place details is open in Maps. I can see Close place." },
+        { view: "maps", layer: "maps-place-name", title: "Rename place", button: "Cancel",
+          reply: "Rename place is open in Maps. I can see Cancel." },
+        { view: "photos", layer: "photos-photo-info", title: "Photo info", button: "Close photo info",
+          reply: "Photo info is open in Photos. I can see Close photo info." },
+        { view: "photos", layer: "photos-video-info", title: "Video info", button: "Close video info",
+          reply: "Video info is open in Photos. I can see Close video info." },
+        { view: "settings", layer: "settings-activity", title: "Agent activity", button: "Back to About",
+          reply: "Agent activity is open in Settings. I can see Back to About." },
+        { view: "clock", layer: "clock-alarm-edit", title: "Edit alarm", button: "Cancel",
+          reply: "Edit alarm is open in Clock. I can see Cancel." },
         { view: "workflows", layer: "workflows-run-details", title: "Run details", button: "Done",
           reply: "Run details is open in Workflows. I can see Done." },
         { view: "workflows", layer: "workflows-run-history", title: "Run history",
@@ -441,10 +485,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];
-      for (const [index, { view, layer, title, button, reply }] of visibleScreens.entries()) {
+      for (const [index, { view, layer, title, button, reply, question }] of visibleScreens.entries()) {
         const revision = index + 3;
-        const answer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
-          text: visibleQuestion,
+        const answer = await agentStream(agent, `/api/conversations/${panels.id}/messages/stream`, {
+          text: question ?? visibleQuestion,
           metadata: encodeTurnContext({
             observation: { view, revision, sensitive: false },
             screen: { view, layer, revision, controls: button === undefined ? [] : [{ role: "button", label: button }],
