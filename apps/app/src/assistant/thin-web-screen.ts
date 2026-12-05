@@ -1,7 +1,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -15,11 +15,12 @@ type ReviewPlan = {
   readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending">>;
 };
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
-type ConfirmPress = (press: () => boolean, current: () => boolean) => Promise<boolean>;
+type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean>;
+type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
 type Press = { readonly kind: "navigation"; readonly layer: string }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
-type Action = { readonly kind: "fill" } | Press
-  | { readonly kind: "confirmation"; readonly setting: string; readonly confirm: ConfirmPress };
+type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
+  | { readonly kind: "confirmation"; readonly binding: Confirmation };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
 
@@ -28,12 +29,13 @@ const controlMarker = "data-alpha-thin-control";
 const maxOfferBytes = 8_192;
 const maxControls = 60;
 const reviews = new WeakMap<Element, ReviewBinding>();
-const confirmations = new WeakMap<Element, ConfirmPress>();
+const confirmations = new WeakMap<Element, Confirmation>();
 
-/** The mounted setting's existing app-owned native confirmation handler. */
-export function thinScreenConfirmation(element: HTMLButtonElement, confirm: ConfirmPress): () => void {
-  confirmations.set(element, confirm);
-  return () => { if (confirmations.get(element) === confirm) confirmations.delete(element); };
+/** The mounted control's own handler and the state that was offered before it runs. */
+export function thinScreenConfirmation(element: HTMLButtonElement, witness: string, confirm: ConfirmPress): () => void {
+  const binding: Confirmation = { witness, confirm };
+  confirmations.set(element, binding);
+  return () => { if (confirmations.get(element) === binding) confirmations.delete(element); };
 }
 
 /** Binds the actual confirm control to its rendered owner draft and one existing owner action. */
@@ -70,11 +72,12 @@ function shown(node: HTMLElement): Displayed | undefined {
 
 function actionOf({ control, element }: SeenControl): Action | undefined {
   if (screenControlRun(control, false) !== "ControlRunsNow") return undefined;
-  if (control.role === "field") return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill" } : undefined;
-  const setting = cameraSettingOf(element);
-  if (setting !== null) {
-    const confirm = confirmations.get(element);
-    return confirm !== undefined && control.value !== "selected" ? { kind: "confirmation", setting, confirm } : undefined;
+  if (control.role === "field") {
+    return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value } : undefined;
+  }
+  const binding = confirmations.get(element);
+  if (binding !== undefined || cameraSettingOf(element) !== null) {
+    return binding !== undefined && control.value !== "selected" ? { kind: "confirmation", binding } : undefined;
   }
   const next = element.getAttribute(controlMarker);
   if (next) return { kind: "navigation", layer: next };
@@ -85,14 +88,13 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
 }
 
 function sameAction(one: Action, other: Action): boolean {
-  if (one.kind === "confirmation") return other.kind === one.kind && other.setting === one.setting;
+  if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
   if (one.kind === "navigation") return other.kind === one.kind && other.layer === one.layer;
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
-  return other.kind === one.kind;
+  return other.kind === one.kind && other.value === one.value;
 }
 
-function pressedOn(screen: Displayed | undefined, press: Press): boolean {
-  if (!screen) return false;
+function pressedOn(screen: Displayed, press: Press): boolean {
   if (press.kind === "navigation") return screen.layer === press.layer;
   const current = screen.controls.find(({ element }) => element === press.element);
   return current !== undefined && current.control.value !== press.value;
@@ -117,16 +119,22 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
   type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>; readonly review: ReadonlyMap<string, ReviewTarget> };
   let offered: Capture | undefined;
-  let pressed: { readonly id: string; readonly next: Press; readonly expires: number } | undefined;
+  let readback: { readonly id: string; readonly confirmed: (screen: Displayed) => boolean; readonly expires: number } | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
   let settling: { readonly id: string; outcome: Outcome } | undefined;
   const observer = new MutationObserver(() => { offered = undefined; });
   const retire = () => { offered = undefined; observer.takeRecords(); };
-  const leave = () => { retire(); pressed = undefined; preparing = undefined; settling = undefined; };
+  const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; };
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
     screen.anchor === capture.displayed.anchor && screen.layer === capture.displayed.layer
     && screen.visit === capture.displayed.visit && screen.seen.root === capture.displayed.seen.root
     && host.performance.now() < capture.expires;
+  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean): Outcome => {
+    const latest = current();
+    if (latest && confirmed(latest)) return "applied";
+    readback = { id, confirmed, expires: host.performance.now() + 1_200 };
+    return "pending";
+  };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-sensitive", layerMarker, controlMarker,
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert"] });
@@ -177,6 +185,13 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[\p{Cc}\u2028\u2029]/u.test(value)) return "refused";
+        const owned = prepareOwnedScreenFill(live.element, value);
+        if (owned === null) return "refused";
+        if (owned !== undefined) {
+          flushSync(owned.apply);
+          return confirmReadback(id, (latest) => sameVisit(latest, capture) &&
+            latest.controls.some(({ element }) => element === live.element) && owned.confirmed());
+        }
         return flushSync(() => fillElement(live.element, value)) ? "applied" : "refused";
       }
       if (value !== undefined) return "refused";
@@ -187,38 +202,37 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           const latest = current();
           return settling === claimed && latest !== undefined && sameVisit(latest, capture) ? latest : undefined;
         };
-        const stillCurrent = () => currentVisit() !== undefined;
+        const stillCurrent = () => currentVisit()?.controls.some(({ element }) => element === live.element) === true;
         let dispatched = false;
-        const press = () => {
+        const press = (dispatch?: () => void) => {
           const latest = currentVisit();
           const control = latest?.controls.find(({ element }) => element === live.element);
           const running = control && actionOf(control);
           if (dispatched || !latest || !control || control.control.label !== live.control.label || !running
             || !sameAction(running, action) || screenSpot(latest.seen, control) !== target.spot) return false;
           dispatched = true;
-          flushSync(() => pressElement(control.element));
+          flushSync(dispatch ?? (() => pressElement(control.element)));
           return true;
         };
-        void action.confirm(press, stillCurrent).then(
+        void action.binding.confirm(press, stillCurrent).then(
           (confirmed) => { claimed.outcome = confirmed && stillCurrent() ? "applied" : dispatched ? "uncertain" : "refused"; },
           () => { claimed.outcome = "uncertain"; },
         );
         return "pending";
       }
       flushSync(() => pressElement(live.element));
-      if (pressedOn(current(), action)) return "applied";
-      pressed = { id, next: action, expires: host.performance.now() + 1_200 };
-      return "pending";
+      return confirmReadback(id, (latest) => pressedOn(latest, action));
     },
     status(id) {
       if (settling?.id === id) return settling.outcome;
-      if (!pressed || id !== pressed.id) return "uncertain";
-      if (host.performance.now() >= pressed.expires) {
-        pressed = undefined;
+      if (!readback || id !== readback.id) return "uncertain";
+      if (host.performance.now() >= readback.expires) {
+        readback = undefined;
         return "uncertain";
       }
-      if (!pressedOn(current(), pressed.next)) return "pending";
-      pressed = undefined;
+      const latest = current();
+      if (!latest || !readback.confirmed(latest)) return "pending";
+      readback = undefined;
       return "applied";
     },
     prepare(id) {

@@ -435,7 +435,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
               data-alpha-thin-control={thinModes ? "" : undefined}
               ref={thinModes ? (element) => {
                 if (!element) return;
-                return thinScreenConfirmation(element, (press, current) => runtime.runPromise(cameraScreenPress(mode, press, Effect.sync(current))));
+                return thinScreenConfirmation(element, mode, (press, current) => runtime.runPromise(cameraScreenPress(mode, press, Effect.sync(current))));
               } : undefined}
               disabled={!can({ type: "setMode", mode })}
               className={cn("flex min-h-11 shrink-0 flex-col items-center justify-center gap-1.25 px-3.5 text-subject font-semibold transition-colors duration-base disabled:opacity-60 landscape:rounded-tile landscape:bg-background/62", state.mode === mode ? "text-foreground" : "text-foreground/55", focusRing)}
