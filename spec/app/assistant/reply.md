@@ -65,8 +65,8 @@ visibly rewrote its first text in 10 of 130 gate turns). Settled text is
 the reply the agent decided: it arrives as soon as the agent decides it,
 after its tools and its check of the reply and ahead of the stored reply,
 and it shows and is spoken at once; the stored reply, announced ahead of
-its last frame, is settled text too. The label stays until settled text or
-the reply arrives. While a reply is still being written, with neither text
+its last frame, is settled text too. The current activity label clears when
+settled text or the reply arrives. While a reply is still being written, with neither text
 shown nor a label, it shows as replying, with the pulsing dots of a turn at
 work; once it settles or ends the dots go, though the turn may still be
 finishing.
@@ -156,9 +156,10 @@ In Talk the first cue and each distinct narrated step are prepared as soon
 as they arrive. The activity line follows the current announcement. When a
 new step or a reply is ready, it supersedes unplayed progress. A cue is
 audible only when the speaker reports playback. An audible cue can finish.
-For an app-opening tool the initial acknowledgment can also finish while
-still preparing. Either waits at most 2.5 seconds once the next speech is
-ready. Stopping, barge-in and leaving the turn cancel pending feedback.
+The initial acknowledgment can begin and finish after the next speech is
+ready if Alpha recognized an app-opening request locally or the resident
+reports a view-opening tool. The next speech waits at most 2.5 seconds for
+either cue. Stopping, barge-in and leaving the turn cancel pending feedback.
 
 ```quint
 type Cue = Preparing | Audible | Ended | Dropped
