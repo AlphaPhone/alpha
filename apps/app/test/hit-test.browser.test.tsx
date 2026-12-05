@@ -735,6 +735,38 @@ describe("Browser hit-test", () => {
     const wire = JSON.stringify([firstRun, runOffer, retainedHistory]);
     for (const value of [output, "Monthly statement", "monthly-statement-r1", "Finished execution", "2026-11-24"]) expect(wire).not.toContain(value);
 
+    workflows.workflows.olderExecutions = 21;
+    const moreHistory = history.getByRole("button", { name: "More history", exact: true });
+    const historySize = () => history.element().querySelectorAll("ul > li").length;
+    const reopenHistory = async () => {
+      await back.click();
+      await expect.element(monthly).toBeVisible();
+      await monthly.click();
+      await expect.element(moreHistory).toBeEnabled();
+      moreHistory.element().scrollIntoView({ block: "center" });
+      await expect.poll(historySize).toBe(20);
+    };
+    await reopenHistory();
+    const paged = thinOffer();
+    expect(paged).toMatchObject({ view: "workflows", layer: "workflows-run-history", controls: [
+      { role: "button", label: "More history", id: expect.any(String) },
+    ] });
+    for (const value of [output, "Monthly statement", "monthly-statement-r1", "earlier-statement-21", "Finished execution"]) expect(JSON.stringify(paged)).not.toContain(value);
+    const staleMore = paged?.controls.find(({ label }) => label === "More history")?.id ?? "";
+    await moreHistory.click();
+    await expect.poll(historySize).toBe(22);
+    expect(thinBridge()?.perform(staleMore)).toBe("refused");
+
+    await reopenHistory();
+    const mountedHistory = history.element();
+    const executionReads = workflows.workflows.executionListReads;
+    await actThin("More history");
+    expect(history.element()).toBe(mountedHistory);
+    await expect.poll(historySize).toBe(22);
+    await expect.element(moreHistory).not.toBeInTheDocument();
+    expect(thinOffer()).toMatchObject({ view: "workflows", layer: "workflows-run-history", controls: [] });
+    expect(workflows.workflows.executionListReads).toBe(executionReads);
+
     workflows.workflows.stage = "Waiting";
     await back.click();
     await expect.element(monthly).toBeVisible();

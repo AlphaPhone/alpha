@@ -119,7 +119,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, offer.replace("\"view\":\"photos\"", "\"view\":\"files\"")));
     }
 
-    @Test public void admitsOnlyTheWorkflowsRunTitlesAndDone() {
+    @Test public void admitsOnlyTheWorkflowsRunTitlesAndTheirPublicControls() {
         var policy = AlphaSuitePolicy.defaults();
         var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
@@ -135,6 +135,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(wrongCarrier, history));
 
         String done = "{\"role\":\"button\",\"label\":\"Done\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}";
+        String historyButton = done.replace("Done", "More history");
+        String extended = history.replace("[]", "[" + historyButton + "]");
+        var pageable = ThinNotesObservation.offer(workflows, extended);
+        assertNotNull(pageable);
+        assertEquals("Run history", pageable.publicTitle());
+        assertEquals(new ThinNotesObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c2", "button", "More history", null, false), pageable.controls().getFirst());
+        assertNull(ThinNotesObservation.offer(workflows, extended.replace("More history", "Monthly statement")));
+        assertNull(ThinNotesObservation.offer(workflows, extended.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(workflows, extended.replace("\"label\":", "\"disabled\":true,\"label\":")));
+        assertNull(ThinNotesObservation.offer(workflows, extended.replace(historyButton, historyButton + "," + done)));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, extended));
+
         String details = history.replace("workflows-run-history", "workflows-run-details").replace("[]", "[" + done + "]");
         var finished = ThinNotesObservation.offer(workflows, details);
         assertNotNull(finished);
