@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.app.DirectAction
 import android.app.KeyguardManager
 import android.app.VoiceInteractor
+import android.content.LocusId
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.BadParcelableException
@@ -148,7 +149,7 @@ class NotesActivity : ComponentActivity() {
     }
 
     private fun screenDirectAction(id: String, revision: Long, role: String, label: String): DirectAction =
-        DirectAction.Builder(id).setExtras(Bundle().apply {
+        DirectAction.Builder(id).setLocusId(LocusId("notes-list")).setExtras(Bundle().apply {
             putString("protocol", "ai.alphacompute.screen.v1")
             putString("view", "notes")
             putString("layer", "notes-list")
