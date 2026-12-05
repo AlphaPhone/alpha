@@ -253,7 +253,7 @@ export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, sour
   if (!fs.existsSync(path.join(at.root, ".git"))) {
     fs.mkdirSync(path.dirname(at.root), { recursive: true });
     const local = fs.existsSync(source);
-    const seed = local ? undefined : lastBuilt(at);
+    const seed = source === lock.remote ? lastBuilt(at) : undefined;
     if (seed !== undefined && hasCommit(seed, at.commit)) {
       await run(path.dirname(at.root), "git", "clone", "-q", "--local", "--no-checkout", seed, at.root);
       await run(at.root, "git", "remote", "set-url", "origin", source);
