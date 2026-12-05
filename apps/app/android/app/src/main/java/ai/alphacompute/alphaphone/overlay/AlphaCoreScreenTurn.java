@@ -1,0 +1,73 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import java.util.UUID;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** One native Ask Alpha turn offered to the packaged SDK worker. */
+final class AlphaCoreScreenTurn {
+    enum End { FINISHED, UNAVAILABLE, FAILED }
+
+    record Result(End end, String text) {}
+
+    @FunctionalInterface
+    interface Review {
+        void show(String title, String detail, Consumer<Boolean> choose);
+    }
+
+    private final JSONObject input;
+    private final BooleanSupplier current;
+    private final Consumer<String> preview;
+    private final Review review;
+    private final Set<String> chatRoutes;
+    private final String id = UUID.randomUUID().toString();
+    final CompletableFuture<Result> result = new CompletableFuture<>();
+
+    AlphaCoreScreenTurn(String conversation, String room, String text,
+        BooleanSupplier current, Consumer<String> preview, Review review) throws JSONException {
+        this.current = current;
+        this.preview = preview;
+        this.review = review;
+        String base = "/api/conversations/" + conversation + "/messages";
+        chatRoutes = Set.of(base, base + "/stream", "/api/turns/" + room + "/abort");
+        input = new JSONObject().put("id", id).put("text", text)
+            .put("conversation", new JSONObject().put("id", conversation).put("roomId", room));
+    }
+
+    JSONObject input() { return input; }
+
+    String id() { return id; }
+
+    boolean current() { return !result.isDone() && current.getAsBoolean(); }
+
+    boolean admitsAgentRoute(String route) {
+        return chatRoutes.contains(route) || Set.of("/api/status", "/api/client-devices/capabilities",
+            "/api/client-devices/context", "/api/client-devices/register", "/api/client-devices/proposals").contains(route)
+            || route.matches("/api/client-devices/proposals/[A-Za-z0-9_-]{1,128}/(decision|claim|receipt)");
+    }
+
+    void review(String title, String detail, Consumer<Boolean> choose) {
+        if (!current() || title.isBlank() || title.length() > 160 || detail.length() > 4_200) {
+            choose.accept(false);
+            return;
+        }
+        review.show(title, detail, allowed -> choose.accept(allowed && current()));
+    }
+
+    void reply(JSONObject reply) {
+        String text = reply.optString("text", "");
+        switch (reply.optString("kind")) {
+            case "preview" -> { if (current()) preview.accept(text); }
+            case "finished" -> end(End.FINISHED, text);
+            case "unavailable" -> end(End.UNAVAILABLE, "");
+            case "failed" -> end(End.FAILED, "");
+            default -> { }
+        }
+    }
+
+    void end(End end, String text) { result.complete(new Result(end, text)); }
+}

@@ -75,7 +75,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     private OnBackInvokedCallback backInvokedCallback;
     private volatile InsetsSnapshot lastInsets;
     private volatile boolean overlayFocusable;
-    private CoreAssistVisit coreAssistVisit;
+    private volatile CoreAssistVisit coreAssistVisit;
 
     public AlphaVoiceInteractionSession(Context context, AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool webViewPool) {
         super(context);
@@ -196,6 +196,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         endCoreAssistVisit();
         nativeScreen.close();
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            webViewPool.onSessionHide(this);
             super.onHide();
             return;
         }
@@ -269,6 +270,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             else nativeScreen.describe(reply);
         }
 
+        void run(AlphaCoreScreenTurn turn) {
+            webViewPool.startCoreScreen(AlphaVoiceInteractionSession.this, turn);
+        }
+
         void dismiss() {
             if (!open()) return;
             endCoreAssistVisit();
@@ -293,7 +298,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         ComponentName component = structure == null ? null : structure.getActivityComponent();
         String ownedView = (!BuildConfig.ALPHA_CORE_HEADLESS || coreAssistVisit != null) && Build.VERSION.SDK_INT >= 33
             ? nativeScreen.seeForeground(state.getActivityId(), component, state.getCount()) : null;
-        if (BuildConfig.ALPHA_CORE_HEADLESS) return;
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            if (ownedView != null) webViewPool.warmUp();
+            return;
+        }
         String packageName = component == null ? null : component.getPackageName();
         if (AlphaNativeScreen.isOwnedScreenPackage(packageName)) {
             if (ownedView != null && component != null) {

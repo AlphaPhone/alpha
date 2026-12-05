@@ -534,8 +534,11 @@ screen is on and the sheet and foreground activity stay current. The same
 rule applies to the ordinary navigation and search controls of native Phone. Core
 reads the offer when the owner sends and gives the resident the same
 view and revision in both the observation and the description. Closing
-the sheet or turning See screen off ends that permission. The launcher
-Assistant carries out named Notes controls through its usual review flow.
+the sheet or turning See screen off ends that permission. The launcher and
+Core Assistants carry out proposed named controls through the phone's device
+action client. Core shows any approval in its floating sheet and binds it to
+the live offer when the owner chooses Approve. The same journal keeps the
+settled outcome before the phone sends a receipt.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every

@@ -39,7 +39,7 @@ import { MediaExecutors } from "./executors.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
 import { sameBrowserPage } from "./words.ts"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
-import { isScreenOperation, sameInboxScreenDraft, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { isScreenOperation, sameInboxScreenDraft, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenOperation, type ScreenVisit } from "./screen-control.vibe"
 
 interface ReviewDetails {
   readonly screenVisit?: ScreenVisit
@@ -1013,6 +1013,69 @@ effect function enrolled(
     readBack,
   })
   return { epoch, identity, headers, capabilities: new Set(capabilities), workflowProtocol, contactAccess, execute, decide: agent.decide }
+}
+
+/** The same phone enrollment and receipt journal, limited to the active Core screen turn. */
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+export effect function coreScreenEnrollment(runtime: Runtime, current: () => Promise<boolean>, executeScreen: (operation: ScreenOperation) => Promise<unknown>) {
+  const offered = try Schema.decodeUnknownEffect(protocol)(try tryPromise(() => runtime.request(`${prefix}/capabilities`)))
+  if (!offered.deviceActions.capabilities.includes(screenControlCapability) || !(try tryPromise(current))) return undefined
+  const origin = "https://device.alpha.invalid"
+  const slot = try tryPromise(() => slotFor([origin, offered.agentId, offered.agentId]))
+  const { key } = try tryPromise(() => enrollment().enrollmentKey({ slot }))
+  if (!/^[a-f0-9]{64}$/.test(key) || !(try tryPromise(current))) return undefined
+  const capabilities = [screenControlCapability]
+  const headers = { "x-eliza-device-id": offered.agentId, "x-eliza-device-key": key, "x-eliza-device-capabilities": capabilities.join(",") }
+  const ownerContext = () => runtime.request(`${prefix}/context`, undefined, headers)
+  let raw = tryPromise(ownerContext) catch (failure) => failure.cause instanceof RuntimeRequestError && failure.cause.status === 401 ? undefined : null
+  if (raw === null) return undefined
+  if (raw === undefined) {
+    if (!(try tryPromise(current))) return undefined
+    const registered = try Schema.decodeUnknownEffect(registration)(try tryPromise(() =>
+      runtime.request(`${prefix}/register`, { label: "Alpha Phone", capabilities }, headers)))
+    if (registered.installationId !== offered.agentId) return undefined
+    raw = try tryPromise(ownerContext)
+  }
+  const confirmed = try Schema.decodeUnknownEffect(context)(raw)
+  if (confirmed.agentId !== offered.agentId || confirmed.installationId !== offered.agentId
+    || confirmed.subjectUserId !== offered.identityId || !(try tryPromise(current))) return undefined
+  const identity = { origin, ownerId: offered.agentId, ...confirmed }
+  const agent = routes(runtime, headers, false)
+  const execute = new DeviceExecution<ScreenOperation>({
+    identity, agent, journal: journal(),
+    validate: (value) => {
+      const found = readOperation(value)?.operation
+      return found !== undefined && isScreenOperation(found) ? found : undefined
+    },
+    execute: async (operation) => (await current()) ? executeScreen(operation) : { kind: "refused", code: NOT_DISPATCHED },
+    readBack: () => Promise.resolve(undefined),
+  })
+  return {
+    headers,
+    decide: agent.decide,
+    execute,
+    sameOwner: async () => {
+      const latest = Schema.decodeUnknownOption(context)(await ownerContext())
+      return Option.isSome(latest) && latest.value.enrollmentId === identity.enrollmentId &&
+        latest.value.subjectUserId === identity.subjectUserId && latest.value.installationId === identity.installationId
+    },
+    offered: async (message: string, reply: DeviceActionReply["actionResults"]) => {
+      const actions = repliedDeviceActions(reply)
+      if (actions.size === 0) return []
+      const listedProposals = Schema.decodeUnknownOption(listed)(await runtime.request(`${prefix}/proposals`, undefined, headers))
+      if (Option.isNone(listedProposals)) return []
+      return listedProposals.value.proposals.flatMap((proposal) => {
+        const kind = actions.get(proposal.id)
+        if ((kind !== "Review" && kind !== "Direct") || proposal.state !== "pending" || proposal.payload.workflow !== undefined
+          || proposal.payload.installationId !== identity.installationId || proposal.payload.enrollmentId !== identity.enrollmentId
+          || (proposal.payload.requestMessageId !== message && (kind !== "Review" || proposal.payload.requestMessageId !== undefined))) return []
+        const operation = execute.validate(proposal.payload.operation)
+        const expiresAt = Date.parse(proposal.expiresAt)
+        return operation === undefined || !Number.isFinite(expiresAt) ? []
+          : [{ id: proposal.id, digest: proposal.digest, expiresAt, operation, direct: kind === "Direct" }]
+      })
+    },
+  }
 }
 
 function filesCompletion(outcome: FileActionReport, synced: boolean): string {

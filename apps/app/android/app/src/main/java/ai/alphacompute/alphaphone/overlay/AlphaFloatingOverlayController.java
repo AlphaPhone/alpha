@@ -31,6 +31,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -43,6 +44,7 @@ import android.window.OnBackInvokedDispatcher;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Pure native always-floating Ask Alpha overlay controller for Alpha NEXT.
@@ -143,7 +145,9 @@ public final class AlphaFloatingOverlayController implements
 
     private TextView activeAssistantBubble;
     private AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
-    private AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
+    private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
+    private LinearLayout screenReviewRow;
+    private Consumer<Boolean> pendingScreenReview;
     private Mode mode = Mode.HIDDEN;
     private volatile boolean seeScreenEnabled = true;
     private boolean keyguardHidden;
@@ -251,6 +255,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void collapseSheet() {
         if (mode != Mode.SHEET) return;
+        finishScreenReview(false);
         hideSoftKeyboard();
         chatClient.onSheetCollapsed();
         setMode(controlActive ? Mode.CONTROL_ACTIVE : Mode.PILL);
@@ -349,6 +354,7 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onAssistantDone(String finalText, boolean spoken) {
         mainHandler.post(() -> {
+            finishScreenReview(false);
             turnInFlight = false;
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
@@ -370,6 +376,7 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onAssistantError(String message) {
         mainHandler.post(() -> {
+            finishScreenReview(false);
             turnInFlight = false;
             if (activeAssistantBubble == null) {
                 appendMessageBubble(false, message);
@@ -383,6 +390,44 @@ public final class AlphaFloatingOverlayController implements
             }
             scrollToLatestMessage();
         });
+    }
+
+    @Override public void onScreenReview(String title, String detail, Consumer<Boolean> choose) {
+        mainHandler.post(() -> {
+            if (mode != Mode.SHEET || coreAssistVisit == null || !seeScreenEnabled || messagesList == null) {
+                choose.accept(false);
+                return;
+            }
+            finishScreenReview(false);
+            pendingScreenReview = choose;
+            screenReviewRow = new LinearLayout(messagesList.getContext());
+            screenReviewRow.setOrientation(LinearLayout.VERTICAL);
+            TextView summary = new TextView(messagesList.getContext());
+            summary.setText(detail.isBlank() ? title : title + "\n" + detail);
+            summary.setTextColor(COLOR_INK);
+            summary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            screenReviewRow.addView(summary);
+            LinearLayout choices = new LinearLayout(messagesList.getContext());
+            Button decline = new Button(messagesList.getContext());
+            decline.setText("Decline");
+            decline.setOnClickListener(view -> finishScreenReview(false));
+            Button approve = new Button(messagesList.getContext());
+            approve.setText("Approve");
+            approve.setOnClickListener(view -> finishScreenReview(true));
+            choices.addView(decline);
+            choices.addView(approve);
+            screenReviewRow.addView(choices);
+            messagesList.addView(screenReviewRow);
+            scrollToLatestMessage();
+        });
+    }
+
+    private void finishScreenReview(boolean approved) {
+        Consumer<Boolean> choose = pendingScreenReview;
+        pendingScreenReview = null;
+        if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);
+        screenReviewRow = null;
+        if (choose != null) choose.accept(approved && seeScreenEnabled && coreAssistVisit != null);
     }
 
     @Override public void onVoiceState(boolean listening, String statusText) {
@@ -690,6 +735,7 @@ public final class AlphaFloatingOverlayController implements
         seeChip.setOnClickListener(view -> {
             if (coreAssistVisit == null && capturedScreen != null && !capturedScreen.canShare()) return;
             seeScreenEnabled = !seeScreenEnabled;
+            if (!seeScreenEnabled) finishScreenReview(false);
             updateSeeScreenChip();
         });
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
@@ -904,7 +950,9 @@ public final class AlphaFloatingOverlayController implements
                     : new AlphaNativeScreen.Description(description.metadata(),
                         () -> seeScreenEnabled && description.current().getAsBoolean())));
             });
-        chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes);
+        AlphaOverlayChatClient.CoreScreenAccess core = notes == null ? null
+            : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit, visit::run);
+        chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
     }
 
     private TextView appendMessageBubble(boolean user, String text) {

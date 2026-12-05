@@ -34,7 +34,8 @@ import org.json.JSONObject;
 /** Session factory maintaining a warm transparent WebView hosting the {@code overlay} surface for sub-50ms Ask Alpha opens. */
 public final class AlphaVoiceInteractionSessionService extends VoiceInteractionSessionService {
     private static final String ASSET_DOMAIN = WebViewAssetLoader.DEFAULT_DOMAIN;
-    private static final String OVERLAY_URL = "https://" + ASSET_DOMAIN + "/?surface=overlay";
+    private static final String OVERLAY_URL = "https://" + ASSET_DOMAIN + "/?surface="
+        + (BuildConfig.ALPHA_CORE_HEADLESS ? "core-screen" : "overlay");
     private static final String TRANSPARENT_BACKGROUND_SCRIPT =
         "(() => { document.documentElement.style.setProperty('background', 'transparent', 'important');"
             + " if (document.body) document.body.style.setProperty('background', 'transparent', 'important'); })()";
@@ -148,6 +149,17 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
             }
         }
 
+        void startCoreScreen(AlphaVoiceInteractionSession session, AlphaCoreScreenTurn turn) {
+            mainHandler.post(() -> {
+                if (!turn.current()) {
+                    turn.end(AlphaCoreScreenTurn.End.FAILED, "");
+                    return;
+                }
+                ensureCreated();
+                capacitorBridge.startCoreScreen(session, turn);
+            });
+        }
+
         private void evaluateScript(String script) {
             if (script == null || script.isEmpty()) return;
             mainHandler.post(() -> {
@@ -192,7 +204,7 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
 
             webView.setWebChromeClient(new WebChromeClient() {
                 @Override public void onPermissionRequest(PermissionRequest request) {
-                    if (request == null || !isOverlayOrigin(request.getOrigin())) {
+                    if (BuildConfig.ALPHA_CORE_HEADLESS || request == null || !isOverlayOrigin(request.getOrigin())) {
                         if (request != null) request.deny();
                         return;
                     }

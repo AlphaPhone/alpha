@@ -255,6 +255,12 @@ final class AlphaNativeScreen {
         return current(foreground);
     }
 
+    boolean hasLease(String id) {
+        Lease offered = lease;
+        return offered != null && offered.id().equals(id) && SystemClock.elapsedRealtime() < offered.expires()
+            && current(offered.target());
+    }
+
     void read(Consumer<JSONObject> reply) {
         Target target = foreground;
         if (!current(target) || cancelRead != null || cancelAction != null) {
