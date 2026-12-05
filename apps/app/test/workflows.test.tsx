@@ -1261,7 +1261,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Sheet, (state) => state.history.status === "Loaded" && state.shown === 1);
     expect(document.querySelector("header h1")?.textContent).toBe("Monthly statement");
 
-    await pressWorkflowAction("Change");
+    await chooseMenu("Workflow actions", "Change");
     await fill("Workflow name", "Monthly brief");
     await press("Review");
     await until(alpha, area, Definition, (state) => state.review.showing);

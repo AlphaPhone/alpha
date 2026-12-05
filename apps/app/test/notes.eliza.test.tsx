@@ -9,6 +9,8 @@ import { Machine as Notes } from "../gen/app__notes.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { NoteContent } from "../src/notes/content.vibe";
+import notes from "../src/notes/index.tsx";
 import { NoteStore } from "../src/platform/notes.vibe";
 import { button, drawn, fill, hardware, input, only, openOver, press } from "./alpha.tsx";
 import { askProductivity, elizaOwner, enrolledPhone, onScreen } from "./eliza/conversation.ts";
@@ -69,14 +71,17 @@ it('Press Notes and fill a folder draft through the resident (spec/app/assistant
   const newFolder = () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((item) => item.textContent?.trim() === "New folder");
   await onScreen(() => expect(newFolder()).toBeDefined());
   await drawn(() => newFolder()?.click());
-  const folders = async () => (await runtime.runPromise(Effect.flatMap(NoteStore, (store) => store.read()))).folders;
+  const notesRuntime = notes.runtime(alpha);
+  const folders = () => notesRuntime.runPromise(NoteContent.use((content) =>
+    Effect.flatMap(content.collection(), ({ owner }) => content.folderList(owner))));
   const before = await folders();
+  expect(before).toEqual(expect.any(Array));
   await onScreen(() => expect(input("Folder name")?.value).toBe(""));
   await settled("notes", "Fill Folder name with Planning", { type: "screen_fill", label: "Folder name", value: "Planning" }, "field", "Filling the folder name.");
   await onScreen(() => expect(input("Folder name")?.value).toBe("Planning"));
-  expect(await folders()).toEqual(before);
   await press("Cancel");
   await onScreen(() => expect(input("Folder name")).toBeNull());
+  expect(await folders()).toEqual(before);
 }, 300_000);
 
 it('Open Notes, write two notes, and organize a named note with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Let the agent suggest changes to my notes")', async () => {
