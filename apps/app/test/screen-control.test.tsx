@@ -209,6 +209,20 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(timer.value).toBe("🚀🚀");
       timer.remove();
 
+      const cities = document.createElement("select");
+      cities.setAttribute("aria-label", "City");
+      cities.innerHTML = '<option value="home">Home</option><option value="il">Springfield</option><option value="ma">Springfield</option><optgroup disabled><option value="ny">New York</option><option value="la">Hidden</option></optgroup><option value="la">Los Angeles</option>';
+      page.querySelector("main")?.appendChild(cities);
+      const cityVisit = screenVisit(screenShown("clock", 1, false, true), "Fill City");
+      const cityFill = { type: "screen_fill", label: "City" } as const;
+      for (const value of ["New York", "Springfield", "Los Angeles"]) {
+        expect(await runtime.runPromise(screenAction({ ...cityFill, value }, owner, false, cityVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      }
+      expect(cities.value).toBe("home");
+      expect(await runtime.runPromise(screenAction({ ...cityFill, value: "il" }, owner, false, cityVisit))).toEqual({ kind: "applied" });
+      expect(cities.value).toBe("il");
+      cities.remove();
+
       page.setAttribute("inert", "");
       const whileCovered = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });

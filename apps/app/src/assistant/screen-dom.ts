@@ -471,33 +471,46 @@ function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
 }
 
+function fieldValue(element: HTMLElement, value: string): string | undefined {
+  if (element.closest("[readonly],[aria-readonly='true']") !== null) return undefined;
+  if (element instanceof HTMLSelectElement) {
+    if (element.multiple) return undefined;
+    const options = Array.from(element.options);
+    const choices = options.filter((option) => !option.disabled && option.closest("optgroup[disabled]") === null);
+    const exact = choices.filter((option) => option.value === value);
+    const matching = exact.length > 0 ? exact : choices.filter((option) => sameWords(option.textContent ?? "", value));
+    const option = matching.length === 1 ? matching[0] : undefined;
+    return option !== undefined && options.find((entry) => entry.value === option.value) === option ? option.value : undefined;
+  }
+  if (element instanceof HTMLInputElement) {
+    if (secret(element) || (!typed.has(element.type) && element.type !== "range")) return undefined;
+    if (textInputs.has(element.type) && element.maxLength >= 0 && value.length > element.maxLength) return undefined;
+    const detached = element.cloneNode();
+    if (!(detached instanceof HTMLInputElement)) return undefined;
+    detached.value = value;
+    return detached.value === value ? value : undefined;
+  }
+  const text = value.replace(/\r\n?/g, "\n");
+  if (element instanceof HTMLTextAreaElement) return element.maxLength < 0 || text.length <= element.maxLength ? text : undefined;
+  return element.isContentEditable ? text : undefined;
+}
+
 /** Types `value` into `element` in place of what it held, as typing does, and tells whether the field took it: its own input handlers decide what is kept, and nothing is submitted. @throws {never} */
 export function fillElement(element: HTMLElement, value: string): boolean {
   const view = element.ownerDocument.defaultView;
-  if (view === null) return false;
-  if (element.getAttribute("aria-readonly") === "true" || ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.readOnly)) return false;
-  if (element instanceof HTMLTextAreaElement || (element instanceof HTMLInputElement && textInputs.has(element.type))) {
-    const length = element instanceof HTMLTextAreaElement ? value.replace(/\r\n?/g, "\n").length : value.length;
-    if (element.maxLength >= 0 && length > element.maxLength) return false;
-  }
+  const next = fieldValue(element, value);
+  if (view === null || next === undefined) return false;
   element.focus({ preventScroll: true });
-  if (element instanceof HTMLSelectElement) {
-    const option = Array.from(element.options).find((one) => sameWords(one.textContent ?? "", value) || one.value === value);
-    if (option === undefined) return false;
-    Object.getOwnPropertyDescriptor(view.HTMLSelectElement.prototype, "value")?.set?.call(element, option.value);
+  if (element instanceof HTMLSelectElement || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    const proto = element instanceof HTMLSelectElement ? view.HTMLSelectElement.prototype
+      : element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, next);
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  }
-  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-    const proto = element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, value);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
+    return element.value === next;
   }
   if (!element.isContentEditable) return false;
-  element.textContent = value;
-  element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
-  return true;
+  element.textContent = next;
+  element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: next }));
+  return element.textContent === next;
 }
