@@ -1,19 +1,21 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 import type { ClockSound } from "@repo/launcher-records";
 import { Button, Chip, ChoiceSelect, Input, Label, Sheet, SheetContent, Switch } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import { Minus, Plus, Trash2, Volume2 } from "lucide-react";
-import { useState } from "react";
-import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
+import { type RefObject, use, useState } from "react";
+import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
-import type { Alarm } from "../../gen/app__clock__alarms.effect.vibe";
+import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { createAlarm, deleteAlarmWithUndo, updateAlarm } from "./alarms.vibe";
+import { StandaloneView } from "../surface.ts";
+import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, updateAlarm } from "./alarms.vibe";
 import { playChimePulse } from "./chime.ts";
 import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, alarmMetaOf, isAlarmSound } from "./records.ts";
 import type { ClockResident } from "./sync.vibe";
@@ -41,6 +43,8 @@ export interface AlarmEditorSheetProps {
   alarmId?: number;
   /** Called when the sheet closes or finishes saving/deleting. */
   onClose: () => void;
+  /** The retained Clock tabs beneath an existing alarm editor. */
+  returnTabs?: RefObject<HTMLDivElement | null>;
 }
 
 interface AlarmEditorFormProps {
@@ -49,13 +53,15 @@ interface AlarmEditorFormProps {
   readonly existingMeta?: AlarmMeta;
   readonly hour24: boolean;
   readonly onClose: () => void;
+  readonly returnTabs?: AlarmEditorSheetProps["returnTabs"];
 }
 
 const presetChip = "text-xs [&_button]:px-2.5";
 
-function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: AlarmEditorFormProps) {
+function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
+  const standalone = use(StandaloneView) === "Clock";
 
   const [hour, setHour] = useState<number>(() => existing?.hour ?? 7);
   const [minute, setMinute] = useState<number>(() => existing?.minute ?? 0);
@@ -78,6 +84,31 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
     : alarms.can({ type: "create", hour, minute, daysMask, snoozeMinutes, vibrate, fireAt: 1 });
   const canDelete = existing !== undefined && alarms.can({ type: "requestDelete", id: existing.id, now: untimed });
   const thinDraft = existing === undefined && !saving ? "clock-alarm-draft" : undefined;
+  const draft: AlarmDraft = { hour, minute, daysMask, label, sound, snoozeMinutes, vibrate };
+  const pristine = existing !== undefined && existing.phase === "Idle" && hour === existing.hour && minute === existing.minute
+    && daysMask === existing.daysMask && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar")
+    && snoozeMinutes === existing.snoozeMinutes && vibrate === existing.vibrate;
+  const savedVisit = standalone && pristine && !saving && canClose && view.state?.tab === "Alarms"
+    && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
+    ? JSON.stringify([existing.id, existing.revision]) : undefined;
+  const bindSavedCancel = (element: HTMLButtonElement | null) => {
+    if (!element || !existing || !returnTabs || savedVisit === undefined) return undefined;
+    return thinScreenDestination(element, () => {
+      const sheet = element.closest("[data-alpha-thin-layer='clock-alarm-edit']");
+      const tabs = returnTabs.current;
+      const [clock, stored] = runtime.runSync(Effect.all([
+        Effect.flatMap(ClockViewMachine, (machine) => machine.get()), Effect.flatMap(AlarmsMachine, (machine) => machine.get()),
+      ]));
+      if (!sheet || !tabs || sheet.getAttribute("data-alpha-thin-ready") !== savedVisit || clock.tab !== "Alarms"
+        || clock.sheet.tag !== "EditAlarm" || clock.sheet.alarmId !== existing.id
+        || !stored.items.some(({ id, phase, revision }) => id === existing.id && phase === "Idle" && revision === existing.revision)) return undefined;
+      return (anchor) => {
+        const returned = runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+        return anchor === tabs && returnTabs.current === tabs && !sheet.isConnected && returned.tab === "Alarms" && returned.sheet.tag === "NoSheet"
+          && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
+      };
+    }, savedVisit);
+  };
 
   const adjustHour = (delta: number) => setHour((prev) => (prev + delta + 24) % 24);
   const adjustMinute = (delta: number) => setMinute((prev) => (prev + delta + 60) % 60);
@@ -89,7 +120,6 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
 
   const handleSave = () => {
     if (!canSave || saving) return;
-    const draft = { hour, minute, daysMask, label, sound, snoozeMinutes, vibrate };
     setSaving(true);
     if (existing !== undefined) {
       void runtime.runPromise(updateAlarm(existing.id, draft)).then(
@@ -127,11 +157,13 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
       <SheetContent
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
-        data-alpha-thin-layer={thinDraft}
+        data-alpha-thin-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
+        data-alpha-thin-ready={savedVisit}
         withAskAlpha
         actions={
           <>
-            <Button variant="ghost" data-alpha-thin-control={thinDraft === undefined ? undefined : "clock-alarms"} disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
+            <Button variant="ghost" ref={savedVisit === undefined ? undefined : bindSavedCancel}
+              data-alpha-thin-control={thinDraft === undefined && savedVisit === undefined ? undefined : "clock-alarms"} disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
             {existing !== undefined && (
               <Button variant="destructive" aria-label="Delete alarm" disabled={!canDelete || saving} onClick={handleDelete}>
                 <Trash2 aria-hidden className="size-4.5" />
@@ -242,7 +274,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
 }
 
 /** Bottom sheet for creating or editing an alarm. */
-export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheetProps) {
+export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs }: AlarmEditorSheetProps) {
   const alarmsState = useAlarms(runtime).state;
   const meta = useClockMeta(runtime);
 
@@ -281,6 +313,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheet
       existingMeta={existingMeta}
       hour24={meta.hour24}
       onClose={onClose}
+      returnTabs={returnTabs}
     />
   );
 }

@@ -16,6 +16,24 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    @Test public void admitsOnlyCancelOnTheSignedSavedAlarmEditor() {
+        var policy = AlphaSuitePolicy.defaults();
+        var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.ACTION);
+        String cancel = "\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"";
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-alarm-edit","revision":8,"controls":[{%s}]}
+            """.formatted(cancel);
+        var parsed = ThinNotesObservation.offer(clock, offered);
+        assertNotNull(parsed);
+        assertEquals("Cancel", parsed.controls().get(0).label());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("Cancel", "Save")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("Cancel", "Delete alarm")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace(cancel, "\"role\":\"button\",\"label\":\"Cancel\"")));
+    }
+
     @Test public void photosFocusIsLimitedToCurrentMediaPreviewActions() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
