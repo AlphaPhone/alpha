@@ -336,30 +336,22 @@ jobs:
         if: steps.setup.outputs.eliza-cache-hit != 'true'
         run: |
           commit=$(jq -er .commit eliza.lock.json)
+          branch=$(jq -er .branch eliza.lock.json)
           commit12=${commit:0:12}
           base="$HOME/.cache/alpha/eliza-vibestack"
-          if [[ -d "$base/$commit12" ]]; then
-            for entry in "$base"/*; do
-              [[ "$(basename "$entry")" == "$commit12" ]] || rm -rf -- "$entry"
-            done
-            root="$base/$commit12"
-            snapshot=$(mktemp -d "$RUNNER_TEMP/eliza-pinned.XXXXXXXX")
-            git -C "$snapshot" init --quiet --initial-branch=pinned
-            git -C "$snapshot" fetch --quiet --no-tags --depth=1 "file://$root" "$commit"
-            git -C "$snapshot" reset --quiet --mixed FETCH_HEAD
-            test "$(git -C "$snapshot" rev-parse HEAD)" = "$commit"
-            git -C "$snapshot" fsck --full --no-dangling
-            git -C "$snapshot" remote add origin "$(jq -er .remote eliza.lock.json)"
-            mv -- "$root/.git" "$snapshot/previous.git"
-            mv -- "$snapshot/.git" "$root/.git"
-            rm -rf -- "$snapshot" \
-              "$root/.turbo" "$root/.spec-cache" "$root/.cache" "$root/gen/traces" \
-              "$root"/packages/*/gen/traces \
-              "$root/node_modules/.cache" "$root"/packages/*/node_modules/.cache
-            git -C "$root" diff --quiet --exit-code "$commit" --
-            du -sh "$base" || true
-          fi
-          pnpm eliza
+          root="$base/$commit12"
+          test -d "$root/.git"
+          for entry in "$base"/*; do
+            [[ "$(basename "$entry")" == "$commit12" ]] || rm -rf -- "$entry"
+          done
+          rm -rf -- \
+            "$root/.turbo" "$root/.spec-cache" "$root/.cache" "$root/gen/traces" \
+            "$root"/packages/*/gen/traces \
+            "$root/node_modules/.cache" "$root"/packages/*/node_modules/.cache
+          test "$(git -C "$root" rev-parse --verify 'HEAD^{commit}')" = "$commit"
+          git -C "$root" merge-base --is-ancestor "$commit" "refs/remotes/origin/$branch"
+          git -C "$root" diff --quiet --exit-code "$commit" --
+          du -sh "$base" || true
       - name: Save trimmed pinned Eliza checkout cache
         if: steps.setup.outputs.eliza-cache-hit != 'true' && steps.setup.outputs.eliza-cache-key != ''
         continue-on-error: true
