@@ -145,14 +145,19 @@ existing contact before Cancel restored the original contact. Other
 journeys exercised the Workflows description draft, reviewed Notes fields,
 Camera Photo flash with microphone access denied, and Photos preview
 filters. Ask Alpha filled and applied the Files filter and the completed
-search found the synthetic Downloads file. In the installed Messages app,
+search found the synthetic Downloads file. It also used Next page and
+Previous page in Files to render pages 2 and 1 of the same three-page PDF.
+In the installed Messages app,
 Ask Alpha opened search, filled Search conversations and returned to the
-list. In Settings it described Sound and returned to General. In Browser,
+list. In Settings it described Sound, opened and described Battery and
+Notifications, and returned from each page to General. In Browser,
 it opened Menu and Library, selected History and returned to the same
 loaded HTTPS page. The resident received the menu and Library control
 labels. These journeys check the rendered control or view after each action.
-The mounted Workflows journey exercises Done on a finished run and checks
-that it returns to the same Run history.
+On Android, a text-only manual Workflows run finished with its expected
+output. Ask Alpha described Run details and pressed Done to return to the
+same Run history. The standalone app's first-page Back left the task.
+Reopening it showed the same finished run and output.
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
 
