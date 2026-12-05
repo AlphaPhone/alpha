@@ -77,6 +77,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
             <Label htmlFor={field.id}>{field.label}</Label>
             <Input
               id={field.id}
+              aria-label={field.label}
               data-alpha-thin-control=""
               inputMode="numeric"
               value={field.value}
