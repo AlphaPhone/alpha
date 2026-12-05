@@ -7,10 +7,13 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
+import { Machine as Calendar } from "../gen/app__calendar.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import type { View } from "../gen/app__shell.ts";
 import { type Mount, allMounts } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
+import calendar from "../src/calendar/index.tsx";
+import { dateOfDay } from "../src/calendar/selection.ts";
 import { SURFACE_VIEWS } from "../src/surface.ts";
 import { button, closeAll, drawn, fill, goHome, heard, layOutNativePage, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
 import { finishTurn, onScreen, turnId } from "./eliza/conversation.ts";
@@ -102,6 +105,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
   }, 60_000);
   const composer = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]:not(:disabled)")]
     .find((field) => field.closest("[inert], [hidden]") === null);
+  const shownDay = () => calendar.runtime(alpha).runSync(Calendar.use((machine) => machine.get())).anchor;
   for (const view of ["Home", ...SURFACE_VIEWS] as const) {
     const expected = initialObservation[view];
     if (view !== "Home") {
@@ -120,6 +124,10 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
       const { ready, observing, context } = await chat.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
       expect([ready, observing, context.showing.tag === "App" ? context.showing.view : "Home", context.sensitive], view)
         .toEqual([true, true, view, expected === "sensitive"]);
+      if (view === "Calendar") {
+        expect(context.day, view).toBeGreaterThan(0);
+        expect(context.day, view).toBe(shownDay());
+      }
     });
     const stage = await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()));
     if (stage.assistant === "Bar") {
@@ -166,6 +174,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     expect.soft(request, view).toMatchObject({ text: prompt });
     expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: expected === "withheld" });
     expect.soft(observation?.revision, view).toBeTypeOf("number");
+    if (view === "Calendar") expect.soft(observation?.calendarDay?.date, view).toBe(dateOfDay(shownDay()));
     if (expected === "withheld") {
       expect.soft(metadata, view).not.toHaveProperty("screen");
     } else {
