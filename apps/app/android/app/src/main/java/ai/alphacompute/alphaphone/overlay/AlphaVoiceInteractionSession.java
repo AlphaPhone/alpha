@@ -65,6 +65,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     private final AlphaSuitePolicy suitePolicy;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AlphaNativeScreen nativeScreen;
+    private final AlphaThinNotesScreen thinNotesScreen;
     private final Object regionsLock = new Object();
     private final List<Rect> touchableRects = new ArrayList<>();
 
@@ -82,6 +83,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         this.webViewPool = webViewPool;
         this.suitePolicy = AlphaSuitePolicyLoader.load(context);
         this.nativeScreen = new AlphaNativeScreen(this, context, mainHandler);
+        this.thinNotesScreen = new AlphaThinNotesScreen(this, context, mainHandler);
     }
 
     @Override public View onCreateContentView() {
@@ -127,6 +129,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onPrepareShow(Bundle args, int showFlags) {
         endCoreAssistVisit();
         nativeScreen.close();
+        thinNotesScreen.close();
         if (BuildConfig.ALPHA_CORE_HEADLESS) setUiEnabled(false);
         super.onPrepareShow(args, showFlags);
     }
@@ -142,6 +145,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (Build.VERSION.SDK_INT >= 33 && (showFlags & SHOW_SOURCE_ASSIST_GESTURE) != 0
                 && (showFlags & SHOW_WITH_ASSIST) != 0 && !isDeviceLocked()) {
                 nativeScreen.show(showFlags);
+                thinNotesScreen.show();
                 coreAssistVisit = new CoreAssistVisit();
                 controller.expandFromAssist(query, startVoice, coreAssistVisit);
             } else {
@@ -195,6 +199,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onHide() {
         endCoreAssistVisit();
         nativeScreen.close();
+        thinNotesScreen.close();
         unregisterBackInvokedCallback();
         overlayFocusable = false;
         applyFocusableFlag(false);
@@ -207,6 +212,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onDestroy() {
         endCoreAssistVisit();
         nativeScreen.close();
+        thinNotesScreen.close();
         webViewPool.onSessionHide(this);
         unregisterBackInvokedCallback();
         AlphaOverlayHostPlugin.detachHost(this);
@@ -257,18 +263,20 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         }
 
         boolean canDescribe() {
-            return open() && nativeScreen.foregroundAvailable();
+            return open() && (nativeScreen.foregroundAvailable() || thinNotesScreen.available());
         }
 
         void describe(Consumer<AlphaNativeScreen.Description> reply) {
-            if (canDescribe()) nativeScreen.describe(reply);
-            else reply.accept(null);
+            if (!open()) reply.accept(null);
+            else if (nativeScreen.foregroundAvailable()) nativeScreen.describe(reply);
+            else thinNotesScreen.describe(reply);
         }
 
         void dismiss() {
             if (!open()) return;
             endCoreAssistVisit();
             nativeScreen.close();
+            thinNotesScreen.close();
             hide();
         }
     }
@@ -282,6 +290,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         super.onHandleAssist(state);
         if (!state.isFocused()) return;
         if (isDeviceLocked()) {
+            thinNotesScreen.close();
             nativeScreen.forgetForeground();
             return;
         }
@@ -290,7 +299,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         boolean ownedNotes = (!BuildConfig.ALPHA_CORE_HEADLESS || coreAssistVisit != null)
             && Build.VERSION.SDK_INT >= 33
             && nativeScreen.seeForeground(state.getActivityId(), component, state.getCount());
-        if (BuildConfig.ALPHA_CORE_HEADLESS) return;
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            if (coreAssistVisit != null) thinNotesScreen.seeForeground(state.getActivityId(), component, state.getCount());
+            return;
+        }
         if (AlphaNativeScreen.isNotesPackage(component)) {
             if (ownedNotes) {
                 JSONObject notes = new JSONObject();

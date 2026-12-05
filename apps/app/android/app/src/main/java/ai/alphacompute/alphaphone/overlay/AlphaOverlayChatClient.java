@@ -8,6 +8,7 @@ import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlBridgeClient;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
@@ -151,7 +152,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return new ScreenSnapshot("", "", null, false, false, "", 0);
         }
         String previousPackage = service.currentForegroundPackage();
-        if (AlphaNativeScreen.isNotesPackage(previousPackage)) {
+        if (AlphaNativeScreen.isNotesPackage(previousPackage) || ThinNotesObservation.PACKAGE.equals(previousPackage)) {
             return new ScreenSnapshot(previousPackage, resolveAppLabel(previousPackage), null, false, true, "", 0);
         }
         AlphaAccessibilityService.CapturedObservation obs = service.captureObservation(false, 40);
@@ -160,7 +161,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         String pkg = obs.packageName == null ? "" : obs.packageName.trim();
         boolean protectedScreen = obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear;
-        boolean blocked = pkg.isEmpty() || AlphaNativeScreen.isNotesPackage(pkg)
+        boolean blocked = pkg.isEmpty() || AlphaNativeScreen.isNotesPackage(pkg) || ThinNotesObservation.PACKAGE.equals(pkg)
             || AlphaControlPolicy.isBlockedTarget(pkg, obs.activityName);
         String label = resolveAppLabel(pkg);
         if (protectedScreen || blocked) {
@@ -435,7 +436,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private String describeCurrentScreen(ScreenSnapshot screen) {
         if (screen == null || !screen.canShare()) return "";
         AlphaAccessibilityService active = AlphaAccessibilityService.live();
-        if (active != null && AlphaNativeScreen.isNotesPackage(active.currentForegroundPackage())) return "";
+        if (active != null) {
+            String previous = active.currentForegroundPackage();
+            if (AlphaNativeScreen.isNotesPackage(previous) || ThinNotesObservation.PACKAGE.equals(previous)) return "";
+        }
         try {
             AlphaLocalInferenceHost host = AlphaLocalInferenceHost.shared(appContext);
             if (!host.isVisionAvailable()) return "";
