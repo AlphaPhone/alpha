@@ -491,8 +491,8 @@ description of what the view in front draws as the turn is sent, beside the
 observation and bound to its view and revision
 (eliza's turn context, `spec/agent/conversation/turnContext.md` there, has
 its form and bounds); an agent that does not take the screen gets no
-description. Alpha reads it from the view's own accessibility tree, with no code
-of the view's own: each control a person could press or fill, by its role
+description. On a renderer page, Alpha reads it from the view's own accessibility
+tree: each control a person could press or fill, by its role
 (button, field, toggle, tab, link or option) and its accessible name (its
 `aria-label`, the element that labels it, its `<label>`, its placeholder or
 its own text), with what a field holds, whether a toggle is on, which tab or
@@ -511,7 +511,13 @@ press or fill can therefore name one control.
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
-native surface. A password, one-time-code or payment-card field is
+native surface that provides no app-owned screen description. On the native
+Notes list, the elected Alpha assistant and Notes verify each other's app
+identity and signer. Notes offers the search and layout controls by their
+visible names, without any search value, note content or editor controls. The
+offering is bound to the current activity and displayed list. Leaving the
+screen, changing the displayed list or acting once retires it.
+A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
 review and approval card, and every dialog in which the owner reviews what
