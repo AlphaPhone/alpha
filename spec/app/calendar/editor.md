@@ -23,6 +23,11 @@ Save event first shows the owner a review with the draft title and nearby
 fields. The draft stays open and the event stays unchanged if the owner
 declines.
 
+In standalone Calendar, Ask Alpha can open a new event, fill its visible
+title, dates, times, location or notes, toggle All day and return to the
+calendar. The app keeps draft values on the phone and the owner saves in
+Calendar.
+
 ### The editor holds the form and the event it edits, the form's draft and recovery banner, the one write in flight, and what is in doubt
 
 A form is for a new event or for an existing one, on screen or kept aside.

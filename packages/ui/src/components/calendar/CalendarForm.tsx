@@ -9,6 +9,8 @@ type InputProps = Omit<ComponentProps<"input">, "children" | "dangerouslySetInne
 export type CalendarFormPageProps = ComponentProps<"div"> & {
   /** Leaves the form: Back. */
   onBack: () => void;
+  /** The standalone view reached by Back. */
+  backLayer?: string;
   /** Saves; left out while Save is off, which the button then says. */
   onSave?: () => void;
   /** The form's other actions in the header, such as Finish in Android Calendar in place of Save. */
@@ -18,14 +20,14 @@ export type CalendarFormPageProps = ComponentProps<"div"> & {
 };
 
 /** A new or changed event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1362 `class="enter"`): Back and Save, then its fields. */
-export function CalendarFormPage({ onBack, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
+export function CalendarFormPage({ onBack, backLayer, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
   return (
     <div role="group" aria-label="Calendar draft" data-alpha-subview="calendar-form" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
       <div data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 pr-4 pl-2">
-        <CalendarHeaderAction aria-label="Back to calendar" onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
+        <CalendarHeaderAction aria-label="Back to calendar" data-alpha-thin-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
         <span className="grow" />
         {actions ?? (
-          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} data-consequence="outward" onClick={saving ? undefined : onSave}
+          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} data-consequence="outward" data-alpha-thin-control={backLayer === undefined ? undefined : ""} onClick={saving ? undefined : onSave}
             className={cn(focusRing, "h-13 min-w-13 rounded-action px-4.5 text-base leading-plain font-semibold transition-colors duration-base motion-reduce:transition-none",
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
@@ -119,6 +121,8 @@ export type CalendarTimeRowProps = {
   /** The field's name, read aloud. */
   label: string;
   value: string;
+  /** Whether the mounted field is offered in standalone Calendar. */
+  thinField?: boolean;
   onChange: (value: string) => void;
   earlierLabel: string;
   laterLabel: string;
@@ -127,14 +131,14 @@ export type CalendarTimeRowProps = {
 };
 
 /** A start or end time: its time field, and buttons a quarter of an hour earlier or later. */
-export function CalendarTimeRow({ icon, caption, label, value, onChange, earlierLabel, laterLabel, onEarlier, onLater }: CalendarTimeRowProps) {
+export function CalendarTimeRow({ icon, caption, label, value, thinField = false, onChange, earlierLabel, laterLabel, onEarlier, onLater }: CalendarTimeRowProps) {
   const inputId = useId();
   const step = cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile bg-background disabled:opacity-50");
   return (
     <div className="box-border flex min-h-14 items-center gap-3.5 py-1">
       <span aria-hidden className={cn("flex shrink-0 text-muted-foreground [&_svg]:size-5.5", icon === null && "w-6")}>{icon === undefined ? <Clock /> : icon}</span>
       <label htmlFor={inputId} className="min-w-0 flex-[1_1_0] text-sm leading-plain">{caption}
-        <input id={inputId} aria-label={label} type="time" step={60} value={value} onChange={(event) => onChange(event.target.value)}
+        <input id={inputId} aria-label={label} type="time" step={60} value={value} data-alpha-thin-control={thinField ? "" : undefined} onChange={(event) => onChange(event.target.value)}
           className={cn(focusRing, "block min-h-11 w-full min-w-0 rounded-sm border-0 bg-transparent pl-px text-date text-foreground scheme-normal")} />
       </label>
       <button type="button" aria-label={earlierLabel} disabled={!onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
