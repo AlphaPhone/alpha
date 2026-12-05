@@ -589,7 +589,8 @@ it('Tap the notice of what a scheduled prompt found while another chat shows, an
   await until(alpha, runtime, Chats, (s) => s.around > 0 && s.page.status === "Loaded");
   await vi.waitFor(() => expect(world.noticeTaps.pending).toBeUndefined());
   expect(button("Remove quote")).toBeDefined();
-  await leaveSettings(alpha, "Bar");
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+  await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
   const earlier = "84feb21f-4bc6-422d-9875-64e62cc0c2a0";
   world.ask.kept.set(earlier, { roomId: "r-earlier", title: "Earlier notice", messages: [{ id: "e1", role: "assistant", text: "Earlier result" }] });
   world.ask.kept.set(recap, { roomId: "r-recap", title: "Daily recap", messages: [{ id: found, role: "assistant", text: "Tonight's recap: two meetings tomorrow." }] });
