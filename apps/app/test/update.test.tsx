@@ -16,6 +16,7 @@ import { accountRuntime } from "../src/account/index.tsx";
 import { dictate } from "../src/assistant/dictation.vibe";
 import assistant from "../src/assistant/index.tsx";
 import home from "../src/home/index.tsx";
+import { phoneStatus } from "../src/settings/status.vibe";
 import { Time, untimed } from "../src/runtime/index.vibe";
 import { scheduleAutomaticUpdates } from "../src/update/updates.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
@@ -237,6 +238,7 @@ describe("Updates", () => {
     await later(alpha, 60_000);
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.note === "CouldNotCheck" && s.check.status !== "Loading");
     expect((await updatesOf(alpha)).offer.release.version).toBe(122);
+    expect((await alpha.runtime.runPromise(phoneStatus()))?.app?.update).toEqual({ finding: "check-failed" });
   });
 
   it("Alpha updates itself while the phone rests on Home, and waits while it is busy (spec/app/update/index.md, \"Story: Install an update\")", async () => {
