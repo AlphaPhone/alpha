@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
+import { awayAndBack } from "../steps.ts";
 
 /** A call as Telecom reports it to the capture: connected `ago` milliseconds before the report, or not yet. */
 export type Live = { id: string; state: "dialing" | "ringing" | "active" | "held"; ago: number | null };
@@ -1262,13 +1263,7 @@ export const phone: AreaFlows = {
         };
         world.signedIn = false;
         await onPhone((phone) => { phone.signedIn = false; });
-        for (const state of ["hidden", "visible"]) {
-          await page.evaluate((now) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(800);
-        }
+        await awayAndBack(page, 800);
         await overMaya();
         await field.fill("Asked while signed out");
         await page.waitForTimeout(1500);

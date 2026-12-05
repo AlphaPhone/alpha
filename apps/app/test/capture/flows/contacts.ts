@@ -3,6 +3,7 @@ import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
 import { onCall, report, respond } from "./phone.ts";
+import { awayAndBack } from "../steps.ts";
 
 const browse = 'spec/app/contacts/index.md, "Story: Browse my contacts"' as const;
 const access = 'spec/app/contacts/index.md, "Story: Give Alpha access to my contacts"' as const;
@@ -637,13 +638,7 @@ export const contacts: AreaFlows = {
         const reads = review.pendingReads;
         review.proposal.state = "expired";
         await page.waitForTimeout(12_000);
-        for (const state of ["hidden", "visible"]) {
-          await page.evaluate((now) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(1500);
-        }
+        await awayAndBack(page, 1500);
         await page.waitForTimeout(3000);
         await shot(`withdrawn seventeen seconds ago, Alpha left and back: ${review.pendingReads === reads ? "never read again" : "read again"}`);
         await button(page, "Approve").click();
@@ -735,13 +730,7 @@ export const contacts: AreaFlows = {
         const decisions = "**/api/client-devices/proposals/*/decision";
         await askFromHome(capture, "Text 202-555-0142: Meet at the front door");
         await button(page, "Send this text").waitFor();
-        for (const state of ["hidden", "visible"]) {
-          await page.evaluate((now) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(1200);
-        }
+        await awayAndBack(page, 1200);
         await shot("the phone locked and unlocked under the review: the request still shown");
         let release: () => void = () => undefined;
         await page.route(decisions, async (route) => {
