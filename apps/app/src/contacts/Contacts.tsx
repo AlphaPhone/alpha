@@ -98,11 +98,14 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const safe = clear(phone);
   const editing = state.form !== "Shut";
   const fromPhone = shell?.fromPhone ?? false;
-  const contactVisit = !fromPhone && readable(state) && shown(state) && state.editable
+  const cardVisit = !fromPhone && readable(state) && shown(state)
     && !state.brought && !state.confirming && !pending(state) && !uncertain(state)
-    && opened !== undefined && opened.id === state.contact && (standalone || opened.notes !== undefined)
+    && opened !== undefined && opened.id === state.contact
     ? JSON.stringify([state.contact, state.card.ticket, opened.version]) : undefined;
-  const contactLayer = contactVisit === undefined ? undefined : state.form === "Changing" ? "contacts-edit" : "contacts-detail";
+  const contactVisit = state.editable && (standalone || opened?.notes !== undefined) ? cardVisit : undefined;
+  const listVisit = JSON.stringify([state.list.ticket, state.chip, state.sought]);
+  const backVisit = standalone && !editing && cardVisit !== undefined ? listVisit : undefined;
+  const contactLayer = contactVisit === undefined && backVisit === undefined ? undefined : state.form === "Changing" ? "contacts-edit" : "contacts-detail";
   const phoneTabs = !state.opened && fromPhone;
   const back = firstPageBack ? () => void alpha.back() : undefined;
   const select = (tab: string) => {
@@ -147,7 +150,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const editor = editing && <Over><Editor runtime={runtime} standalone={standalone} contactVisit={contactLayer === "contacts-edit" ? contactVisit : undefined} /></Over>;
   const content = (
     <section aria-label="Contacts" data-alpha-thin-layer={state.opened || editing ? contactLayer : "contacts-list"}
-      data-alpha-thin-ready={contactVisit} className="flex min-h-0 flex-1 flex-col">
+      data-alpha-thin-ready={state.opened || editing ? contactLayer && cardVisit : listVisit} className="flex min-h-0 flex-1 flex-col">
       <Layers>
         <Under covered={state.opened || editing} className={dockClearance}>
           {!phoneTabs && header}
@@ -176,7 +179,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
         </Under>
         {state.opened && <Over inert={editing} aria-hidden={editing || undefined}>
           <div className="flex flex-1 flex-col">{notices}<Card runtime={runtime} safe={safe} route={route}
-            contactVisit={contactLayer === "contacts-detail" ? contactVisit : undefined} /></div>
+            contactVisit={contactLayer === "contacts-detail" ? contactVisit : undefined} backVisit={backVisit} /></div>
         </Over>}
         {!fromPhone && editor}
       </Layers>
@@ -200,7 +203,7 @@ const MailGlyph = createLucideIcon({ name: "ContactMail", node: [["path", { key:
 const NotesGlyph = createLucideIcon({ name: "NotesGlyph", node: [["path", { key: "page", d: "M4 3h16v18H4zM8 7h8M8 11h8M8 15h5" }]] });
 
 /** One contact as the phone holds it now; compact while Alpha's sheet is open over it. */
-function Card({ runtime, safe, route, contactVisit }: ContactsProps & { safe: boolean; route: number | undefined; contactVisit?: string }) {
+function Card({ runtime, safe, route, contactVisit, backVisit }: ContactsProps & { safe: boolean; route: number | undefined; contactVisit?: string; backVisit?: string }) {
   const { state, can, send } = useContacts(runtime, whole, outsideTheForm);
   const compact = useCommsDock(runtime).open;
   const card = useStore(useBook(runtime), cardOf);
@@ -220,7 +223,9 @@ function Card({ runtime, safe, route, contactVisit }: ContactsProps & { safe: bo
     <div data-alpha-contact-detail="" data-alpha-compact={compact} className="flex flex-1 flex-col">
       <div data-host-chrome="" className="mt-[var(--alpha-safe-top)] flex min-h-11 items-center gap-1 px-2">
         {can({ type: "returnBrought" }) ? <Button variant="ghost" size="icon" aria-label="Back to messages" onClick={() => void send({ type: "returnBrought" })}><ChevronLeft /></Button>
-          : can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts" onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
+          : can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts"
+            data-alpha-thin-control={backVisit === undefined ? undefined : "contacts-list"} data-alpha-thin-ready={backVisit}
+            onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
         {compact && showing && <>
           <span aria-hidden className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary font-display text-sm">{initials}</span>
           <h1 className="min-w-0 flex-1 truncate font-display text-xl font-light">{card.displayName}</h1>
