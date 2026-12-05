@@ -76,6 +76,7 @@ import {
   type TelegramShown,
   isDownloadableMedia,
   isInlineImageMedia,
+  knownChatOf,
   mediaKey,
   photoVersionOf,
   telegramMediaLabel,
@@ -143,7 +144,7 @@ function isSavedMessages(chatId: string, selfUserId: number | undefined): boolea
 
 function chatTitle(chat: Pick<TelegramChat, "title"> | undefined, chatId: string, selfUserId: number | undefined, fallback?: string): string {
   if (isSavedMessages(chatId, selfUserId)) return "Saved Messages";
-  return chat?.title ?? fallback ?? chatId;
+  return chat?.title || fallback || chatId;
 }
 
 function chatHandle(chat: Pick<TelegramChat, "chat" | "username"> | undefined, selfUserId: number | undefined): string | undefined {
@@ -1078,9 +1079,9 @@ function senderProfileTarget(
 ): TelegramProfileTarget | undefined {
   const peer = message.from;
   if (peer === undefined) return undefined;
-  const knownChat = shown.list.chats.find((one) => one.chat === peer) ?? shown.found?.chats.find((one) => one.chat === peer);
+  const knownChat = knownChatOf(shown, peer);
   const senderSaved = isSavedMessages(peer, selfUserId);
-  const senderName = message.fromName ?? knownChat?.title ?? peer;
+  const senderName = message.fromName || knownChat?.title || peer;
   const senderHandle = messageFromUsername(message) ?? chatHandle(knownChat, selfUserId);
   return {
     kind: "sender",
@@ -1367,6 +1368,16 @@ function useChatStage2Actions({
   return { pinBusy, pinNotice, openPeerDm, handlePinMessage, handleForwardTo, handleSendMedia };
 }
 
+function resolveChatTitle(shown: TelegramShown, row: TelegramChat | undefined, selfUserId: number | undefined): string {
+  const { state, messages } = shown.conversation;
+  const person = shown.person;
+  const profileTitle = shown.profile?.chat === state.chat ? shown.profile.title : undefined;
+  const broadcastTitle = state.kind === "BroadcastChannel"
+    ? messages.find((one) => one.from === state.chat && one.fromName !== undefined && one.fromName !== "")?.fromName
+    : undefined;
+  return chatTitle(row, state.chat, selfUserId, profileTitle || (person !== undefined && state.chat === `user:${person.id}` ? personName(person) : broadcastTitle));
+}
+
 function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
@@ -1383,9 +1394,8 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
   const selfUserId = shown.status?.user?.id;
   const ownerPeer = selfUserId === undefined ? "" : `user:${selfUserId}`;
   const saved = isSavedMessages(state.chat, selfUserId);
-  const row = list.chats.find((one) => one.chat === state.chat) ?? shown.found?.chats.find((one) => one.chat === state.chat);
-  const person = shown.person;
-  const title = chatTitle(row, state.chat, selfUserId, person !== undefined && state.chat === `user:${person.id}` ? personName(person) : undefined);
+  const row = knownChatOf(shown, state.chat);
+  const title = resolveChatTitle(shown, row, selfUserId);
   const handle = chatHandle(row, selfUserId);
   const avatarSrc = saved ? undefined : photoSrc(photos, state.chat, photoVersionOf(shown, state.chat));
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
