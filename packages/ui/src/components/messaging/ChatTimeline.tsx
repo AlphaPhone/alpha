@@ -31,6 +31,8 @@ export type ChatTimelineMessage = {
   body: string | readonly MessageBodyPart[];
   /** Optional media or attachment content shown above the body. */
   media?: ReactNode;
+  /** Bleeds inline photo media edge-to-edge against the bubble or channel card frame. */
+  mediaBleed?: boolean;
   /** Marks the message as edited after sending. */
   edited: boolean;
   /** Marks the message as pinned in the conversation. */
@@ -94,8 +96,8 @@ type ChatTimelineHandlers = {
 };
 
 export type ChatTimelineProps = Omit<ComponentProps<"div">, "children" | "onCopy"> & ChatTimelineHandlers & {
-  /** Visual layout of every message: Telegram-style bubbles or Slack-style compact rows. */
-  layout: "bubble" | "compact";
+  /** Visual layout of every message: Telegram-style bubbles, wide broadcast channel cards, or Slack-style compact rows. */
+  layout: "bubble" | "compact" | "channel";
   /** Presentation for tap/long-press message actions: dropdown menu (default) or mobile bottom sheet. */
   actionPresentation?: "menu" | "sheet";
   /** Label for the reply action (`Reply` by default; e.g. `Reply in thread` for Slack). */
@@ -105,7 +107,7 @@ export type ChatTimelineProps = Omit<ComponentProps<"div">, "children" | "onCopy
 };
 
 type ItemProps = ChatTimelineMessage & ChatTimelineHandlers & {
-  layout: "bubble" | "compact";
+  layout: "bubble" | "compact" | "channel";
   actionPresentation: "menu" | "sheet";
   replyLabel?: string;
 };
@@ -149,6 +151,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   status,
   body,
   media,
+  mediaBleed,
   edited,
   pinned,
   quoteSender,
@@ -198,6 +201,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       status={status}
       body={body}
       media={media}
+      mediaBleed={mediaBleed}
       edited={edited}
       pinned={pinned ?? false}
       highlighted={highlighted ?? false}
@@ -263,8 +267,8 @@ export const ChatTimeline = memo(function ChatTimeline({
         return (
           <Fragment key={message.id}>
             {showDate && message.dateLabel ? (
-              <div role="separator" aria-label={message.dateLabel} data-alpha-date-divider="" className="my-2 flex justify-center">
-                <span className="rounded-full bg-secondary px-3 py-1 text-xs font-medium text-muted-foreground">
+              <div role="separator" aria-label={message.dateLabel} data-alpha-date-divider="" className="my-2.5 flex justify-center">
+                <span className="rounded-full bg-secondary/85 px-3 py-0.5 text-2xs font-medium text-muted-foreground">
                   {message.dateLabel}
                 </span>
               </div>
