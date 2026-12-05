@@ -362,6 +362,38 @@ describe("Browser hit-test", () => {
     expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
   }, 30_000);
 
+  // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+  it('Navigates thin Phone and searches Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
+    await page.viewport(390, 844);
+    const phone = { ...scene(), phone: true, image: true };
+    const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
+    const keypad = page.getByRole("tab", { name: "Keypad", exact: true });
+    await expect.element(keypad).toBeVisible();
+    await actThin("Keypad");
+    await expect.element(keypad).toHaveAttribute("aria-selected", "true");
+    await expect.element(page.getByRole("textbox", { name: "Phone number", exact: true })).toHaveValue("");
+    expect(thinOffer()?.controls.map(({ label, role }) => [label, role])).toEqual([["Recents", "tab"], ["Keypad", "tab"]]);
+    await actThin("Recents");
+    await expect.element(page.getByRole("tab", { name: "Recents", exact: true })).toHaveAttribute("aria-selected", "true");
+    expect([phone.telephony.dialed, phone.telephony.placed]).toEqual([[], []]);
+    await phoneView.close();
+
+    const messages = { ...scene(), phone: true, image: true };
+    await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    await expect.element(page.getByRole("button", { name: "Search messages", exact: true })).toBeEnabled();
+    expect(JSON.stringify(thinOffer())).not.toContain("See you at five");
+    await actThin("Search messages");
+    const query = page.getByRole("searchbox", { name: "Search conversations", exact: true });
+    await expect.element(query).toBeVisible();
+    await actThin("Search conversations", "unmatched private query");
+    await expect.element(query).toHaveValue("unmatched private query");
+    await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+    expect(JSON.stringify(thinOffer())).not.toContain("unmatched private query");
+    await actThin("Back to messages");
+    await expect.element(query).not.toBeInTheDocument();
+    expect(messages.telephony.sent).toEqual([]);
+  }, 30_000);
+
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
   it('Works thin search and contact drafts (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {
