@@ -2,10 +2,14 @@ import { NOT_DISPATCHED } from "@elizaos/agent";
 import { Effect, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Camera } from "../gen/app__camera.effect.vibe";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
+import camera from "../src/camera/index.tsx";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
@@ -54,6 +58,52 @@ function numericZIndex(element: Element | null): number {
 }
 
 describe("Browser hit-test", () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Reviews silent recording from the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    world.camera.microphone = "denied";
+    const review = textReview(world.notes.owner, "review-silent-recording", { type: "screen_press", label: "Record without sound" });
+    world.telephony.textReview = review;
+    world.ask.metadata = [];
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Camera"));
+    const cameraRuntime = camera.runtime(alpha);
+    const asking = assistant.runtime(alpha);
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Camera" })));
+    await until(alpha, cameraRuntime, Camera, (state) => state.phase === "Ready");
+    await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Camera");
+    await page.getByRole("radio", { name: "Video mode", exact: true }).click();
+    const noSound = page.getByRole("alert", { name: "Mic off", exact: true }).getByRole("button", { name: "Record without sound", exact: true });
+    await expect.element(noSound).toBeVisible();
+
+    await page.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await page.getByRole("textbox", { name: "Message Alpha" }).fill("Press Record without sound");
+    world.ask.nextReplyChunks = ["You can review starting this recording."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+
+    const approve = page.getByRole("button", { name: "Approve", exact: true });
+    await expect.element(approve).toBeVisible();
+    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "camera", controls: expect.arrayContaining([
+      expect.objectContaining({ label: "Record without sound", role: "button", consequence: "outward" }),
+    ]) } });
+    expect((await cameraRuntime.runPromise(Camera.use((machine) => machine.get()))).film.stage).toBe("Empty");
+    await page.getByRole("button", { name: "Decline", exact: true }).click();
+    await expect.element(approve).not.toBeInTheDocument();
+    await expect.element(noSound).toBeEnabled();
+    expect(review.claims).toEqual([]);
+    expect(world.camera.savedVideos).toEqual([]);
+
+    await noSound.click();
+    await until(alpha, cameraRuntime, Camera, (state) => state.film.stage === "Running");
+    await page.getByRole("button", { name: "Stop recording", exact: true }).click();
+    await until(alpha, cameraRuntime, Camera, (state) => state.film.stage === "Saved");
+    expect(world.camera.savedVideos).toHaveLength(1);
+  });
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable"
   it('Asks inside the alarm draft (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
     await page.viewport(390, 844);

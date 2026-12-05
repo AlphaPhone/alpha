@@ -263,7 +263,9 @@ function Access({ state, present, native, can, fire, takeSilent }: {
       <div className="flex flex-wrap justify-center gap-2">
         {allow && <button type="button" className={action} aria-label={allow.type === "openSettings" ? "Allow in Settings" : undefined} onClick={() => fire(allow)}>{native ? "Allow" : "Retry"}</button>}
         {failed && can({ type: "retry" }) && <button type="button" className={action} onClick={() => fire({ type: "retry" })}>Retry</button>}
-        {noMic && can({ type: "startRecording", sound: false }) && <button type="button" className={action} aria-label="Record without sound" onClick={takeSilent}>No sound</button>}
+        {noMic && can({ type: "startRecording", sound: false }) && (
+          <button type="button" className={action} aria-label="Record without sound" data-consequence="outward" onClick={takeSilent}>No sound</button>
+        )}
       </div>
     </section>
   );
