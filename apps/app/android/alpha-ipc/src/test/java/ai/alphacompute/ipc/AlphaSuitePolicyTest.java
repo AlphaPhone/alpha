@@ -15,6 +15,17 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    @Test public void photosFocusIsLimitedToOpeningTheEditorOnTheCurrentClip() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Edit video"));
+        assertFalse(ThinNotesObservation.needsActionFocus(files, "photos-clip-viewer", "button", "Edit video"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-editor", "button", "Edit video"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "field", "Edit video"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Save video copy"));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

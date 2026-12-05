@@ -280,6 +280,10 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   const edited = preview !== undefined && preview.revision === state.preview.revision && state.editing && !state.unavailable ? preview : undefined;
   const thinClip = showing && state.kind === "Clip" && !inTrash && !backToCamera ? (clipEditor ? "photos-clip-editor" : "photos-clip-viewer") : undefined;
   const thinEditReady = thinClip === "photos-clip-editor" && canEditClip && preview !== undefined && preview.image === current.uri;
+  const thinOpeningReady = thinEditReady && edited?.image === current.uri
+    && state.preview.showing && state.preview.shown === state.preview.revision;
+  const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
+  const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
   const rotate = { type: "rotate" } satisfies Event;
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
@@ -305,7 +309,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
-      data-alpha-thin-layer={thinClip}
+      data-alpha-thin-layer={thinClip} data-alpha-thin-ready={thinOpeningReady ? clipOpening : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
@@ -396,7 +400,9 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
         {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
         {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />)}
         {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
-          data-alpha-thin-control={thinClip === "photos-clip-viewer" && chrome ? "" : undefined} onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
+          data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
+          data-alpha-thin-ready={offersClipOpening ? clipOpening : undefined}
+          onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
         {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={infoButtonRef} variant="ghost" size="icon" aria-label={infoLabel}
           onClick={() => action({ type: "toggleInfo" })}><Info /></Button>}
         {after !== undefined && allows({ type: "swipe", neighbour: after }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Next photo" onClick={() => action({ type: "swipe", neighbour: after })}><ChevronRight /></Button>}

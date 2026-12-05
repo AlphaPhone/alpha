@@ -587,7 +587,9 @@ When Maps needs the owner to sign in, its search draft still offers the
 same visible field. Any Cloud search still requires an account.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event.
-Photos can switch between its Library and Albums. Settings can open
+Photos can switch between its Library and Albums. On an open clip, the
+floating sheet yields focus so Photos can open Edit video for that same
+clip and confirm when its new editor is ready. Settings can open
 General, Display, About, and Licenses, fill Search components, open a
 visible public license and go Back to the same search. The packaged
 Phone and Messages views offer local Phone tab navigation and a Messages
