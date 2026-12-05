@@ -1176,14 +1176,14 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity")).toBe(false);
 
     const androidRoot = path.join(import.meta.dirname, "../../app/android");
-    const suite = JSON.parse(fs.readFileSync(path.join(androidRoot, "suite/apps.json"), "utf8")) as {
-      readonly apps: readonly { readonly applicationId: string; readonly allowedAgentRoutePrefixes: readonly string[] }[];
-    };
-    const reachesApprovals = suite.apps.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
+    type SuiteEntry = { readonly applicationId: string; readonly allowedAgentRoutePrefixes: readonly string[] };
+    const suite = JSON.parse(fs.readFileSync(path.join(androidRoot, "suite/apps.json"), "utf8")) as { readonly apps: readonly SuiteEntry[]; readonly native: readonly SuiteEntry[] };
+    const packages = [...suite.apps, ...suite.native];
+    const reachesApprovals = packages.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
       applicationId,
       blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals"),
     }));
-    expect(suite.apps.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
+    expect(packages.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
 
     const javaPolicy = fs.readFileSync(path.join(androidRoot, "alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java"), "utf8");
     const javaBlocked = [...javaPolicy.matchAll(/blocked\.add\("([^"]+)"\);/g)].map((match) => match[1]);
