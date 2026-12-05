@@ -326,7 +326,7 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
 
 **Host images bake themselves.** [The host workflow](../.github/workflows/pixel-host.yml)
 runs on every `main` push that touches an input of the image (`eliza.lock.json`,
-`pnpm-lock.yaml`, `package.json`, `.nvmrc`, the release descriptor, the
+`pnpm-lock.yaml`, `package.json`, `.nvmrc`, the release descriptor, the selected physical source patches, the
 [bake recipe](../infra/pixel-release/image/bake.sh) or
 [guest preparation](../.github/actions/pixel-vm/guest.sh)), and the Pixel release workflow
 calls it again for each run's admitted product and `main` controller before allocating a
@@ -947,8 +947,15 @@ After the change reaches `main`, the next launcher publication starts the usual
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 For an enrolled build they also verify the updater's channel URL and certificate digest.
-A stock or test-key phone first needs physical provisioning onto the production release-key
-baseline. A launcher update changes only the app.
+A stock or test-key Pixel enters Alpha OS through a backed-up, wiped factory provision.
+Before flashing, verify the signed factory asset and its enrolled AVB key, and check the
+device's installed bootloader, firmware and rollback floors against the release record.
+The first Alpha platform uses Android 17 with the June 5, 2026 security patch. Its matched
+Google factory firmware is `CP3A.261005.005`. The verified-boot counters at locations 0–4
+cover `vbmeta`, `vbmeta_system`, `boot`, `vbmeta_vendor` and `init_boot` respectively.
+Each must meet its Google factory and previous Alpha floor. A higher installed floor
+holds provisioning until there is a compatible image. Android continues to report its June platform patch date. A preserving OS OTA needs an already-provisioned
+Alpha release-key base. A launcher update changes only the app.
 Install this first signed, enabled image once on the backed-up, release-key pilot under the
 physical operator's control. Build, sign and publish a newer compatible OS release through
 the same workflow, then verify that the enrolled pilot downloads, installs and boots that

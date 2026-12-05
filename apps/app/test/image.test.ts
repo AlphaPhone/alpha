@@ -12,7 +12,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -141,7 +141,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
-      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" }] } });
+      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" }, { name: "alpha-stallion-verified-boot" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -193,6 +193,55 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(patchText).not.toContain("MANAGE_APP_OPS_MODES");
     const provisionScript = readFileSync(resolve(place("."), "../../infra/pixel-release/image/provision.sh"), "utf8");
     expect(provisionScript).toContain("row[key] === null ? !existsSync(file)");
+  });
+
+  it('stages the Pixel first-stage and recovery mounts and the stock boot chains (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
+    const directory = scratch();
+    const vendor = "vendor/google_devices/stallion/proprietary";
+    const contribution = "vendor/alphaphone/brand/image-features";
+    const tables = ["vendor/etc/fstab.zuma", "vendor/etc/fstab.zumapro", "vendor_ramdisk/system/etc/fstab.zuma",
+      "vendor_ramdisk/system/etc/fstab.zumapro", "recovery/system/etc/recovery.fstab"];
+    const mounts = [
+      ["system", "vbmeta_system"], ["system_dlkm", "vbmeta_system"], ["system_ext", "vbmeta_system"], ["product", "vbmeta_system"],
+      ["vendor", "vbmeta_vendor"], ["vendor_dlkm", "vbmeta"], ["/dev/block/by-name/boot", "boot"], ["/dev/block/by-name/init_boot", "init_boot"],
+    ] as const;
+    const original = (table: string, stock: boolean) => [
+      `# ${table}`, "# /dev/block/by-name/pvmfw /pvmfw emmc defaults slotselect,avb=vbmeta",
+      ...mounts.map(([part, owner]) => `${part} /${basename(part)} auto ro wait,avb=${stock ? owner : "vbmeta"},first_stage_mount`),
+      "/dev/block/by-name/userdata /data f2fs rw wait,formattable", "",
+    ].join("\n");
+    for (const table of tables) {
+      const file = join(directory, vendor, table);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, original(table, false));
+    }
+    stageStallionVerifiedBoot(directory, join(directory, contribution));
+    for (const table of tables) {
+      expect(readFileSync(join(directory, contribution, "verified-boot", table), "utf8")).toBe(original(table, true));
+      expect(readFileSync(join(directory, vendor, table), "utf8")).toBe(original(table, false));
+    }
+    const sources = tables.slice(0, 4).map((table, index) => `${vendor}/${table}:destination${index}`);
+    const files = ["untouched:original", ...sources];
+    const clauses = [
+      `PRODUCT_COPY_FILES := ${files.join(" ")}`, "AB_OTA_PARTITIONS := boot init_boot vbmeta",
+      `include ${contribution}/verified-boot/BoardConfig.mk`,
+      "PARTS := VBMETA_SYSTEM BOOT VBMETA_VENDOR INIT_BOOT",
+      "all:", "\t@echo $(PRODUCT_COPY_FILES)", "\t@echo $(TARGET_RECOVERY_FSTAB)", "\t@echo $(AB_OTA_PARTITIONS)",
+      "\t@echo $(BOARD_AVB_VBMETA_SYSTEM) / $(BOARD_AVB_VBMETA_VENDOR)",
+      "\t@echo $(BOARD_AVB_ROLLBACK_INDEX) $(foreach p,$(PARTS),$(BOARD_AVB_$(p)_ROLLBACK_INDEX_LOCATION):$(BOARD_AVB_$(p)_ROLLBACK_INDEX))",
+      "\t@echo $(BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS)", "",
+    ];
+    const makefile = join(directory, "Makefile");
+    writeFileSync(makefile, clauses.join("\n"));
+    for (const [spl, floor] of [[1780617600, 1791158400], [1796083200, 1796083200]]) {
+      const values = execFileSync("make", ["--no-print-directory", `PLATFORM_SECURITY_PATCH_TIMESTAMP=${spl}`], { cwd: directory, encoding: "utf8" }).trim().split("\n");
+      expect(values).toEqual([
+        files.map((entry) => entry.replace(vendor, `${contribution}/verified-boot`)).join(" "),
+        `${contribution}/verified-boot/recovery/system/etc/recovery.fstab`, "boot init_boot vbmeta vbmeta_system vbmeta_vendor",
+        "pvmfw product system system_dlkm system_ext / vendor", `${floor} 1:${floor} 2:${floor} 3:${floor} 4:${floor}`,
+        `--include_descriptors_from_image ${contribution}/verified-boot/alpha-stallion-stock-firmware.avbmeta`,
+      ]);
+    }
   });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {

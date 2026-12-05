@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
@@ -297,6 +297,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const launcherApk = join(output, "Launcher.apk");
     const tree = yield* aaptManifestTree(launcherApk, { aapt });
     const contribution = yield* prepareProductContribution((features) => Effect.gen(function* () {
+      if (stage.target === "Pixel10a") yield* attempt(() => stageStallionVerifiedBoot(source, features));
       yield* writeLauncherPolicy(features, launcher.packageName, tree);
       yield* requireClockProduct(features);
       yield* writeSecureCameraOverlay(features, camera.source);
@@ -324,6 +325,38 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     return { staged: staged.evidence, product, launcherPolicy, claims: "staging only: not an image build, a boot, an update or acceptance" };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
+
+const mountOwners = new Map([
+  ["system", "vbmeta_system"], ["system_dlkm", "vbmeta_system"], ["system_ext", "vbmeta_system"], ["product", "vbmeta_system"],
+  ["vendor", "vbmeta_vendor"], ["vendor_dlkm", "vbmeta"], ["boot", "boot"], ["init_boot", "init_boot"],
+]);
+
+/** Stages the AVB board inputs and retains all non-AVB flags from the verified vendor and recovery mount tables. */
+export function stageStallionVerifiedBoot(sourceRoot: string, features: string) {
+  const output = join(features, "verified-boot");
+  cpSync(fileURLToPath(new URL("../aosp/signing/stallion", import.meta.url)), output, { recursive: true, errorOnExist: true, force: false });
+  appendFileSync(join(features, "product.mk"), "PRODUCT_ALLOWED_ANDROIDMK_FILES += vendor/alphaphone/brand/image-features/verified-boot/Android.mk\n");
+  const vendor = join(sourceRoot, "vendor/google_devices/stallion/proprietary");
+  const files = ["vendor/etc/fstab.zuma", "vendor/etc/fstab.zumapro", "vendor_ramdisk/system/etc/fstab.zuma",
+    "vendor_ramdisk/system/etc/fstab.zumapro", "recovery/system/etc/recovery.fstab"];
+  for (const source of files) {
+    const seen = new Set<string>();
+    const table = readFileSync(join(vendor, source), "utf8").split("\n").map((line) => {
+      const block = /^\s*([^#\s]+)\s/.exec(line)?.[1];
+      if (block === undefined) return line;
+      const part = basename(block);
+      const owner = mountOwners.get(part);
+      if (owner === undefined) return line;
+      if (!/,avb=vbmeta(?=,|\s|$)/.test(line)) throw new Error(`Unexpected AVB mount flags for ${block} in ${source}`);
+      seen.add(part);
+      return line.replace(/,avb=vbmeta(?=,|\s|$)/, `,avb=${owner}`);
+    });
+    if (seen.size !== mountOwners.size) throw new Error(`Incomplete AVB mount table in ${source}`);
+    const target = join(output, source);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, table.join("\n"), { flag: "wx" });
+  }
+}
 
 /** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
 export function writeTelephonyDefaults(output: string, packageName: string): string {
