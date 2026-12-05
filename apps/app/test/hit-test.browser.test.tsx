@@ -448,6 +448,72 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   }, 30_000);
 
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it('Uses signed-in messaging tabs without reading account or chat data (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
+    await page.viewport(390, 844);
+    for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
+      const disconnected = { ...scene(), phone: true };
+      const app = await openOver(fakeWorld(disconnected), only(`view:${view}`, "notice"), { world: disconnected, surface: { mode: "app", view } });
+      await expect.element(page.getByText(signIn, { exact: true })).toBeVisible();
+      expect(thinOffer()).toBeUndefined();
+      await app.close();
+    }
+
+    const telegram = { ...scene(), phone: true };
+    const tg = telegram.telegram;
+    tg.status = { ...tg.status, user: tg.me, auth: { ...tg.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 } };
+    const chat = "user:82", title = "Fixture confidential contact";
+    tg.chats = [{ chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 }];
+    const telegramApp = await openOver(fakeWorld(telegram), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
+    const contact = page.getByRole("button", { name: new RegExp(title) });
+    await expect.element(contact).toBeVisible();
+    const groups = page.getByRole("tab", { name: "Groups", exact: true });
+    expect(JSON.stringify(thinOffer())).not.toContain(title);
+    await actThin("Groups");
+    await expect.element(groups).toHaveAttribute("aria-selected", "true");
+    await expect.element(contact).not.toBeInTheDocument();
+    await actThin("All");
+    await expect.element(contact).toBeVisible();
+    expect(tg.sent).toEqual([]);
+    await telegramApp.close();
+
+    const slack = { ...scene(), phone: true };
+    const workspace = "Fixture confidential workspace";
+    slack.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: workspace, userId: "U1", userName: "fixtureOwner" }];
+    slack.slack.conversations.set("T1", [{
+      id: "C1", kind: "channel", name: "fixture-confidential-channel", title: "fixture-confidential-channel",
+      latestTs: "1700000100.000100", lastRead: "", counted: true, unread: 2, unreadAtLeast: false, mentions: 1, threadReplies: 0, muted: false,
+    }]);
+    await openOver(fakeWorld(slack), only("view:Slack", "notice"), { world: slack, surface: { mode: "app", view: "Slack" } });
+    const channel = page.getByRole("button", { name: /fixture-confidential-channel/ });
+    await expect.element(channel).toBeVisible();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["All", "Channels", "DMs"]);
+    expect(JSON.stringify(thinOffer())).not.toContain(workspace);
+    await actThin("DMs");
+    await expect.element(page.getByRole("tab", { name: "DMs", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect.element(channel).not.toBeInTheDocument();
+    await actThin("Channels");
+    await expect.element(channel).toBeVisible();
+  }, 30_000);
+
+  it('Withholds Wallet even during ordinary navigation and a transfer draft (spec/app/wallet/transfer.md, "Story: Send")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    world.wallet.custody = "ready";
+    await openOver(fakeWorld(world), only("view:Wallet", "notice"), { world, surface: { mode: "app", view: "Wallet" } });
+    const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
+    await expect.element(passes).toBeVisible();
+    expect(thinBridge()).toBeUndefined();
+    await passes.click();
+    await expect.element(passes).toHaveAttribute("aria-selected", "true");
+    expect(thinBridge()).toBeUndefined();
+    await page.getByRole("tab", { name: "Crypto", exact: true }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.element(page.getByRole("textbox", { name: "Recipient", exact: true })).toBeVisible();
+    expect(thinBridge()).toBeUndefined();
+    expect(world.wallet.operations).toEqual([]);
+  }, 30_000);
+
   // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
   it('Chooses a thin Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);

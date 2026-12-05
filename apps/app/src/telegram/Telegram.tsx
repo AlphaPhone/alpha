@@ -442,12 +442,14 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
     <Tabs value={activeValue} onValueChange={selectValue}>
       <TabsList
         aria-label="Chat filters"
+        data-alpha-thin-layer="telegram-chat-filters"
         className="-mx-4 w-[calc(100%+2rem)] touch-pan-x snap-x snap-proximity flex-nowrap gap-1.5 overflow-x-auto rounded-none bg-transparent px-3 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {PRIMARY_FILTERS.map((tab) => (
           <TabsTrigger
             key={tab.value}
             value={tab.value}
+            data-alpha-thin-control=""
             onClick={(event) => {
               event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
               const current = desk.shown.get().list.state.selected;
