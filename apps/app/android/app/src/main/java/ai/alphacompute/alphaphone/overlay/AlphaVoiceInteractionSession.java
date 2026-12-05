@@ -257,12 +257,21 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     final class CoreAssistVisit {
+        private volatile boolean admittedOwnedApp;
+
         boolean open() {
             return coreAssistVisit == this;
         }
 
-        boolean canDescribe() {
-            return open() && nativeScreen.foregroundAvailable();
+        boolean hasAdmittedOwnedApp() {
+            return admittedOwnedApp;
+        }
+
+        void observeForegroundPackage(String packageName) {
+            if (admittedOwnedApp && packageName != null && !packageName.isBlank()
+                && !packageName.equals(getContext().getPackageName())
+                && !AlphaFloatingOverlayController.isPermissionController(packageName)
+                && !AlphaNativeScreen.isOwnedScreenPackage(packageName)) admittedOwnedApp = false;
         }
 
         void describe(Consumer<AlphaNativeScreen.Description> reply) {
@@ -296,9 +305,13 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         }
         AssistStructure structure = state.getAssistStructure();
         ComponentName component = structure == null ? null : structure.getActivityComponent();
-        String ownedView = (!BuildConfig.ALPHA_CORE_HEADLESS || coreAssistVisit != null) && Build.VERSION.SDK_INT >= 33
+        CoreAssistVisit visit = coreAssistVisit;
+        String ownedView = (!BuildConfig.ALPHA_CORE_HEADLESS || visit != null) && Build.VERSION.SDK_INT >= 33
             ? nativeScreen.seeForeground(state.getActivityId(), component, state.getCount()) : null;
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
+                visit.admittedOwnedApp = ownedView != null || nativeScreen.isSignedOwnedActivity(component);
+            }
             if (ownedView != null) webViewPool.warmUp();
             return;
         }

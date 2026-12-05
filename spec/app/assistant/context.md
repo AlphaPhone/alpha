@@ -621,7 +621,9 @@ Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
-outcome in its answer.
+outcome in its answer. If an explicit named press or fill for an owned app
+cannot start because Core has no live offer during that Assist visit, Core
+says it cannot see the active app screen. Ordinary questions still go to chat.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every

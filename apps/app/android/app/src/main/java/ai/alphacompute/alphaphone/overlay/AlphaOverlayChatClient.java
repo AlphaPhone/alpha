@@ -57,6 +57,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final int MAX_CONTEXT_NODES = 24;
     private static final int MAX_CONTROL_OPS = 12;
     private static final long DEFAULT_LEASE_MS = 180_000L;
+    private static final int MAX_SCREEN_REQUEST_UNITS = 4_500;
+    private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
+        "(?i:press|tap|click) [\\p{Lu}\\p{Lt}\\p{Lo}\\p{N}].{0,119}"
+            + "|(?i:fill) [\\p{Lu}\\p{Lt}\\p{Lo}\\p{N}].{0,119}? (?i:with) \\S.*"
+    );
+    private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
 
     @FunctionalInterface
     interface SpeechDispatch {
@@ -75,7 +81,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         void read(Consumer<AlphaNativeScreen.Description> reply);
     }
 
-    record CoreScreenAccess(BooleanSupplier current, Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {}
+    record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp,
+        Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {}
 
     /** Callback receiving streamed assistant replies, voice transcripts, and control state updates. */
     public interface Listener {
@@ -356,23 +363,33 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AgentChannel channel = AgentService.channel();
             long epoch = channel.policy().servingEpoch();
             AlphaNativeScreen.Description description = seeScreen && notes != null ? readNotes(channel, epoch, notes) : null;
-            JSONObject payload;
             if (description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONObject shown = description.metadata().optJSONObject("screen");
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && !conversationRoom.isEmpty()
                     && coreScreen.current().getAsBoolean() && runCoreScreen(convId, prompt, speakReply, epoch, channel, coreScreen)) return;
-                payload = description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()
-                    ? new JSONObject().put("text", prompt).put("metadata", description.metadata())
-                    : existingTurnPayload(prompt, screen, seeScreen);
-            } else {
-                payload = existingTurnPayload(prompt, screen, seeScreen);
             }
+            String unavailable = missingOwnedScreenReply(prompt, coreScreen, seeScreen);
+            if (unavailable != null) {
+                if (speakReply) speakText(unavailable);
+                listener.onAssistantDone(unavailable, speakReply);
+                return;
+            }
+            JSONObject payload = description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()
+                ? new JSONObject().put("text", prompt).put("metadata", description.metadata())
+                : existingTurnPayload(prompt, screen, seeScreen);
             streamTurn(convId, payload.toString().getBytes(StandardCharsets.UTF_8), screen, speakReply, new StreamedReply(prompt));
         } catch (Exception failed) {
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
             listener.onAssistantError("Could not reach Alpha right now.");
         }
+    }
+
+    static String missingOwnedScreenReply(String prompt, CoreScreenAccess access, boolean seeScreen) {
+        if (access == null || !access.admittedOwnedApp().getAsBoolean() || prompt.length() > MAX_SCREEN_REQUEST_UNITS
+            || SCREEN_REQUEST_BREAK.matcher(prompt).find() || !NAMED_SCREEN_REQUEST.matcher(prompt).matches()) return null;
+        return seeScreen ? "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
+            : "Turn on See screen to use the app’s controls.";
     }
 
     private boolean runCoreScreen(String conversation, String prompt, boolean speakReply, long epoch, AgentChannel channel,

@@ -323,6 +323,10 @@ final class AlphaNativeScreen {
         return thin == null ? null : new App(component, thin.app().view(), Map.of());
     }
 
+    boolean isSignedOwnedActivity(ComponentName component) {
+        return component != null && appAt(component) != null && hasOwnerSignature(component);
+    }
+
     void show(int showFlags) {
         close();
         if (Build.VERSION.SDK_INT < 33 || (showFlags & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0) return;
@@ -615,8 +619,11 @@ final class AlphaNativeScreen {
 
     private boolean allowed(App app) {
         if (visibility == null || (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) return false;
-        return unlockedOwner() && !PasswordSurfaces.visible()
-            && AlphaIpcContract.hasCoreSignature(context, app.activity().getPackageName());
+        return unlockedOwner() && !PasswordSurfaces.visible() && hasOwnerSignature(app.activity());
+    }
+
+    private boolean hasOwnerSignature(ComponentName component) {
+        return AlphaIpcContract.hasCoreSignature(context, component.getPackageName());
     }
 
     private boolean unlockedOwner() {
