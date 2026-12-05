@@ -553,7 +553,8 @@ describe("Browser hit-test", () => {
     const approved = await prepare();
     try {
       expect(approved.bridge.commit(approved.nonce)).toBe("pending");
-      await expect.element(page.getByText("Contact change pending", { exact: true })).toBeInTheDocument();
+      const form = page.getByRole("form", { name: "New contact", exact: true });
+      await expect.element(form.getByText("Contact change pending", { exact: true })).toBeInTheDocument();
       expect(approved.bridge.status(approved.nonce)).toBe("pending");
       expect(saved()).toEqual([]);
     } finally {
