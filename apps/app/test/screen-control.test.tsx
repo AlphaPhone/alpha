@@ -196,6 +196,19 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(pressed).toEqual({ kind: "applied" });
       expect(clicks).toBe(1);
 
+      const timer = document.createElement("input");
+      timer.setAttribute("aria-label", "Timer label");
+      timer.maxLength = 4;
+      timer.value = "Tea";
+      page.querySelector("main")?.appendChild(timer);
+      const timerVisit = screenVisit(screenShown("clock", 1, false, true), "Fill Timer label");
+      const timerFill = { type: "screen_fill", label: "Timer label", value: "🚀🚀" } as const;
+      expect(await runtime.runPromise(screenAction({ ...timerFill, value: "🚀🚀x" }, owner, false, timerVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(timer.value).toBe("Tea");
+      expect(await runtime.runPromise(screenAction(timerFill, owner, false, timerVisit))).toEqual({ kind: "applied" });
+      expect(timer.value).toBe("🚀🚀");
+      timer.remove();
+
       page.setAttribute("inert", "");
       const whileCovered = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });

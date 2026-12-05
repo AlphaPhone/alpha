@@ -28,7 +28,8 @@ const away = "[inert]:not([data-screen-shown]),[aria-hidden='true'],[hidden]";
 const unseen = `${outside},${away},script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
 const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
-const typed = new Set(["", "text", "search", "email", "url", "tel", "number", "date", "time", "datetime-local", "month", "week"]);
+const textInputs = new Set(["", "text", "search", "email", "url", "tel"]);
+const typed = new Set([...textInputs, "number", "date", "time", "datetime-local", "month", "week"]);
 const pressed = new Set(["button", "submit", "reset", "image"]);
 const secretFill = /(?:^|\s)(?:(?:current-|new-)?password|one-time-code|cc-[^\s]+)(?:\s|$)/i;
 const outwardWords = /^(?:send|resend|call|video call|dial|answer|accept|join|pay|buy|purchase|order|post|publish|share|forward|transfer|approve|allow|grant|authorize|submit|place call|reply all|invite|subscribe|upgrade|check ?out|open in (?:browser|another browser|external)|choose browser|leave private|unlock|reveal|copy password|export|redeem|add funds|finish payment|continue to stripe|verify code|confirm (?:send|call|pay|purchase|order|transfer|submit|sign in|second factor))\b|\b(?:send|call|pay|purchase|transfer)\b/i;
@@ -475,6 +476,10 @@ export function fillElement(element: HTMLElement, value: string): boolean {
   const view = element.ownerDocument.defaultView;
   if (view === null) return false;
   if (element.getAttribute("aria-readonly") === "true" || ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.readOnly)) return false;
+  if (element instanceof HTMLTextAreaElement || (element instanceof HTMLInputElement && textInputs.has(element.type))) {
+    const length = element instanceof HTMLTextAreaElement ? value.replace(/\r\n?/g, "\n").length : value.length;
+    if (element.maxLength >= 0 && length > element.maxLength) return false;
+  }
   element.focus({ preventScroll: true });
   if (element instanceof HTMLSelectElement) {
     const option = Array.from(element.options).find((one) => sameWords(one.textContent ?? "", value) || one.value === value);
