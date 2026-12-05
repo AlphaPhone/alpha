@@ -1,5 +1,7 @@
 package ai.alphacompute.ipc;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,6 +15,9 @@ import org.json.JSONObject;
 
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
+    private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
+    private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
+    private static final byte[] CONTROL_RESUME_BODY = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
     private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.settings");
@@ -129,6 +134,19 @@ public final class AlphaSuitePolicy {
         AppRule rule = ruleForPackage(packageName);
         String normalized = normalizePath(rawPath);
         return rule != null && normalized != null && matchesPrefix(normalized, rule.agentRoutePrefixes());
+    }
+
+    public boolean isAgentUnaryRequestAllowed(
+        String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
+    ) {
+        if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalizePath(path))) {
+            return isKnownPackage(packageName)
+                && "POST".equals(method)
+                && CONTROL_LEASE_PATH.equals(path)
+                && !hasBodyDescriptor
+                && Arrays.equals(CONTROL_RESUME_BODY, inlineBody);
+        }
+        return isAgentRouteAllowed(packageName, path);
     }
 
     /** Whether {@code packageName} may invoke the Alpha Cloud route {@code rawPath}. */
@@ -300,7 +318,7 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
             Set.of("/api/health", "/api/status", "/api/notes/ask"), Set.of(), Set.of(), false);
-        put(rules, "os_overlay", null, "native", "ai.alphacompute.os.overlay",
+        put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
             Set.of("/api/health", "/api/status", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);

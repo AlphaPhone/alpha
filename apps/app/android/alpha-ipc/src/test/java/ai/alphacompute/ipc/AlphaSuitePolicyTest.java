@@ -113,6 +113,25 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isAgentRouteAllowed("com.example.untrusted", "/api/health"));
     }
 
+    @Test public void nativeOverlayCanResumeAnExistingTakeoverWithoutGrantingLeases() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        String overlay = "ai.alphacompute.os.overlay";
+        String lease = "/api/alpha/control/lease";
+        byte[] resume = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] grant = "{\"packageName\":\"org.mozilla.firefox\",\"maxOps\":3,\"durationMs\":20000}".getBytes(StandardCharsets.UTF_8);
+        byte[] denied = "{\"resumeTakeover\":false}".getBytes(StandardCharsets.UTF_8);
+        assertTrue(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, resume, false));
+        assertFalse(policy.isAgentRouteAllowed(overlay, lease));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, grant, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, denied, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, resume, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "GET", lease, resume, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease + "?extra=1", resume, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed("ai.alphacompute.os.settings", "POST", lease, resume, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed("com.example.untrusted", "POST", lease, resume, false));
+        assertTrue(policy.isAgentUnaryRequestAllowed(AlphaIpcContract.CORE_PACKAGE, "POST", lease, grant, false));
+    }
+
     @Test public void rejectsPathTraversalAndUnsafeCharacters() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         assertNull(AlphaSuitePolicy.normalizePath("/api/notes/../wallet"));

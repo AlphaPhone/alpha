@@ -121,7 +121,7 @@ public final class AlphaAgentBrokerService extends Service {
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_UNAUTHORIZED, "Caller signature rejected");
                 return;
             }
-            if (!policy.isAgentRouteAllowed(callingPkg, path)) {
+            if (!policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)) {
                 closeQuietly(bodyFd);
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Route not permitted for " + callingPkg);
                 return;

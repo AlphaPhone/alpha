@@ -306,7 +306,7 @@ class OverlayStateTest {
         val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1")
         assertEquals("POST", resumeFrame.method)
         assertEquals("/api/alpha/control/lease", resumeFrame.path)
-        assertTrue(JSONObject(resumeFrame.bodyUtf8).getBoolean("resumeTakeover"))
+        assertEquals("{\"resumeTakeover\":true}", resumeFrame.bodyUtf8)
 
         val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsStatusRequest("call-notif-1")
         assertEquals("GET", notifFrame.method)
