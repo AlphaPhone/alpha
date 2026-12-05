@@ -1066,9 +1066,10 @@ file.write_text(json.dumps(state))
     let buildAttempt = "1";
     let controller = sha;
     let signerProduct = sha;
-    const invoke = (...args: string[]) => execFileSync("python3", [place("../../scripts/ci/app_update_producer.py"), ...args], {
+    const python = (args: readonly string[]) => execFileSync("python3", args, {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, PIXEL_SOURCE: signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
+    const invoke = (...args: string[]) => python([place("../../scripts/ci/app_update_producer.py"), ...args]);
     const register = (run = "20", attempt = "1") => invoke("launcher-register", run, attempt).trim();
     const resume = () => invoke("launcher-resume", "30", "1");
     const manual = (): unknown => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
@@ -1173,7 +1174,7 @@ file.write_text(json.dumps(state))
     resume();
     expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
     const pixel = { ...run(60, "release-pixel", "workflow_dispatch"), display_title: "Pixel 10a release for launcher publication 40.1", status: "in_progress", conclusion: null };
-    const queue = () => invoke("launcher-queue-pixel");
+    const queue = () => python(["-c", "import os, sys; sys.path.insert(0, sys.argv[1]); import app_update_producer as p; p.queue_pixel(os.environ['GITHUB_RUN_ID'], identity_poll=0)", place("../../scripts/ci")]);
     const publishJob = { id: 71, name: "publish", run_attempt: 1, conclusion: "success", steps: [
       { number: 13, name: "Run actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4", status: "completed", conclusion: "success" },
     ] };
