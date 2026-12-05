@@ -1138,9 +1138,7 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "General", exact: true })).toBeVisible();
     await actThin("General");
     await expect.element(general).toBeVisible();
-    const displayLabel = thinOffer()?.controls.find(({ label }) => label.startsWith("Display"))?.label ?? "";
-    expect(displayLabel).toMatch(/^Display\b/);
-    await actThin(displayLabel);
+    await actThin("Display");
     await expect.element(page.getByRole("heading", { name: "Display", exact: true })).toBeVisible();
     const dark = page.getByRole("radio", { name: "Dark", exact: true });
     const larger = page.getByRole("button", { name: "115 percent", exact: true });
@@ -1182,8 +1180,7 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: "Back to General", exact: true }).click();
     await expect.element(general).toBeVisible();
     expect(thinBridge()?.perform(stale)).toBe("refused");
-    const displayAgain = thinOffer()?.controls.find(({ label }) => label.startsWith("Display"))?.label ?? "";
-    await actThin(displayAgain);
+    await actThin("Display");
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
     await actThin("Back to Settings");

@@ -75,7 +75,8 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
         </ListGroup>
       ) : null}
       <ListGroup>
-        <SettingsNavRow title="Display" icon={<Sun />} data-alpha-thin-control="settings-display" value={theme ? <span className="mr-1.5">{themes[theme]}</span> : undefined} onOpen={onOpen && (() => onOpen("display"))} {...at(0)} />
+        <SettingsNavRow title="Display" icon={<Sun />} data-alpha-thin-control="settings-display" data-screen-label="Display"
+          value={theme ? <span data-screen-value="" className="mr-1.5">{themes[theme]}</span> : undefined} onOpen={onOpen && (() => onOpen("display"))} {...at(0)} />
         <SettingsNavRow title="Notifications" icon={<Bell />} detail={alerts ? <SettingsReading reading={alerts} /> : undefined} onOpen={onOpen && (() => onOpen("notifications"))} {...at(2)} />
         {onPhone ? (
           <>
