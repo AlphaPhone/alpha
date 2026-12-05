@@ -471,6 +471,7 @@ const MAX_LOCAL_TOOLS_CHARS = 1600;
 const COMPACT_JOINER = "\n...\n";
 const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
 const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
+const HOST_CONTACT_KINDS = "\n\nCurrent contact reference kinds: ";
 const HOST_NOTE_SEPARATOR = "\n\nNote from the agent host, not the person:\n";
 const PROPOSE_DEVICE_ACTION = "PROPOSE_DEVICE_ACTION";
 const EXACT_SCREEN_CALL = "call_local_screen_";
@@ -611,6 +612,33 @@ function screenCommand(request: string, controls: readonly ScreenControl[]): Nam
   return value.trim() === "" ? undefined : { type: "screen_fill", label, value };
 }
 
+function exactScreenRequest(request: string): boolean {
+  return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request) && /^(?:press|tap|click|fill) .+/iu.test(request);
+}
+
+function contactReference({ placeholder, kind }: DeviceTurn["swapped"][number]): boolean {
+  return placeholder.startsWith("__ELIZA_CONTACT_") && (kind === "phone" || kind === "email");
+}
+
+function authenticatedScreenCommand(request: string, turn: DeviceTurn, controls: readonly ScreenControl[]): NamedScreenOperation | undefined {
+  const original = turn.message.content.text;
+  if (typeof original !== "string" || turn.ownerText !== original.trim() || !exactScreenRequest(original)) return undefined;
+  const command = screenCommand(original, controls);
+  if (original === request) return command;
+  if (command?.type !== "screen_fill" || /__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)) return undefined;
+  const prefix = original.slice(0, -command.value.length);
+  if (!request.startsWith(prefix)) return undefined;
+  const value = request.slice(prefix.length);
+  const swaps = getTrajectoryContext()?.secretSwapSession;
+  if (swaps === undefined || value.includes("__ELIZA_SECRET_")
+    || !turn.swapped.some((entry) => contactReference(entry) && value.includes(entry.placeholder))) return undefined;
+  try {
+    return swaps.restoreText(value, { failOnUnresolved: true }) === command.value ? { ...command, value } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | undefined): Promise<DeviceTurn | undefined> {
   const context = getTrajectoryContext();
   const id = validateUuid(context?.messageId ?? "");
@@ -622,8 +650,12 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
 
 function screenToolExchange(messages: LocalModelParams["messages"]) {
   const last = messages?.at(-1);
-  const afterCue = last?.role === "user" && typeof last.content === "string"
-    && last.content.startsWith(HOST_CUE_PREFIX) && last.content.endsWith(HOST_CUE_END);
+  const cue = last?.role === "user" && typeof last.content === "string" && last.content.startsWith(HOST_CUE_PREFIX)
+    ? last.content : "";
+  const contactsAt = cue.lastIndexOf(HOST_CONTACT_KINDS);
+  const bareCue = contactsAt < 0 ? cue : cue.slice(0, contactsAt);
+  const afterCue = bareCue.endsWith(HOST_CUE_END);
+  const contactKinds = afterCue && contactsAt >= 0 ? cue.slice(contactsAt + HOST_CONTACT_KINDS.length) : undefined;
   const tool = afterCue ? messages?.at(-2) : last;
   const answer = messages?.at(afterCue ? -3 : -2);
   if (tool?.role !== "tool" || tool.name !== PROPOSE_DEVICE_ACTION || typeof tool.toolCallId !== "string"
@@ -631,7 +663,7 @@ function screenToolExchange(messages: LocalModelParams["messages"]) {
     || !Array.isArray(answer.toolCalls) || answer.toolCalls.length !== 1) return undefined;
   const call = asRecord(answer.toolCalls[0]);
   return call.id === tool.toolCallId && call.name === PROPOSE_DEVICE_ACTION
-    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content } : undefined;
+    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content, contactKinds } : undefined;
 }
 
 async function completeExactScreenTool(
@@ -645,6 +677,10 @@ async function completeExactScreenTool(
   const sent = calls.get(turn);
   if (sent?.id !== exchange.id) return undefined;
   calls.delete(turn);
+  if (exchange.contactKinds !== undefined) {
+    const known = new Set(turn.swapped.filter(contactReference).map(({ placeholder, kind }) => `${placeholder}: ${kind}`));
+    if (!exchange.contactKinds.endsWith(".") || !exchange.contactKinds.slice(0, -1).split(", ").every((item) => known.has(item))) return undefined;
+  }
   const operation = turn.admit(asRecord(exchange.arguments).operation)?.operation;
   if (operation?.type !== sent.operation.type || operation.label !== sent.operation.label
     || (operation.type === "screen_fill" && (sent.operation.type !== "screen_fill" || operation.value !== sent.operation.value))) return undefined;
@@ -667,12 +703,12 @@ async function exactScreenTool(
   const proposals = tools.filter((tool) => tool.function.name === PROPOSE_DEVICE_ACTION);
   if (proposals.length !== 1) return undefined;
   const request = ownerPrefix(params.messages?.at(-1));
-  if (request.length > 4_500 || /[\r\n\u2028\u2029]/u.test(request) || !/^(?:press|tap|click|fill) .+/iu.test(request)) return undefined;
+  if (!exactScreenRequest(request)) return undefined;
   const turn = await liveDeviceTurn(runtime, params.signal);
-  if (turn?.message.content.text !== request || turn.ownerText !== request.trim()) return undefined;
+  if (turn === undefined) return undefined;
   const { screen } = readTurnContext(turn.message);
   if (screen === undefined) return undefined;
-  const command = screenCommand(request, screen.controls);
+  const command = authenticatedScreenCommand(request, turn, screen.controls);
   if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label) return undefined;

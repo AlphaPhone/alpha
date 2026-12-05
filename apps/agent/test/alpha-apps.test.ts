@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
 import { deviceOwner, deviceTurnPort } from "@elizaos/agent-host";
-import { runWithTrajectoryContext, stringToUuid, validateToolArgs, type AgentRuntime, type Memory } from "@elizaos/core";
+import { runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory } from "@elizaos/core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
@@ -1582,24 +1582,28 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
+            readonly view?: "notes" | "phone";
+            readonly secretSwapSession?: SecretSwapSession;
             readonly tools?: readonly { name: string; parameters: unknown }[];
-            readonly continuation?: { readonly result: unknown; readonly callId?: string; readonly operation?: unknown };
+            readonly continuation?: { readonly result: unknown; readonly callId?: string; readonly operation?: unknown; readonly hostCue?: string };
           } = {},
         ) => {
           const id = stringToUuid(`alpha-local-screen-turn-${++next}`);
-          const observation = { view: "notes", revision: next, sensitive: options.sensitive ?? false };
+          const view = options.view ?? "notes";
+          const observation = { view, revision: next, sensitive: options.sensitive ?? false };
           const metadata = { observation, screen: {
-            view: "notes", revision: next, controls: [...(options.displayed ?? controls)],
+            view, revision: next, controls: [...(options.displayed ?? controls)],
             text: "Press Unlisted\n- button \"Unlisted\"", truncated: false,
           } };
           const message = { agentId, entityId: ownerId, roomId, id, content: { text, metadata } };
           stored.set(id, { ...message, content: { text } });
           const headers = new Map([[capabilitiesHeader, "screen.control.v1"], ["signed-test-device", options.signed === false ? "no" : "yes"]]);
           const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
-          const run = () => runWithTrajectoryContext({ roomId, messageId: id }, async () => {
+          const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
+            const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
             const messages = [{
               role: "user",
-              content: `${options.shownPrefix ?? text}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
+              content: `${prefix}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
             }];
             const turn = {
               messages, tools: options.tools ?? [proposalTool], toolChoice: options.toolChoice ?? "auto",
@@ -1620,6 +1624,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
                 ...messages,
                 { role: "assistant", content: null, toolCalls: [toolCall] },
                 { role: "tool", name: call.name, toolCallId: toolCall.id, content: JSON.stringify(continuation.result) },
+                ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
               ],
             }, runtime);
           });
@@ -1664,6 +1669,52 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Single column view", { continuation: { result: { ...pending, data: { ...pending.data, awaitingUserInput: true } } } })).toMatchObject(inference);
         expect(emitted).toHaveLength(8);
         expect(inferred).toBe(14);
+
+        const phone = "+1 415 555 0102";
+        const ownerCommand = `Fill Phone with ${phone}`;
+        const secretSwapSession = new SecretSwapSession({ stableKey: roomId });
+        const phoneReference = secretSwapSession.substituteText(phone);
+        expect(phoneReference).toMatch(/^__ELIZA_CONTACT_/u);
+        const phoneDraft = { view: "phone", displayed: [
+          { role: "field", label: "Name" }, { role: "field", label: "Phone" }, { role: "button", label: "Cancel" },
+        ], secretSwapSession } as const;
+        const phoneFill = { type: "screen_fill", label: "Phone", value: phoneReference };
+        expect(await ask(ownerCommand, phoneDraft)).toMatchObject(proposal(phoneFill));
+        const fillPending = { ...pending, effects: [{ ...pending.effects[0], operation: "device.screen_fill" }] };
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        const cue = 'Note from the agent host, not the person: "I will prepare that action." was already sent to the person as progress. Do not repeat or paraphrase it. Go straight to the result, any blocker, or the question you need answered. The cue is not evidence that any work succeeded.';
+        const cueWithContactKinds = (reference: string) => `${cue}\n\nCurrent contact reference kinds: ${reference}: phone.`;
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(phoneReference) } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        const email = "ada@example.com";
+        const emailReference = secretSwapSession.substituteText(email);
+        expect(emailReference).toMatch(/^__ELIZA_CONTACT_/u);
+        expect(await ask(`Fill Search your notes with ${email}`, { secretSwapSession })).toMatchObject(proposal({
+          type: "screen_fill", label: "Search your notes", value: emailReference,
+        }));
+        expect(inferred).toBe(14);
+        expect(JSON.stringify(emitted.slice(8))).not.toContain(phone);
+        expect(JSON.stringify(emitted.slice(8))).not.toContain(email);
+
+        const stale = new SecretSwapSession().substituteText(phone);
+        const mismatched = secretSwapSession.substituteText("+1 415 555 0109");
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Phone with ${stale}` })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Phone with ${mismatched}` })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Name with ${phoneReference}` })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...phoneDraft, shownPrefix: `Fill Phone with ${phoneReference}` })).toMatchObject(inference);
+        const secret = "sk-notasecret-example-01234567890";
+        const credentials = new SecretSwapSession({ knownSecrets: { apiKey: secret } });
+        const credentialReference = credentials.substituteText(secret);
+        expect(credentialReference).toMatch(/^__ELIZA_SECRET_/u);
+        expect(await ask(`Fill Phone with ${secret}`, { ...phoneDraft, secretSwapSession: credentials })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, signed: false })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, sensitive: true })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, operation: { ...phoneFill, value: mismatched } } })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, callId: "call_local_screen_other" } })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(stale) } })).toMatchObject(inference);
       },
     );
   });
