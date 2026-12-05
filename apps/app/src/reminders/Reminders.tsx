@@ -47,7 +47,7 @@ import { AppBack, launcherFirstHeader, launcherInnerHeader, launcherTop } from "
 import { beginEditReminder, beginNewReminder } from "./editor.vibe";
 import { DeleteListDialog, ListEditorDialog } from "./ListEditorDialog.tsx";
 import { advanceDueDate, civilDayFromString, civilDayNumber, formatRelativeDue, quickDatePresets } from "./recurrence.ts";
-import { ReminderEditorPage } from "./ReminderEditorPage.tsx";
+import { ReminderEditorPage, reminderDraftLayer } from "./ReminderEditorPage.tsx";
 import {
   clearCompletedReminders,
   createReminderItem,
@@ -359,7 +359,7 @@ function RemindersOverview({
         ))}
       </section>
 
-      <div className="flex items-center justify-between pt-1" data-alpha-thin-layer="reminders-lists">
+      <div className="flex items-center justify-between pt-1">
         <h2 className="text-sm font-semibold tracking-caps text-muted-foreground uppercase">My Lists</h2>
         <Button type="button" variant="ghost" size="sm" className="min-h-11" data-alpha-thin-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
           <Plus aria-hidden className="size-4.5" />
@@ -617,6 +617,11 @@ function RemindersHeader({
   readonly onClearCompleted: () => void;
   readonly onNewReminder: () => void;
 }) {
+  const newReminder = (
+    <Button type="button" variant="ghost" size="icon" aria-label="New reminder" data-alpha-thin-control={reminderDraftLayer} disabled={!canCreateItem} onClick={onNewReminder}>
+      <Plus />
+    </Button>
+  );
   if (drilledIn && !searching) {
     return (
       <AppHeader
@@ -629,6 +634,7 @@ function RemindersHeader({
             variant="ghost"
             size="icon"
             aria-label="Back"
+            data-alpha-thin-control="reminders-lists"
             className="rounded-lg"
             disabled={!canLeave}
             onClick={onLeave}
@@ -647,9 +653,7 @@ function RemindersHeader({
           onSelectPriority={onSelectPriority}
           onClearCompleted={onClearCompleted}
         />
-        <Button type="button" variant="ghost" size="icon" aria-label="New reminder" disabled={!canCreateItem} onClick={onNewReminder}>
-          <Plus />
-        </Button>
+        {newReminder}
       </AppHeader>
     );
   }
@@ -659,9 +663,7 @@ function RemindersHeader({
       className={cn("shrink-0", launcherFirstHeader)}
       leading={<AppBack alpha={alpha} firstPage />}
     >
-      <Button type="button" variant="ghost" size="icon" aria-label="New reminder" disabled={!canCreateItem} onClick={onNewReminder}>
-        <Plus />
-      </Button>
+      {newReminder}
     </AppHeader>
   );
 }
@@ -750,6 +752,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   );
   const activeView = state.view;
   const drilledIn = activeView.tag !== "Overview";
+  const listLayer = drilledIn ? "reminders-items" : "reminders-lists";
   const todayStr = quickDatePresets(nowMs).today;
   const searching = searchQuery.trim() !== "";
   const activeList = activeView.tag === "CustomList"
@@ -835,6 +838,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       <ReminderEditorPage
         runtime={runtime}
         lists={snapshot.lists}
+        returnLayer={listLayer}
         canDelete={state.selectedId === 0 || offersDeleteItem(state, state.selectedId)}
         onSave={handleSaveDraft}
         onDelete={handleDeleteItem}
@@ -844,7 +848,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
 
   return (
     <>
-      <section aria-label="Reminders" className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
+      <section aria-label="Reminders" data-alpha-thin-layer={listLayer} className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
         <RemindersHeader
           alpha={alpha}
           drilledIn={drilledIn}

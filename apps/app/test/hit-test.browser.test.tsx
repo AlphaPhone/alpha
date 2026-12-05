@@ -522,6 +522,83 @@ describe("Browser hit-test", () => {
     expect(reminderLists()).toEqual(originals);
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Works the thin reminder task draft (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
+    await page.viewport(412, 915);
+    const world = { ...scene(), phone: true };
+    const privateList = "Confidential packing";
+    world.reminders.lists.push({ id: "private", name: privateList, color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now });
+    await openOver(fakeWorld(world), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } });
+    const openDraft = page.getByRole("button", { name: "New reminder", exact: true });
+    await expect.element(openDraft).toBeEnabled();
+    await expect.poll(() => thinOffer()?.layer).toBe("reminders-lists");
+    expect(JSON.stringify(thinOffer())).not.toContain(privateList);
+    await actThin("New reminder");
+
+    const form = page.getByRole("main", { name: "New reminder", exact: true });
+    const titleField = form.getByRole("textbox", { name: "Title", exact: true });
+    const notesField = form.getByRole("textbox", { name: "Notes", exact: true });
+    const title = "Pack before the train";
+    const notes = "Put passport in the front pocket";
+    await actThin("Title", title);
+    await actThin("Notes", notes);
+    await expect.element(titleField).toHaveValue(title);
+    await expect.element(notesField).toHaveValue(notes);
+    await actThin("Date");
+    await actThin("Due date", "2026-12-15");
+    await expect.element(form.getByLabelText("Due date", { exact: true })).toHaveValue("2026-12-15");
+    await actThin("Time");
+    await actThin("Due time", "14:30");
+    await expect.element(form.getByLabelText("Due time", { exact: true })).toHaveValue("14:30");
+
+    await actThin("Repeat");
+    const repeat = page.getByRole("main", { name: "Repeat", exact: true });
+    await expect.element(repeat.getByRole("button", { name: "Weekends", exact: true })).toBeVisible();
+    await actThin("Weekends");
+    await expect.element(form.getByText("Weekends", { exact: true })).toBeVisible();
+    await actThin("Repeat");
+    await expect.element(repeat.getByRole("button", { name: "Weekends", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await actThin("Back");
+
+    await actThin("Alert");
+    await actThin("15 minutes before");
+    await expect.element(form.getByText("15 minutes before", { exact: true })).toBeVisible();
+    await actThin("Priority");
+    await actThin("High");
+    await expect.element(form.getByText("High", { exact: true })).toBeVisible();
+    await actThin("List");
+    const lists = page.getByRole("main", { name: "List", exact: true });
+    await expect.element(lists.getByRole("button", { name: privateList, exact: true })).toBeVisible();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    await actThin("Back");
+    await expect.element(titleField).toHaveValue(title);
+    const capture = thinBridge()?.read();
+    expect(JSON.stringify(capture)).not.toMatch(/Confidential packing|Pack before the train|front pocket/u);
+    expect(capture?.offer?.controls.find(({ label }) => label === "Save")).toEqual({ label: "Save", role: "button", consequence: "outward" });
+    expect(capture?.reviewOffer).toBeUndefined();
+    const oldTitle = capture?.offer?.controls.find(({ label }) => label === "Title")?.id ?? "";
+    expect(oldTitle).not.toBe("");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.element(openDraft).toBeVisible();
+    await openDraft.click();
+    await expect.element(titleField).toBeVisible();
+    expect(thinBridge()?.perform(oldTitle, "Stale draft")).toBe("refused");
+    await expect.element(titleField).toHaveValue("");
+    await actThin("Back");
+    await expect.element(openDraft).toBeVisible();
+
+    await page.getByRole("button", { name: `${privateList} 0`, exact: true }).click();
+    await expect.poll(() => thinOffer()?.layer).toBe("reminders-items");
+    expect(JSON.stringify(thinOffer())).not.toContain(privateList);
+    await actThin("New reminder");
+    await expect.element(titleField).toHaveValue("");
+    await actThin("Back");
+    expect(thinOffer()?.layer).toBe("reminders-items");
+    await actThin("Back");
+    expect(thinOffer()?.layer).toBe("reminders-lists");
+    expect(world.reminders.items).toEqual([]);
+  }, 30_000);
+
   it('Reviews Create for the current thin Files draft (spec/app/files/index.md, "An approved new folder is created once in the exact parent shown on the approval")', async () => {
     await page.viewport(390, 844);
     const library = { ...scene(), phone: true };

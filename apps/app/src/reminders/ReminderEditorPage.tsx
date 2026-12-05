@@ -15,6 +15,8 @@ import { EditorDraftShelf, type ReminderEditorFields, RemindersNowShelf, type Re
 import { REPEAT_LABELS } from "./visuals.tsx";
 
 type Choice = { readonly value: string; readonly label: string };
+type ChoicePage = Exclude<EditorPage, "FormPage">;
+type PublicChoices = Readonly<Record<Exclude<ChoicePage, "ListPage">, string>>;
 
 const ALERT_CHOICES: readonly Choice[] = [
   { value: "none", label: "No alert" },
@@ -34,24 +36,36 @@ const PRIORITY_CHOICES: readonly { readonly value: ReminderPriority; readonly la
 
 const REPEAT_CHOICES: readonly Choice[] = reminderRecurrences.map((value) => ({ value, label: REPEAT_LABELS[value] }));
 
-const PAGE_TITLES: Readonly<Record<Exclude<EditorPage, "FormPage">, string>> = {
+const PAGE_TITLES: Readonly<Record<ChoicePage, string>> = {
   RepeatPage: "Repeat",
   AlertPage: "Alert",
   ListPage: "List",
   PriorityPage: "Priority",
 };
 
+export const reminderDraftLayer = "reminders-task-draft";
+
+const EDITOR_LAYERS: Readonly<Record<EditorPage, string>> = {
+  FormPage: reminderDraftLayer,
+  RepeatPage: "reminders-task-repeat",
+  AlertPage: "reminders-task-alert",
+  ListPage: "reminders-task-list",
+  PriorityPage: "reminders-task-priority",
+};
+
 const alertValue = (fields: ReminderEditorFields) => (fields.alertMinutes === null ? "none" : String(fields.alertMinutes));
 const labelOf = (choices: readonly Choice[], value: string) => choices.find((choice) => choice.value === value)?.label ?? "";
+const choiceWitness = (choices: PublicChoices) => JSON.stringify(choices);
 
 const backButton = "rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full";
 const innerPage = "in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))] in-data-[alpha-launcher]:[&>header]:min-h-14 in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:pr-4";
 
-function ChoiceList({ choices, value, disabled, onChoose }: {
+function ChoiceList({ choices, value, disabled, onChoose, expected }: {
   readonly choices: readonly Choice[];
   readonly value: string;
   readonly disabled: boolean;
   readonly onChoose: (value: string) => void;
+  readonly expected?: (value: string) => string;
 }) {
   return (
     <ListGroup>
@@ -60,6 +74,8 @@ function ChoiceList({ choices, value, disabled, onChoose }: {
           key={choice.value}
           title={choice.label}
           aria-pressed={choice.value === value}
+          data-alpha-thin-control={expected === undefined ? undefined : EDITOR_LAYERS.FormPage}
+          data-alpha-thin-ready={expected?.(choice.value)}
           disabled={disabled}
           trailing={choice.value === value ? <Check aria-hidden className="text-primary" /> : undefined}
           onClick={() => onChoose(choice.value)}
@@ -79,7 +95,7 @@ function SwitchRow({ id, title, detail, checked, disabled, onCheckedChange }: {
 }) {
   return (
     <ListRow asChild title={title} detail={detail} disabled={disabled}
-      trailing={<Switch id={id} aria-label={title} aria-description={detail} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />}>
+      trailing={<Switch id={id} aria-label={title} aria-description={detail} data-alpha-thin-control="" checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />}>
       <label htmlFor={id} />
     </ListRow>
   );
@@ -89,12 +105,14 @@ function SwitchRow({ id, title, detail, checked, disabled, onCheckedChange }: {
 export function ReminderEditorPage({
   runtime,
   lists,
+  returnLayer,
   canDelete,
   onSave,
   onDelete,
 }: {
   readonly runtime: ManagedRuntime.ManagedRuntime<Editor.Machine | EditorDraftShelf | RemindersNowShelf | RemindersShelf | KeyValueStore.KeyValueStore, unknown>;
   readonly lists: readonly ReminderListRecord[];
+  readonly returnLayer: "reminders-lists" | "reminders-items";
   readonly canDelete: boolean;
   readonly onSave: () => void;
   readonly onDelete: (itemId: string) => Promise<void> | void;
@@ -111,6 +129,7 @@ export function ReminderEditorPage({
   const canSaveDraft = can({ type: "save" }) && fields.title.trim() !== "";
   const conflicted = can({ type: "keepMine" }) || can({ type: "takeSaved" });
   const listChoices: readonly Choice[] = lists.map((list) => ({ value: list.id, label: list.name }));
+  const publicChoices: PublicChoices = { RepeatPage: fields.recurrence, AlertPage: alertValue(fields), PriorityPage: fields.priority };
 
   const patch = (next: Partial<ReminderEditorFields>) => {
     if (canEdit) void runtime.runPromise(updateEditorDraft(next));
@@ -131,13 +150,15 @@ export function ReminderEditorPage({
     title,
     detail: true,
     className: innerPage,
+    "data-alpha-thin-layer": EDITOR_LAYERS[page],
+    "data-alpha-thin-ready": page === "FormPage" ? choiceWitness(publicChoices) : undefined,
     actions,
-    leading: <Button variant="ghost" size="icon" aria-label="Back" className={backButton} disabled={!canBack} onClick={() => void back()}><ChevronLeft aria-hidden /></Button>,
+    leading: <Button variant="ghost" size="icon" aria-label="Back" data-alpha-thin-control={page === "FormPage" ? returnLayer : EDITOR_LAYERS.FormPage} className={backButton} disabled={!canBack} onClick={() => void back()}><ChevronLeft aria-hidden /></Button>,
   });
 
   if (page !== "FormPage") {
     const choices = page === "RepeatPage" ? REPEAT_CHOICES : page === "AlertPage" ? ALERT_CHOICES : page === "ListPage" ? listChoices : PRIORITY_CHOICES;
-    const value = page === "RepeatPage" ? fields.recurrence : page === "AlertPage" ? alertValue(fields) : page === "ListPage" ? fields.listId : fields.priority;
+    const value = page === "ListPage" ? fields.listId : publicChoices[page];
     const choose = (picked: string) => {
       switch (page) {
         case "RepeatPage": {
@@ -160,7 +181,8 @@ export function ReminderEditorPage({
     };
     return (
       <Screen {...header(PAGE_TITLES[page])}>
-        <ChoiceList choices={choices} value={value} disabled={!canEdit} onChoose={choose} />
+        <ChoiceList choices={choices} value={value} disabled={!canEdit} onChoose={choose}
+          expected={page === "ListPage" ? undefined : (picked) => choiceWitness({ ...publicChoices, [page]: picked })} />
       </Screen>
     );
   }
@@ -170,13 +192,13 @@ export function ReminderEditorPage({
   const timed = fields.dueMinute !== null;
   const title = fields.itemId === null ? "New reminder" : "Edit reminder";
   const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
-  const setting = (to: Exclude<EditorPage, "FormPage">, value: string) => (
-    <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]}
+  const setting = (to: ChoicePage, value: string) => (
+    <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-thin-control={EDITOR_LAYERS[to]}
       disabled={!can({ type: "openPage", page: to })} trailing={<><span data-screen-value="">{value}</span><ChevronRight aria-hidden /></>} onClick={() => open(to)} />
   );
   return (
     <Screen role="group" aria-label={title} {...header(title, <Button key={draftRevision} size="sm"
-      data-consequence="outward" disabled={!canSaveDraft} onClick={onSave}>Save</Button>)}>
+      data-alpha-thin-control="" data-consequence="outward" disabled={!canSaveDraft} onClick={onSave}>Save</Button>)}>
       {conflicted ? (
         <Alert variant="warn" role="status">
           <div className="flex flex-col gap-2">
@@ -194,8 +216,8 @@ export function ReminderEditorPage({
       ) : null}
 
       <div className="flex flex-col gap-2.5 rounded-tile bg-card p-3">
-        <Input aria-label="Title" disabled={!canEdit} value={fields.title} placeholder="Title" onChange={(event) => patch({ title: event.target.value })} />
-        <Textarea aria-label="Notes" rows={2} disabled={!canEdit} value={fields.notes} placeholder="Notes" onChange={(event) => patch({ notes: event.target.value })} />
+        <Input aria-label="Title" data-alpha-thin-control="" disabled={!canEdit} value={fields.title} placeholder="Title" onChange={(event) => patch({ title: event.target.value })} />
+        <Textarea aria-label="Notes" data-alpha-thin-control="" rows={2} disabled={!canEdit} value={fields.notes} placeholder="Notes" onChange={(event) => patch({ notes: event.target.value })} />
       </div>
 
       <ListGroup>
@@ -210,7 +232,7 @@ export function ReminderEditorPage({
         />
         {dated ? (
           <div className="px-4 pb-3">
-            <Input type="date" aria-label="Due date" disabled={!canEdit} value={fields.dueDate ?? today} onChange={(event) => { if (event.target.value) patch({ dueDate: event.target.value }); }} />
+            <Input type="date" aria-label="Due date" data-alpha-thin-control="" disabled={!canEdit} value={fields.dueDate ?? today} onChange={(event) => { if (event.target.value) patch({ dueDate: event.target.value }); }} />
           </div>
         ) : null}
         <SwitchRow
@@ -223,7 +245,7 @@ export function ReminderEditorPage({
         />
         {timed ? (
           <div className="px-4 pb-3">
-            <Input type="time" aria-label="Due time" disabled={!canEdit} value={minuteToInputTime(fields.dueMinute)} onChange={(event) => { const minute = inputTimeToMinute(event.target.value); if (minute !== null) patch({ dueMinute: minute }); }} />
+            <Input type="time" aria-label="Due time" data-alpha-thin-control="" disabled={!canEdit} value={minuteToInputTime(fields.dueMinute)} onChange={(event) => { const minute = inputTimeToMinute(event.target.value); if (minute !== null) patch({ dueMinute: minute }); }} />
           </div>
         ) : null}
         {dated ? (
