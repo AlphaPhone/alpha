@@ -1,10 +1,14 @@
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
 import photosArea from "../src/photos/index.tsx";
 import { button, closeAll, coverLifted, only, open, press, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -30,9 +34,8 @@ function seenOf(element: Element | null | undefined) {
 const viewer = () => document.querySelector("[data-alpha-subview=photos-viewer]");
 
 /** Alpha at 412 by 915 with Photos open on `name`, from the launcher or as an app of its own, with a video in the place of the first photo. */
-async function viewing(name: string, launcher: boolean) {
+async function viewing(name: string, launcher: boolean, world = { ...scene(), phone: true }) {
   await page.viewport(412, 915);
-  const world = { ...scene(), phone: true };
   if (launcher) world.settings.roles = world.settings.roles.map((r) => ({ ...r, held: r.role === "home" ? true : r.held }));
   const poster = world.photos.rows[0]?.image ?? "";
   world.photos.rows[0] = {
@@ -49,7 +52,7 @@ async function viewing(name: string, launcher: boolean) {
     date: 1795400500000,
     revision: "rev-video-9",
   };
-  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  const { alpha } = await open(world, world.image ? only("home", "view:Photos", "notice", "assistant") : only("home", "view:Photos", "notice"));
   const runtime = photosArea.runtime(alpha);
   await coverLifted(alpha);
   await expect.poll(() => button("Photos")).toBeDefined();
@@ -105,4 +108,68 @@ it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look 
 it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {
   await viewing("Camera.jpg", false);
   expect([document.querySelector("main")?.hasAttribute("data-alpha-launcher"), ...backAndTitle()]).toEqual([false, { top: 0, left: 8, width: 52, height: 52 }, 62]);
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha to name an album from the viewer (spec/app/photos/index.md, "Story: Change albums from what I am looking at")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  world.photos.albums.push({ id: "album-outdoors", name: "Outdoor walks", revision: "1", count: 0, memberIds: [] });
+  const albumName = "Weekend photos";
+  const review = textReview(world.notes.owner, "open-album-name", { type: "screen_press", label: "New album" });
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const { alpha } = await viewing("Camera.jpg", true, world);
+  const asking = assistant.runtime(alpha);
+  await setAskFirst(alpha, false);
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Photos");
+
+  await page.getByRole("button", { name: "Photo actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Add to album", exact: true }).click();
+  const chooser = page.getByRole("dialog", { name: "Add to album", exact: true });
+  const draft = page.getByRole("dialog", { name: "New album", exact: true });
+  const name = draft.getByRole("textbox", { name: "Album name", exact: true });
+  const send = async (label: "Add to album" | "New album", prompt: string, action: () => readonly unknown[]) => {
+    const layer = page.getByRole("dialog", { name: label, exact: true });
+    const openConversation = layer.getByRole("button", { name: "Open conversation", exact: true });
+    if (openConversation.query() !== null) await openConversation.click();
+    await layer.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
+    world.ask.nextReplyChunks = ["I can help with this album."];
+    world.ask.nextActions = action;
+    await layer.getByRole("button", { name: "Send", exact: true }).click();
+  };
+  const propose = (id: string, operation: Parameters<typeof alsoPending>[2]) => () => {
+    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+    return [directProposal(id)];
+  };
+  await expect.element(chooser.getByRole("button", { name: "Outdoor walks", exact: true })).toBeVisible();
+  await send("Add to album", "Press New album", () => bindDirect(world, review));
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-album-name" })]);
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Add to album", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Outdoor walks", role: "button", consequence: "outward" }),
+    expect.objectContaining({ label: "New album", role: "button" }),
+  ]) } });
+
+  await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  await expect.element(name).toHaveValue("");
+  await send("New album", `Fill Album name with ${albumName}`, propose("fill-album-name", { type: "screen_fill", label: "Album name", value: albumName }));
+  await deviceReceipts(alpha, review).toEqual([
+    expect.objectContaining({ outcome: "applied", operationId: "open-album-name" }),
+    expect.objectContaining({ outcome: "applied", operationId: "fill-album-name" }),
+  ]);
+  await expect.element(name).toHaveValue(albumName);
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", layer: "New album", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Album name", role: "field" }),
+    expect.objectContaining({ label: "Save", role: "button", consequence: "outward" }),
+  ]) } });
+  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Outdoor walks" })]));
+
+  await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  await send("New album", "Press Save", propose("review-new-album", { type: "screen_press", label: "Save" }));
+  const approve = draft.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(draft.getByText(`Album name: ${albumName}`, { exact: false })).toBeVisible();
+  await draft.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect.element(approve).not.toBeInTheDocument();
+  await expect.element(name).toHaveValue(albumName);
+  expect(world.photos.albums.map(({ name, count }) => [name, count])).toEqual([["Outdoor walks", 0]]);
 });

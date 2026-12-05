@@ -239,8 +239,8 @@ function AlbumNameSheet({ title, start, outcome, can, save, cancel }: {
   const [name, setName] = useState(start);
   const albumName = { type: "saveAlbum", name: name.trim(), letters: Array.from(name.trim()).length } satisfies Event;
   return (
-    <SheetContent title={title}
-      actions={<><Button variant="secondary" onClick={cancel}>Cancel</Button><Button disabled={!can(albumName)} onClick={() => save(albumName)}>Save</Button></>}>
+    <SheetContent withAskAlpha title={title}
+      actions={<><Button variant="secondary" onClick={cancel}>Cancel</Button><Button data-consequence="outward" disabled={!can(albumName)} onClick={() => save(albumName)}>Save</Button></>}>
       {outcome && <Alert className="mb-3">{outcome}</Alert>}
       <form noValidate onSubmit={(event) => { event.preventDefault(); if (can(albumName)) save(albumName); }}>
         <Input aria-label="Album name" maxLength={80} value={name} onChange={(event) => setName(event.currentTarget.value)} />
@@ -410,7 +410,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     }
   }
   const customAlbumRows = [...content.albums].flatMap(([number, card]) => card.owned && owner({ type: "addTo", album: number })
-    ? [<ListRow key={number} title={card.title} leading={<Folder />} onClick={() => talk({ type: "addTo", album: number })} />] : []);
+    ? [<ListRow key={number} title={card.title} leading={<Folder />} data-consequence="outward" onClick={() => talk({ type: "addTo", album: number })} />] : []);
   const cancelSelection = () => inTrash ? binTalk({ type: "endSelect" }) : talk({ type: "endSelect" });
   const inner = Boolean(selection) || inTrash || album !== undefined;
   const header = <AppHeader title={title} detail={inner} className={cn("shrink-0", inner ? launcherInnerHeader : launcherFirstHeader)}
@@ -509,7 +509,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         {dialog === "NewAlbum" || dialog === "RenameAlbum"
           ? <AlbumNameSheet key={dialog === "RenameAlbum" ? `rename-${state.album}` : "new"} title={dialog === "NewAlbum" ? "New album" : "Rename album"}
               start={dialog === "RenameAlbum" ? album?.title ?? "" : ""} outcome={albumOutcome} can={owner} save={talk} cancel={() => talk({ type: "closeDialog" })} />
-          : <SheetContent title="Add to album"
+          : <SheetContent withAskAlpha title="Add to album"
               actions={owner({ type: "newAlbum" }) && <Button variant="secondary" onClick={() => talk({ type: "newAlbum" })}><Plus />New album</Button>}>
               {albumOutcome && <Alert className="mb-3">{albumOutcome}</Alert>}
               {customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}

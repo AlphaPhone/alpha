@@ -885,6 +885,10 @@ pure def sometimesWaitingForReadBack(s: Photos): bool = s.job.request.outcome ==
 > over the album I am looking at or the photos I selected, and to change
 > exactly those.
 
+Ask Alpha is available in the album chooser and the name sheet. It can
+open New album and fill Album name. Saving that name or choosing an
+existing album to add photos to requires the owner's review.
+
 ### A new album opens over the Albums tab or from "Add to album"; Rename and Delete open over the album showing; "Add to album" opens over a selection
 
 ```quint
