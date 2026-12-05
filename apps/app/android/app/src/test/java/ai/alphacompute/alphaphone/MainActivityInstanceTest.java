@@ -6,7 +6,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.view.View;
 import android.webkit.WebView;
@@ -36,7 +39,10 @@ public final class MainActivityInstanceTest {
   int endedWebViewCalls;
   int finishedCount;
   int finishedAndRemovedCount;
+  int webViewRecoveryRestartCalls;
   WebView stubWebView;
+  PackageInfo stubSelfPackage;
+  PackageInfo stubWebViewPackage;
   final List<Intent> receivedIntents = new ArrayList<>();
 
   TestMainActivity(int taskId, boolean homeTask) {
@@ -75,6 +81,22 @@ public final class MainActivityInstanceTest {
   @Override @SuppressWarnings("unchecked") public <T extends View> T findViewById(int id) {
    if (id == com.getcapacitor.android.R.id.webview && stubWebView != null) return (T) stubWebView;
    return null;
+  }
+
+  @Override PackageInfo currentWebViewPackage() {
+   return stubWebViewPackage;
+  }
+
+  @Override PackageInfo selfPackageInfo() {
+   return stubSelfPackage;
+  }
+
+  @Override SharedPreferences webViewRecoveryPrefs() {
+   return RuntimeEnvironment.getApplication().getSharedPreferences("alpha_webview_recovery", Context.MODE_PRIVATE);
+  }
+
+  @Override void scheduleWebViewRecoveryRestart() {
+   webViewRecoveryRestartCalls++;
   }
  }
 
@@ -123,6 +145,17 @@ public final class MainActivityInstanceTest {
   setLivePage(null);
   setField(null, "handoffUnavailable", false);
   setField(null, "unansweredFrontStarts", 0);
+  RuntimeEnvironment.getApplication()
+    .getSharedPreferences("alpha_webview_recovery", Context.MODE_PRIVATE)
+    .edit().clear().commit();
+ }
+
+ private static PackageInfo pkg(String name, long versionCode, long lastUpdateTime) {
+  PackageInfo info = new PackageInfo();
+  info.packageName = name;
+  info.setLongVersionCode(versionCode);
+  info.lastUpdateTime = lastUpdateTime;
+  return info;
  }
 
  @Test public void homeTaskStartMatchesHomeWithOptionalDefaultCategory() {
@@ -242,5 +275,90 @@ public final class MainActivityInstanceTest {
 
   activity.endWebView();
   assertEquals(0, container.getChildCount());
+ }
+
+ @Test public void missingBridgeWithInstalledWebViewRestartsOncePerUpdateTuple() {
+  PackageInfo self = pkg("ai.alphacompute.alphaphone", 1383L, 1_000L);
+  PackageInfo webView = pkg("com.android.webview", 763221801L, 2_000L);
+
+  TestMainActivity first = new TestMainActivity(10, true);
+  first.stubSelfPackage = self;
+  first.stubWebViewPackage = webView;
+  assertTrue(first.recoverStaleWebViewIfInstalled());
+  assertEquals(1, first.webViewRecoveryRestartCalls);
+
+  TestMainActivity second = new TestMainActivity(11, true);
+  second.stubSelfPackage = self;
+  second.stubWebViewPackage = webView;
+  assertFalse(second.recoverStaleWebViewIfInstalled());
+  assertEquals(0, second.webViewRecoveryRestartCalls);
+ }
+
+ @Test public void nextAppOrWebViewUpdateReArmsOneShotWebViewRecovery() {
+  PackageInfo v1383 = pkg("ai.alphacompute.alphaphone", 1383L, 1_000L);
+  PackageInfo v1387 = pkg("ai.alphacompute.alphaphone", 1387L, 3_000L);
+  PackageInfo webViewOld = pkg("com.android.webview", 763221801L, 2_000L);
+  PackageInfo webViewNew = pkg("com.android.webview", 763221900L, 4_000L);
+
+  TestMainActivity first = new TestMainActivity(10, true);
+  first.stubSelfPackage = v1383;
+  first.stubWebViewPackage = webViewOld;
+  assertTrue(first.recoverStaleWebViewIfInstalled());
+  assertEquals(1, first.webViewRecoveryRestartCalls);
+
+  TestMainActivity afterOta = new TestMainActivity(11, true);
+  afterOta.stubSelfPackage = v1387;
+  afterOta.stubWebViewPackage = webViewOld;
+  assertTrue(afterOta.recoverStaleWebViewIfInstalled());
+  assertEquals(1, afterOta.webViewRecoveryRestartCalls);
+  assertFalse(afterOta.recoverStaleWebViewIfInstalled());
+  assertEquals(1, afterOta.webViewRecoveryRestartCalls);
+
+  TestMainActivity afterWebViewUpdate = new TestMainActivity(12, true);
+  afterWebViewUpdate.stubSelfPackage = v1387;
+  afterWebViewUpdate.stubWebViewPackage = webViewNew;
+  assertTrue(afterWebViewUpdate.recoverStaleWebViewIfInstalled());
+  assertEquals(1, afterWebViewUpdate.webViewRecoveryRestartCalls);
+  assertFalse(afterWebViewUpdate.recoverStaleWebViewIfInstalled());
+  assertEquals(1, afterWebViewUpdate.webViewRecoveryRestartCalls);
+ }
+
+ @Test public void missingBridgeWithoutInstalledWebViewProviderNeverRestarts() {
+  TestMainActivity missing = new TestMainActivity(10, true);
+  missing.stubSelfPackage = pkg("ai.alphacompute.alphaphone", 1383L, 1_000L);
+  missing.stubWebViewPackage = null;
+  assertFalse(missing.recoverStaleWebViewIfInstalled());
+  assertEquals(0, missing.webViewRecoveryRestartCalls);
+
+  TestMainActivity blankName = new TestMainActivity(11, true);
+  blankName.stubSelfPackage = pkg("ai.alphacompute.alphaphone", 1383L, 1_000L);
+  blankName.stubWebViewPackage = pkg("", 1L, 1L);
+  assertFalse(blankName.recoverStaleWebViewIfInstalled());
+  assertEquals(0, blankName.webViewRecoveryRestartCalls);
+ }
+
+ @Test public void finishingOrDestroyedActivityNeverSchedulesWebViewRecoveryRestart() {
+  PackageInfo self = pkg("ai.alphacompute.alphaphone", 1383L, 1_000L);
+  PackageInfo webView = pkg("com.android.webview", 763221801L, 2_000L);
+
+  TestMainActivity finishing = new TestMainActivity(10, true);
+  finishing.stubSelfPackage = self;
+  finishing.stubWebViewPackage = webView;
+  finishing.finishing = true;
+  assertFalse(finishing.recoverStaleWebViewIfInstalled());
+  assertEquals(0, finishing.webViewRecoveryRestartCalls);
+
+  TestMainActivity destroyed = new TestMainActivity(11, true);
+  destroyed.stubSelfPackage = self;
+  destroyed.stubWebViewPackage = webView;
+  destroyed.destroyed = true;
+  assertFalse(destroyed.recoverStaleWebViewIfInstalled());
+  assertEquals(0, destroyed.webViewRecoveryRestartCalls);
+
+  TestMainActivity healthy = new TestMainActivity(12, true);
+  healthy.stubSelfPackage = self;
+  healthy.stubWebViewPackage = webView;
+  assertTrue(healthy.recoverStaleWebViewIfInstalled());
+  assertEquals(1, healthy.webViewRecoveryRestartCalls);
  }
 }

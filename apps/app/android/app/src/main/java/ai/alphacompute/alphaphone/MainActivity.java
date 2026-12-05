@@ -7,10 +7,16 @@ import android.app.ActivityOptions;
 import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.ViewGroup;
@@ -45,6 +51,9 @@ public class MainActivity extends BridgeActivity {
  private static final String FRONT_START = "alpha.frontStart";
  private static final String FRONT_TOKEN = UUID.randomUUID().toString();
  private static final int MAX_UNANSWERED_FRONT_STARTS = 3;
+ private static final String WEBVIEW_RECOVERY_PREFS = "alpha_webview_recovery";
+ private static final String WEBVIEW_RECOVERY_TOKEN = "last_bounce_token";
+ private static final long WEBVIEW_RECOVERY_DELAY_MS = 150L;
  private static final String TEXT_ASK = "ai.alphacompute.alphaphone.TEXT_ASK";
  private static final String TEXT_ASK_NONCE = "alpha.textAsk";
  private static final Object TEXT_ASK_LOCK = new Object();
@@ -284,7 +293,10 @@ public class MainActivity extends BridgeActivity {
   config = AlphaDevBuild.config(this);
   bridgeBuilder.setServerPath(AlphaDevBuild.page(this));
   super.onCreate(state);
-  if (getBridge() == null) return;
+  if (getBridge() == null) {
+   recoverStaleWebViewIfInstalled();
+   return;
+  }
   WebView page = getBridge().getWebView();
   if (page == null) return;
   livePage = new WeakReference<>(this);
@@ -818,5 +830,72 @@ public class MainActivity extends BridgeActivity {
    Log.w(TAG, "Live launcher task could not be raised", unavailable);
   }
   return false;
+ }
+
+ /**
+  * After a live PackageInstaller self-replace of the active HOME launcher, Android can relaunch
+  * MainActivity before ResourcesManager refreshes shared-library asset paths for WebView, leaving
+  * Capacitor on no_webview with bridge == null. When a valid WebView provider is installed, allow
+  * at most one durable cold process bounce per app/WebView package-update tuple.
+  */
+ boolean recoverStaleWebViewIfInstalled() {
+  if (isFinishing() || isDestroyed()) return false;
+  PackageInfo webView = currentWebViewPackage();
+  if (webView == null || webView.packageName == null || webView.packageName.isEmpty()) return false;
+  String token = webViewRecoveryToken(webView);
+  if (token == null) return false;
+  SharedPreferences prefs = webViewRecoveryPrefs();
+  if (token.equals(prefs.getString(WEBVIEW_RECOVERY_TOKEN, null))) return false;
+  if (!prefs.edit().putString(WEBVIEW_RECOVERY_TOKEN, token).commit()) return false;
+  Log.w(TAG, "WebView missing after startup despite installed provider " + webView.packageName + "; restarting process once");
+  scheduleWebViewRecoveryRestart();
+  return true;
+ }
+
+ PackageInfo currentWebViewPackage() {
+  try {
+   return WebView.getCurrentWebViewPackage();
+  } catch (RuntimeException unavailable) {
+   Log.w(TAG, "Current WebView package could not be queried", unavailable);
+   return null;
+  }
+ }
+
+ PackageInfo selfPackageInfo() {
+  try {
+   return getPackageManager().getPackageInfo(getPackageName(), 0);
+  } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+   Log.w(TAG, "Launcher package info unavailable for WebView recovery", unavailable);
+   return null;
+  }
+ }
+
+ SharedPreferences webViewRecoveryPrefs() {
+  return getSharedPreferences(WEBVIEW_RECOVERY_PREFS, Context.MODE_PRIVATE);
+ }
+
+ String webViewRecoveryToken(PackageInfo webView) {
+  PackageInfo self = selfPackageInfo();
+  if (self == null) return null;
+  return self.getLongVersionCode() + ":" + self.lastUpdateTime
+    + ":" + webView.packageName + ":" + webView.getLongVersionCode() + ":" + webView.lastUpdateTime;
+ }
+
+ void scheduleWebViewRecoveryRestart() {
+  new Handler(Looper.getMainLooper()).postDelayed(() -> {
+   if (isFinishing() || isDestroyed()) return;
+   boolean asHome = holdsHomeRole();
+   Intent relaunch = (asHome
+     ? new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(getPackageName())
+     : new Intent(this, MainActivity.class))
+     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+   try {
+    startActivity(relaunch, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle());
+   } catch (RuntimeException unavailable) {
+    Log.w(TAG, "WebView recovery relaunch could not be started", unavailable);
+    if (!asHome) return;
+   }
+   Process.killProcess(Process.myPid());
+  }, WEBVIEW_RECOVERY_DELAY_MS);
  }
 }
