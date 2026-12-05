@@ -628,8 +628,10 @@ turning the photo keeps the same area. The crop frame itself cannot be
 saved as an edit. Apply first and review the newly rendered preview.
 In the standalone still editor, Ask Alpha can press Crop after the
 current preview is drawn. It can see Crop photo and press Cancel crop
-after the full frame is drawn. Cancel settles when the same prior edit
-is drawn again.
+after the full frame is drawn. It can choose a named aspect or press
+Reset crop when no pointer gesture is active. These presses settle on
+the drawn rectangle and selected aspect in that frame. Cancel settles
+when the same prior edit is drawn again.
 
 ```quint
 pure def canBeginCrop(s: Viewer, by: Actor): bool =

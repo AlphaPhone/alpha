@@ -371,7 +371,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
       {edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
-        onDecode={() => setDecodedCrop(edited)}
+        onDecode={() => setDecodedCrop(edited)} thinReady={cropReady}
         thinCancel={cancelCropTarget === undefined ? undefined : { ref: (button) => bindCrop(button, cancelCropTarget, true), ready: cancelCropTarget }}
         onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
         <CropHeader onCancel={close} />

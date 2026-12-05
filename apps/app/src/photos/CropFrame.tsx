@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent, type RefCallback } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import { cropUnits, wholePhoto, type CropBounds } from "../../gen/app__photos__viewer.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 export const editHeader = "flex h-13 shrink-0 items-center gap-2 pr-4 pl-3";
 export const editTool = "bg-accent hover:bg-accent/90 active:bg-accent/80";
@@ -49,11 +50,17 @@ type Gesture = {
   readonly corner?: Corner;
 };
 
+type Interaction = { readonly draft: Draft; readonly gesture?: Gesture };
+
 const minimum = cropUnits / 20;
 const step = cropUnits / 50;
 const free = aspects[0];
 const clamp = (value: number, min: number, max: number) => Math.round(Math.max(min, Math.min(max, value)));
-const percent = (value: number) => `${value / cropUnits * 100}%`;
+const percent = (value: number) => `${value / (cropUnits / 100)}%`;
+const rectangle = ({ x, y, width, height }: CropBounds) => ({ left: percent(x), top: percent(y), width: percent(width), height: percent(height) });
+const boundsMatch = (a: CropBounds, b: CropBounds) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+const sameDraft = (a: Draft, b: Draft) => a.aspect === b.aspect && boundsMatch(a.bounds, b.bounds);
+const resetDraft: Draft = { bounds: wholePhoto, aspect: free };
 
 function frameRatio(aspect: Aspect, { width, height }: Source): number {
   if (aspect.ratio === 0) return 0;
@@ -94,14 +101,20 @@ interface Props {
   readonly onApply: (bounds: CropBounds) => void;
   readonly onDecode: () => void;
   readonly thinCancel?: CropHeaderProps["thinCancel"];
+  readonly thinReady?: string;
 }
 
 /** Move or resize a crop over the whole rotated image. The preview changes only after applying it. */
-export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCancel }: Props) {
-  const [draft, setDraft] = useState<Draft>({ bounds, aspect: free });
+export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCancel, thinReady }: Props) {
+  const [interaction, setInteraction] = useState<Interaction>({ draft: { bounds, aspect: free } });
+  const liveRef = useRef(interaction);
+  const { draft } = interaction;
   const imageRef = useRef<HTMLDivElement>(null);
-  const gestureRef = useRef<Gesture | undefined>(undefined);
-  const frameFocus = useCallback((node: HTMLDivElement | null) => { node?.focus({ preventScroll: true }); }, []);
+  const outlineRef = useRef<HTMLDivElement>(null);
+  const frameFocus = useCallback((node: HTMLDivElement | null) => {
+    outlineRef.current = node;
+    node?.focus({ preventScroll: true });
+  }, []);
   const ratio = frameRatio(draft.aspect, source);
   const imageRatio = source.width / source.height;
   const rect = draft.bounds;
@@ -109,8 +122,13 @@ export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCan
   const right = percent(rect.x + rect.width), bottom = percent(rect.y + rect.height);
   const outside = `polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, ${left} ${top}, ${right} ${top}, ${right} ${bottom}, ${left} ${bottom}, ${left} ${top})`;
 
+  function update(next: Interaction) {
+    liveRef.current = next;
+    setInteraction(next);
+  }
   function begin(event: PointerEvent<HTMLElement>, corner?: Corner) {
-    if (event.button !== 0 || gestureRef.current) return;
+    const current = liveRef.current;
+    if (event.button !== 0 || current.gesture) return;
     const frame = imageRef.current?.getBoundingClientRect();
     if (!frame || frame.width < 1 || frame.height < 1) return;
     event.stopPropagation();
@@ -119,32 +137,56 @@ export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCan
     } catch {
       return;
     }
-    gestureRef.current = { pointer: event.pointerId, origin: { x: event.clientX, y: event.clientY }, frame, bounds: rect, corner };
+    update({ ...current, gesture: { pointer: event.pointerId, origin: { x: event.clientX, y: event.clientY }, frame, bounds: current.draft.bounds, corner } });
   }
   function move(event: PointerEvent<HTMLElement>) {
-    const held = gestureRef.current;
+    const current = liveRef.current;
+    const held = current.gesture;
     if (!held || held.pointer !== event.pointerId) return;
     const delta = {
       x: (event.clientX - held.origin.x) / held.frame.width * cropUnits,
       y: (event.clientY - held.origin.y) / held.frame.height * cropUnits,
     };
-    setDraft({ ...draft, bounds: change(held.bounds, delta, ratio, held.corner) });
+    update({ ...current, draft: { ...current.draft, bounds: change(held.bounds, delta, ratio, held.corner) } });
   }
   function end(event: PointerEvent<HTMLElement>) {
-    if (gestureRef.current?.pointer === event.pointerId) gestureRef.current = undefined;
+    const current = liveRef.current;
+    if (current.gesture?.pointer === event.pointerId) update({ draft: current.draft });
   }
   function nudge(event: KeyboardEvent<HTMLDivElement>) {
     const directions: Record<string, Delta> = { ArrowLeft: { x: -step, y: 0 }, ArrowRight: { x: step, y: 0 }, ArrowUp: { x: 0, y: -step }, ArrowDown: { x: 0, y: step } };
     const delta = directions[event.key];
     if (delta === undefined) return;
     event.preventDefault();
-    setDraft({ ...draft, bounds: change(rect, delta, ratio, event.shiftKey ? corners[3] : undefined) });
+    const current = liveRef.current;
+    update({ ...current, draft: { ...current.draft, bounds: change(current.draft.bounds, delta, ratio, event.shiftKey ? corners[3] : undefined) } });
   }
-  function choose(aspect: Aspect) {
-    gestureRef.current = undefined;
+  function choice(aspect: Aspect): Draft {
     const wanted = frameRatio(aspect, source);
-    setDraft({ aspect, bounds: wanted === 0 ? rect : fit(wanted) });
+    return { aspect, bounds: wanted === 0 ? rect : fit(wanted) };
   }
+  const bindThinAction = useCallback((button: HTMLButtonElement | null, next: Draft) => {
+    if (!button || thinReady === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const anchor = button.closest("[data-alpha-thin-layer='photos-crop']");
+      const outline = outlineRef.current;
+      const image = imageRef.current?.querySelector("img");
+      if (!anchor || !outline || !image || liveRef.current !== interaction || liveRef.current.gesture !== undefined) return undefined;
+      const matches = (expected: Draft) =>
+        anchor.getAttribute("data-alpha-thin-ready") === thinReady && anchor.contains(outline) && anchor.contains(image)
+        && image.complete && image.naturalWidth > 0 && image.getAttribute("src") === source.image
+        && Object.entries(rectangle(expected.bounds)).every(([key, value]) => outline.style.getPropertyValue(key) === value)
+        && anchor.querySelector("[aria-label='Crop aspect'] [aria-pressed='true']")?.getAttribute("aria-label") === `${expected.aspect.key} crop`;
+      if (!matches(draft)) return undefined;
+      return (drawn) => drawn === anchor && liveRef.current.gesture === undefined
+        && sameDraft(liveRef.current.draft, next) && matches(next);
+    }, JSON.stringify([thinReady, draft.aspect.key, draft.bounds]));
+  }, [draft, interaction, source.image, thinReady]);
+  function thinAction(next: Draft) {
+    return thinReady === undefined || interaction.gesture !== undefined || sameDraft(draft, next)
+      ? undefined : { "data-alpha-thin-control": "photos-crop", "data-alpha-thin-ready": thinReady, "data-consequence": "none" };
+  }
+  const thinReset = thinAction(resetDraft);
   return <>
     <CropHeader onCancel={onCancel} onApply={() => onApply(rect)} thinCancel={thinCancel} />
     <div className={cn("relative flex min-h-0 items-center justify-center p-5 [container-type:size]", editFrame)}>
@@ -155,7 +197,7 @@ export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCan
         </div>
         <div ref={frameFocus} tabIndex={0} role="group" aria-label="Crop area" aria-describedby="alpha-photos-crop-keys"
           className={cn(focusRing, "absolute cursor-move border-2 border-foreground")}
-          style={{ left, top, width: percent(rect.width), height: percent(rect.height) }}
+          style={rectangle(rect)}
           onPointerDown={(event) => begin(event)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={nudge}>
           <span aria-hidden className="pointer-events-none absolute inset-x-0 top-1/3 h-1/3 border-y border-foreground/40" />
           <span aria-hidden className="pointer-events-none absolute inset-y-0 left-1/3 w-1/3 border-x border-foreground/40" />
@@ -168,11 +210,16 @@ export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCan
     </div>
     <p className="sr-only" id="alpha-photos-crop-keys">Use the arrow keys to move the crop. Hold Shift to resize it.</p>
     <div role="group" aria-label="Crop aspect" className="mt-6.5 flex shrink-0 flex-wrap justify-center gap-2 px-3 pb-4 landscape:mt-2">
-      {aspects.map((aspect) => <Button key={aspect.key} size="sm" variant="secondary"
-        className={cn("px-3.5", draft.aspect === aspect ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : editTool)}
-        aria-label={`${aspect.key} crop`} aria-pressed={draft.aspect === aspect} onClick={() => choose(aspect)}>{aspect.key}</Button>)}
+      {aspects.map((aspect) => {
+        const next = choice(aspect);
+        const thinAspect = thinAction(next);
+        return <Button key={aspect.key} size="sm" variant="secondary" ref={thinAspect ? (button) => bindThinAction(button, next) : undefined}
+          className={cn("px-3.5", draft.aspect === aspect ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : editTool)}
+          aria-label={`${aspect.key} crop`} aria-pressed={draft.aspect === aspect} onClick={() => update({ draft: next })} {...thinAspect}>{aspect.key}</Button>;
+      })}
       <Button variant="secondary" size="sm" className={cn("px-3.5", editTool)} aria-label="Reset crop"
-        onClick={() => { gestureRef.current = undefined; setDraft({ bounds: wholePhoto, aspect: free }); }}>Reset</Button>
+        ref={thinReset ? (button) => bindThinAction(button, resetDraft) : undefined}
+        onClick={() => update({ draft: resetDraft })} {...thinReset}>Reset</Button>
     </div>
   </>;
 }

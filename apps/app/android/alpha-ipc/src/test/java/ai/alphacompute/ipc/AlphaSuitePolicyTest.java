@@ -59,6 +59,9 @@ public final class AlphaSuitePolicyTest {
         assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "Crop"));
         assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-crop", "button", "Cancel crop"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Crop"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-crop", "toggle", "Square crop"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-crop", "button", "Reset crop"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-crop", "button", "Square crop"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-crop", "button", "Apply crop"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Save copy"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Cancel edit"));
@@ -154,7 +157,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[" + back + "," + back + "]")));
     }
 
-    @Test public void photosCropCarriesOnlyItsPublicTitleAndCancelControl() {
+    @Test public void photosCropCarriesOnlyItsPublicTitleAndLocalControls() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
@@ -168,6 +171,17 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(crop);
         assertEquals("Crop photo", crop.publicTitle());
         assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Cancel crop", null, false)), crop.controls());
+        String extra = """
+            ,{"role":"toggle","label":"Square crop","id":"644ec0a6-e56e-4ed4-aaf0-53b384d24285"},
+            {"role":"button","label":"Reset crop","id":"bdeca617-7afb-4242-905f-ca38754fbceb"}
+            """;
+        String ready = offered.replace("]}", extra + "]}");
+        var editable = ThinNotesObservation.offer(photos, ready);
+        assertNotNull(editable);
+        assertEquals(List.of("Cancel crop", "Square crop", "Reset crop"), editable.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(photos, ready.replace("Cancel crop", "Free crop")));
+        assertNull(ThinNotesObservation.offer(photos, ready.replace("\"toggle\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(photos, ready.replace("Reset crop", "Save copy")));
         assertNull(ThinNotesObservation.offer(otherCarrier, offered));
         assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"photos\"", "\"view\":\"files\"")));
         assertNull(ThinNotesObservation.offer(photos, offered.replace("Cancel crop", "Apply crop")));

@@ -294,9 +294,56 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.poll(() => bridge?.status(crop)).toBe("applied");
   expect([cropImage()?.currentSrc, cropImage()?.naturalWidth, cropImage()?.naturalHeight])
     .toEqual([previousEditImage, originalCanvas.height, originalCanvas.width]);
-  expect(offer()).toMatchObject({ view: "photos", layer: "photos-crop", controls: [{ label: "Cancel crop", role: "button" }] });
+  const cropArea = page.getByRole("group", { name: "Crop area", exact: true });
+  const square = page.getByRole("button", { name: "Square crop", exact: true });
+  const cropRect = () => cropFrame()?.querySelector<HTMLElement>("[aria-label='Crop area']");
+  const drawnBounds = () => {
+    const style = cropRect()?.style;
+    return [style?.left, style?.top, style?.width, style?.height];
+  };
+  await expect.element(square).toBeEnabled();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-crop" });
   expect(JSON.stringify(offer())).not.toContain("Camera.jpg");
-  expect(id("Apply crop")).toBe("");
+  expect([id("Apply crop"), id("Reset crop"), id("Free crop")]).toEqual(["", "", ""]);
+  await pressOffered("Square crop");
+  expect(drawnBounds()).toEqual(["0%", "18.75%", "100%", "62.5%"]);
+  await expect.element(square).toHaveAttribute("aria-pressed", "true");
+  expect(id("Square crop")).toBe("");
+
+  const resetBeforeDrag = id("Reset crop");
+  let duringPointer: ReturnType<ThinWebScreenBridge["perform"]> | undefined;
+  let activeCropControls: string[] | undefined;
+  const tryResetDuringDrag = (event: PointerEvent) => {
+    if (event.target === cropRect() && event.isTrusted) duringPointer = bridge?.perform(resetBeforeDrag);
+  };
+  const seeDuringDrag = (event: PointerEvent) => {
+    if (event.target === cropRect() && event.isTrusted && event.buttons === 1) activeCropControls = offer()?.controls.map(({ label }) => label);
+  };
+  document.addEventListener("gotpointercapture", tryResetDuringDrag);
+  document.addEventListener("pointermove", seeDuringDrag);
+  try {
+    await userEvent.dragAndDrop(cropArea, cropArea, { sourcePosition: { x: 45, y: 40 }, targetPosition: { x: 45, y: 68 } });
+  } finally {
+    document.removeEventListener("gotpointercapture", tryResetDuringDrag);
+    document.removeEventListener("pointermove", seeDuringDrag);
+  }
+  expect(duringPointer).toBe("refused");
+  expect(activeCropControls).toBeDefined();
+  expect(activeCropControls).not.toContain("Reset crop");
+  expect(drawnBounds()[1]).not.toBe("18.75%");
+  expect(bridge?.perform(resetBeforeDrag)).toBe("refused");
+  await pressOffered("Square crop");
+  expect(drawnBounds()).toEqual(["0%", "18.75%", "100%", "62.5%"]);
+
+  await pressOffered("4:3 crop");
+  expect(drawnBounds()).toEqual(["0%", "8.33%", "100%", "83.33%"]);
+  await pressOffered("16:9 crop");
+  expect(drawnBounds()).toEqual(["5%", "0%", "90%", "100%"]);
+  await pressOffered("Free crop");
+  expect(drawnBounds()).toEqual(["5%", "0%", "90%", "100%"]);
+  await pressOffered("Reset crop");
+  expect(drawnBounds()).toEqual(["0%", "0%", "100%", "100%"]);
+  await expect.element(page.getByRole("button", { name: "Free crop", exact: true })).toHaveAttribute("aria-pressed", "true");
 
   const oldCancelCrop = id("Cancel crop");
   const cancelCropRead = Promise.withResolvers<void>();

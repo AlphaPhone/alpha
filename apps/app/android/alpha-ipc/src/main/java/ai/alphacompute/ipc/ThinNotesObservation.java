@@ -37,6 +37,7 @@ public final class ThinNotesObservation {
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
+    private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
     private static final Map<String, String> SETTINGS_GENERAL_CHILD_TITLES = Map.of(
         "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications");
 
@@ -117,7 +118,7 @@ public final class ThinNotesObservation {
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (photoAlbum && (!photos || controls.length() > 1)) return null;
-            if (photoCrop && (!photos || controls.length() != 1)) return null;
+            if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 1)) return null;
@@ -183,7 +184,7 @@ public final class ThinNotesObservation {
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
-                    || (photoCrop && (id == null || !"button".equals(role) || !"Cancel crop".equals(label)))
+                    || (photoCrop && (id == null || !cropControl(role, label)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (directions && (id == null || !"button".equals(role) || !"Steps".equals(label)))
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
@@ -197,6 +198,7 @@ public final class ThinNotesObservation {
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
+            if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
@@ -251,12 +253,17 @@ public final class ThinNotesObservation {
                 || code == 0x2028 || code == 0x2029);
     }
 
+    private static boolean cropControl(String role, String label) {
+        return ("button".equals(role) && ("Cancel crop".equals(label) || "Reset crop".equals(label)))
+            || ("toggle".equals(role) && label != null && CROP_ASPECTS.contains(label));
+    }
+
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null || !"photos".equals(profile.app().id())) return false;
+        if ("photos-crop".equals(layer)) return APP_ACTION.equals(profile.carrier()) && cropControl(role, label);
         return ("button".equals(role) && (
                 ("photos-clip-viewer".equals(layer) && "Edit video".equals(label))
                     || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
-                    || ("photos-crop".equals(layer) && "Cancel crop".equals(label))
                     || ("photos-still-editor".equals(layer) && "Rotate".equals(label))))
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
     }
