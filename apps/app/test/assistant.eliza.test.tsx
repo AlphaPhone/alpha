@@ -82,6 +82,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
+  let workflows = false;
+  let prompts = false;
   const actions: unknown[] = [];
   const stopped: string[] = [];
   const replies: { id: string; kind: string; text?: string }[] = [];
@@ -99,7 +101,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       };
     },
     AlphaOverlayHost: () => ({
-      getNativeScreen: async () => ({ screen: {
+      getNativeScreen: async () => ({ screen: workflows ? {
+        view: "workflows", layer: "workflows-filters", revision: actions.length + 1, lease, actionable: [0],
+        controls: [
+          { role: "option", label: "Prompts" },
+          { role: "option", label: "All types" },
+        ],
+      } : {
         view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
         controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
       } }),
@@ -107,7 +115,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         if (asked.lease !== lease) return { applied: false };
         actions.push(asked);
         lease = "";
-        if (asked.role === "button" && asked.label === layout) layout = "Single column view";
+        if (workflows && asked.role === "button" && asked.label === "Prompts") prompts = true;
+        else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return { applied: false };
         return { applied: true };
@@ -152,6 +161,15 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(abort).toBeGreaterThan(-1);
     expect(next).toBeGreaterThan(abort);
     expect(actions).toHaveLength(2);
+
+    workflows = true;
+    await prompt("available", "Press Prompts", { type: "screen_press", label: "Prompts" });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "available" && kind === "finished")?.text).toContain("Done."), 60_000);
+    expect(prompts).toBe(true);
+    await prompt("observed", "Press All types", { type: "screen_press", label: "All types" });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "observed" && kind === "finished")?.text).toBe("I can do that."), 60_000);
+    expect(actions).toHaveLength(3);
+    expect(exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(3);
   } finally {
     unplug();
   }
