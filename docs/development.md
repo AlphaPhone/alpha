@@ -232,7 +232,11 @@ production image queues [the OS publication](../.github/workflows/release-os-ota
 which publishes the signed OTA to the OS pilot channel and opens the versioned downloads. The
 image's own OS updater starts disabled. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
-automatic deletion if the runner disappears.
+automatic deletion if the runner disappears. Before requesting a compiler, the build job
+logs its unique instance name and records an owner ID for that job attempt. On cancellation,
+cleanup waits for the request to become visible and checks the instance's `alpha-build-owner`
+metadata before deleting it. If cleanup cannot confirm the outcome, use the logged instance
+name and owner ID to check the zone operation and the instance in `us-east1-b`.
 
 If `queue-pixel` fails, open the successful `publish` or `reconcile` job and find
 the upload step that finalized `pixel-launcher-<N>.zip`. Its artifact ID and SHA-256

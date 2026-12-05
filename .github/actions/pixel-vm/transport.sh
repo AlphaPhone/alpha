@@ -15,6 +15,44 @@ place=(--project="$project" --zone="$zone")
 directory="$RUNNER_TEMP/pixel-$PIXEL_ROLE"
 mkdir -p "$directory"
 guest=.github/actions/pixel-vm
+metadata=enable-oslogin=TRUE,enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE
+if [[ "$PIXEL_ROLE" == build ]]; then
+  if [[ "$1" == create ]]; then
+    owner="$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 16)"
+  elif [[ -n "${PIXEL_BUILD_OWNER:-}" ]]; then
+    owner=$PIXEL_BUILD_OWNER
+  else
+    read -r owner < "$directory/claim"
+  fi
+  [[ "$owner" =~ ^([1-9][0-9]*)-([0-9a-f]{32})$ ]]
+  build_attempt=${BASH_REMATCH[1]}
+  nonce=${BASH_REMATCH[2]}
+  (( build_attempt >= PIXEL_ATTEMPT && build_attempt <= GITHUB_RUN_ATTEMPT ))
+  machine="alpha-pixel-release-build-$GITHUB_RUN_ID-$build_attempt-${nonce:0:12}"
+  metadata+=",alpha-build-owner=$owner"
+fi
+
+delete_build() {
+  local row error="$directory/cleanup-error" id
+  for _ in {1..36}; do
+    if row=$(gcloud compute instances describe "$machine" "${place[@]}" --format='json(id,metadata.items)' 2>"$error"); then
+      if ! id=$(jq -er --arg owner "$owner" 'select([.metadata.items[]? | select(.key == "alpha-build-owner") | .value] == [$owner]) | .id | strings | select(test("^[1-9][0-9]*$"))' <<< "$row"); then
+        echo "Refusing to delete $machine: its Compute Engine ownership metadata does not match" >&2
+        return 1
+      fi
+      touch "$directory/created"
+      echo "Deleting owned Pixel compiler $machine ($id)" >&2
+      if gcloud compute instances delete "$machine" "${place[@]}" --quiet 2>"$error"; then return 0; fi
+    elif grep -Fq "The resource 'projects/$project/zones/$zone/instances/$machine' was not found" "$error"; then
+      if [[ -f "$directory/created" || -n "${PIXEL_BUILD_OWNER:-}" ]]; then return 0; fi
+    fi
+    cat "$error" >&2
+    sleep 5
+  done
+  echo "Unable to confirm cleanup of $machine for compiler claim $owner; check the zone operation and instance" >&2
+  return 1
+}
+
 case "$1" in
   create)
     prefix="https://www.googleapis.com/compute/v1/projects/$project/global/images/"
@@ -23,6 +61,8 @@ case "$1" in
     test "$(gcloud compute images describe "$name" --project="$project" --format='value(id)')" = "$PIXEL_RELEASE_IMAGE_ID"
     if [[ "$PIXEL_ROLE" = build ]]; then
       ip=10.209.0.2; flavor=n2-highmem-64; ttl=11h
+      (set -o noclobber; printf '%s\n' "$owner" > "$directory/claim")
+      echo "Allocating Pixel compiler $machine for claim $owner"
     else
       ip=10.209.0.3; flavor=n2-standard-32; ttl=6h
     fi
@@ -30,10 +70,11 @@ case "$1" in
       --image="$name" --image-project="$project" --boot-disk-size=1500GB --boot-disk-type=pd-balanced \
       --subnet=alpha-pixel-release --private-network-ip="$ip" --no-address --scopes=cloud-platform \
       --service-account="${account}@${project}.iam.gserviceaccount.com" \
-      --metadata=enable-oslogin=TRUE,enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE \
+      --metadata="$metadata" \
       --metadata-from-file="startup-script=$guest/host-key.sh" --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
       --no-restart-on-failure --max-run-duration="$ttl" --instance-termination-action=DELETE
     touch "$directory/created"
+    if [[ "$PIXEL_ROLE" == build ]]; then printf 'owner=%s\n' "$owner" >> "$GITHUB_OUTPUT"; fi
     test "$(gcloud compute disks describe "$machine" "${place[@]}" --format='value(sourceImageId)')" = "$PIXEL_RELEASE_IMAGE_ID"
     ;;
   connect)
@@ -52,7 +93,7 @@ case "$1" in
     test -s "$directory/hosts"
     ;;
   delete)
-    gcloud compute instances delete "$machine" "${place[@]}" --quiet
+    if [[ "$PIXEL_ROLE" == build ]]; then delete_build; else gcloud compute instances delete "$machine" "${place[@]}" --quiet; fi
     ;;
   *)
     user=$(cat "$directory/user")
