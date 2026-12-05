@@ -6818,7 +6818,7 @@
         "a609876659da"
       ],
       "Story: See my days / Only the newest answer for each source is shown, and only while it may still be read": [
-        "47d3a0097079",
+        "1e428515a9f7",
         "acb61f5b8eb6",
         "37235a3b42f1"
       ],
@@ -6833,8 +6833,8 @@
         "9c5184ace8da"
       ],
       "Story: See my days / A source Calendar may read was last asked for the day it is anchored to": [
-        "a9d2cc020660",
-        "0fddb4fbc98e",
+        "8c5acba5b6e5",
+        "6359f12d4c36",
         "9c5184ace8da"
       ],
       "Story: See my days / Row and reminder counts are never negative": [
@@ -6928,9 +6928,9 @@
         "6f2a82c87d96"
       ],
       "Story: Let Calendar read my phone's calendar / What Android answers replaces what Calendar believed; granted, the day is read, withdrawn, the phone's rows go": [
-        "a1f4e78f340f",
-        "bb7396452841",
-        "049d282181ef"
+        "f42bd06074ce",
+        "e92b1605fd81",
+        "52653250f79b"
       ],
       "Story: Let Calendar read my phone's calendar / After asking, \"Open Calendar settings\" sends the owner to Android's settings": [
         "e3b0c44298fc",
@@ -6946,9 +6946,9 @@
         "2fdea42b2565"
       ],
       "Story: See my agent's Google Calendar / Connecting an account reads the day from Google; disconnecting takes its rows away at once": [
-        "6b0afaf1e17e",
-        "61245b0994c3",
-        "a609876659da"
+        "0ded8f09197d",
+        "3f8217c9b99b",
+        "9ff655753b48"
       ],
       "Story: See my agent's Google Calendar / Without an account the phone's calendar still shows": [
         "e3b0c44298fc",
@@ -7088,9 +7088,9 @@
         "ffb4806e9e1d"
       ],
       "Story: See only my own account's calendar / A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars": [
-        "fcfcea6d5fa0",
-        "806077afde7b",
-        "565d05de4471"
+        "767203d1fdc2",
+        "0dbaa7723b48",
+        "23a927642737"
       ],
       "Story: See only my own account's calendar / Google's rows are only ever an owner's who is signed in and connected": [
         "e3b0c44298fc",
