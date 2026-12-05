@@ -658,6 +658,10 @@ const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can 
 const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:this|the|my) screen)?|what(?: is|['’]s) (?:visible )?on (?:this|the|my) screen)\??$/iu;
 const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+const workflowScreenTitles: ReadonlyMap<string, string> = new Map([
+  ["workflows-run-details", "Run details"],
+  ["workflows-run-history", "Run history"],
+]);
 
 function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): string {
   const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
@@ -665,12 +669,14 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   if (askingMenu) return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
   const sound = screen.view === "settings" && screen.layer === "settings-sound" && screen.text === "Sound";
+  const workflowTitle = screen.view === "workflows" && screen.layer !== undefined ? workflowScreenTitles.get(screen.layer) : undefined;
+  const panel = sound ? "Sound" : workflowTitle === screen.text ? workflowTitle : undefined;
   const labels = screen.controls.map(({ label, disabled }) => disabled ? `${label} (disabled)` : label);
   const scene = album ? "A photo album is open in Photos."
     : menu === undefined ? `The current view is ${view}.` : `I can see the ${menu} menu in ${view}.`;
   const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;
-  const visible = sound ? `Sound is open in Settings.${listed === undefined ? "" : ` ${listed}`}`
-    : listed === undefined ? scene : `In ${view}, ${listed}`;
+  const visible = panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
+    : `${panel} is open in ${view}.${listed === undefined ? "" : ` ${listed}`}`;
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
 }
 

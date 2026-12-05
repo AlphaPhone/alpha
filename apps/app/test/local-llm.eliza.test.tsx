@@ -242,6 +242,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const contactWitnesses: string[] = [];
     const menuQuestion = "What menu is in front of this Files preview";
     const controlsQuestion = "What controls are visible?";
+    const visibleQuestion = "What can you see on this screen?";
     const inferredScreenAnswers: string[] = [];
     let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
@@ -277,7 +278,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           }
           if (op === "generate" || op === "generate_stream") {
             const subject = req.messages?.findLast(({ role }) => role === "user")?.content ?? "";
-            const screenQuestion = [menuQuestion, controlsQuestion].find((question) => subject.startsWith(question));
+            const screenQuestion = [menuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
             if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
             const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
             if (repeating !== undefined && (op === "generate_stream" || canPropose)) {
@@ -415,6 +416,37 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(controlsAnswer.status).toBe(200);
       expect(controlsAnswer.sseText).toContain("In Notes, I can see New note and Search your notes.");
       expect(controlsAnswer.sseText).not.toContain("Private fixture value");
+
+      const visibleScreens = [
+        { view: "workflows", layer: "workflows-run-details", title: "Run details", button: "Done",
+          reply: "Run details is open in Workflows. I can see Done." },
+        { view: "workflows", layer: "workflows-run-history", title: "Run history",
+          reply: "Run history is open in Workflows." },
+        { view: "workflows", layer: "workflows-run-details", title: "Private run title", button: "Done",
+          reply: "In Workflows, I can see Done." },
+        { view: "workflows", layer: "workflows-list", title: "Run history",
+          reply: "The current view is Workflows." },
+        { view: "notes", layer: "workflows-run-history", title: "Run history",
+          reply: "The current view is Notes." },
+        { view: "settings", layer: "settings-sound", title: "Sound", button: "Back",
+          reply: "Sound is open in Settings. I can see Back." },
+        { view: "photos", layer: "photos-album-grid", title: "Photo album",
+          reply: "A photo album is open in Photos." },
+      ];
+      for (const [index, { view, layer, title, button, reply }] of visibleScreens.entries()) {
+        const revision = index + 3;
+        const answer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+          text: visibleQuestion,
+          metadata: encodeTurnContext({
+            observation: { view, revision, sensitive: false },
+            screen: { view, layer, revision, controls: button === undefined ? [] : [{ role: "button", label: button }],
+              text: title, truncated: false },
+          }, { optionalFields: true }),
+        }, deviceHeaders);
+        expect(answer.status).toBe(200);
+        const result = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
+        expect(result).toMatchObject({ kind: "Done", text: reply });
+      }
       expect(inferredScreenAnswers).toEqual([]);
 
       const witness = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
