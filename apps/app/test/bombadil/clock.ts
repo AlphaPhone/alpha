@@ -6,8 +6,8 @@ const clockAlerts = extract(({ document }) =>
   document.querySelectorAll("[role=alertdialog][aria-label='Ringing alarm'], [role=alertdialog][aria-label='Ringing timer']").length);
 
 const openSheets = extract(({ document }) => {
-  const inClock = document.querySelector("[aria-label='Clock'], main[aria-label='Clock']") !== null;
-  if (!inClock) return 0;
+  const clock = document.querySelector("[data-alpha-view='Clock']");
+  if (!clock?.checkVisibility({ visibilityProperty: true })) return 0;
   const view = document.defaultView;
   return [...document.querySelectorAll<HTMLElement>("[role=dialog]")].filter((dialog) => {
     const label = dialog.getAttribute("aria-label") ?? "";
