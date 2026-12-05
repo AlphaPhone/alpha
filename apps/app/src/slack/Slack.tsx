@@ -1123,13 +1123,14 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
           if (desk.can(event)) run(runtime, (d) => d.act(event));
         }}
       >
-        <TabsList aria-label="Slack sections" className="max-w-full flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <TabsList aria-label="Slack sections" data-alpha-thin-layer="slack-sections" className="max-w-full flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {SECTION_TABS.map((tab) => {
             const showCount = tab.counted && counts[tab.value] > 0;
             return (
               <TabsTrigger
                 key={tab.value}
                 value={tab.value}
+                data-alpha-thin-control={tab.counted ? undefined : ""}
                 className="flex-none shrink-0 px-2.5 whitespace-nowrap"
                 onClick={(event) => {
                   event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
