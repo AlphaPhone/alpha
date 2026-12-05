@@ -94,7 +94,9 @@ public final class ThinNotesObservation {
             boolean browserMenu = "browser-menu".equals(layer);
             boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
-            String settingsTitle = SETTINGS_GENERAL_CHILD_TITLES.get(layer);
+            boolean activity = "settings-activity".equals(layer);
+            String settingsTitle = activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
+            String settingsBack = activity ? "Back to About" : "Back to General";
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
@@ -151,7 +153,7 @@ public final class ThinNotesObservation {
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
-                    || (settingsTitle != null && (id == null || !"button".equals(role) || !"Back to General".equals(label)))
+                    || (settingsTitle != null && (id == null || !"button".equals(role) || !settingsBack.equals(label)))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
                     || ((notesEditor(profile, layer) || messageComposer(profile, layer)) && requiredReview == null)
                     || !mapsPlaceControl(profile, layer, role, label)

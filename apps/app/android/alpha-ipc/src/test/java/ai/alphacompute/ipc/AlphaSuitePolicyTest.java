@@ -204,6 +204,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, page.formatted("sound", back.replace("Back to General", "Sound settings"))));
         assertNull(ThinNotesObservation.offer(settings, page.formatted("battery", back.replace("Back to General", "Battery saver"))));
         assertNull(ThinNotesObservation.offer(settings, page.formatted("notifications", back.replace("Back to General", "Fixture private channel"))));
+        String activityBack = back.replace("Back to General", "Back to About");
+        String activity = page.formatted("activity", activityBack);
+        var accepted = ThinNotesObservation.offer(settings, activity);
+        assertNotNull(accepted);
+        assertEquals("Agent activity", accepted.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c2", "button", "Back to About", null, false)), accepted.controls());
+        assertNull(ThinNotesObservation.offer(otherCarrier, activity));
+        assertNull(ThinNotesObservation.offer(files, activity.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, activity.replace("Back to About", "Back to General")));
+        assertNull(ThinNotesObservation.offer(settings, activity.replace("Back to About", "Restart Alpha")));
+        assertNull(ThinNotesObservation.offer(settings, activity.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(settings, page.formatted("activity", activityBack + ",{\"role\":\"button\",\"label\":\"Private journal contact\"}")));
     }
 
     @Test public void admitsTheLoadedBrowserAddressDraftWithoutItsValueOrSubmission() {
