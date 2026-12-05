@@ -212,6 +212,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
               <Label htmlFor="alarm-sound-select" className="w-18 shrink-0">Sound</Label>
               <ChoiceSelect id="alarm-sound-select" label="Alarm sound" value={sound}
                 choices={soundChoices} className="flex-1 bg-background"
+                thin={thinDraft === undefined ? undefined : { layer: "clock-alarm-sound", returnLayer: thinDraft }}
                 onValueChange={(next) => { if (isAlarmSound(next)) setSound(next); }} />
               <Button variant="ghost" size="icon" aria-label="Preview sound" onClick={() => playChimePulse(sound, false)}>
                 <Volume2 aria-hidden className="size-4.5" />

@@ -10,8 +10,10 @@ sync with the resident agent.
 > alarms, with valid wall times, repeat days, and snooze durations.
 
 In the packaged Clock, Ask Alpha can open Alarms and its new-alarm draft,
-fill Alarm label and Snooze duration, and select a visible snooze option.
-It can cancel the draft. The owner saves the alarm and grants permissions.
+fill Alarm label, Alarm sound and Snooze duration, and select a visible
+option from the open sound or snooze picker. A selection returns to the
+same draft and shows the chosen value. It can cancel the draft. The owner
+previews the sound, saves the alarm and grants permissions.
 
 ### Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases
 

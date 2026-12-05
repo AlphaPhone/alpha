@@ -420,6 +420,37 @@ describe("Browser hit-test", () => {
     await expect.element(chooser).not.toBeInTheDocument();
     await expect.element(snooze).toHaveTextContent("20m");
     await expect.element(label).toHaveValue("Morning walk");
+
+    const sound = draft.getByRole("combobox", { name: "Alarm sound", exact: true });
+    expect(thinOffer()?.controls.find(({ label }) => label === "Preview sound")).toBeUndefined();
+    await actThin("Alarm sound", "Pulse");
+    await expect.element(sound).toHaveTextContent("Pulse");
+    const closedSound = thinOffer()?.controls.find(({ label }) => label === "Alarm sound")?.id ?? "";
+    expect(thinBridge()?.perform(closedSound, "Pu")).toBe("refused");
+    await expect.element(sound).toHaveTextContent("Pulse");
+
+    const formerSoundField = thinOffer()?.controls.find(({ label }) => label === "Alarm sound")?.id ?? "";
+    await sound.click();
+    const sounds = page.getByRole("dialog", { name: "Alarm sound", exact: true });
+    await expect.element(sounds.getByRole("option", { name: "Pulse", exact: true })).toHaveAttribute("aria-selected", "true");
+    expect(thinBridge()?.perform(formerSoundField, "Radar")).toBe("refused");
+    const shownSounds = thinOffer();
+    expect(shownSounds).toMatchObject({ view: "clock", layer: "clock-alarm-sound" });
+    expect(shownSounds?.controls.map(({ role, label }) => [role, label])).toEqual([
+      ["option", "Radar"], ["option", "Chime"], ["option", "Pulse"], ["option", "Gentle"], ["option", "Classic"],
+    ]);
+    const formerSoundChoice = shownSounds?.controls.find(({ label }) => label === "Chime")?.id ?? "";
+    await userEvent.keyboard("{Escape}");
+    await expect.element(sounds).not.toBeInTheDocument();
+    await sound.click();
+    await expect.element(sounds).toBeVisible();
+    expect(thinBridge()?.perform(formerSoundChoice)).toBe("refused");
+    await actThin("Chime");
+    await expect.element(sounds).not.toBeInTheDocument();
+    await expect.element(sound).toHaveTextContent("Chime");
+    expect(thinOffer()?.layer).toBe("clock-alarm-draft");
+    await expect.element(snooze).toHaveTextContent("20m");
+    await expect.element(label).toHaveValue("Morning walk");
     await actThin("Cancel");
     await expect.element(draft).not.toBeInTheDocument();
     expect(thinOffer()?.layer).toBe("clock-alarms");
