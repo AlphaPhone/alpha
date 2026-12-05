@@ -30,6 +30,14 @@ export interface VoiceScene {
   refuseRecordingStop: boolean;
   recordingStartGate?: () => Promise<void>;
   recordingCancelGate?: () => Promise<void>;
+  /** Held while Android's microphone prompt is up. */
+  permissionGate?: () => Promise<void>;
+  /** Held while the phone recognizes a recorded clip. */
+  transcriptionGate?: () => Promise<void>;
+  /** What the phone recognizes in a recorded clip, "Dictated note" where unset. */
+  transcript?: string;
+  /** The agent does not confirm that it closed its end of what the phone heard, so a stop of live capture answers `serverClosed` false; stopping what the phone says always answers. */
+  stopRefused?: boolean;
   finishRecording?: () => void;
   readonly dictationClips: string[];
   dictationTranscript?: string;
@@ -184,9 +192,10 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
     voice.finishRecording = () => emit("recordingStopped", finish());
     return {
       checkPermissions: () => Promise.resolve({ microphone: voice.permission }),
-      requestPermissions: () => {
+      requestPermissions: async () => {
+        await voice.permissionGate?.();
         voice.permission = voice.grantOnRequest ? "granted" : "denied";
-        return Promise.resolve({ microphone: voice.permission });
+        return { microphone: voice.permission };
       },
       warmSpeechOutput: () => {
         voice.warmSpeechOutputCalls += 1;
@@ -228,7 +237,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         const held = voice.activeMicSession === captureId && voice.liveCaptureReleaseFails;
         if (voice.activeMicSession === captureId && !held) voice.activeMicSession = undefined;
         const piped = agentSessions.delete(captureId);
-        return { captureId, durationMs: 0, serverClosed: !held && (!piped || voice.agentClosesLiveCapture) };
+        return { captureId, durationMs: 0, serverClosed: !held && voice.stopRefused !== true && (!piped || voice.agentClosesLiveCapture) };
       },
       synthesizeLocal: async ({ text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
         voice.spoken.push({ text, append: append === true, replace: replace !== false, channel: "local" });
@@ -296,7 +305,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
           voice.transcriptionFailures -= 1;
           return Promise.reject(new Error("Recognition failed"));
         }
-        return Promise.resolve({ text: voice.dictationTranscript ?? "Dictated note" });
+        return Promise.resolve(voice.transcriptionGate?.()).then(() => ({ text: voice.dictationTranscript ?? voice.transcript ?? "Dictated note" }));
       },
       transcribeVoicemail: async ({ id, requestId }: { id: string; requestId: string }) => {
         if (!voice.voicemailTranscription) throw rejection("Voicemail recognizer unavailable", "unavailable");

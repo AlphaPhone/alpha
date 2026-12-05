@@ -1,7 +1,7 @@
 import { alphaAssistantDraft } from "./ask.ts";
 import { elizaCalendar } from "./calendar.ts";
 import { cameraKeys, elizaCamera } from "./camera.ts";
-import { elizaFiles, selectedDocuments } from "./files.ts";
+import { alphaScan, elizaFiles, selectedDocuments } from "./files.ts";
 import { alphaInboxAttachments, alphaInboxNotices } from "./inbox.ts";
 import { agentNotices, slackConsent } from "./messaging.ts";
 import { alphaMapsTransport, elizaLocation } from "./maps.ts";
@@ -42,12 +42,13 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     AlphaPhotoLibrary: alphaPhotoLibrary(world.photos),
     ElizaPhotos: elizaPhotosPermissions(world.photos),
     SelectedDocuments: selectedDocuments(world.files),
+    ...(world.files.scanSaves === undefined ? {} : { AlphaScan: alphaScan(world.files) }),
     ElizaLocation: elizaLocation(world.maps, () => world.now),
     ElizaSystem: elizaSystem(world.launcher, world.settings),
     ElizaReset: elizaReset(world.settings),
     ...(world.image && world.settings.listener ? { ElizaSense: elizaSense(world.settings, world.settings.listener) } : {}),
     ElizaWiFi: elizaWiFi(world.settings),
-    AlphaCarrierSetup: alphaCarrierSetup(world.settings),
+    AlphaCarrierSetup: alphaCarrierSetup(world.settings, world.image, () => ({ sms: world.image, dialer: world.image && world.telephony.dialer })),
     AlphaMapsTransport: alphaMapsTransport(world.maps),
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
     AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),

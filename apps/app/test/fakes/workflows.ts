@@ -167,12 +167,31 @@ export interface NativeDigestScene {
   snapshot: NativeDigestSnapshot;
   incoming: readonly DigestResult[] | undefined;
   readonly manualLeases: string[];
+  /** How Android answers a change of the background checks or of their notifications: it saves it, or never says; unset, it refuses. */
+  settings?: "Saves" | "Unanswered";
+  /** The result notification the owner tapped, until Alpha settles it. */
+  notice?: Record<string, unknown>;
 }
+
+// spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+const keepsDigestSetting = (native: NativeDigestScene, lease: string, change: Partial<NativeDigestSnapshot>, emit: (event: string, data: unknown) => void): Promise<void> => {
+  if (native.settings === "Unanswered") return new Promise(() => undefined);
+  if (native.settings === undefined || lease !== native.snapshot.lease) return Promise.reject(rejection("Digest setting not saved"));
+  native.snapshot = { ...native.snapshot, ...change };
+  emit("changed", {});
+  return Promise.resolve();
+};
 
 // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
 export const alphaHostedDigests = (native: NativeDigestScene): Faked => (emit) => ({
   read: () => Promise.resolve({ snapshot: native.snapshot }),
-  peekNotice: () => Promise.resolve({ notice: null }),
+  peekNotice: () => Promise.resolve({ notice: native.notice ?? null }),
+  settleNotice: () => {
+    delete native.notice;
+    return Promise.resolve();
+  },
+  setBackground: ({ enabled, lease }: { enabled: boolean; lease: string }) => keepsDigestSetting(native, lease, { backgroundEnabled: enabled }, emit),
+  enableNotifications: ({ lease }: { lease: string }) => keepsDigestSetting(native, lease, { noticesAllowed: true }, emit),
   syncManual: ({ lease }: { lease: string }) => answered(() => {
     if (lease !== native.snapshot.lease) throw rejection("Digest lease changed");
     native.manualLeases.push(lease);
@@ -219,7 +238,8 @@ export interface WorkflowsScene {
   receiptReads: number;
   approvalTitle: string;
   failingPrompts: boolean;
-  hosted?: { entries: DigestResult[]; reads: number; acknowledgements: string[] };
+  /** The agent's hosted digests, none unless set: its results, and, where set, the schedules and reviewed sources it keeps, each change it was asked for applied to them. */
+  hosted?: { entries: DigestResult[]; reads: number; acknowledgements: string[]; loops?: Record<string, unknown>[]; sources?: Record<string, unknown>[] };
   nativeDigests?: NativeDigestScene;
   nativeNotices?: NativeApprovalNotices;
 }
@@ -307,14 +327,14 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
             nextSequence: notifications.length, complete: true, notifications });
         }
         case "/api/workflow/status": return Response.json({
-          engine: "eliza-typed", status: "ready", manualSubmissionProtocol: 1, lifecycleMutationProtocol: 1,
-          typedAuthoringProtocol: 1, typedScheduleProtocol: 1, metadataMutationProtocol: 1, approvalReceiptProtocol: 1,
-          ...(world.hosted === undefined ? {} : { hostedDigestProtocol: 1 }),
+          engine: "eliza-typed", status: "ready", manualSubmissionProtocol: 1, approvalReceiptProtocol: 1, approvalPresentationProtocol: 1, metadataMutationProtocol: 1,
+          lifecycleMutationProtocol: 1, typedAuthoringProtocol: 1, typedScheduleProtocol: 1, generatedWorkflowProtocol: 1, hostedDigestProtocol: 1, hostedDigestSourcePauseProtocol: 1,
         });
-        case "/api/workflow/hosted/loops": return world.hosted && Response.json({ loops: [] });
-        case "/api/workflow/hosted/sources": return world.hosted && Response.json({ sources: [] });
+        case "/api/workflow/hosted/loops": return Response.json({ loops: (world.hosted?.loops ?? []).map((loop) =>
+          loop.id === world.statement.id && world.statement.removed ? { ...loop, removed: true } : loop) });
+        case "/api/workflow/hosted/sources": return Response.json({ sources: world.hosted?.sources ?? [] });
         case "/api/workflow/hosted/results": {
-          if (world.hosted === undefined) return;
+          if (world.hosted === undefined) return Response.json({ entries: [] });
           world.hosted.reads += 1;
           return Response.json({ entries: world.hosted.entries.filter((row) => !world.hosted?.acknowledgements.includes(row.runId)) });
         }
@@ -409,6 +429,22 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           if (result === undefined || typeof body.clientId !== "string") return Response.json({}, { status: 404 });
           hosted.acknowledgements.push(result.runId);
           return Response.json({ acknowledged: result.cursor });
+        });
+      }
+      const loops = world.hosted?.loops;
+      if (url.pathname === "/api/workflow/hosted/loops" && loops !== undefined) {
+        return readJsonBody(request).then((body) => {
+          if (typeof body.mutationId !== "string" || body.confirmed !== true || typeof body.spec !== "object" || body.spec === null) return Response.json({}, { status: 400 });
+          const at = loops.findIndex((loop) => loop.id === body.id);
+          if (body.id !== undefined && (at < 0 || loops[at]?.versionId !== body.expectedVersionId)) return Response.json({}, { status: 409 });
+          const spec = body.spec as { enabled?: unknown };
+          const workflowId = typeof body.id === "string" ? body.id : `digest-${String(loops.length + 1)}`;
+          const versionId = `${workflowId}-v${String(world.changes.length + 2)}`;
+          world.changes.push({ operation: at < 0 ? "create" : spec.enabled === true ? "resume" : "pause", version: typeof body.expectedVersionId === "string" ? body.expectedVersionId : "" });
+          const next = { id: workflowId, versionId, name: at >= 0 ? loops[at]?.name : (body.spec as { template?: unknown }).template === "evening" ? "Evening digest" : "Morning digest", active: spec.enabled === true, removed: false, spec: body.spec };
+          if (at < 0) loops.push(next);
+          else loops[at] = next;
+          return Response.json({ receipt: { mutationId: body.mutationId, workflowId, versionId } });
         });
       }
       // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
