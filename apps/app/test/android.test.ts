@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { elizaCloudRoutes, tableProblems } from "@repo/cloud";
 import { afterAll, describe, expect, it } from "vitest";
 import capacitorConfig from "../capacitor.config.ts";
 import { type BackgroundEnv, backgroundAdmitted, backgroundQuarantined, maxBackgroundFailures } from "../gen/app__update.ts";
+import { keepGzipAssets } from "../scripts/apk-tools.ts";
 
 const androidApp = join(import.meta.dirname, "../android/app");
 const host = join(androidApp, "src/main/java/ai/alphacompute/alphaphone");
@@ -611,5 +612,36 @@ describe("Native launcher OTA policy, staging, quarantine, barrier and durable p
 
     const endpoint = readFileSync(join(host, "LauncherUpdateEndpoint.java"), "utf8");
     expect(endpoint).toContain("if (!BuildConfig.DEBUG) return BuildConfig.ALPHA_UPDATE_MANIFEST_URL;");
+  });
+
+  it("double-wraps .gz assets idempotently for AGP packaging and defaults thin suite builds to webConcurrency=2", () => {
+    const dir = mkdtempSync(join(tmpdir(), "alpha-keep-gzip-"));
+    try {
+      const ocrDir = join(dir, "ocr");
+      mkdirSync(ocrDir, { recursive: true });
+      writeFileSync(join(ocrDir, "eng.traineddata.gz"), "raw-gzip-bytes");
+      writeFileSync(join(ocrDir, "plain.txt"), "unchanged");
+
+      keepGzipAssets(dir);
+      expect(existsSync(join(ocrDir, "eng.traineddata.gz"))).toBe(false);
+      expect(existsSync(join(ocrDir, "eng.traineddata.gz.gz"))).toBe(true);
+      expect(readFileSync(join(ocrDir, "plain.txt"), "utf8")).toBe("unchanged");
+
+      keepGzipAssets(dir);
+      expect(existsSync(join(ocrDir, "eng.traineddata.gz.gz"))).toBe(true);
+      expect(existsSync(join(ocrDir, "eng.traineddata.gz.gz.gz"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const dryRunOut = execFileSync(
+      process.execPath,
+      ["--experimental-strip-types", join(import.meta.dirname, "../android/suite/build-thin.ts"), "--all", "--dry-run", "--json"],
+      { encoding: "utf8" },
+    );
+    const plan = JSON.parse(dryRunOut) as { webConcurrency: number; count: number; apps: Array<{ id: string }> };
+    expect(plan.webConcurrency).toBe(2);
+    expect(plan.count).toBeGreaterThanOrEqual(18);
+    expect(plan.apps.some((entry) => entry.id === "files")).toBe(true);
   });
 });

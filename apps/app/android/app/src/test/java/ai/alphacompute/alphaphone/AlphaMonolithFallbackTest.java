@@ -4,9 +4,11 @@ package ai.alphacompute.alphaphone;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import android.app.Application;
 import android.content.Intent;
@@ -29,6 +31,19 @@ public final class AlphaMonolithFallbackTest {
   Application app = RuntimeEnvironment.getApplication();
   assertFalse(AlphaVoiceInteractionService.showActiveOverlay(app, "sense", null, true));
   assertTrue(AlphaVoiceInteractionService.showOverlay(app, "sense", null, true));
+  if (BuildConfig.ALPHA_CORE_HEADLESS) {
+   boolean startedOverlayService = false;
+   for (Intent service = shadowOf(app).getNextStartedService(); service != null; service = shadowOf(app).getNextStartedService()) {
+    if (service.getComponent() != null
+     && AlphaFloatingOverlayService.class.getName().equals(service.getComponent().getClassName())) {
+     startedOverlayService = true;
+     break;
+    }
+   }
+   assertTrue("Headless core flavor must start AlphaFloatingOverlayService", startedOverlayService);
+   assertNull("Headless core flavor must not launch MainActivity", shadowOf(app).getNextStartedActivity());
+   return;
+  }
   Intent started = shadowOf(app).getNextStartedActivity();
   assertNotNull(started);
   assertEquals("ai.alphacompute.alphaphone.TEXT_ASK", started.getAction());

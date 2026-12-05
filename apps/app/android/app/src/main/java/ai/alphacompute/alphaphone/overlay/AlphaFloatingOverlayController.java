@@ -65,7 +65,10 @@ public final class AlphaFloatingOverlayController implements
     private static final int COLOR_SCRIM = 0x4D000000;
     private static final int COLOR_DANGER = 0xFFDC2626;
     private static final int COLOR_DANGER_TINT = 0xFFFEF2F2;
-    private static final int PILL_MARGIN_ABOVE_NAV_DP = 14;
+    private static final int PILL_MARGIN_ABOVE_NAV_DP = 4;
+    private static final int PILL_SHADOW_INSET_H_DP = 10;
+    private static final int PILL_SHADOW_INSET_TOP_DP = 8;
+    private static final int PILL_SHADOW_INSET_BOTTOM_DP = 10;
     private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final long KEYGUARD_POLL_MS = 1_000L;
 
@@ -105,6 +108,7 @@ public final class AlphaFloatingOverlayController implements
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 keyguardHidden = true;
                 mainHandler.post(() -> {
+                    clearPendingExpand();
                     endAssist();
                     applyVisibilityState();
                 });
@@ -115,6 +119,12 @@ public final class AlphaFloatingOverlayController implements
         }
     };
 
+    private record PendingExpand(
+        String initialQuery,
+        boolean startVoice,
+        AlphaVoiceInteractionSession.CoreAssistVisit visit
+    ) {}
+
     private AlphaAccessibilityService accessibilityHost;
     private Context fallbackServiceHost;
     private WindowManager activeWindowManager;
@@ -122,6 +132,7 @@ public final class AlphaFloatingOverlayController implements
     private View rootView;
     private WindowManager.LayoutParams layoutParams;
     private OnBackInvokedCallback backInvokedCallback;
+    private PendingExpand pendingExpand;
 
     private LinearLayout pillContainer;
     private TextView pillLabel;
@@ -193,6 +204,7 @@ public final class AlphaFloatingOverlayController implements
                 detachWindow();
             }
             ensureWindowAttached();
+            flushPendingExpandIfAttached();
         });
     }
 
@@ -217,6 +229,7 @@ public final class AlphaFloatingOverlayController implements
     void expandFromAssist(String initialQuery, boolean startVoice, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
         mainHandler.post(() -> {
             if (visit != null && !visit.open()) return;
+            clearPendingExpand();
             endAssist();
             coreAssistVisit = visit;
             keyguardHidden = isDeviceLocked();
@@ -224,18 +237,72 @@ public final class AlphaFloatingOverlayController implements
                 sensitiveHidden = false;
             }
             ensureWindowAttached();
-            if (rootView == null || keyguardHidden) {
+            if (keyguardHidden) {
                 endAssist();
+                return;
+            }
+            if (rootView == null) {
+                if (Settings.canDrawOverlays(appContext) || AlphaAccessibilityService.live() != null) {
+                    coreAssistVisit = null;
+                    pendingExpand = new PendingExpand(initialQuery, startVoice, visit);
+                    if (BuildConfig.ALPHA_CORE_HEADLESS && fallbackServiceHost == null && Settings.canDrawOverlays(appContext)) {
+                        AlphaFloatingOverlayService.start(appContext);
+                    }
+                } else {
+                    endAssist();
+                }
                 return;
             }
             expandSheet(initialQuery, startVoice);
         });
     }
 
+    private void flushPendingExpandIfAttached() {
+        PendingExpand queued = pendingExpand;
+        if (queued == null || rootView == null) return;
+        pendingExpand = null;
+        if (queued.visit() != null && !queued.visit().open()) {
+            return;
+        }
+        keyguardHidden = isDeviceLocked();
+        if (keyguardHidden) {
+            if (queued.visit() != null) queued.visit().dismiss();
+            return;
+        }
+        sensitiveHidden = false;
+        endAssist();
+        coreAssistVisit = queued.visit();
+        expandSheet(queued.initialQuery(), queued.startVoice());
+    }
+
+    private void clearPendingExpand() {
+        PendingExpand queued = pendingExpand;
+        pendingExpand = null;
+        if (queued != null && queued.visit() != null) {
+            queued.visit().dismiss();
+        }
+    }
+
     void endAssist(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        if (pendingExpand != null && pendingExpand.visit() == visit) {
+            pendingExpand = null;
+            return;
+        }
         if (coreAssistVisit != visit) return;
         coreAssistVisit = null;
         collapseSheet();
+    }
+
+    boolean hasPendingExpand() {
+        return pendingExpand != null;
+    }
+
+    boolean isSheetExpanded() {
+        return mode == Mode.SHEET;
+    }
+
+    View pillContainerView() {
+        return pillContainer;
     }
 
     private void endAssist() {
@@ -263,6 +330,7 @@ public final class AlphaFloatingOverlayController implements
             if (rootView == null) {
                 ensureWindowAttached();
             }
+            flushPendingExpandIfAttached();
         });
     }
 
@@ -476,6 +544,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void detachWindow() {
+        clearPendingExpand();
         endAssist();
         unregisterBackCallback();
         if (restoreDodgeTask != null) {
@@ -531,6 +600,8 @@ public final class AlphaFloatingOverlayController implements
             }
         };
         root.setBackgroundColor(Color.TRANSPARENT);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             var nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
             var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
@@ -554,11 +625,18 @@ public final class AlphaFloatingOverlayController implements
         });
 
         pillContainer = buildPillView(hostContext);
-        root.addView(pillContainer, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
-        ));
+        );
+        pillLp.setMargins(
+            dp(PILL_SHADOW_INSET_H_DP),
+            dp(PILL_SHADOW_INSET_TOP_DP),
+            dp(PILL_SHADOW_INSET_H_DP),
+            dp(PILL_SHADOW_INSET_BOTTOM_DP)
+        );
+        root.addView(pillContainer, pillLp);
 
         sheetScrim = buildSheetView(hostContext);
         sheetScrim.setVisibility(View.GONE);
