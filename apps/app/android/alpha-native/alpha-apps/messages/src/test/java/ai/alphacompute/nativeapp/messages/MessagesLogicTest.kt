@@ -87,9 +87,20 @@ class MessagesLogicTest {
         assertEquals(originalThreads, store.uiState.value.threads)
         assertTrue(provider.carrierSent.isEmpty())
 
-        store.openThread(originalThreads.first().id)
-        assertNull(offer())
+        store.openThread(originalThreads.first { !it.isVerificationOtp }.id)
+        val thread = requireNotNull(offer())
+        assertEquals("messages-thread", thread.layer)
+        assertEquals(listOf("Back" to "button"), thread.targets.map { it.label to it.role })
+        store.updateComposer("An unsent owner draft")
+        assertFalse(perform(thread.id("Back"), ScreenInput.Press))
         store.setAttachSheetOpen(true)
+        assertNull(offer())
+        store.setAttachSheetOpen(false)
+        assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
+        assertNull(store.uiState.value.activeThread)
+        assertTrue(provider.carrierSent.isEmpty())
+
+        store.openThread(originalThreads.first { it.isVerificationOtp }.id)
         assertNull(offer())
     }
 

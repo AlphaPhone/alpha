@@ -9,9 +9,19 @@ internal const val MESSAGES_START_CHAT_LABEL = "Start chat"
 internal const val MESSAGES_RECIPIENT_LABEL = "Recipient"
 internal const val MESSAGES_PHONE_NUMBER_LABEL = "Phone number"
 internal const val MESSAGES_CANCEL_NEW_CHAT_LABEL = "Cancel"
+internal const val MESSAGES_BACK_LABEL = "Back"
 
 internal fun MessagesStore.messagesScreenSurface(state: MessagesUiState): ScreenSurface? {
-    if (state.activeThreadId != null || state.showAttachSheet) return null
+    if (state.showAttachSheet) return null
+    if (state.activeThreadId != null) {
+        if (state.activeThread?.isVerificationOtp != false) return null
+        return ScreenSurface("messages", "messages-thread", listOf(
+            ScreenControl.Button(MESSAGES_BACK_LABEL) {
+                closeThread()
+                uiState.value.activeThreadId == null
+            },
+        ))
+    }
     if (state.newChatDraft != null) return ScreenSurface("messages", "messages-new-conversation", listOf(
         ScreenControl.Field(MESSAGES_RECIPIENT_LABEL) { value ->
             updateNewChatDraft(NewChatField.RECIPIENT, value)

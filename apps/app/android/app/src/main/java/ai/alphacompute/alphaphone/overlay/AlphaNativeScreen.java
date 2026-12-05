@@ -63,7 +63,8 @@ final class AlphaNativeScreen {
             "Messages", Map.of(
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
                 "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
-                    new Control("button", "Cancel")))),
+                    new Control("button", "Cancel")),
+                "messages-thread", Set.of(new Control("button", "Back")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
@@ -149,7 +150,9 @@ final class AlphaNativeScreen {
         }
 
         private static String consequence(App app, String layer, Control control) {
-            if (!"ai.alphacompute.native.notes".equals(app.activity().getPackageName())) return null;
+            String owner = app.activity().getPackageName();
+            if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer)) return "destructive";
+            if (!"ai.alphacompute.native.notes".equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("field".equals(control.role())) return "outward";
                 if ("Back".equals(control.label())) return "destructive";

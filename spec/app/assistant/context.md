@@ -526,7 +526,10 @@ Contact records, call and keypad contents, search values, and the app's
 call and owner-review surfaces stay on the phone. Native Messages offers
 its list search and the button that opens the new conversation. The new
 conversation offers the recipient and phone number draft fields and Cancel.
-It shares no typed value, thread, body, attachment, or send control. The packaged
+A conversation can offer only its Back control, with review because leaving
+can discard an unsent draft. It withholds even that offer while the
+attachment sheet or a verification-code conversation is in front. It shares
+no address, typed value, conversation content, attachment, or send control. The packaged
 WebView Notes app can report the visible list heading and its public header
 buttons through the same elected Assistant gesture. Its foreground list
 can offer Notes options, its Notes options menu can offer New folder, and

@@ -353,7 +353,7 @@ private fun ConversationThreadScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = MESSAGES_BACK_LABEL,
                         )
                     }
                 },
