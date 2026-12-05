@@ -119,8 +119,9 @@ resulting context from the on-device resident with the emulator offline.
 
 Other standalone surfaces need app-owned control offers and installed APK
 journeys. Core needs a native UI path into the existing Eliza device-action
-client to execute named actions with owner review and receipts. Protected
-system and owner-only surfaces are tested for refusal.
+client to execute named actions with owner review and receipts. The Notes
+editor and differently signed Notes APK both refused to offer controls on
+the emulator.
 
 ### The public site
 
