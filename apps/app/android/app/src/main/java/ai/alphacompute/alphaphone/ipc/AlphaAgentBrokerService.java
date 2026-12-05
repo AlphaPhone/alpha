@@ -243,6 +243,10 @@ public final class AlphaAgentBrokerService extends Service {
         super.onCreate();
         policy = AlphaSuitePolicyLoader.load(this);
         ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService.ensureResidentAgentStarted(this);
+        if (ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS) {
+            ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController.shared(this);
+            ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService.start(this);
+        }
     }
 
     @Override public IBinder onBind(Intent intent) {
