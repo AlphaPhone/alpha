@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useId } from "react";
+import { type ComponentProps, type ReactNode, type Ref, useId } from "react";
 import { ChevronLeft, Clock, Minus, Plus, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { aboveDockFootPadding, dockReserve } from "../../lib/styles.ts";
@@ -117,6 +117,8 @@ export function CalendarFormCard({ className, ...props }: ComponentProps<"div">)
   return <div className={cn("flex flex-col rounded-lg bg-secondary", className)} {...props} />;
 }
 
+type CalendarTimeStep = { readonly layer: string; readonly ref: Ref<HTMLButtonElement> };
+
 export type CalendarTimeRowProps = {
   /** The row's icon, or nothing to keep its place. */
   icon?: ReactNode;
@@ -132,10 +134,12 @@ export type CalendarTimeRowProps = {
   laterLabel: string;
   onEarlier?: () => void;
   onLater?: () => void;
+  thinEarlier?: CalendarTimeStep;
+  thinLater?: CalendarTimeStep;
 };
 
 /** A start or end time: its time field, and buttons a quarter of an hour earlier or later. */
-export function CalendarTimeRow({ icon, caption, label, value, thinField = false, onChange, earlierLabel, laterLabel, onEarlier, onLater }: CalendarTimeRowProps) {
+export function CalendarTimeRow({ icon, caption, label, value, thinField = false, onChange, earlierLabel, laterLabel, onEarlier, onLater, thinEarlier, thinLater }: CalendarTimeRowProps) {
   const inputId = useId();
   const step = cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile bg-background disabled:opacity-50");
   return (
@@ -145,8 +149,8 @@ export function CalendarTimeRow({ icon, caption, label, value, thinField = false
         <input id={inputId} aria-label={label} type="time" step={60} value={value} data-alpha-thin-control={thinField ? "" : undefined} onChange={(event) => onChange(event.target.value)}
           className={cn(focusRing, "block min-h-11 w-full min-w-0 rounded-sm border-0 bg-transparent pl-px text-date text-foreground scheme-normal")} />
       </label>
-      <button type="button" aria-label={earlierLabel} disabled={!onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
-      <button type="button" aria-label={laterLabel} disabled={!onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
+      <button ref={thinEarlier?.ref} type="button" aria-label={earlierLabel} data-alpha-thin-control={thinEarlier?.layer} disabled={!onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
+      <button ref={thinLater?.ref} type="button" aria-label={laterLabel} data-alpha-thin-control={thinLater?.layer} disabled={!onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
     </div>
   );
 }

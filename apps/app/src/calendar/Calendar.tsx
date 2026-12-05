@@ -4,7 +4,7 @@ import {
   type CalendarBlock, Button, CalendarAgendaRow, CalendarAnswer, CalendarAnswers, CalendarChip, CalendarDayChips, CalendarEventAction, CalendarEventBlock, CalendarEventMenu, CalendarEventPage,
   CalendarEventRow, CalendarEventRows, CalendarFieldRow, CalendarFormCard, CalendarFormDate, CalendarFormPage, CalendarFormRow, CalendarFormTitle, CalendarHeader, CalendarSwitch,
   CalendarHeaderAction, CalendarInvite, CalendarJoin, CalendarList, CalendarListHeading, CalendarMonthPanel, CalendarNotice, CalendarNoticeAction, CalendarNotesField,
-  CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, StatusDot, Switch,
+  CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
@@ -42,6 +42,7 @@ import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agen
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe";
+import { Machine as EditorMachine } from "../../gen/app__calendar__editor.effect.vibe";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
 import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
@@ -1307,6 +1308,22 @@ function dayChips(begin: number, end: number, wholeDays: boolean, today: number)
 
 const toDay = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? civilDay(new Date(`${value}T12:00`).getTime()) : NaN);
 
+const newEventLayer = "calendar-new-event";
+const editorReady = (state: Editor.Editor) => JSON.stringify([state.owner, state.form, state.target, state.revision, state.draft.edits, state.draft.base]);
+
+function drawnTiming(form: Element) {
+  const startDate = form.querySelector<HTMLInputElement>("input[aria-label='Calendar date']");
+  const startTime = form.querySelector<HTMLInputElement>("input[aria-label='Start time']");
+  const endDate = form.querySelector<HTMLInputElement>("input[aria-label='End date']");
+  const endTime = form.querySelector<HTMLInputElement>("input[aria-label='End time']");
+  if (!startDate || !startTime || !endDate || !endTime) return undefined;
+  return ({ begin, end }: Pick<Fields, "begin" | "end">) => [startDate, startTime, endDate, endTime].every((input) => form.contains(input))
+    && startDate.value === dateValue(begin) && startTime.value === timeValue(begin)
+    && endDate.value === dateValue(end) && endTime.value === timeValue(end);
+}
+
+type CalendarStartStep = { readonly press: () => void; readonly thin?: CalendarTimeRowProps["thinEarlier"] };
+
 function FormTimingCard({
   fields, reminder, canEdit, thin, startDay, endDay, inclusiveEndDay, length, lengthMinutes, setWall, setWallError, retime, startAt, lasting,
 }: {
@@ -1314,16 +1331,20 @@ function FormTimingCard({
   setWall: (base: number, value: string, apply: (ms: number) => void) => void;
   setWallError: (message: string) => void;
   retime: (begin: number, end: number) => void;
-  startAt: (minutes: number) => (() => void) | undefined;
+  startAt: (minutes: number) => CalendarStartStep | undefined;
   lasting: (minutes: number) => (() => void) | undefined;
 }) {
+  const showsTime = !fields.allDay || reminder;
+  const earlier = showsTime ? startAt(earlierStart(minutesOf(fields.begin))) : undefined;
+  const later = showsTime ? startAt(laterStart(minutesOf(fields.begin))) : undefined;
   return (
     <CalendarFormCard className="py-1 pr-2 pl-4">
-      {fields.allDay && !reminder ? null : (
+      {!showsTime ? null : (
         <>
           <CalendarTimeRow caption={reminder ? "Time" : "Start"} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)} thinField={thin}
             onChange={(value) => setWall(startDay, value, (begin) => retime(begin, begin + length))}
-            earlierLabel="Start earlier" laterLabel="Start later" onEarlier={startAt(earlierStart(minutesOf(fields.begin)))} onLater={startAt(laterStart(minutesOf(fields.begin)))} />
+            earlierLabel="Start earlier" laterLabel="Start later" onEarlier={earlier?.press} onLater={later?.press}
+            thinEarlier={earlier?.thin} thinLater={later?.thin} />
           {reminder ? null : (
             <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)} thinField={thin}
               onChange={(value) => setWall(endDay, value, (end) => retime(fields.begin, end))}
@@ -1384,10 +1405,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     && (view.state.overlay === "NoOverlay" || view.state.overlay === "Search");
   const thinEdit = (returnsToEvent || returnsToCalendar) && e.owner === viewOwner && currentRow?.revision === e.revision
     && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
-  const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? "calendar-new-event" : undefined;
-  const peopleScope = editorLayer === undefined ? undefined : {
-    layer: editorLayer, ready: JSON.stringify([e.owner, e.form, e.target, e.revision, e.draft.edits, e.draft.base]),
-  };
+  const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? newEventLayer : undefined;
+  const peopleScope = editorLayer === undefined ? undefined : { layer: editorLayer, ready: editorReady(e) };
   const thinDraft = peopleScope !== undefined && picking === undefined;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
   const timing = (begin: number, end: number): Editor.Event => ({ type: "setTiming", start: begin, end });
@@ -1423,13 +1442,40 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     apply(resolved.ms);
   };
   // spec/app/calendar/writing.md, "Times are minutes of the day; the start stays within the day and nudges by fifteen minutes"; spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
-  const startAt = (minutes: number) => {
+  const startAt = (minutes: number): CalendarStartStep | undefined => {
     if (locked || !canEdit) return undefined;
     const resolved = localWallTime(startDay, Math.floor(minutes / 60), minutes % 60);
-    return () => {
+    const next = { begin: resolved.ms, end: resolved.ms + length };
+    const press = () => {
       if (!wallTimeSavable(resolved.kind)) { setWallError(wallMessage(resolved.kind)); return; }
-      retime(resolved.ms, resolved.ms + length);
+      retime(next.begin, next.end);
     };
+    const edit = timing(next.begin, next.end);
+    if (!thinNew || !thinDraft || peopleScope === undefined || fields.allDay || e.extras || e.unreadable
+      || e.owner !== viewOwner || e.banner !== "NoBanner" || minutes === minutesOf(fields.begin)
+      || !wallTimeSavable(resolved.kind) || !editor.can(edit)) return { press };
+    const ready = peopleScope.ready;
+    const source = JSON.stringify([ready, fields.begin, fields.end]);
+    const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+    const bind = (button: HTMLButtonElement | null) => {
+      if (!button) return;
+      return thinScreenDestination(button, () => {
+        const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
+        const drawn = form && drawnTiming(form);
+        const before = readEditor();
+        if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
+          || editorReady(before) !== ready || before.day !== e.day || before.allDay || before.extras || before.unreadable
+          || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
+        const expected = editorReady(Editor.setTiming(before, next.begin, next.end));
+        return (arrived) => {
+          if (arrived !== form || form.getAttribute("data-alpha-thin-ready") !== expected || !drawn(next)) return false;
+          const after = readEditor();
+          return editorReady(after) === expected && after.day === before.day && after.kept
+            && after.start === next.begin && after.end === next.end;
+        };
+      }, source);
+    };
+    return { press, thin: { layer: newEventLayer, ref: bind } };
   };
   const lasting = (minutes: number) => retimer(fields.begin, fields.begin + minutes * 60_000);
   const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
