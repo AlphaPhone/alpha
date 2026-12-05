@@ -2458,9 +2458,8 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     const review = textReview(world.notes.owner, "page-0", { type: "browser_navigate", url: "https://example.com/" });
     alsoPending(review, "folder-1", { type: "notes_folder_create", name: "main notes folder" });
     world.telephony.textReview = review;
-    const { alpha, close } = await open(world, [...mounts, ...only("view:Notes")]);
-    const opened = { alpha, runtime: assistant.runtime(alpha), close };
-    await until(alpha, opened.runtime, Conversation, (s) => s.ready);
+    const opened = await openAssistant(world, true, false, [...mounts, ...only("view:Notes")]);
+    const { alpha } = opened;
     await sheet(alpha);
     const logText = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
     const rowOrder = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id]")].map((row) => row.getAttribute("data-alpha-message-id") ?? "");
