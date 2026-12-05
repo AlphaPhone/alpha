@@ -41,6 +41,12 @@ outputs:
   turbo-cache-key:
     description: The key for Turborepo's local cache when remote caching is disabled, unique to this run attempt.
     value: ${{ steps.turbo-cache.outputs.key }}
+  eliza-cache-hit:
+    description: Whether the exact trimmed Eliza checkout cache key hit.
+    value: ${{ steps.eliza-cache.outputs.cache-hit }}
+  eliza-cache-key:
+    description: The primary trimmed Eliza checkout cache key.
+    value: ${{ steps.eliza-cache-key.outputs.key }}
 runs:
   using: composite
   steps:
@@ -123,13 +129,25 @@ runs:
       with:
         node-version-file: .nvmrc
         package-manager-cache: false
-    - name: Cache pinned Eliza checkout
+    - name: Compute pinned Eliza cache key
+      id: eliza-cache-key
+      if: inputs.eliza == 'true'
+      shell: bash
+      env:
+        HASH: ${{ hashFiles('.nvmrc', 'eliza.lock.json', 'packages/eliza-harness/src/checkout.ts') }}
+      run: |
+        echo "key=eliza-checkout-v3-${RUNNER_OS}-${RUNNER_ARCH}-${HASH}" >> "$GITHUB_OUTPUT"
+        echo "legacy=eliza-checkout-v2-${RUNNER_OS}-${RUNNER_ARCH}-${HASH}" >> "$GITHUB_OUTPUT"
+    - name: Restore cached pinned Eliza checkout
       id: eliza-cache
       if: inputs.eliza == 'true'
-      uses: actions/cache@v6
+      continue-on-error: true
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/alpha/eliza-vibestack
-        key: eliza-checkout-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'eliza.lock.json', 'packages/eliza-harness/src/checkout.ts') }}
+        key: ${{ steps.eliza-cache-key.outputs.key }}
+        restore-keys: |
+          ${{ steps.eliza-cache-key.outputs.legacy }}
     - id: pnpm-store
       shell: bash
       env:
