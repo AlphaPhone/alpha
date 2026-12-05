@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -85,10 +86,18 @@ public final class ThinNotesObservation {
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
+            boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
             if (fileFilter && !files) return null;
-            if (photoAlbum && (!"photos".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
+            if (photoAlbum && (!photos || controls.length() != 0)) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum) return null;
+            String mediaInfoTitle = switch (layer) {
+                case "photos-photo-info" -> "Photo info";
+                case "photos-video-info" -> "Video info";
+                default -> null;
+            };
+            if (mediaInfoTitle != null && (!photos || controls.length() != 1)) return null;
+            String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
             String publicTitle = switch (layer) {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
@@ -96,7 +105,7 @@ public final class ThinNotesObservation {
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "photos-album-grid" -> "Photo album";
-                default -> null;
+                default -> mediaInfoTitle;
             };
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
@@ -109,6 +118,7 @@ public final class ThinNotesObservation {
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
                     && !("button".equals(role) && "Close filter controls".equals(label))) return null;
+                if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;

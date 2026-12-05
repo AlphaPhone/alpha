@@ -12,7 +12,7 @@ export type SheetTriggerProps = ComponentProps<typeof DialogPrimitive.Trigger>;
 export type SheetCloseProps = ComponentProps<typeof DialogPrimitive.Close>;
 export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Content>, "title"> & {
   /** The sheet's heading and accessible name. */
-  title: string;
+  title: ReactNode;
   /** What the sheet is about, under its title. */
   description?: ReactNode;
   /** The sheet's buttons, in a row at its foot, each as wide as the others. */
@@ -27,6 +27,8 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
   overlayClassName?: string;
   /** Names a close button beside the title; leave out where the sheet's own actions close it. */
   closeLabel?: string;
+  /** Attaches a reference or a screen-action marker to the close button beside the title. */
+  closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & { "data-alpha-thin-control"?: string };
 };
 
 const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-7 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-4 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-4 dark:border-border dark:shadow-lift-dark";
@@ -46,7 +48,7 @@ export const SheetTrigger = DialogPrimitive.Trigger;
 export const SheetClose = DialogPrimitive.Close;
 
 /** The panel at the foot of a dimmed page, under a grab handle: its title, a body that scrolls, and its actions. Escape and a press outside dismiss it. */
-export function SheetContent({ title, description, actions, container, overlayClassName, closeLabel, frame, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: SheetContentProps) {
+export function SheetContent({ title, description, actions, container, overlayClassName, closeLabel, closeButtonProps, frame, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: SheetContentProps) {
   const placed = /(?:^|\s)(?:inset-0|inset-y-|bottom-)/.test(className ?? "");
   const surface = useLayerSurface("SheetLayer", { container: frame?.container ?? container, ref, onPointerDownOutside, onInteractOutside });
   const availableCompanion = use(LayerCompanionContext);
@@ -71,7 +73,7 @@ export function SheetContent({ title, description, actions, container, overlayCl
           <DialogPrimitive.Title className={sheetTitle}>{title}</DialogPrimitive.Title>
           {closeLabel ? (
             <DialogPrimitive.Close asChild>
-              <Button variant="ghost" size="icon" aria-label={closeLabel} className="-mt-0.5 -mr-2 rounded-tile [&_svg:not([class*='size-'])]:size-5">
+              <Button variant="ghost" size="icon" aria-label={closeLabel} className="-mt-0.5 -mr-2 rounded-tile [&_svg:not([class*='size-'])]:size-5" {...closeButtonProps}>
                 <X aria-hidden />
               </Button>
             </DialogPrimitive.Close>

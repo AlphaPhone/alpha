@@ -95,6 +95,28 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Private photo fixture\"}]")));
     }
 
+    @Test public void photosInfoCarriesOnlyItsPublicTitleAndCloseControl() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-photo-info","revision":8,
+             "controls":[{"role":"button","label":"Close photo info","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var photo = ThinNotesObservation.offer(photos, offer);
+        assertNotNull(photo);
+        assertEquals("Photo info", photo.publicTitle());
+        assertEquals("c54c40df-7eb4-4cfe-ad11-6095294b63c2", photo.controls().getFirst().id());
+        var video = ThinNotesObservation.offer(photos, offer.replace("photos-photo-info", "photos-video-info")
+            .replace("Close photo info", "Close video info"));
+        assertNotNull(video);
+        assertEquals("Video info", video.publicTitle());
+        assertNull(ThinNotesObservation.offer(photos, offer.replace("Close photo info", "Camera.jpg")));
+        assertNull(ThinNotesObservation.offer(photos, offer.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(photos, offer.replace("\"revision\":8", "\"revision\":8,\"text\":\"Camera.jpg\"")));
+        assertNull(ThinNotesObservation.offer(files, offer.replace("\"view\":\"photos\"", "\"view\":\"files\"")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """
