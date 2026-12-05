@@ -514,7 +514,7 @@ effect function cameraInFront(): boolean!!(Shell.Machine | Layers.Machine | Devi
 }
 
 /** Press one of Camera's own controls once and confirm the resulting setting. */
-export effect function cameraScreenPress(setting: string, press: () => boolean, current: boolean!!): boolean!!ScreenPressNeeds {
+export effect function cameraScreenPress(setting: string, press: () => boolean, current: boolean!!Camera.Machine): boolean!!ScreenPressNeeds {
   const machine = try Camera.Machine
   const before = try machine.get()
   if (!Camera.ready(before) || !(try cameraInFront()) || !(try current)) return false
