@@ -757,6 +757,8 @@ describe("Browser hit-test", () => {
     };
 
     const library = { ...scene(), phone: true };
+    const unindexedName = "Unindexed download.txt";
+    library.files.stored.push({ volume: "primary", path: `Download/${unindexedName}`, directory: false, mimeType: "text/plain", size: 6, modified: 8, indexed: false });
     const paths = () => library.files.stored.map(({ volume, path }) => [volume, path]);
     const original = paths();
     const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
@@ -764,8 +766,8 @@ describe("Browser hit-test", () => {
     const initialCalls = library.files.calls.length;
     const filter = page.getByRole("searchbox", { name: "Filter", exact: true });
     const closeFilter = page.getByRole("button", { name: "Close filter controls", exact: true });
-    const openFilter = async () => {
-      await actThin("Files tools");
+    const openFilter = async (tools = "Files tools") => {
+      await actThin(tools);
       await expect.element(page.getByRole("menuitem", { name: "Filter files", exact: true })).toBeVisible();
       await actThin("Filter files");
       await expect.element(filter).toBeVisible();
@@ -773,7 +775,7 @@ describe("Browser hit-test", () => {
     await openFilter();
     await actThin("Filter", "Alpha private filter draft");
     await expect.element(filter).toHaveValue("Alpha private filter draft");
-    await expect.element(page.getByRole("button", { name: /^(?:Apply filter|Filter)$/u })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Apply filter", exact: true })).toBeEnabled();
     const filterOffer = thinOffer();
     expect(filterOffer).toMatchObject({ view: "files", layer: "files-filter", controls: [
       { label: "Filter", role: "field", id: expect.any(String) },
@@ -815,6 +817,20 @@ describe("Browser hit-test", () => {
     }
     await actThin("Close filter controls");
     await page.getByRole("button", { name: "Clear the filter", exact: true }).click();
+
+    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+    const currentList = page.getByRole("group", { name: "Listed", exact: true });
+    await currentList.getByRole("button", { name: "Download", exact: true }).click();
+    await expect.element(currentList.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    await openFilter("Files options");
+    await actThin("Filter", "unindexed download");
+    await actThin("Apply filter");
+    expect(document.querySelector('[aria-label="Found"]')?.textContent ?? "").toContain(unindexedName);
+    await actThin("Close filter controls");
+    await page.getByRole("button", { name: "Clear the filter", exact: true }).click();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Browse storage", exact: true }).click();
+
     await actThin("Files tools");
     await expect.element(page.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
     await actThin("New folder");
