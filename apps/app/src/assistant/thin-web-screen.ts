@@ -145,8 +145,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const action = actionOf(seen);
         const id = action ? host.crypto.randomUUID() : undefined;
         if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action });
-        const binding = wireView === "files" && displayed.layer === "files-new-folder"
-          && role === "button" && label === "Create" && consequence === "outward" && screenControlRun(seen.control, true) === "ControlRunsNow"
+        const binding = role === "button" && consequence === "outward" && screenControlRun(seen.control, true) === "ControlRunsNow"
           ? reviews.get(seen.element) : undefined;
         if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
         return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
@@ -158,8 +157,9 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         if (removed?.id) handles.delete(removed.id);
       }
       const offer = controls.length > 0 ? candidate : undefined;
-      const reviewOffer = offer === undefined || review.size === 0 || !controls.some((control) => control.label === "Create" && !control.disabled && control.consequence === "outward")
-        ? undefined : { revision: offer.revision, layer: offer.layer, controls: Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label })) };
+      const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
+        .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
+      const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
       if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map() };
       return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
     },

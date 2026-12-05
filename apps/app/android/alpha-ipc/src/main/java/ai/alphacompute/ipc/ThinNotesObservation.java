@@ -112,9 +112,14 @@ public final class ThinNotesObservation {
     }
 
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
-        if (profile == null || !"files".equals(profile.app().id()) || offer == null
-            || !"files-new-folder".equals(offer.layer()) || encoded == null || encoded.length() > 512
+        if (profile == null || offer == null || encoded == null || encoded.length() > 512
             || encoded.getBytes(StandardCharsets.UTF_8).length > 512) return Map.of();
+        String label = switch (profile.app().id()) {
+            case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
+            case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
+            default -> null;
+        };
+        if (label == null) return Map.of();
         try {
             var payload = new JSONObject(encoded);
             var controls = payload.optJSONArray("controls");
@@ -122,11 +127,11 @@ public final class ThinNotesObservation {
                 || !(payload.opt("revision") instanceof Number revision) || revision.doubleValue() != offer.revision()
                 || controls == null || controls.length() != 1) return Map.of();
             var control = controls.optJSONObject(0);
-            if (control == null || control.length() != 2 || !"Create".equals(control.opt("label"))
+            if (control == null || control.length() != 2 || !label.equals(control.opt("label"))
                 || !(control.opt(ID) instanceof String id) || !validHandle(id)) return Map.of();
-            boolean matches = offer.controls().stream().anyMatch(target -> "Create".equals(target.label())
+            boolean matches = offer.controls().stream().anyMatch(target -> label.equals(target.label())
                 && "button".equals(target.role()) && "outward".equals(target.consequence()) && !target.disabled());
-            return matches ? Map.of("Create", id) : Map.of();
+            return matches ? Map.of(label, id) : Map.of();
         } catch (JSONException invalid) {
             return Map.of();
         }

@@ -362,6 +362,65 @@ describe("Browser hit-test", () => {
     expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
   }, 30_000);
 
+  it('Reviews a thin contact save (spec/app/contacts/index.md, "The phone\'s answer ends the change it names")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    const saved = () => world.telephony.people.filter(({ displayName }) => displayName === "Thalia Fixture");
+    await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    await expect.element(page.getByRole("button", { name: "New contact", exact: true })).toBeVisible();
+    await actThin("New contact");
+    const first = page.getByRole("textbox", { name: "First name", exact: true });
+    await expect.element(first).toBeVisible();
+    await actThin("First name", "Thalia");
+    await actThin("Last name", "Fixture");
+
+    const prepare = async () => {
+      const bridge = thinBridge();
+      const captured = bridge?.read();
+      const id = captured?.reviewOffer?.controls.find(({ label }) => label === "Save")?.id;
+      if (!bridge || !id) throw new Error("The current contact has no Save review");
+      expect(captured?.offer?.controls.find(({ label }) => label === "Save")).toEqual({ role: "button", label: "Save", consequence: "outward" });
+      expect(JSON.stringify(captured)).not.toContain("Thalia");
+      expect(bridge.perform(id)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      const detail = { status: "prepared", reviewTitle: "Save contact", reviewDetail: "First name “Thalia” · Last name “Fixture”" };
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject(detail);
+      const staged = bridge.reviewStatus(id);
+      if (typeof staged === "string") throw new Error("The current contact Save review could not be prepared");
+      return { bridge, nonce: staged.reviewNonce };
+    };
+
+    const declined = await prepare();
+    expect(saved()).toEqual([]);
+    declined.bridge.read();
+    expect(declined.bridge.commit(declined.nonce)).toBe("refused");
+    const stale = await prepare();
+    await first.fill("Changed");
+    await first.fill("Thalia");
+    expect(stale.bridge.commit(stale.nonce)).toBe("refused");
+    const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+    await notes.fill("private note");
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    await notes.fill("");
+
+    const receipt = Promise.withResolvers<void>();
+    world.telephony.contactSaveGate = receipt.promise;
+    const approved = await prepare();
+    try {
+      expect(approved.bridge.commit(approved.nonce)).toBe("pending");
+      await expect.element(page.getByText("Contact change pending", { exact: true })).toBeInTheDocument();
+      expect(approved.bridge.status(approved.nonce)).toBe("pending");
+      expect(saved()).toEqual([]);
+    } finally {
+      receipt.resolve();
+    }
+    await expect.poll(() => approved.bridge.status(approved.nonce)).toBe("applied");
+    await expect.element(first).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Thalia Fixture", exact: true })).toBeVisible();
+    expect(approved.bridge.commit(approved.nonce)).toBe("refused");
+    expect(saved()).toEqual([expect.objectContaining({ givenName: "Thalia", familyName: "Fixture", phoneNumbers: [], emailAddresses: [] })]);
+  }, 30_000);
+
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
   it('Works thin search and contact drafts (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {

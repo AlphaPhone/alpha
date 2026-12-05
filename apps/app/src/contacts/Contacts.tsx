@@ -20,7 +20,9 @@ import { attachFromContact, searchFromContact } from "../assistant/contact-searc
 import { returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
 import { callerInitials, displayNumber } from "../comms/index.vibe";
-import { type Book, type Form, Rows, blankForm, sheetOf } from "./contacts.vibe";
+import { type Book, type Form, Rows, blankForm, reviewedContactNames, saveReviewedContact, sheetOf } from "./contacts.vibe";
+import { thinScreenReview } from "../assistant/thin-web-screen.ts";
+import type { Device } from "../platform/index.vibe";
 import { CommsBar, type CommsServices, useCommsDock } from "../comms/ui.tsx";
 import { emailFieldLabel, emailLabel, emailRemoveLabel, phoneFieldLabel, phoneLabel, phoneRemoveLabel } from "./labels.ts";
 import { type Alpha, shallow, useStore } from "../runtime/ui.tsx";
@@ -29,7 +31,7 @@ import { Layers, Over, Under } from "../shell/ui.tsx";
 
 export interface ContactsProps {
   /** Provides Contacts' machine, resident, Phone's, for whether a call may be an emergency call, and what Contacts counts. */
-  runtime: ManagedRuntime.ManagedRuntime<ContactsMachine | PhoneMachine | VoicemailMachine | Rows | CommsServices, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ContactsMachine | PhoneMachine | VoicemailMachine | Rows | CommsServices | Device, unknown>;
 }
 
 const whole = (state: ContactsState | undefined) => state;
@@ -333,7 +335,8 @@ function Editor({ runtime }: ContactsProps) {
     });
   };
   const title = state.form === "Adding" ? "New contact" : "Edit contact";
-  const newDraft = state.form === "Adding" && !can({ type: "returnBrought" });
+  const newDraft = state.form === "Adding" && !state.brought;
+  const reviewDetail = newDraft ? reviewedContactNames(form) : undefined;
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -345,7 +348,14 @@ function Editor({ runtime }: ContactsProps) {
           <Button type="button" variant="ghost" size="icon" aria-label="Cancel" data-alpha-thin-control="contacts-list" disabled={!can({ type: "discard" })}
             onClick={() => void send(can({ type: "returnBrought" }) ? { type: "returnBrought" } : { type: "discard" })}><X /></Button>
           <h1 className="min-w-0 flex-1 truncate font-display text-surface font-light">{title}</h1>
-          <Button type="submit" size="sm" aria-label="Save" data-alpha-thin-control="" data-consequence="outward" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave}><Check className="size-4" />Save</Button>
+          <Button type="submit" size="sm" aria-label="Save" data-alpha-thin-control="" data-consequence="outward" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave} ref={reviewDetail === undefined ? undefined : (element) => {
+            if (!element) return;
+            return thinScreenReview(element, form, async () => ({
+              title: "Save contact",
+              detail: reviewDetail,
+              perform: (current) => runtime.runPromise(saveReviewedContact(form, current)),
+            }));
+          }}><Check className="size-4" />Save</Button>
         </div>
         <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}

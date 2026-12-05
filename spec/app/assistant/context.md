@@ -540,6 +540,10 @@ card shows the owner the exact proposed name and parent. Its words and
 one-use confirmation stay on the phone outside the agent's turn. Editing
 or leaving that draft retires the approval. Files checks the parent again
 before dispatch and reports the storage attempt's outcome.
+In packaged Contacts, Save on a new name-only contact can prepare the same
+kind of review. The owner sees the exact first and last name. An edit or a
+retired form ends that approval. The receipt comes from Contacts' pending
+write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
 Creating a folder or confirming a rename is consequential. Reminders
 can open a new-list draft and fill its name or choose its color or icon.
