@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -572,18 +573,6 @@ private fun ContactsTab(
     }
 }
 
-private data class DialKeySpec(
-    val digit: String,
-    val letters: String,
-)
-
-private val KeypadRows = listOf(
-    listOf(DialKeySpec("1", ""), DialKeySpec("2", "ABC"), DialKeySpec("3", "DEF")),
-    listOf(DialKeySpec("4", "GHI"), DialKeySpec("5", "JKL"), DialKeySpec("6", "MNO")),
-    listOf(DialKeySpec("7", "PQRS"), DialKeySpec("8", "TUV"), DialKeySpec("9", "WXYZ")),
-    listOf(DialKeySpec("*", ""), DialKeySpec("0", "+"), DialKeySpec("#", "")),
-)
-
 @Composable
 private fun KeypadTab(
     dialInput: String,
@@ -673,7 +662,7 @@ private fun KeypadTab(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Backspace,
-                        contentDescription = "Backspace",
+                        contentDescription = DIAL_BACKSPACE_LABEL,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -692,7 +681,7 @@ private fun KeypadTab(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            KeypadRows.forEach { row ->
+            keypadRows.forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -705,7 +694,7 @@ private fun KeypadTab(
                                 .weight(1f)
                                 .height(64.dp)
                                 .clip(RoundedCornerShape(28.dp))
-                                .clickable {
+                                .clickable(enabled = dialInput.hasRoomForDialDigit, role = Role.Button) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onDialChar(key.digit)
                                 },

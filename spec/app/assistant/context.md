@@ -528,9 +528,11 @@ buttons, and its labeled search field where drawn.
 Contacts can open New contact. While that draft is in front, it offers
 Name, Phone and Cancel. Filling either field keeps the draft open. Cancel
 drops the draft without saving. The offer shares no draft values and keeps
-Save and the optional Label control in the app. Contact records, call and
-keypad contents, search values, and the app's call and owner-review
-surfaces stay on the phone. Native Messages offers
+Save and the optional Label control in the app. The native pre-call Keypad
+offers its enabled fixed digits and symbols and Backspace when shown. A
+press changes only its local draft through the same handler as the owner's
+tap. The number readout, T9 matches, search values, contact records, and
+live-call and review surfaces stay on the phone. Native Messages offers
 its list search and the button that opens the new conversation. The new
 conversation offers the recipient and phone number draft fields and Cancel.
 A conversation offers Back and its Text message or RCS message field.
@@ -623,8 +625,8 @@ the agent proposed or what it may read) and every review a view marks
 mark withheld, too, what the owner shares with the agent only through its
 own consent or operation: the body of an email, the bubbles of a
 conversation and the previews of conversations and emails, the call log,
-voicemail and the keypad, and every Call and Send control of a call, text,
-email or chat, so a call or a message goes only through its own reviewed
+voicemail and the launcher keypad, and every Call and Send control of a
+call, text, email or chat, so a call or a message goes only through its own reviewed
 operation; a code the owner types for an account is marked secret. While a
 withheld layer stands in front, or the page is covered with no layer over
 it, the description holds no control and no text. Ask Alpha's own sheet

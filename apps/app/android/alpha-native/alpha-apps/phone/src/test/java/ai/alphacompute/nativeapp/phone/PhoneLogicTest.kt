@@ -69,11 +69,11 @@ class PhoneLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun namedSearchTabsAndNewContactDraftFollowTheForegroundWithoutWritingOrDialing() {
+    fun namedSearchTabsAndDraftsFollowTheForegroundWithoutWritingContactsOrDialing() {
         val existing = ContactEntry(id = "system-fixture", name = "Fixture Contact", phoneNumber = "4155550101")
         val systemContacts = mutableListOf(existing)
         val provider = FakePhoneSystemProvider(
-            perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true),
+            perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true, callPhone = true),
             contactsList = systemContacts,
         )
         val store = createStore(provider)
@@ -140,11 +140,30 @@ class PhoneLogicTest {
 
         assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
         val keypad = requireNotNull(offer())
+        val tabs = setOf("Recents", "Contacts", "Keypad")
+        val keys = ('0'..'9').map(Char::toString).toSet() + setOf("*", "#")
         assertEquals("phone-keypad", keypad.layer)
-        assertEquals(setOf("Recents", "Contacts", "Keypad"), keypad.targets.map { it.label }.toSet())
+        assertEquals((tabs + keys).map { it to "button" }.toSet(), keypad.targets.map { it.label to it.role }.toSet())
         assertFalse(perform(keypad.id("Recents"), ScreenInput.Fill("123")))
+        assertTrue(perform(keypad.id("2"), ScreenInput.Press))
+        assertFalse(perform(keypad.id("#"), ScreenInput.Press))
+        val nonempty = requireNotNull(offer())
+        assertEquals(tabs + keys + "Backspace", nonempty.targets.map { it.label }.toSet())
+        assertTrue(perform(nonempty.id("*"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("#"), ScreenInput.Press))
+        assertEquals("2*#", store.uiState.value.dialInput)
+        assertTrue(perform(requireNotNull(offer()).id("Backspace"), ScreenInput.Press))
+        assertEquals("2*", store.uiState.value.dialInput)
+
+        store.prefillDialFromIntent("2025550102202555")
+        val full = requireNotNull(offer())
+        assertEquals(tabs + "Backspace", full.targets.map { it.label }.toSet())
+        assertTrue(perform(full.id("Backspace"), ScreenInput.Press))
+        assertEquals("202555010220255", store.uiState.value.dialInput)
+        val changed = requireNotNull(offer())
         actions.invalidate()
-        assertFalse(perform(keypad.id("Recents"), ScreenInput.Press))
+        assertFalse(perform(changed.id("Recents"), ScreenInput.Press))
+        store.clearDial()
         assertTrue(perform(requireNotNull(offer()).id("Recents"), ScreenInput.Press))
         assertEquals(PhoneTab.RECENTS, store.uiState.value.selectedTab)
         assertEquals("", store.uiState.value.dialInput)
@@ -260,8 +279,16 @@ class PhoneLogicTest {
     fun placingCallLogsOutgoingEntryAndEnrichesVoicemailLookup() = runTest {
         val store = createStore()
         val initialCount = store.uiState.value.recents.size
+        val caller = Any()
+        val actions = ScreenActions<Any, PhoneUiState>(store::phoneScreenSurface)
+        store.selectTab(PhoneTab.KEYPAD)
+        val keypad = requireNotNull(actions.offer(caller, store.uiState.value))
+        val digit = keypad.targets.single { it.label == "2" }
 
         store.startCall("4155550142")
+        assertFalse(actions.perform(caller, store.uiState.value, digit.id, ScreenInput.Press))
+        assertNull(actions.offer(caller, store.uiState.value))
+        assertEquals("", store.uiState.value.dialInput)
         assertNotNull(store.uiState.value.activeCall)
         assertEquals("Maya Lin", store.uiState.value.activeCall!!.displayName)
         assertEquals(initialCount + 1, store.uiState.value.recents.size)
