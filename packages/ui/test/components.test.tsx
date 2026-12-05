@@ -1036,7 +1036,7 @@ describe("UI component contracts", () => {
             time: "02:25 PM",
             body: "",
             mediaBleed: true,
-            media: <button type="button" data-alpha-media-bleed="" aria-label="Open Photo"><img alt="Photo" src="data:image/jpeg;base64,AA==" /></button>,
+            media: <button type="button" aria-label="Open Photo"><img alt="Photo" src="data:image/jpeg;base64,AA==" /></button>,
             edited: false,
             reactions: [],
             canReply: false,

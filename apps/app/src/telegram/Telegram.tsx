@@ -682,7 +682,6 @@ function MessageMediaView({ media, entry, own, onRetry, onOpenPhoto, onOpenDocum
         <button
           type="button"
           aria-label={`Open ${label}`}
-          data-alpha-media-bleed=""
           onClick={() => onOpenPhoto(current.src, label)}
           className={cn(focusRing, "block w-full overflow-hidden bg-muted/30 text-left")}
         >

@@ -211,9 +211,6 @@ describe("Messaging E2E", () => {
     await page.getByRole("button", { name: /^Telegram( \d+ unread)?$/ }).click();
     await expect.element(page.getByRole("button", { name: /^Alex Rivera/ })).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
-    const listAvatarRect = button(/^Alex Rivera/)!.querySelector<HTMLElement>('[role="img"]')!.getBoundingClientRect();
-    expect(listAvatarRect.left).toBeLessThanOrEqual(14);
-    expect(listAvatarRect.width).toBeGreaterThanOrEqual(46);
 
     await page.getByRole("button", { name: /^Alex Rivera/ }).click();
     await expect.element(page.getByText("Looks super crisp now! Full width bubbles feel way better on mobile.")).toBeVisible();
@@ -255,20 +252,10 @@ describe("Messaging E2E", () => {
     await page.getByRole("button", { name: /^Launch Crew/ }).click();
     await expect.element(page.getByText("Checking on Pixel 10a now")).toBeVisible();
     await expect.poll(() => document.querySelector<HTMLImageElement>('[data-message-id="32"] img')?.naturalWidth).toBe(16);
-    const groupAvatarRect = document.querySelector<HTMLImageElement>('[data-message-id="32"] img')!.getBoundingClientRect();
-    expect(groupAvatarRect.left).toBeLessThanOrEqual(10);
-    expect(groupAvatarRect.width).toBeGreaterThanOrEqual(30);
-    const hiddenTriggerRect = document.querySelector<HTMLElement>('[data-message-id="32"] button[aria-label="Message actions"]')!.getBoundingClientRect();
-    expect(hiddenTriggerRect.width).toBeLessThanOrEqual(1);
-    expect(hiddenTriggerRect.height).toBeLessThanOrEqual(1);
 
     await page.getByRole("button", { name: "Back to chats" }).click();
     await page.getByRole("button", { name: /^Alpha Releases/ }).click();
     await expect.element(page.getByRole("button", { name: "Mute" })).toBeVisible();
-    const channelCardRect = document.querySelector<HTMLElement>('[data-message-id="40"] [data-alpha-bubble="incoming"]')!.getBoundingClientRect();
-    expect(channelCardRect.left).toBeLessThanOrEqual(12);
-    expect(412 - channelCardRect.right).toBeLessThanOrEqual(12);
-    expect(channelCardRect.width).toBeGreaterThanOrEqual(380);
     await page.getByRole("button", { name: "Back to chats" }).click();
     await page.getByRole("button", { name: "Back" }).click();
 

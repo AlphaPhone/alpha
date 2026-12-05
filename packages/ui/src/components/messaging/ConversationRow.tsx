@@ -84,10 +84,11 @@ export function ConversationRow({
   const hasSecondLine = Boolean(typing) || Boolean(preview);
   const stripHash = isChannel && avatarSrc === undefined && avatar === undefined && title.startsWith("#");
   const visibleTitle = stripHash ? title.slice(1) : title;
+  const badgeSize = edgeToEdge ? "h-5.5 min-w-5.5" : "h-5 min-w-5";
   const badges = (
     <span className="flex shrink-0 items-center gap-1.5">
       {mentionCount > 0 ? (
-        <span aria-label={`${mentionCount} mentions`} className="inline-flex h-5.5 min-w-5.5 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground tabular-nums">
+        <span aria-label={`${mentionCount} mentions`} className={cn("inline-flex items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground tabular-nums", badgeSize)}>
           {mentionCount > 1 ? `@${formatCount(mentionCount)}` : "@"}
         </span>
       ) : null}
@@ -95,7 +96,8 @@ export function ConversationRow({
         <span
           aria-label={`${unreadCount} unread`}
           className={cn(
-            "inline-flex h-5.5 min-w-5.5 items-center justify-center rounded-full px-1.5 text-xs font-semibold tabular-nums",
+            "inline-flex items-center justify-center rounded-full px-1.5 text-xs font-semibold tabular-nums",
+            badgeSize,
             muted ? "bg-muted text-muted-foreground" : "bg-primary text-primary-foreground",
           )}
         >
@@ -115,7 +117,7 @@ export function ConversationRow({
       onClick={onSelect}
       className={cn(
         focusRing,
-        "flex w-full items-center gap-3 text-left text-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent/55 focus-visible:-outline-offset-focus active:bg-accent disabled:pointer-events-none disabled:opacity-50",
+        "flex w-full items-center gap-3 text-left text-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent/60 focus-visible:-outline-offset-focus active:bg-accent disabled:pointer-events-none disabled:opacity-50",
         edgeToEdge ? "rounded-none px-3" : "rounded-lg px-3",
         compact && !hasSecondLine ? "min-h-12 py-2" : edgeToEdge ? "min-h-[4.5rem] py-2.5" : "min-h-16 py-2",
         selected && "bg-accent",
@@ -157,15 +159,16 @@ export function ConversationRow({
         <span className="flex items-center gap-1.5">
           <span
             className={cn(
-              "min-w-0 flex-1 truncate text-prose leading-snug",
-              hasUnread ? "font-semibold text-foreground" : "font-medium text-foreground",
+              "min-w-0 flex-1 truncate",
+              edgeToEdge ? "text-prose leading-snug" : "text-base",
+              hasUnread ? "font-semibold text-foreground" : muted && !edgeToEdge ? "font-normal text-muted-foreground" : "font-medium text-foreground",
             )}
           >
             {stripHash ? <><span className="sr-only">{title}</span><span aria-hidden>{visibleTitle}</span></> : visibleTitle}
           </span>
           {pinned ? <Pin role="img" aria-label="Pinned" className="size-3.5 shrink-0 text-muted-foreground" /> : null}
           {muted ? <BellOff role="img" aria-label="Muted" className="size-3.5 shrink-0 text-muted-foreground" /> : null}
-          {time ? <span className={cn("shrink-0 text-xs tabular-nums", hasUnread && !muted ? "font-medium text-primary" : "text-muted-foreground")}>{time}</span> : null}
+          {time ? <span className={cn("shrink-0 text-xs tabular-nums", hasUnread && !muted ? cn("font-medium", edgeToEdge ? "text-primary" : "text-foreground") : "text-muted-foreground")}>{time}</span> : null}
           {!showSecondRow && hasBadges ? badges : null}
         </span>
         {showSecondRow ? (
@@ -173,7 +176,7 @@ export function ConversationRow({
             {typing ? (
               <span className="min-w-0 flex-1 truncate text-sm font-medium text-primary">{typing}</span>
             ) : (
-              <span data-screen-withheld="" className={cn("min-w-0 flex-1 truncate text-sm leading-snug", hasUnread && !muted ? "text-foreground/90" : "text-muted-foreground")}>
+              <span data-screen-withheld="" className={cn("min-w-0 flex-1 truncate text-sm", edgeToEdge && "leading-snug", hasUnread && !muted ? (edgeToEdge ? "text-foreground/90" : "text-foreground") : "text-muted-foreground")}>
                 {previewSender ? <span className="font-medium text-foreground">{previewSender}: </span> : null}
                 {preview}
               </span>

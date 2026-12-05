@@ -649,10 +649,8 @@ const SENDER_NAME_COLORS = [
   "text-primary",
   "text-ok",
   "text-warn",
-  "text-destructive",
   "text-info",
   "text-voice-paused",
-  "text-record",
 ] as const;
 
 function senderNameColor(sender: string): string {
@@ -675,13 +673,11 @@ function metaSpacerClass(time: string, edited: boolean, pinned: boolean, hasStat
 
 function bubbleRadius(own: boolean, grouped: boolean, groupedAfter: boolean): string {
   if (own) {
-    if (!grouped && !groupedAfter) return "rounded-action rounded-br-box";
-    if (!grouped && groupedAfter) return "rounded-action rounded-br-box";
+    if (!grouped) return "rounded-action rounded-br-box";
     if (grouped && groupedAfter) return "rounded-action rounded-r-box";
     return "rounded-action rounded-tr-box rounded-br-box";
   }
-  if (!grouped && !groupedAfter) return "rounded-action rounded-bl-box";
-  if (!grouped && groupedAfter) return "rounded-action rounded-bl-box";
+  if (!grouped) return "rounded-action rounded-bl-box";
   if (grouped && groupedAfter) return "rounded-action rounded-l-box";
   return "rounded-action rounded-tl-box rounded-bl-box";
 }
@@ -1073,7 +1069,7 @@ export function MessageItem({
           data-alpha-bubble={own ? "own" : "incoming"}
           {...gestures}
           className={cn(
-            "relative flex w-full min-w-0 flex-col gap-1.5 rounded-action border border-border/50 bg-secondary/75 text-foreground transition-colors duration-slow ease-standard motion-reduce:transition-none has-[[data-alpha-media-bleed]]:overflow-hidden has-[[data-alpha-media-bleed]]:p-0",
+            "relative flex w-full min-w-0 flex-col gap-1.5 rounded-action border border-border/50 bg-secondary/75 text-foreground transition-colors duration-slow ease-standard motion-reduce:transition-none",
             mediaBleed ? "overflow-hidden p-0" : "px-3.5 py-2.5",
             failed && "border-destructive",
             highlighted && "ring-2 ring-primary/60",
@@ -1144,7 +1140,7 @@ export function MessageItem({
           data-alpha-bubble={own ? "own" : "incoming"}
           {...gestures}
           className={cn(
-            "relative flex min-w-0 flex-col gap-1 transition-colors duration-slow ease-standard motion-reduce:transition-none has-[[data-alpha-media-bleed]]:overflow-hidden has-[[data-alpha-media-bleed]]:p-0",
+            "relative flex min-w-0 flex-col gap-1 transition-colors duration-slow ease-standard motion-reduce:transition-none",
             mediaBleed ? "overflow-hidden p-0" : "px-3 py-1.5",
             bubbleRadius(own, grouped, groupedAfter),
             photoOnly
