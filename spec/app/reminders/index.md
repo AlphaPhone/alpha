@@ -194,6 +194,12 @@ pure val nextItemIdValues = Set(1, 2)
 
 ### Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid
 
+On standalone Reminders, Ask Alpha can open Sort and filter in a custom
+list or All and press Show completed or Hide completed. The press confirms
+the changed filter on the same list after the menu closes. The offer shares
+the fixed control labels. Task and list names and Clear completed stay in
+the app.
+
 ```quint
 pure def canSelectSmartView(s: Reminders, view: SmartView): bool =
   s.view != Smart({ view: view })
