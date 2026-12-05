@@ -21,6 +21,7 @@ import android.content.pm.PackageManager;
 import android.util.Log;
 import android.view.Display;
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -30,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -125,6 +127,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     });
     private final AlphaControlBridgeClient bridgeClient;
     private final AtomicReference<AgentChannel.Call> activeCall = new AtomicReference<>();
+    private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
     private final AtomicBoolean listening = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object speechLock = new Object();
@@ -203,6 +206,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Cancels any in-flight assistant stream. */
     public void cancelActiveTurn() {
+        stopSpeech(latestSpeechRequest.getAndSet(null));
         AgentChannel.Call current = activeCall.getAndSet(null);
         if (current != null) {
             try {
@@ -348,7 +352,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             } else {
                 payload = existingTurnPayload(prompt, screen, seeScreen);
             }
-            streamTurn(convId, payload.toString().getBytes(StandardCharsets.UTF_8), screen, speakReply);
+            streamTurn(convId, payload.toString().getBytes(StandardCharsets.UTF_8), screen, speakReply, new StreamedReply(prompt));
         } catch (Exception failed) {
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
             listener.onAssistantError("Could not reach Alpha right now.");
@@ -464,9 +468,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return android.util.Base64.decode(shot.base64Jpeg, android.util.Base64.DEFAULT);
     }
 
-    private void streamTurn(String convId, byte[] body, ScreenSnapshot screen, boolean speakReply) throws Exception {
-        StringBuilder sseRemainder = new StringBuilder();
-        StringBuilder replyBuilder = new StringBuilder();
+    private void streamTurn(String convId, byte[] body, ScreenSnapshot screen, boolean speakReply, StreamedReply reply) throws Exception {
+        ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
         AtomicBoolean errorReported = new AtomicBoolean(false);
         String path = "/api/conversations/" + convId + "/messages/stream";
         Object lock = new Object();
@@ -487,34 +490,36 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
                 @Override public void chunk(String id, long index, byte[] data) {
                     if (data == null || data.length == 0) return;
-                    String text = new String(data, StandardCharsets.UTF_8);
                     synchronized (lock) {
-                        sseRemainder.append(text);
-                        int newline;
-                        while ((newline = sseRemainder.indexOf("\n")) >= 0) {
-                            String line = sseRemainder.substring(0, newline).trim();
-                            sseRemainder.delete(0, newline + 1);
-                            consumeSseLine(line, replyBuilder, screen);
+                        int start = 0;
+                        for (int end = 0; end < data.length; end++) {
+                            if (data[end] != '\n') continue;
+                            sseRemainder.write(data, start, end - start);
+                            if (!errorReported.get() && consumeSseLine(new String(sseRemainder.toByteArray(), StandardCharsets.UTF_8).trim(), reply, screen, speakReply)) {
+                                errorReported.set(true);
+                            }
+                            sseRemainder.reset();
+                            start = end + 1;
                         }
+                        sseRemainder.write(data, start, data.length - start);
                     }
                 }
 
                 @Override public void event(String id, long index, JSONObject event) {
                     if (event == null) return;
                     synchronized (lock) {
-                        consumeEventObject(event, replyBuilder, screen);
+                        if (!errorReported.get() && consumeEventObject(event, reply, screen, speakReply)) errorReported.set(true);
                     }
                 }
 
                 @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
                     synchronized (lock) {
-                        if (sseRemainder.length() > 0) {
-                            consumeSseLine(sseRemainder.toString().trim(), replyBuilder, screen);
-                            sseRemainder.setLength(0);
+                        if (!errorReported.get() && sseRemainder.size() > 0) {
+                            if (consumeSseLine(new String(sseRemainder.toByteArray(), StandardCharsets.UTF_8).trim(), reply, screen, speakReply)) errorReported.set(true);
                         }
-                        if (replyBuilder.length() == 0 && replyBody != null && replyBody.length > 0) {
+                        if (!reply.ready && reply.words.length() == 0 && replyBody != null && replyBody.length > 0) {
                             String fallback = extractTextFromJson(new String(replyBody, StandardCharsets.UTF_8));
-                            if (!fallback.isEmpty()) replyBuilder.append(fallback);
+                            if (!fallback.isEmpty()) reply.words.append(fallback);
                         }
                     }
                     AgentChannel.Call ownCall = thisCall.get();
@@ -523,7 +528,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     }
                     String finalText;
                     synchronized (lock) {
-                        finalText = replyBuilder.toString().trim();
+                        finalText = reply.words.toString().trim();
                     }
                     if (errorReported.get()) {
                         refreshControlState();
@@ -555,56 +560,105 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private void consumeSseLine(String line, StringBuilder replyBuilder, ScreenSnapshot screen) {
-        if (line.isEmpty() || line.startsWith(":") || line.startsWith("event:")) return;
-        String payload = line.startsWith("data:") ? line.substring(5).trim() : line;
-        if (payload.isEmpty() || "[DONE]".equals(payload)) return;
-        try {
-            JSONObject obj = new JSONObject(payload);
-            consumeEventObject(obj, replyBuilder, screen);
-        } catch (JSONException notJson) {
-            if (!line.startsWith("id:")) {
-                replyBuilder.append(payload);
-                listener.onAssistantDelta(replyBuilder.toString());
+    static final class StreamedReply {
+        private static final Pattern QUIET = Pattern.compile("\\b(?:quietly|silently|in silence|without (?:speaking|saying anything|(?:an? |any )?(?:acknowledg(?:e)?ment|cue|narration|commentary))|no (?:acknowledg(?:e)?ment|cue|narration|commentary)|(?:do not|don['’]t) (?:acknowledge|narrate|say anything))\\b", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        final boolean quiet;
+        final StringBuilder words = new StringBuilder();
+        int stepCount;
+        String activity = "";
+        boolean acknowledged;
+        boolean ranTool;
+        boolean ready;
+        boolean done;
+
+        StreamedReply(String prompt) {
+            quiet = QUIET.matcher(prompt).find();
+        }
+
+        String nextActivity(JSONArray steps) {
+            if (steps == null || steps.length() <= stepCount) return "";
+            stepCount = steps.length();
+            if (stepCount < 2) return "";
+            for (int index = 0; index < stepCount; index++) {
+                JSONObject step = steps.optJSONObject(index);
+                if (step == null) return "";
+                String status = step.optString("status");
+                if (index == stepCount - 1 ? !"running".equals(status) : !List.of("done", "not_done", "proposed").contains(status)) return "";
             }
+            JSONObject previous = steps.optJSONObject(stepCount - 2);
+            JSONObject next = steps.optJSONObject(stepCount - 1);
+            String outcome = switch (previous.optString("status")) {
+                case "not_done" -> "That step didn’t finish.";
+                case "proposed" -> "VIEWS".equals(previous.optString("name")) ? "The view is ready to open." : "I’ve prepared that action.";
+                default -> "I’ve finished that step.";
+            };
+            String nextLabel = next.optString("label");
+            String intent = "work on the next step";
+            if (nextLabel.startsWith("Using ") && nextLabel.length() > 6) {
+                intent = ("VIEWS".equals(next.optString("name")) ? "open " : "work in ") + nextLabel.substring(6);
+            }
+            return outcome + " Next I’ll " + intent + ".";
         }
     }
 
-    private void consumeEventObject(JSONObject obj, StringBuilder replyBuilder, ScreenSnapshot screen) {
-        String type = obj.optString("type", "");
-        if ("token".equals(type) || "chunk".equals(type) || "delta".equals(type)) {
-            String fullText = obj.optString("fullText", "");
-            if (!fullText.isEmpty()) {
-                replyBuilder.setLength(0);
-                replyBuilder.append(fullText);
-                listener.onAssistantDelta(fullText);
-                return;
+    private boolean consumeSseLine(String line, StreamedReply reply, ScreenSnapshot screen, boolean speakReply) {
+        if (line.isEmpty() || line.startsWith(":") || line.startsWith("event:")) return false;
+        String payload = line.startsWith("data:") ? line.substring(5).trim() : line;
+        if (payload.isEmpty() || "[DONE]".equals(payload)) return false;
+        try {
+            JSONObject obj = new JSONObject(payload);
+            return consumeEventObject(obj, reply, screen, speakReply);
+        } catch (JSONException notJson) {
+            if (!line.startsWith("id:") && !reply.ready) {
+                reply.words.append(payload);
+                listener.onAssistantDelta(reply.words.toString());
             }
-            String token = firstNonBlank(obj.optString("text", ""), obj.optString("delta", ""), obj.optString("content", ""));
-            if (!token.isEmpty()) {
-                replyBuilder.append(token);
-                listener.onAssistantDelta(replyBuilder.toString());
-            }
-            return;
         }
-        if ("done".equals(type) || "message".equals(type) || "final".equals(type)) {
+        return false;
+    }
+
+    boolean consumeEventObject(JSONObject obj, StreamedReply reply, ScreenSnapshot screen, boolean speakReply) {
+        if (reply.done) return false;
+        String type = obj.optString("type", "");
+        if ("error".equals(type) || ("done".equals(type) && !obj.optString("failureKind", "").isEmpty() && obj.optString("fullText", "").isBlank())) {
+            reply.done = true;
+            listener.onAssistantError(firstNonBlank(obj.optString("message", ""), "Alpha could not complete that turn."));
+            return true;
+        }
+        if (obj.optBoolean("provisional", false)) return false;
+        boolean acknowledgment = "acknowledgment".equals(type);
+        if (acknowledgment || "steps".equals(type)) {
+            if (reply.quiet || reply.ready || reply.words.length() != 0) return false;
+            String words = acknowledgment ? obj.optString("text", "").trim() : reply.nextActivity(obj.optJSONArray("steps"));
+            if (words.isEmpty()) return false;
+            if (acknowledgment && (reply.acknowledged || reply.ranTool || reply.stepCount != 0 || words.length() > 120)) return false;
+            if (acknowledgment) reply.acknowledged = true;
+            reply.activity = words;
+            listener.onAssistantDelta(words);
+            if (speakReply) speakText(words);
+            return false;
+        }
+        if ("tool".equals(type)) reply.ranTool = true;
+        boolean done = "done".equals(type) || "message".equals(type) || "final".equals(type);
+        if (done || "reply_ready".equals(type)) {
+            reply.ready = true;
+            reply.done = done;
             String full = firstNonBlank(obj.optString("fullText", ""), obj.optString("text", ""), obj.optString("content", ""), extractNestedText(obj));
-            if (!full.isEmpty()) {
-                replyBuilder.setLength(0);
-                replyBuilder.append(full);
-                listener.onAssistantDelta(replyBuilder.toString());
+            if (obj.has("fullText") || !full.isEmpty()) {
+                reply.words.setLength(0);
+                reply.words.append(full);
+                listener.onAssistantDelta(full);
             }
-        } else {
-            String fullText = obj.optString("fullText", "");
-            if (!fullText.isEmpty()) {
-                replyBuilder.setLength(0);
-                replyBuilder.append(fullText);
-                listener.onAssistantDelta(fullText);
+        } else if (!reply.ready && (type.isEmpty() || "token".equals(type) || "chunk".equals(type) || "delta".equals(type))) {
+            if (obj.has("fullText")) {
+                reply.words.setLength(0);
+                reply.words.append(obj.optString("fullText", ""));
+                if (reply.words.length() != 0 || reply.activity.isEmpty()) listener.onAssistantDelta(reply.words.toString());
             } else {
-                String token = firstNonBlank(obj.optString("delta", ""), obj.optString("text", ""), obj.optString("content", ""));
-                if (!token.isEmpty()) {
-                    replyBuilder.append(token);
-                    listener.onAssistantDelta(replyBuilder.toString());
+                String delta = obj.optString("text", obj.optString("delta", obj.optString("content", "")));
+                if (!delta.isEmpty()) {
+                    reply.words.append(delta);
+                    listener.onAssistantDelta(reply.words.toString());
                 }
             }
         }
@@ -612,6 +666,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if ("LEASE_REQUIRED".equals(code) && screen != null && screen.canShare()) {
             listener.onLeaseRequested(screen.packageName, screen.appLabel);
         }
+        return false;
     }
 
     private boolean isLocalVoiceMode() {
@@ -752,10 +807,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         );
     }
 
+    private void stopSpeech(String speech) {
+        if (speech == null) return;
+        SpeechDispatch dispatcher = existingSpeechDispatch();
+        if (dispatcher == null) return;
+        try {
+            JSONObject options = new JSONObject().put("requestId", speech);
+            dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "cancel", "cancel-" + speech, options, r -> {}, (code, message) -> {});
+            dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "stopPlayback", "stop-" + speech, options, r -> {}, (code, message) -> {});
+        } catch (JSONException ignored) {
+        }
+    }
+
     void speakText(String text) {
         if (!isLocalVoiceMode()) return;
         SpeechDispatch dispatcher = speechDispatch();
         String requestId = "overlay-tts-" + UUID.randomUUID();
+        stopSpeech(latestSpeechRequest.getAndSet(requestId));
         JSONObject opts = new JSONObject();
         try {
             opts.put("requestId", requestId);
@@ -770,7 +838,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             opts,
             result -> {
                 String playbackId = result == null ? "" : result.optString("playbackId", "");
-                if (playbackId.isEmpty()) return;
+                if (playbackId.isEmpty() || !requestId.equals(latestSpeechRequest.get())) return;
                 JSONObject playOpts = new JSONObject();
                 try {
                     playOpts.put("playbackId", playbackId);

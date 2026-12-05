@@ -161,6 +161,7 @@ export interface Seen {
   readonly steps: readonly ShownStep[]
   /** Why the last reply did not finish, the fix the agent named, how long the provider asked to wait (-1 if none), and whether an action took effect before it was cut off. */
   readonly failure: { readonly kind: Failure; readonly fix: Fix; readonly waitMs: number; readonly cutOff: CutOff; readonly messageId?: string } | undefined
+  readonly waitingToSend?: { readonly binding: Binding; readonly text: string }
   /** The text in the composer's box, which its slot keeps. */
   readonly typed: string
   readonly files: readonly Attached[]
@@ -346,7 +347,7 @@ function singlePendingPagePerChat(media: ReadonlyArray<MediaCard>): ReadonlyArra
 
 function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {
   return {
-    pages: new Map(), reply: "", replyUntold: [], label: "", steps: [], failure: undefined, typed: "", files: [],
+    pages: new Map(), reply: "", replyUntold: [], label: "", steps: [], failure: undefined, waitingToSend: undefined, typed: "", files: [],
     filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined, page: undefined,
     attachmentNotice: "", preview: undefined, recordingSummary: undefined, media: [], mediaNotes: [],
     emailDrafts, saved: "", hits: [], titles, mending: undefined,

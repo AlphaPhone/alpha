@@ -1066,7 +1066,7 @@ function renderAssistant(S) {
                   </div>` : ""}
                 </div>` : ""}
               </div>`).join("")}
-          ${S.assistantStreaming ? `<div class="chat-thinking-dots" aria-label="Alpha is replying" data-proto-id="ask-streaming"><span></span><span></span><span></span></div>` : ""}
+          ${S.assistantStreaming && S.assistantActivity ? `<div role="status">${esc(S.assistantActivity)}</div>` : S.assistantStreaming ? `<div class="chat-thinking-dots" aria-label="Alpha is replying" data-proto-id="ask-streaming"><span></span><span></span><span></span></div>` : ""}
         </div>`}
     <div class="assistant-foot">
       ${S.assistantAttachments.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${S.assistantAttachments.map((a, i) => `

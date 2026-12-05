@@ -111,6 +111,7 @@ private final class FloatingAskPanel: NSPanel {
 final class FloatingAskPillViewModel: ObservableObject {
     @Published var prompt: String = ""
     @Published var replyText: String = ""
+    @Published private(set) var progressText = ""
     @Published var errorMessage: String?
     @Published var isStreaming: Bool = false
     @Published var focusTrigger: Int = 0
@@ -128,14 +129,19 @@ final class FloatingAskPillViewModel: ObservableObject {
         activeTask?.cancel()
         errorMessage = nil
         replyText = ""
+        progressText = ""
         isStreaming = true
 
         activeTask = Task { [weak self] in
             guard let self else { return }
             do {
-                for try await chunk in self.daemon.sendQuickPrompt(text) {
-                    if Task.isCancelled { break }
-                    self.replyText += chunk
+                for try await update in self.daemon.sendQuickPrompt(text) {
+                    guard !Task.isCancelled else { return }
+                    switch update {
+                    case .progress(let line): self.progressText = line
+                    case .append(let words): self.replyText += words
+                    case .replace(let words), .done(let words): self.replyText = words
+                    }
                 }
                 if self.replyText.isEmpty && !Task.isCancelled {
                     self.replyText = "Sent to Alpha."
@@ -145,6 +151,8 @@ final class FloatingAskPillViewModel: ObservableObject {
                     self.errorMessage = error.localizedDescription
                 }
             }
+            guard !Task.isCancelled else { return }
+            self.progressText = ""
             self.isStreaming = false
         }
     }
@@ -152,6 +160,7 @@ final class FloatingAskPillViewModel: ObservableObject {
     func cancelStreaming() {
         activeTask?.cancel()
         activeTask = nil
+        progressText = ""
         isStreaming = false
     }
 
@@ -234,10 +243,10 @@ struct FloatingAskPillView: View {
                 .padding(.top, 2)
             }
 
-            if !viewModel.replyText.isEmpty {
+            if !viewModel.replyText.isEmpty || !viewModel.progressText.isEmpty {
                 Divider()
                 ScrollView {
-                    Text(viewModel.replyText)
+                    Text(viewModel.replyText.isEmpty ? viewModel.progressText : viewModel.replyText)
                         .font(.system(size: 13.5))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
@@ -255,7 +264,7 @@ struct FloatingAskPillView: View {
         .onChange(of: viewModel.focusTrigger) { _, _ in
             isInputFocused = true
         }
-        .onChange(of: viewModel.replyText.isEmpty) { _, _ in
+        .onChange(of: viewModel.replyText.isEmpty && viewModel.progressText.isEmpty) { _, _ in
             updateHeight()
         }
         .onChange(of: viewModel.errorMessage != nil) { _, _ in
@@ -268,7 +277,7 @@ struct FloatingAskPillView: View {
     }
 
     private func updateHeight() {
-        if !viewModel.replyText.isEmpty {
+        if !viewModel.replyText.isEmpty || !viewModel.progressText.isEmpty {
             onPreferredHeightChange(260)
         } else if viewModel.errorMessage != nil {
             onPreferredHeightChange(122)
