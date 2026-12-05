@@ -65,6 +65,8 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, offerJson.replace("\"view\":\"notes\"", "\"view\":\"files\"")));
         assertNull(ThinNotesObservation.offer(notes, offerJson.replace("notes-editor", "notes-list")));
         assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"field\",\"label\":\"Title\"", "\"button\",\"label\":\"Title\"")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace(
+            "\"field\",\"label\":\"Title\",\"consequence\":\"outward\",", "\"button\",\"label\":\"Title\",")));
         assertNull(ThinNotesObservation.offer(notes, offerJson.replace("outward", "destructive")));
         assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"consequence\":\"outward\",", "")));
         assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"label\":\"Note\"", "\"label\":\"Note\",\"value\":\"Private note\"")));

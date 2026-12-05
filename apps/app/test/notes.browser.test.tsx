@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { closeAll, only, openOver } from "./alpha.tsx";
+import { closeAll, later, only, openOver } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
@@ -56,12 +56,12 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   expect(host.alphaThinScreen).toBeUndefined();
 });
 
-it('Works the open text note through the packaged Notes screen (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
   const originalCount = world.notes.notes.length;
-  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const { alpha, close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
   const read = () => host.alphaThinScreen?.read();
   const offered = (label: string) => read()?.offer?.controls.find((one) => one.label === label);
@@ -94,6 +94,7 @@ it('Works the open text note through the packaged Notes screen (spec/app/assista
   expect(host.alphaThinScreen?.perform(bodyId, body, true)).toBe("applied");
   await expect.element(note).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);
+  await later(alpha, 1_000);
   await expect.poll(() => world.notes.notes.filter((row) => row.title === "Screen draft title").map(({ body }) => body)).toEqual([body]);
   const returnId = offered("Back to notes")?.id ?? "";
   expect(host.alphaThinScreen?.perform(returnId)).toBe("refused");
