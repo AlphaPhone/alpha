@@ -888,7 +888,22 @@ function checkModuleFiles(
   };
 }
 
-function validateControlBridgeModule(enabled: boolean, signerHex: string): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+type ModuleCheck = { readonly status: SuiteModuleStatus; readonly problems: readonly string[] };
+
+function moduleCheck(enabled: boolean, present: boolean, makefile: string, blueprint: string, problems: readonly string[]): ModuleCheck {
+  return {
+    status: {
+      enabled,
+      present,
+      makefile: present ? makefile : null,
+      makefileSha256: present ? sha256File(place(makefile)) : null,
+      blueprint: present ? blueprint : null,
+    },
+    problems,
+  };
+}
+
+function validateControlBridgeModule(enabled: boolean, signerHex: string): ModuleCheck {
   const makefile = `${SUITE_CONTROL_BRIDGE_DIR}/control-bridge.mk`;
   const blueprint = `${SUITE_CONTROL_BRIDGE_DIR}/Android.bp`;
   const requiredFiles = [
@@ -913,19 +928,10 @@ function validateControlBridgeModule(enabled: boolean, signerHex: string): { rea
     if (!service.includes("CAPTURE_SECURE_LAYERS = false")) problems.push("control-bridge must hardcode CAPTURE_SECURE_LAYERS = false");
     if (!signerBytesInSource(service, signerHex)) problems.push("control-bridge ALPHA_SIGNER_SHA256 does not match release-signer.json");
   }
-  return {
-    status: {
-      enabled,
-      present,
-      makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
-      blueprint: present ? blueprint : null,
-    },
-    problems,
-  };
+  return moduleCheck(enabled, present, makefile, blueprint, problems);
 }
 
-function validateSandboxedPlayModule(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateSandboxedPlayModule(enabled: boolean): ModuleCheck {
   const makefile = `${SUITE_SANDBOXED_PLAY_DIR}/sandboxed-play.mk`;
   const blueprint = `${SUITE_SANDBOXED_PLAY_DIR}/Android.bp`;
   const pinFile = `${SUITE_SANDBOXED_PLAY_DIR}/gmscompat-pin.json`;
@@ -975,19 +981,10 @@ function validateSandboxedPlayModule(enabled: boolean): { readonly status: Suite
       }
     }
   }
-  return {
-    status: {
-      enabled,
-      present,
-      makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
-      blueprint: present ? blueprint : null,
-    },
-    problems,
-  };
+  return moduleCheck(enabled, present, makefile, blueprint, problems);
 }
 
-function validateThemesModule(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateThemesModule(enabled: boolean): ModuleCheck {
   const makefile = `${SUITE_THEMES_DIR}/themes.mk`;
   const blueprint = `${SUITE_THEMES_DIR}/Android.bp`;
   const { present, problems } = checkModuleFiles("themes", [blueprint, makefile, `${SUITE_THEMES_DIR}/theme-packs.manifest.json`], enabled);
@@ -998,19 +995,10 @@ function validateThemesModule(enabled: boolean): { readonly status: SuiteModuleS
       }
     }
   }
-  return {
-    status: {
-      enabled,
-      present,
-      makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
-      blueprint: present ? blueprint : null,
-    },
-    problems,
-  };
+  return moduleCheck(enabled, present, makefile, blueprint, problems);
 }
 
-function validateLauncher3Module(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateLauncher3Module(enabled: boolean): ModuleCheck {
   const blueprint = `${SUITE_LAUNCHER3_DIR}/Android.bp`;
   const makefile = `${SUITE_LAUNCHER3_DIR}/launcher3.mk`;
   const hasBlueprint = existsSync(place(blueprint));

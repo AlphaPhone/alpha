@@ -77,7 +77,7 @@ import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
-import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
+import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
@@ -1119,7 +1119,11 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         .then((sent) => { if (board.draftSeat === seat) draw(sent) }))
     }
     let heard = false
-    board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
+    let ready = false
+    const views = try Views
+    let announced = context.sensitive ? "" : openingReceipt(text, try views.shown()) ?? ""
+    if (announced !== "") try ignore(reply.send({ type: "acknowledge", turn: ticket, units: announced.length }))
+    board.change({ reply: "", replyUntold: [], label: announced, failure: undefined })
     const preview = (written: string, provisional: boolean) => {
       if (board.draftSeat !== seat) return
       if (!heard) Queue.offerUnsafe(queue, { type: "hear", ticket })
@@ -1129,10 +1133,9 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         if (!provisional && (sent || written === "")) board.change(written === "" ? { reply: "" } : { reply: written, label: "" })
       })
     }
-    // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": once the acknowledgment is taken it stays the label until text or the reply arrives.
-    let acknowledged = false
+    // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": acknowledgment and step narration take precedence over generic tool and activity labels.
     const showStatus = (label: string) => {
-      if (board.draftSeat === seat && !acknowledged && board.snapshot().reply === "") board.change({ label })
+      if (board.draftSeat === seat && announced === "" && board.snapshot().reply === "") board.change({ label })
     }
     const hooks = {
       onPreview: preview,
@@ -1140,8 +1143,16 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         if (board.draftSeat !== seat) return
         show({ type: "acknowledge", turn: ticket, units: said.length }, (sent) => {
           if (!sent) return
-          acknowledged = true
+          announced = said
           board.change({ reply: "", label: said })
+        })
+      },
+      onNarration: (line: string) => {
+        if (ready) return
+        show({ type: "toolStarts", turn: ticket }, (sent) => {
+          if (!sent || announced === line || board.snapshot().reply !== "") return
+          announced = line
+          board.change({ label: line })
         })
       },
       onStatus: (activity: string) => afterShown(() => showStatus(activity)),
@@ -1157,12 +1168,12 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown at once, so Stop keeps it.
       // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement names its untold steps, drawn at once with its text.
       onReady: (fullText: string, ran: ReadonlyArray<Ran>) => {
+        ready = true
         if (board.draftSeat === seat) board.change({ replyUntold: untoldSteps(ran) })
         if (fullText !== "") preview(fullText, false)
       },
     }
     const pendingBeforeTurn = try prepareTurnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
-    const views = try Views
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
     const openDocument = openFile !== undefined && !files.some((one) => one.id === openFile.id) && Locator.sendsOpenDocument("Typed", {
@@ -2527,9 +2538,6 @@ export effect function startAndSend(start: Chats.Event): void!!(Chats.Machine | 
   }
 }
 
-/** The boards whose Send is waiting on the save in flight or being held: a press meanwhile adds nothing. */
-const sendsWaiting = new WeakSet<object>()
-
 // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"
 /**
  * Send what the owner wrote: once the save on its way is answered, so a save in flight never turns Send away and the
@@ -2540,13 +2548,14 @@ export effect function holdAndSend(): void!!(Composer.Machine | Conversation.Mac
   const composer = try Composer.Machine
   const conversation = try Conversation.Machine
   const { board } = try Talk
-  if (sendsWaiting.has(board)) return
-  sendsWaiting.add(board)
+  if (board.snapshot().waitingToSend !== undefined) return
+  const starting = (try composer.get()).binding
+  const waiting = { binding: starting, text: board.snapshot().typed }
+  board.change({ waitingToSend: waiting })
   try Effect.ensuring(effect {
-    const starting = (try composer.get()).binding
     try Stream.runHead(Stream.filter(composer.changes, (writing) => writing.draft.sync !== "Saving"))
     const current = try composer.get()
-    if (current.binding.owner !== starting.owner || current.binding.conversation !== starting.conversation) return
+    if (board.snapshot().waitingToSend !== waiting || !sameBinding(current.binding, starting)) return
     const hold: Composer.Event = { type: "hold", askable: Conversation.askable(try conversation.get()) }
     if (!Composer.enabled(current, hold)) return
     const text = board.snapshot().typed
@@ -2557,7 +2566,7 @@ export effect function holdAndSend(): void!!(Composer.Machine | Conversation.Mac
       board.type(current === "" ? text : `${text}\n${current}`)
       board.outgoing = ""
     }
-  }, sync(() => { sendsWaiting.delete(board) }))
+  }, sync(() => { if (board.snapshot().waitingToSend === waiting) board.change({ waitingToSend: undefined }) }))
 }
 
 // spec/app/files/index.md, "A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows"

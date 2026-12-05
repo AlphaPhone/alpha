@@ -590,9 +590,16 @@ public final class AgentDaemonManager: ObservableObject {
         logs.removeAll()
     }
 
+    public enum QuickReplyUpdate: Sendable, Equatable {
+        case progress(String)
+        case append(String)
+        case replace(String)
+        case done(String)
+    }
+
     /// Send a prompt directly to the local supervised agent daemon (used by the Floating Ask Alpha Pill)
     /// and stream incremental reply text chunks as they arrive.
-    public func sendQuickPrompt(_ prompt: String) -> AsyncThrowingStream<String, Error> {
+    public func sendQuickPrompt(_ prompt: String) -> AsyncThrowingStream<QuickReplyUpdate, Error> {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseURL = loopbackBaseURL
         let token = internalBearerToken
@@ -622,10 +629,11 @@ public final class AgentDaemonManager: ObservableObject {
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                    req.httpBody = try JSONSerialization.data(withJSONObject: [
+                    let body = try JSONSerialization.data(withJSONObject: [
                         "text": trimmed,
                         "clientMessageId": UUID().uuidString,
                     ])
+                    req.httpBody = body
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: req)
                     guard let httpResponse = response as? HTTPURLResponse else {
@@ -633,33 +641,33 @@ public final class AgentDaemonManager: ObservableObject {
                     }
 
                     if (200...299).contains(httpResponse.statusCode) {
-                        var emittedAny = false
+                        var reader = QuickReplyReader(prompt: trimmed)
                         for try await line in bytes.lines {
-                            if Task.isCancelled { break }
+                            try Task.checkCancellation()
                             let trimmedLine = line.trimmingCharacters(in: .whitespaces)
                             guard trimmedLine.hasPrefix("data:") else { continue }
                             let payload = String(trimmedLine.dropFirst("data:".count)).trimmingCharacters(in: .whitespaces)
-                            if payload == "[DONE]" || payload.isEmpty { continue }
-
-                            if let chunk = Self.extractStreamText(from: payload), !chunk.isEmpty {
-                                emittedAny = true
-                                continuation.yield(chunk)
+                            if payload == "[DONE]" {
+                                continuation.finish()
+                                return
+                            }
+                            if let update = try reader.update(from: payload) {
+                                continuation.yield(update)
+                                if case .done = update {
+                                    continuation.finish()
+                                    return
+                                }
                             }
                         }
-                        if !emittedAny {
-                            let fallback = try await Self.fetchLatestAssistantReply(baseURL: baseURL, token: token, conversationId: convId)
-                            if let fallback, !fallback.isEmpty {
-                                continuation.yield(fallback)
-                            }
-                        }
-                        continuation.finish()
-                        return
+                    } else if ![404, 405, 406, 415, 501].contains(httpResponse.statusCode) {
+                        throw NSError(domain: "AlphaMac", code: httpResponse.statusCode,
+                                      userInfo: [NSLocalizedDescriptionKey: "Agent returned HTTP \(httpResponse.statusCode)"])
                     }
 
-                    // Fallback to non-streaming POST /api/conversations/{id}/messages
-                    let reply = try await Self.sendNonStreamingMessage(baseURL: baseURL, token: token, conversationId: convId, text: trimmed)
+                    try Task.checkCancellation()
+                    let reply = try await Self.sendNonStreamingMessage(baseURL: baseURL, token: token, conversationId: convId, body: body)
                     if !reply.isEmpty {
-                        continuation.yield(reply)
+                        continuation.yield(.replace(reply))
                     }
                     continuation.finish()
                 } catch {
@@ -1026,14 +1034,14 @@ public final class AgentDaemonManager: ObservableObject {
         baseURL: URL,
         token: String,
         conversationId: String,
-        text: String
+        body: Data
     ) async throws -> String {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/conversations/\(conversationId)/messages"))
         req.httpMethod = "POST"
         req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["text": text])
+        req.httpBody = body
 
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -1048,38 +1056,63 @@ public final class AgentDaemonManager: ObservableObject {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    private static func fetchLatestAssistantReply(baseURL: URL, token: String, conversationId: String) async throws -> String? {
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/conversations/\(conversationId)/messages"))
-        req.httpMethod = "GET"
-        req.timeoutInterval = 15
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, _) = try await URLSession.shared.data(for: req)
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let messages = json["messages"] as? [[String: Any]] else {
-            return nil
+    struct QuickReplyReader {
+        let quiet: Bool
+        private var acknowledged = false
+        private var sawTool = false
+        private var showingReply = false
+        private var stepCount = 0
+
+        init(prompt: String) {
+            quiet = prompt.range(of: #"\b(?:quietly|silently|in silence|without (?:speaking|saying anything|(?:an? |any )?(?:acknowledg(?:e)?ment|cue|narration|commentary))|no (?:acknowledg(?:e)?ment|cue|narration|commentary)|(?:do not|don['’]t) (?:acknowledge|narrate|say anything))\b"#, options: [.regularExpression, .caseInsensitive]) != nil
         }
-        for msg in messages.reversed() {
-            let role = (msg["role"] as? String)?.lowercased() ?? ""
-            if role == "assistant", let text = msg["text"] as? String, !text.isEmpty {
-                return text
+
+        mutating func update(from jsonLine: String) throws -> QuickReplyUpdate? {
+            guard let data = jsonLine.data(using: .utf8),
+                  let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  frame["provisional"] as? Bool != true else { return nil }
+            switch frame["type"] as? String {
+            case "error": throw URLError(.badServerResponse)
+            case "tool":
+                sawTool = true
+                return nil
+            case "acknowledgment":
+                guard !quiet, !acknowledged, !sawTool, stepCount == 0, !showingReply, let text = frame["text"] as? String,
+                      !text.isEmpty, text.count <= 120 else { return nil }
+                acknowledged = true
+                return .progress(text)
+            case "steps":
+                guard !quiet, !showingReply, let steps = frame["steps"] as? [[String: String]], steps.count > stepCount else { return nil }
+                stepCount = steps.count
+                guard let next = steps.last, next["status"] == "running", let previous = steps.dropLast().last,
+                      steps.dropLast().allSatisfy({ ["done", "not_done", "proposed"].contains($0["status"] ?? "") }) else { return nil }
+                let outcome: String
+                switch previous["status"] {
+                case "not_done": outcome = "That step didn’t finish."
+                case "proposed": outcome = previous["name"] == "VIEWS" ? "The view is ready to open." : "I’ve prepared that action."
+                default: outcome = "I’ve finished that step."
+                }
+                let label = next["label"] ?? ""
+                let intent = label.hasPrefix("Using ") && label.count > 6
+                    ? (next["name"] == "VIEWS" ? "open " : "work in ") + String(label.dropFirst(6))
+                    : "work on the next step"
+                return .progress("\(outcome) Next I’ll \(intent).")
+            case "done":
+                showingReply = true
+                if frame["failureKind"] is String, (frame["fullText"] as? String ?? "").isEmpty { throw URLError(.badServerResponse) }
+                return (frame["fullText"] as? String ?? frame["text"] as? String).map(QuickReplyUpdate.done)
+            case "token", "reply_ready":
+                showingReply = showingReply || (frame["type"] as? String) == "reply_ready" || !((frame["fullText"] ?? frame["text"]) as? String ?? "").isEmpty
+                if let full = frame["fullText"] as? String { return .replace(full) }
+                return (frame["text"] as? String).map(QuickReplyUpdate.append)
+            case nil, "delta", "chunk":
+                let payload = frame["payload"] as? [String: Any]
+                for key in ["delta", "token", "text", "content"] {
+                    if let text = frame[key] as? String { return .append(text) }
+                }
+                return (payload?["delta"] as? String ?? payload?["text"] as? String).map(QuickReplyUpdate.append)
+            default: return nil
             }
         }
-        return nil
-    }
-
-    private static func extractStreamText(from jsonLine: String) -> String? {
-        guard let data = jsonLine.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        if let delta = obj["delta"] as? String { return delta }
-        if let token = obj["token"] as? String { return token }
-        if let text = obj["text"] as? String { return text }
-        if let content = obj["content"] as? String { return content }
-        if let payload = obj["payload"] as? [String: Any] {
-            if let delta = payload["delta"] as? String { return delta }
-            if let text = payload["text"] as? String { return text }
-        }
-        return nil
     }
 }
