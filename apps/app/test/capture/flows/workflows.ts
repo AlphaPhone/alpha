@@ -455,7 +455,7 @@ const littleOffer = (() => {
 })();
 
 /** Opens Add to Workflows and the typed builder under More options. */
-async function builder(page: Page) {
+export async function builder(page: Page) {
   await page.getByRole("button", { name: "Add to Workflows" }).click();
   await page.getByRole("button", { name: /^(More|Fewer) options$/ }).waitFor();
   const more = page.getByRole("button", { name: "More options" });

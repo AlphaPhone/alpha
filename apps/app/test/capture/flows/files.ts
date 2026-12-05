@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
 import type { AreaFlows, Capture, Flow, Json } from "../flow.ts";
+import { drawPage } from "../steps.ts";
 import type { textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { pending, reviewed } from "./notes.ts";
@@ -140,15 +141,7 @@ async function choose(page: Page, ...names: string[]) {
 
 
 /** A document photographed for the scanner: `lines` of text on white paper, as a PNG. */
-async function paper(page: Page, lines: readonly string[]): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
-  const browser = page.context().browser();
-  if (browser === null) throw new Error("the capture has no browser to draw a page in");
-  const drawing = await browser.newPage({ viewport: { width: 600, height: 780 } });
-  await drawing.setContent(`<body style="margin:0;background:#ddd;display:grid;place-items:center;height:100vh"><div style="background:#fff;width:520px;height:700px;padding:48px;box-sizing:border-box;font:24px Georgia,serif;line-height:1.6;color:#111">${lines.map((line) => `<p style="margin:0 0 18px">${line}</p>`).join("")}</div></body>`);
-  const buffer = await drawing.screenshot();
-  await drawing.close();
-  return { name: `${lines[0]?.slice(0, 12) ?? "page"}.png`, mimeType: "image/png", buffer };
-}
+const paper = (page: Page, lines: readonly string[]) => drawPage(page, lines, `${lines[0]?.slice(0, 12) ?? "page"}.png`);
 
 /** A picture of nothing: no edge to find and no text to read. */
 async function whitePage(page: Page): Promise<{ name: string; mimeType: string; buffer: Buffer }> {

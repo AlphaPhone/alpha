@@ -4,6 +4,7 @@ import { account } from "../../fakes/cloud.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import { drawPage } from "../steps.ts";
 import { behind } from "./shell.ts";
 import { deviceNoteWorld, deviceNoticesPhone, servePhoneRead, startStatementDeviceReview, storageFull } from "./workflows.ts";
 
@@ -435,15 +436,7 @@ async function approveInFlight(capture: Capture, id: string) {
 }
 
 /** A poster as an image of it, drawn in a page of its own. */
-async function poster(page: Page, lines: readonly string[]) {
-  const browser = page.context().browser();
-  if (browser === null) throw new Error("the capture has no browser to draw a page in");
-  const drawing = await browser.newPage({ viewport: { width: 600, height: 780 } });
-  await drawing.setContent(`<body style="margin:0;background:#ddd;display:grid;place-items:center;height:100vh"><div style="background:#fff;width:520px;height:700px;padding:48px;box-sizing:border-box;font:24px Georgia,serif;line-height:1.6;color:#111">${lines.map((line) => `<p style="margin:0 0 18px">${line}</p>`).join("")}</div></body>`);
-  const buffer = await drawing.screenshot();
-  await drawing.close();
-  return { name: "poster.png", mimeType: "image/png", buffer };
-}
+const poster = (page: Page, lines: readonly string[]) => drawPage(page, lines, "poster.png");
 
 /** Each turn of Ask Alpha answered with what the phone gave with it. */
 async function saysWhatItIsGiven({ page, world }: Capture) {

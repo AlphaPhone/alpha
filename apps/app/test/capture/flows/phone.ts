@@ -27,7 +27,7 @@ const details = 'spec/app/phone/details.md, "Story: See my SIM, carrier and numb
 const roles = 'spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"' as const;
 
 /** The app named on Home opened from its tile, whose name may carry its badge after the app's own. */
-const launch = (page: Page, app: string) =>
+export const launch = (page: Page, app: string) =>
   page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: new RegExp(`^${app}\\b`) }).first().click();
 
 /** Phone opened from its tile on Home, once its tabs are drawn. */

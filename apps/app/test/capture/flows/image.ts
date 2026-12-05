@@ -1,15 +1,11 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture } from "../flow.ts";
-import { lines } from "./phone.ts";
+import { launch, lines } from "./phone.ts";
 import { reveal } from "./settings.ts";
 
 const telephony = 'spec/app/image/index.md, "Story: Keep the phone and messages on Alpha\'s phone"' as const;
 const handedOver = 'spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"' as const;
 const licences = 'spec/app/image/licences.md, "Story: Ship what Alpha is built from, with its licences"' as const;
-
-/** The app named on Home opened from its tile, whose name may carry its badge after the app's own. */
-const launch = (page: Page, app: string) =>
-  page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: new RegExp(`^${app}\\b`) }).first().click();
 
 /** Settings → General → Phone, where the image's line and the apps that handle calls and texts are read. */
 async function phoneDetails(page: Page) {

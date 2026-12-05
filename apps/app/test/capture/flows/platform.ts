@@ -7,6 +7,7 @@ import { control } from "./assistant.ts";
 import { addToHome } from "./clock.ts";
 import { steady } from "./kit.ts";
 import { away, display } from "./shell.ts";
+import { builder } from "./workflows.ts";
 
 const earlier = 'spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"' as const;
 
@@ -590,12 +591,7 @@ export const platform: AreaFlows = {
         await press("home");
         await homeOf(page).first().waitFor();
         await open("Workflows");
-        await page.getByRole("button", { name: "Add to Workflows" }).click();
-        await page.getByRole("button", { name: /^(More|Fewer) options$/ }).waitFor();
-        const more = page.getByRole("button", { name: "More options" });
-        if (await more.isVisible()) await more.click();
-        await page.getByRole("button", { name: /^Steps/ }).click();
-        await page.getByLabel("Name", { exact: true }).waitFor();
+        await builder(page);
         await page.waitForTimeout(1500);
         await shot("the earlier Alpha's workflow draft, Morning note, never comes in: an empty builder");
         await press("home");

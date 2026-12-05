@@ -50,3 +50,13 @@ export const selectPicture = (world: PhoneWorld) => {
     return Promise.resolve({ name: found?.name ?? "Photo.png", mimeType: "image/png", size: 68, dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=" });
   };
 };
+
+export async function drawPage(page: Page, lines: readonly string[], name: string): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
+  const browser = page.context().browser();
+  if (browser === null) throw new Error("the capture has no browser to draw a page in");
+  const drawing = await browser.newPage({ viewport: { width: 600, height: 780 } });
+  await drawing.setContent(`<body style="margin:0;background:#ddd;display:grid;place-items:center;height:100vh"><div style="background:#fff;width:520px;height:700px;padding:48px;box-sizing:border-box;font:24px Georgia,serif;line-height:1.6;color:#111">${lines.map((line) => `<p style="margin:0 0 18px">${line}</p>`).join("")}</div></body>`);
+  const buffer = await drawing.screenshot();
+  await drawing.close();
+  return { name, mimeType: "image/png", buffer };
+}
