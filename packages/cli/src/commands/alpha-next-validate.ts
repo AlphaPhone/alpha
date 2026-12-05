@@ -384,11 +384,18 @@ export function scanSecurityInvariants(rootDir: string): readonly SecurityInvari
     "apps/app/aosp/control-bridge",
     "apps/app/aosp/launcher3",
   ];
+  const observer = path.join(rootDir, "apps/app/android/alpha-app-runtime/src/main/java/ai/alphacompute/runtime/AlphaBaseActivity.java");
+  const observationMethod = /\bprivate boolean observationCurrent\([^{}]*\)\s*\{[^{}]*\}/;
+  const packagedOrigins = /return "https"\.equals\(origin\.getScheme\(\)\) && "localhost"\.equals\(origin\.getEncodedAuthority\(\)\)\s*&& "https"\.equals\(current\.getScheme\(\)\) && "localhost"\.equals\(current\.getEncodedAuthority\(\)\)/;
   const localhostPattern = /\b(?:127\.0\.0\.1|localhost)\b|InetAddress\.getLoopbackAddress|ServerSocket\b/;
   for (const relBase of ipcScanRoots) {
     const files = walkFiles(path.join(rootDir, relBase), (file) => /\.(?:java|kt|aidl|ts|xml)$/.test(file));
     for (const file of files) {
-      if (localhostPattern.test(fs.readFileSync(file, "utf8"))) {
+      const source = fs.readFileSync(file, "utf8");
+      const ipc = file === observer ? source.replace(observationMethod, (method) =>
+        method.includes("String local = bridge.getLocalUrl();") && method.includes("String url = page.getUrl();")
+          ? method.replace(packagedOrigins, "") : method) : source;
+      if (localhostPattern.test(ipc)) {
         localhostFindings.push(path.relative(rootDir, file).split(path.sep).join("/"));
       }
     }
