@@ -946,6 +946,51 @@ describe("Ask Alpha dock and shell navigation", () => {
     });
     expect((await shellState()).assistant).toBe("Sheet");
   });
+
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"
+  it("Escape lowers the open Ask Alpha half-sheet to the bar unless a nested dialog owns focus, and scrolled transcript fades cleanly at its top edge", async () => {
+    const { runtime } = await mountDock({ view: "Home", flush: underAct });
+    const shell = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
+
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "raise", detent: "Sheet" })));
+    });
+    expect((await shell()).assistant).toBe("Sheet");
+    expect(document.querySelector("[data-alpha-chat-scrim]")).not.toBeNull();
+
+    const nestedDialog = document.createElement("div");
+    nestedDialog.setAttribute("role", "dialog");
+    const insideButton = document.createElement("button");
+    nestedDialog.appendChild(insideButton);
+    document.body.appendChild(nestedDialog);
+    await underAct(() => {
+      insideButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect((await shell()).assistant).toBe("Sheet");
+    nestedDialog.remove();
+
+    const log = document.querySelector<HTMLElement>('[role="log"][aria-label="Conversation"]');
+    expect(log).not.toBeNull();
+    Object.defineProperty(log!, "clientHeight", { configurable: true, value: 240 });
+    Object.defineProperty(log!, "scrollHeight", { configurable: true, value: 800 });
+    await underAct(() => {
+      log!.scrollTop = 120;
+      log!.dispatchEvent(new Event("scroll"));
+    });
+    expect(log!.style.maskImage).toContain("linear-gradient(to bottom, transparent 0");
+    await underAct(() => {
+      log!.scrollTop = 0;
+      log!.dispatchEvent(new Event("scroll"));
+    });
+    expect(log!.style.maskImage).toBe("");
+
+    await underAct(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await act(async () => { await shellReaches(runtime, (s) => s.assistant === "Bar"); });
+    expect((await shell()).assistant).toBe("Bar");
+    expect(document.querySelector("[data-alpha-chat-scrim]")).toBeNull();
+  });
 });
 
 async function typeDraftInComposer(runtime: DockRuntime, text: string) {

@@ -1,6 +1,6 @@
 // spec/app/phone/index.md, "Story: See my recent calls"; spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: Type a number"; spec/app/phone/index.md, "Story: Call a number"; spec/app/phone/voicemail.md, "Story: Listen to a voicemail"; spec/app/phone/voicemail.md, "Story: Delete a voicemail"
 import type { TelephonyCallLogEntry } from "@elizaos/os-bridges";
-import { Alert, Banner, Button, Chip, EmptyState, Input, Spinner, Tabs, TabsContent, cn, focusRing } from "@repo/ui";
+import { Alert, Banner, Button, Chip, EmptyState, Input, Spinner, Tabs, TabsContent, cn, dockClearance, focusRing } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { History, Phone as Handset } from "lucide-react";
 import { memo, useCallback, useMemo, useRef } from "react";
@@ -121,7 +121,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
           onBack={firstPageBack ? () => void alpha.back() : undefined} />
         {state.failedDial && <Banner variant="destructive" className="mx-4 mb-2">Couldn’t open dialer</Banner>}
         {state.unsureDial && <Banner variant="warn" className="mx-4 mb-2">Call status unconfirmed</Banner>}
-        <TabsContent value="Recents" data-alpha-phone-recents="" className="min-h-0 flex-1 overflow-y-auto rounded-none">
+        <TabsContent value="Recents" data-alpha-phone-recents="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", dockClearance)}>
           {state.sought && dialer.filterLabel !== "" && <div className="px-4 pb-2"><Chip onClear={clearSearch} clearLabel={`Clear filter ${dialer.filterLabel}`}>{dialer.filterLabel}</Chip></div>}
           {state.recents.status === "Loading" && rows.length === 0 && <div className="flex justify-center p-5"><Spinner label="Reading recent calls" /></div>}
           {logNeeded(state) && state.recents.status !== "Loading" && (
@@ -189,7 +189,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
             </div>
           </div>
         </TabsContent>
-        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" data-screen-withheld="" className="min-h-0 flex-1 overflow-y-auto rounded-none">
+        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" data-screen-withheld="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", dockClearance)}>
           <VoicemailTab runtime={runtime} now={now} />
         </TabsContent>
       </Tabs>

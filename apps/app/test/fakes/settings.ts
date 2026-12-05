@@ -42,6 +42,8 @@ export interface SettingsScene {
   roles: AndroidRoleStatus[];
   launcher: boolean;
   version: string;
+  /** Optional Android build versionCode reported alongside version by getBuildInfo. */
+  versionCode?: number;
   /** Whether Android's clock is set to 24 hours. */
   hour24: boolean;
   /** Alpha's own facts of the phone. Android always answers Camera, true or false; unset, it is left out as the journeys read it. */
@@ -229,7 +231,11 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
         const shade = home.shade;
         return shade === "silent" ? new Promise(() => {}) : Promise.resolve({ status: shade });
       },
-      getBuildInfo: () => Promise.resolve({ launcher: home.launcher && scene.launcher, version: scene.version }),
+      getBuildInfo: () => Promise.resolve({
+        launcher: home.launcher && scene.launcher,
+        version: scene.version,
+        ...(scene.versionCode === undefined ? {} : { versionCode: scene.versionCode }),
+      }),
       getLaunchInfo: () => Promise.resolve({ assistant: home.assistant }),
       getLocaleInfo: () => Promise.resolve({ locale: "en-US", hour24: scene.hour24 }),
       openAppInfo(target) {
@@ -429,7 +435,7 @@ export function settingsHost(scene: SettingsScene) {
     (permission === "camera" && scene.hostFacts.permissions.Camera ? "granted" : "denied");
   return {
     settingsFacts: () => Promise.resolve(scene.hostFacts),
-    diagnosticsFacts: () => Promise.resolve({ androidRelease: scene.hostFacts.androidRelease, version: scene.version, launcher: scene.launcher }),
+    diagnosticsFacts: () => Promise.resolve({ androidRelease: scene.hostFacts.androidRelease, version: scene.version, launcher: scene.launcher, ...(scene.versionCode === undefined ? {} : { versionCode: scene.versionCode }) }),
     haptic: ({ kind }: { kind: string }) => {
       scene.haptics.push(kind);
       return Promise.resolve();

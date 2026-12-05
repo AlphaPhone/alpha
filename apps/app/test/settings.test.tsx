@@ -1242,4 +1242,38 @@ describe("Settings", () => {
     await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && !a.saving);
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
   });
+
+  it('Unwinds Settings sub-views cleanly via Back and Escape without exposing root Back underneath, and displays build number in About when reported (spec/app/settings/index.md, "Story: Find a setting and come back")', async () => {
+    const world = { ...scene(), phone: true };
+    world.settings.version = "0.1.0";
+    world.settings.versionCode = 1383;
+    const { alpha, machines } = await settingsOpen(world);
+    await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loaded");
+
+    await press("General");
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "General");
+    expect(button("Back to Settings")).toBeDefined();
+    expect(button("Back")).toBeUndefined();
+
+    await drawn(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "Top");
+
+    await press("About");
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "About");
+    const aboutPanel = document.querySelector('[data-settings-page="About"]');
+    expect(aboutPanel?.textContent).toContain("0.1.0 (1383)");
+
+    const diagnostics = reportOf({
+      at: 1_700_000_000_000,
+      native: true,
+      facts: { versionCode: 1383 },
+      phone: { readings: [{ fact: "Versions", value: "0.1.0 (1383)" }], alerts: [], grants: [], home: "Alpha", assistant: "Alpha", launcher: true },
+      problems: [],
+      talk: {},
+    });
+    expect(diagnostics.app.version).toBe("0.1.0");
+    expect(diagnostics.app.versionCode).toBe(1383);
+  });
 });
