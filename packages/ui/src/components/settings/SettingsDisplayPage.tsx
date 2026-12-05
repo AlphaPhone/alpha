@@ -21,12 +21,16 @@ export type SettingsDisplayPageProps = SettingsAndroidProps & {
   onLegibleChange?: (legible: boolean) => void;
   /** Called with the owner's choice of appearance. */
   onChooseTheme?: SettingsAppearancePickerProps["onChoose"];
+  /** Optional reference to an existing appearance choice. */
+  themeChoiceRef?: SettingsAppearancePickerProps["choiceRef"];
   /** The size the phone says it applied, or 0 while it has reported none. */
   size: SettingsTextSizePickerProps["size"];
   /** The phone is applying a size or reading it. */
   sizing?: boolean;
   /** Called with the owner's choice of text size. */
   onChooseSize?: SettingsTextSizePickerProps["onChoose"];
+  /** Optional reference to an existing text-size choice. */
+  sizeChoiceRef?: SettingsTextSizePickerProps["choiceRef"];
   /** What a preference change did not do. */
   notice?: SettingsPreferencesNoticeProps["notice"];
   /** What Alpha tells about the last start of an Android page. */
@@ -39,16 +43,16 @@ export type SettingsDisplayPageProps = SettingsAndroidProps & {
  * Display: the appearance, the size of the text and the way into Android's display settings.
  * @model spec/app/settings/preferences.md
  */
-export function SettingsDisplayPage({ onPhone = true, theme, keeping, onChooseTheme, legible = false, onLegibleChange, size, sizing, onChooseSize, notice, told, onBack, starting, onAndroid }: SettingsDisplayPageProps) {
+export function SettingsDisplayPage({ onPhone = true, theme, keeping, onChooseTheme, themeChoiceRef, legible = false, onLegibleChange, size, sizing, onChooseSize, sizeChoiceRef, notice, told, onBack, starting, onAndroid }: SettingsDisplayPageProps) {
   return (
     <SettingsPage title="Display" told={told} onBack={onBack} backLabel="Back to General" backLayer="settings-general">
       {notice ? <SettingsPreferencesNotice notice={notice} /> : null}
       <p aria-hidden className="px-2 pt-1 pb-4 font-display text-headline leading-tight font-light">Aa</p>
-      <SettingsAppearancePicker theme={theme} keeping={keeping} onChoose={onChooseTheme} />
+      <SettingsAppearancePicker theme={theme} keeping={keeping} onChoose={onChooseTheme} choiceRef={themeChoiceRef} />
       {onPhone ? <ListGroup>
         <SettingsAndroidRow target="brightness" title="Brightness" aria-label="Manage brightness in Android" icon={<SlidersHorizontal />} starting={starting} onAndroid={onAndroid} />
       </ListGroup> : null}
-      <SettingsTextSizePicker size={size} busy={sizing} onChoose={onChooseSize} />
+      <SettingsTextSizePicker size={size} busy={sizing} onChoose={onChooseSize} choiceRef={sizeChoiceRef} />
       <ListGroup data-screen-withheld="">
         <SettingsSwitchRow title="Legible text" icon={<Type />} checked={legible} saving={keeping} onCheckedChange={onLegibleChange} consequence="outward" />
       </ListGroup>

@@ -138,6 +138,31 @@ function timers(state: Prefs.Preferences): ReadonlyArray<Due<Event, SentBy<Sende
 
 const machine = reacting(Prefs, { open: starting, carry, timers })
 
+export type DisplayPreference = Extract<Event, { type: "chooseTheme" | "chooseSize" }>
+
+/** Press one mounted Display preference and wait for the phone to confirm that choice. */
+export effect function displayPreferencePress(choice: DisplayPreference, press: () => boolean, current: () => boolean): boolean!!Prefs.Machine {
+  const prefs = try Prefs.Machine
+  const before = try prefs.get()
+  if (!(try sync(current))) return false
+  const read = (state: Prefs.Preferences) => choice.type === "chooseTheme" ? state.keeping.read : state.sizing.read
+  const next = read(before).ticket + 1
+  const allowed = choice.type === "chooseTheme"
+    ? Prefs.canChooseTheme(before, choice.theme, choice.at, "Agent")
+    : Prefs.canChooseSize(before, choice.percent, choice.at, "Agent")
+  if (!allowed || !(try sync(press))) return false
+  const finished = timeout(Stream.runHead(Stream.filter(prefs.changes, (state) => {
+    const { ticket, status } = read(state)
+    return ticket >= next && status !== "Loading"
+  })), "1 second") catch () => Option.none()
+  if (Option.isNone(finished) || !(try sync(current))) return false
+  const after = try prefs.get()
+  const { ticket, status } = read(after)
+  if (status !== "Loaded" || ticket !== read(finished.value).ticket) return false
+  if (choice.type === "chooseTheme") return ticket === next && after.kept === choice.theme
+  return after.size === choice.percent && (ticket === next || (ticket === next + 1 && after.notice === "SizeNotConfirmed"))
+}
+
 // spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight"
 const opened = following(Shell, (shell) => showing(shell, "Settings"), Prefs.Machine, (shown): Event | undefined => (shown ? { type: "opened", at: untimed } : undefined), From.phone)
 

@@ -1032,6 +1032,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/settings/licences.md, "Story: Read the licences"
+  // spec/app/settings/preferences.md, "Story: Choose how Alpha looks"; spec/app/settings/preferences.md, "Story: Make the text larger or smaller"
   it('Navigates thin Photos and Settings (spec/app/photos/index.md, "Story: Browse the library")', async () => {
     await page.viewport(390, 844);
     const photos = { ...scene(), phone: true };
@@ -1048,7 +1049,23 @@ describe("Browser hit-test", () => {
     await photosView.close();
 
     const settings = { ...scene(), phone: true };
-    await openOver(fakeWorld(settings), only("view:Settings", "notice"), { world: settings, surface: { mode: "app", view: "Settings" } });
+    const preferences = new Map<string, string>();
+    const refusal = Promise.withResolvers<boolean>();
+    let refuseAppearance = false;
+    const AlphaPreferences = () => ({
+      get: async ({ key, launcherValue }: { key: string; launcherValue?: string }) => {
+        if (!preferences.has(key) && launcherValue !== undefined) preferences.set(key, launcherValue);
+        return { found: preferences.has(key), value: preferences.get(key) ?? null, launcherValueSettled: true };
+      },
+      set: async ({ key, value }: { key: string; value: string }) => {
+        const ok = key === "alpha.appearance" && refuseAppearance ? await refusal.promise : true;
+        if (ok) preferences.set(key, value);
+        return { ok };
+      },
+    });
+    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences } }), only("view:Settings", "notice"), {
+      world: settings, surface: { mode: "app", view: "Settings" },
+    });
     const general = page.getByRole("heading", { name: "General", exact: true });
     await expect.element(page.getByRole("button", { name: "General", exact: true })).toBeVisible();
     await actThin("General");
@@ -1057,6 +1074,48 @@ describe("Browser hit-test", () => {
     expect(displayLabel).toMatch(/^Display\b/);
     await actThin(displayLabel);
     await expect.element(page.getByRole("heading", { name: "Display", exact: true })).toBeVisible();
+    const dark = page.getByRole("radio", { name: "Dark", exact: true });
+    const larger = page.getByRole("button", { name: "115 percent", exact: true });
+    await expect.element(dark).toBeEnabled();
+    await expect.element(larger).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ layer: "settings-display", controls: expect.arrayContaining([
+      expect.objectContaining({ label: "Dark", role: "option", id: expect.any(String) }),
+      expect.objectContaining({ label: "115 percent", role: "toggle", id: expect.any(String) }),
+    ]) });
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(expect.arrayContaining([
+      "System", "Light", "Dark", "75 percent", "100 percent", "115 percent", "130 percent", "150 percent",
+    ]));
+    await actThin("Dark");
+    await expect.element(dark).toHaveAttribute("aria-checked", "true");
+    await actThin("115 percent");
+    await expect.element(larger).toHaveAttribute("aria-pressed", "true");
+    expect([preferences.get("alpha.appearance"), preferences.get("alpha.textScale"), document.documentElement.style.fontSize])
+      .toEqual([JSON.stringify({ theme: "Dark", legible: false }), "115", "115%"]);
+
+    const status = thinBridge();
+    const system = page.getByRole("radio", { name: "System", exact: true });
+    const systemId = thinOffer()?.controls.find(({ label }) => label === "System")?.id ?? "";
+    refuseAppearance = true;
+    try {
+      expect(status?.perform(systemId)).toBe("pending");
+      await expect.element(system).toHaveAttribute("aria-checked", "true");
+      expect(status?.status(systemId)).toBe("pending");
+    } finally {
+      refusal.resolve(false);
+    }
+    await expect.poll(() => status?.status(systemId)).toBe("uncertain");
+    await expect.element(dark).toHaveAttribute("aria-checked", "true");
+    await expect.element(page.getByText("Not saved. Nothing changed")).toBeVisible();
+    expect(preferences.get("alpha.appearance")).toBe(JSON.stringify({ theme: "Dark", legible: false }));
+    const ownerControls = ["Legible text", "Manage brightness in Android", "Display settings"];
+    expect(thinOffer()?.controls.filter(({ label }) => ownerControls.includes(label))).toEqual([]);
+
+    const stale = thinOffer()?.controls.find(({ label }) => label === "System")?.id ?? "";
+    await page.getByRole("button", { name: "Back to General", exact: true }).click();
+    await expect.element(general).toBeVisible();
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    const displayAgain = thinOffer()?.controls.find(({ label }) => label.startsWith("Display"))?.label ?? "";
+    await actThin(displayAgain);
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
     await actThin("Back to Settings");

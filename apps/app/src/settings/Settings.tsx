@@ -69,6 +69,7 @@ import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vib
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
+import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
@@ -90,6 +91,7 @@ import { accountLayer } from "../account/profile.vibe";
 import { systemUpdaterShelf } from "../update/updates.vibe";
 import { CalendarAccount, type CalendarConnection } from "./calendar.vibe";
 import type { PasswordProviderShelf } from "./passwords.vibe";
+import { displayPreferencePress, type DisplayPreference } from "./preferences.vibe";
 import { PasswordEntries } from "./PasswordEntries.tsx";
 import { ProtonPass } from "./ProtonPass.tsx";
 import { InboxNotices } from "../inbox/notices.vibe";
@@ -376,6 +378,11 @@ function Display({ runtime, common }: PageProps) {
   const choose = (event: PrefsGen.Event) => {
     if (can(event, "Owner")) void send(event, From.owner);
   };
+  const choiceRef = (choice: DisplayPreference) => (element: HTMLButtonElement | null) => {
+    if (!element) return;
+    const witness = choice.type === "chooseTheme" ? choice.theme : String(choice.percent);
+    return thinScreenConfirmation(element, witness, (press, current) => runtime.runPromise(displayPreferencePress(choice, press, current)));
+  };
   return (
     <SettingsDisplayPage
       {...common}
@@ -383,11 +390,13 @@ function Display({ runtime, common }: PageProps) {
       theme={themeNames[state.theme]}
       keeping={loading(state.keeping)}
       onChooseTheme={(theme) => choose({ type: "chooseTheme", theme: themesNamed[theme], at: untimed })}
+      themeChoiceRef={(theme) => choiceRef({ type: "chooseTheme", theme: themesNamed[theme], at: untimed })}
       legible={state.legible}
       onLegibleChange={(legible) => choose({ type: "setLegible", legible, at: untimed })}
       size={size satisfies SettingsTextSizePickerProps["size"]}
       sizing={loading(state.sizing)}
       onChooseSize={(percent) => choose({ type: "chooseSize", percent, at: untimed })}
+      sizeChoiceRef={(percent) => choiceRef({ type: "chooseSize", percent, at: untimed })}
       notice={noticeNames[state.notice]}
     />
   );
