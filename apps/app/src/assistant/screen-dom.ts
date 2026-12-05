@@ -359,7 +359,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
   if (page === undefined || page.querySelector(withheldView) !== null) return undefined;
   const front = Array.from(doc.querySelectorAll(layers))
-    .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-menu-dialog][data-state='closed']")
+    .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const root = front ?? page;

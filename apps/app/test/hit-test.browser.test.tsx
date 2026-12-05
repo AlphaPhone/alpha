@@ -33,6 +33,74 @@ function numericZIndex(element: Element | null): number {
 
 describe("Browser hit-test", () => {
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Asks from the Alarm snooze choices (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+    const review = textReview(world.notes.owner, "press-snooze-duration", { type: "screen_press", label: "20m" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Clock"));
+    await coverLifted(alpha);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Clock" })));
+    await page.getByRole("tab", { name: "Alarms", exact: true }).click();
+    await page.getByRole("button", { name: "Add alarm", exact: true }).click();
+    const alarm = page.getByRole("dialog", { name: "New alarm", exact: true });
+    const snooze = alarm.getByRole("combobox", { name: "Snooze duration", exact: true });
+    await snooze.click();
+    await expect.element(page.getByRole("option", { name: "10m", exact: true })).toHaveFocus();
+    const choice = page.getByRole("dialog", { name: "Snooze duration", exact: true });
+    const dock = choice.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(dock.getByRole("button", { name: "Open conversation" }), { timeout: 2_000 }).toBeVisible();
+
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await expect.element(choice).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveFocus();
+    await expect.element(snooze).toHaveTextContent("15m");
+    await userEvent.keyboard("{ArrowDown}");
+    const openComposer = async () => {
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      const field = dock.getByRole("textbox", { name: "Message Alpha" });
+      await field.click();
+      return field;
+    };
+    const composer = await openComposer();
+    await userEvent.keyboard("keep this open");
+    await expect.element(composer).toHaveValue("keep this open");
+    await expect.element(choice.getByRole("option", { name: "15m", exact: true })).toHaveAttribute("aria-selected", "true");
+    await composer.fill("");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(choice).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(choice).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveFocus();
+
+    await snooze.click();
+    const fresh = await openComposer();
+    await fresh.fill("Press 20m");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Setting the draft snooze duration."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+      return [directProposal(review.proposal.id)];
+    };
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(async () => {
+      await later(alpha, 150);
+      return review.receipts;
+    }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-snooze-duration" })]);
+    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
+      view: "clock", layer: "Snooze duration", controls: expect.arrayContaining([expect.objectContaining({ label: "20m", role: "option" })]),
+    } });
+    await expect.element(choice).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveTextContent("20m");
+    expect(world.clock.alarms).toEqual([]);
+    await alarm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(alarm).not.toBeInTheDocument();
+    expect(world.clock.alarms).toEqual([]);
+  });
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Asks from the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };

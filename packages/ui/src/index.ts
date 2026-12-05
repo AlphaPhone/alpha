@@ -26,6 +26,7 @@ export * from "./components/Progress.tsx";
 export * from "./components/RadioGroup.tsx";
 export * from "./components/Screen.tsx";
 export * from "./components/SearchField.tsx";
+export * from "./components/ChoiceSelect.tsx";
 export * from "./components/Select.tsx";
 export * from "./components/Sheet.tsx";
 export * from "./components/Skeleton.tsx";
