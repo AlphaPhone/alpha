@@ -351,6 +351,12 @@ public final class BridgePolicyTest {{
                 "blocks launching PermissionController on virtual display");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.alphaphone", null),
                 "blocks launching Alpha approval host");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.native.assistant", null),
+                "blocks launching native Ask Alpha");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.os.overlay", null),
+                "blocks launching native Ask Alpha and Phone Use review surfaces");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.os.settings", null),
+                "blocks launching privileged Alpha OS Settings");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "BillingActivity"),
                 "blocks Play billing activity");
         check(!AlphaControlBridgeService.isBlockedLaunchTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity"),

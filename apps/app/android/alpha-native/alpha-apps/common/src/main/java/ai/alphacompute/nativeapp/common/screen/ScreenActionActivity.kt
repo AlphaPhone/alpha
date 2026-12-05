@@ -41,7 +41,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     final override fun onGetDirectActions(cancellationSignal: CancellationSignal, callback: Consumer<List<DirectAction>>) {
         val caller = screenActionCaller(cancellationSignal)
-        val state = rendered?.takeIf { caller != null && it === currentScreen() }
+        val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
         val offer = if (caller == null || cancellationSignal.isCanceled) null else screenActions.offer(caller, state)
         callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target) }.orEmpty())
     }
@@ -53,7 +53,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         resultListener: Consumer<Bundle>,
     ) {
         val caller = screenActionCaller(cancellationSignal)
-        val state = rendered?.takeIf { caller != null && it === currentScreen() }
+        val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
         val input = if (state == null) null else readScreenInput(arguments)
         val applied = caller != null && state != null && input != null && !cancellationSignal.isCanceled &&
             screenActions.perform(caller, state, actionId, input)

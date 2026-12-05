@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
@@ -11,7 +12,6 @@ import ai.alphacompute.os.settings.screens.ThemesScreen
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,10 +20,15 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -34,7 +39,7 @@ import androidx.navigation.compose.rememberNavController
  * Registered for stock Android Settings homepage injection (`com.android.settings.action.IA_SETTINGS`,
  * category `com.android.settings.category.ia.homepage`) and direct launcher access (`Alpha Settings`).
  */
-class AlphaSettingsHubActivity : ComponentActivity() {
+class AlphaSettingsHubActivity : ScreenActionActivity<SettingsHubFrame>() {
     companion object {
         const val EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val EXTRA_THEME = "ai.alphacompute.os.settings.EXTRA_THEME"
@@ -43,6 +48,7 @@ class AlphaSettingsHubActivity : ComponentActivity() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableStateOf(0)
+    private var hubVisit: SettingsHubVisit? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,6 +84,8 @@ class AlphaSettingsHubActivity : ComponentActivity() {
                     viewModel = viewModel,
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
+                    onHubRendered = ::hubRendered,
+                    onRouteChanged = { screenRendered(null) },
                 )
             }
         }
@@ -87,6 +95,15 @@ class AlphaSettingsHubActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyLaunchIntent(intent)
+    }
+
+    override fun currentScreen() = hubVisit?.frame().also(::screenRendered)
+
+    override fun describeScreen(state: SettingsHubFrame) = state.describe()
+
+    private fun hubRendered(visit: SettingsHubVisit) {
+        hubVisit = visit
+        screenRendered(visit.frame())
     }
 
     private fun applyLaunchIntent(launchIntent: Intent?) {
@@ -107,9 +124,17 @@ private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     requestedRoute: String?,
     routeRequestNonce: Int,
+    onHubRendered: (SettingsHubVisit) -> Unit,
+    onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    DisposableEffect(navController) {
+        val listener = NavController.OnDestinationChangedListener { _, _, _ -> onRouteChanged() }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
 
     LaunchedEffect(requestedRoute, routeRequestNonce) {
         val target = requestedRoute ?: return@LaunchedEffect
@@ -125,15 +150,33 @@ private fun AlphaSettingsNavApp(
         navController = navController,
         startDestination = AlphaSettingsRoute.HUB,
     ) {
-        composable(AlphaSettingsRoute.HUB) {
+        composable(AlphaSettingsRoute.HUB) { entry ->
+            val navigate = remember(navController) {
+                { section: SettingsHubSection ->
+                    navController.navigate(section.route) { launchSingleTop = true }
+                    navController.currentDestination?.route == section.route
+                }
+            }
+            val visit = remember(entry, navigate) {
+                SettingsHubVisit(
+                    current = {
+                        navController.currentBackStackEntry === entry &&
+                            entry.lifecycle.currentState == Lifecycle.State.RESUMED
+                    },
+                    navigate = navigate,
+                )
+            }
             HubScreen(
                 state = state,
-                onNavigate = { route ->
-                    navController.navigate(route) {
-                        launchSingleTop = true
-                    }
+                onNavigate = { navigate(it) },
+                onSectionPlaced = { section, coordinates ->
+                    visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
+                    if (navController.currentBackStackEntry === entry) onHubRendered(visit)
                 },
             )
+            SideEffect {
+                if (navController.currentBackStackEntry === entry) onHubRendered(visit)
+            }
         }
 
         composable(AlphaSettingsRoute.PHONE_USE) {
