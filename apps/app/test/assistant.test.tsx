@@ -468,7 +468,7 @@ it('Works the labeled controls of foreground native Notes through Ask Alpha (spe
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/48f112b6|prior query/);
 });
 
-it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const world = { ...scene(), phone: true, image: true };
   const review = textReview(world.notes.owner, "open-new-folder", { type: "screen_press", label: "New folder" });
   world.telephony.textReview = review;
