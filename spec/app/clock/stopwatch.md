@@ -63,6 +63,12 @@ pure def worstLapIndex(laps: List[Lap]): int =
 
 ### Start, pause, resume, lap, reset, and reopen keep elapsed time and laps consistent
 
+Standalone Clock offers the enabled Start, Lap, Pause, and Resume buttons
+in the current Stopwatch tab to Ask Alpha. A press uses the owner's action
+for the state shown and confirms its accepted result when the same tab
+draws it, including the newly recorded row for Lap. Reset remains for the
+owner. Elapsed times and lap values stay on the phone.
+
 ```quint
 pure val weight_lap = 4
 

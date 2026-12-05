@@ -1,14 +1,17 @@
 // spec/app/clock/stopwatch.md, "Story: Time laps with the stopwatch"
 import { Button, Card } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Pause, Play, Undo2 } from "lucide-react";
-import { memo } from "react";
-import type { Machine as StopwatchMachine } from "../../gen/app__clock__stopwatch.effect.vibe";
+import { memo, use } from "react";
+import { Machine as StopwatchMachine } from "../../gen/app__clock__stopwatch.effect.vibe";
 import { useMachine as useStopwatch } from "../../gen/app__clock__stopwatch.react.ts";
-import { type Stopwatch, bestLapIndex, elapsedAt, lastLapTotal, worstLapIndex } from "../../gen/app__clock__stopwatch.ts";
+import { type Event, type Stopwatch, bestLapIndex, elapsedAt, lastLapTotal, worstLapIndex } from "../../gen/app__clock__stopwatch.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
+import { StandaloneView } from "../surface.ts";
+import { shownOf } from "./shown.ts";
 import { formatStopwatch } from "./time.ts";
 import { useStopwatchNow } from "./useClockStore.ts";
 
@@ -17,9 +20,14 @@ export interface StopwatchTabProps {
   runtime: ManagedRuntime.ManagedRuntime<StopwatchMachine | Time, unknown>;
 }
 
+type StopwatchPress = Extract<Event, { readonly type: "start" | "lap" | "pause" | "resume" }>;
+type StopwatchReceipt = { readonly before: string; after?: string };
+const stopwatchDraws = new WeakMap<HTMLElement, string>();
+
 /** Precision stopwatch with centisecond display, lap splits, and fastest/slowest highlights. */
 export function StopwatchTab({ runtime }: StopwatchTabProps) {
   const sw = useTimed(runtime, useStopwatch);
+  const standalone = use(StandaloneView) === "Clock";
   const state = sw.state;
   if (!state) return null;
 
@@ -28,9 +36,46 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
   const resumeEvent = { type: "resume", now: untimed } as const;
   const lapEvent = { type: "lap", now: untimed } as const;
   const resetEvent = { type: "reset" } as const;
+  const witness = standalone ? shownOf(state) : undefined;
+  const bindSection = (element: HTMLElement | null) => {
+    if (!element || witness === undefined) return undefined;
+    stopwatchDraws.set(element, witness);
+    return () => { if (stopwatchDraws.get(element) === witness) stopwatchDraws.delete(element); };
+  };
+  const press = (event: StopwatchPress) => {
+    const disabled = !sw.can(event);
+    let receipt: StopwatchReceipt | undefined;
+    return {
+      disabled,
+      "data-alpha-thin-control": witness !== undefined && !disabled ? "clock-stopwatch" : undefined,
+      ref: (element: HTMLButtonElement | null) => {
+        if (!element || witness === undefined || disabled) return undefined;
+        return thinScreenDestination(element, () => {
+          const mounted = element.closest<HTMLElement>("[data-alpha-stopwatch]");
+          const anchor = element.closest("[data-alpha-thin-layer='clock-stopwatch']");
+          if (!mounted || !anchor || !anchor.contains(mounted) || stopwatchDraws.get(mounted) !== witness) return undefined;
+          const pending: StopwatchReceipt = { before: witness };
+          const lap = event.type === "lap" ? state.laps.length + 1 : undefined;
+          receipt = pending;
+          return (arrived) => {
+            if (arrived !== anchor || pending.after === undefined || stopwatchDraws.get(mounted) !== pending.after) return false;
+            return lap === undefined || (mounted.querySelector(`[data-alpha-stopwatch-lap="${lap}"]`)?.getClientRects().length ?? 0) > 0;
+          };
+        });
+      },
+      onClick: () => {
+        const claimed = receipt;
+        receipt = undefined;
+        const source = claimed === undefined ? undefined : (current: Stopwatch) => shownOf(current) === claimed.before;
+        void runtime.runPromiseExit(Effect.flatMap(StopwatchMachine, (machine) => machine.send(event, source))).then((exit) => {
+          if (claimed !== undefined && Exit.isSuccess(exit)) claimed.after = shownOf(exit.value);
+        });
+      },
+    };
+  };
 
   return (
-    <section aria-label="Stopwatch" className="flex flex-col gap-4">
+    <section ref={bindSection} aria-label="Stopwatch" data-alpha-stopwatch={standalone ? "" : undefined} className="flex flex-col gap-4">
       <StopwatchReadout runtime={runtime} />
 
       <div className="grid grid-cols-2 gap-3">
@@ -40,25 +85,25 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
             Reset
           </Button>
         ) : (
-          <Button variant="secondary" className="min-h-12 rounded-full" disabled={!sw.can(lapEvent)} onClick={() => void sw.send(lapEvent)}>
+          <Button variant="secondary" className="min-h-12 rounded-full" {...press(lapEvent)}>
             Lap
           </Button>
         )}
 
         {state.status === "Reset" && (
-          <Button className="min-h-12 rounded-full" disabled={!sw.can(startEvent)} onClick={() => void sw.send(startEvent)}>
+          <Button className="min-h-12 rounded-full" {...press(startEvent)}>
             <Play aria-hidden className="size-4.5" />
             Start
           </Button>
         )}
         {state.status === "Running" && (
-          <Button variant="destructive" className="min-h-12 rounded-full" disabled={!sw.can(pauseEvent)} onClick={() => void sw.send(pauseEvent)}>
+          <Button variant="destructive" data-consequence="none" className="min-h-12 rounded-full" {...press(pauseEvent)}>
             <Pause aria-hidden className="size-4.5" />
             Pause
           </Button>
         )}
         {state.status === "Paused" && (
-          <Button className="min-h-12 rounded-full" disabled={!sw.can(resumeEvent)} onClick={() => void sw.send(resumeEvent)}>
+          <Button className="min-h-12 rounded-full" {...press(resumeEvent)}>
             <Play aria-hidden className="size-4.5" />
             Resume
           </Button>
@@ -110,7 +155,7 @@ const Laps = memo(function Laps({ laps }: { laps: Stopwatch["laps"] }) {
           const isWorst = idx === worstIdx;
           const toneClass = isBest ? "text-ok font-semibold" : isWorst ? "text-destructive font-semibold" : "text-foreground";
           return (
-            <li key={entry.number} className="grid grid-cols-3 items-center px-4 py-2.5 text-sm">
+            <li key={entry.number} data-alpha-stopwatch-lap={entry.number} className="grid grid-cols-3 items-center px-4 py-2.5 text-sm">
               <span className={toneClass}>
                 {`Lap ${entry.number}${isBest ? " · Fastest" : isWorst ? " · Slowest" : ""}`}
               </span>
