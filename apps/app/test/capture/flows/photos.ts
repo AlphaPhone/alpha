@@ -2,18 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
 import type { Scene } from "../../fakes/scene.ts";
-import { textReview } from "../../fakes/text-review.ts";
+import type { textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
+import { proposes as reviewProposed, reviewed } from "./notes.ts";
 
 const picture = (name: string) => path.resolve(import.meta.dirname, "../../fakes/img", name);
 const webp = (name: string) => `data:image/webp;base64,${fs.readFileSync(picture(name)).toString("base64")}`;
 const pictures = [webp("news.webp"), webp("enclave.webp"), webp("nopa.webp")];
 
-const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
-const tap = (page: Page, name: string | RegExp) => button(page, name).click();
-const onTop = (page: Page, name: string) => page.getByRole("dialog").or(page.getByRole("alertdialog")).last().getByRole("button", { name, exact: true }).first().click();
+export const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
+export const tap = (page: Page, name: string | RegExp) => button(page, name).click();
+export const onTop = (page: Page, name: string) => page.getByRole("dialog").or(page.getByRole("alertdialog")).last().getByRole("button", { name, exact: true }).first().click();
 
-async function menu(page: Page, trigger: string, item: string) {
+export async function menu(page: Page, trigger: string, item: string) {
   await tap(page, trigger);
   await page.getByRole("menuitem", { name: item, exact: true }).first().click();
 }
@@ -368,22 +369,12 @@ async function chosen(capture: Capture, ...names: string[]) {
 /** The tiles of the grid, in order. */
 const tiles = (page: Page) => page.locator("[data-alpha-media-key]");
 
-/** What the resident's reply says of a Photos request it left for review: eliza's `agent-host/src/device-actions/proposal/action.vibe`, `reviewText`. */
-const reviewWords = "Review this request on your phone before it can run.";
-
 /**
  * The agent's next turn: the Photos request `operation` proposed as `id`. It carries no message, since Alpha's turns ask no direct request of every
  * family (`apps/app/src/assistant/views.vibe`; eliza's `agent-host/src/device-actions/proposal/family.vibe`, `directRequests`, and its
  * `device-surfaces.test.vibe`, where every Photos proposal is `bound: false`).
  */
-function proposes(world: Scene, id: string, operation: Parameters<typeof textReview>[2]) {
-  const review = world.telephony.textReview ?? textReview(world.notes.owner, id, operation);
-  world.telephony.textReview = review;
-  Object.assign(review.proposal, { id, state: "pending", expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() });
-  review.proposal.payload.operation = operation;
-  world.ask.nextReplyChunks = [reviewWords];
-  world.ask.nextActions = () => [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
-}
+const proposes = (world: Scene, id: string, operation: Parameters<typeof textReview>[2]) => reviewProposed(world, id, operation, 10);
 
 /** The conversation opened over Photos from its dock. */
 async function converse(page: Page) {
@@ -393,7 +384,7 @@ async function converse(page: Page) {
 }
 
 /** `words` said to the open conversation, its reply waited for, and the card it never draws given time to show. */
-async function said(page: Page, words: string, reply = reviewWords) {
+async function said(page: Page, words: string, reply = reviewed) {
   const replies = page.getByText(reply);
   const before = await replies.count();
   await page.getByLabel("Message Alpha").fill(words);
@@ -539,6 +530,97 @@ async function action(page: Page, name: string) {
 
 /** Whatever dialog is on top. */
 const topmost = (page: Page) => page.getByRole("alertdialog").or(page.getByRole("dialog")).last();
+
+async function restoreTrashed({ page, onPhone }: Capture) {
+  await onPhone((world) => {
+    for (const row of world.photos.rows) row.trashed = false;
+    world.photos.changed();
+  });
+  await page.waitForTimeout(2000);
+  await relist(page);
+}
+
+async function openAddToAlbum(page: Page, album: string, ...names: string[]) {
+  await picked(page, ...names);
+  await tap(page, "Add to album");
+  await topmost(page).getByRole("button", { name: album }).waitFor();
+  await page.waitForTimeout(800);
+}
+
+async function startRecoverAll(capture: Capture) {
+  const { page } = capture;
+  await allListed(page);
+  await menu(page, "Photos tools", "Select");
+  await tap(page, "Select all");
+  await page.waitForTimeout(800);
+  await hold(capture);
+  await tap(page, "Recover");
+  await button(page, "Stop recovery").waitFor();
+}
+
+async function openBinned(capture: Capture, ids: string[]) {
+  const { page, onPhone } = capture;
+  page.setDefaultTimeout(60_000);
+  await answered(capture);
+  await onPhone(binned, ids);
+  await page.waitForTimeout(2000);
+}
+
+async function openVideoEditor(page: Page, name: string, waitMs = 2000) {
+  await openTile(page, name);
+  await button(page, "Edit video").waitFor();
+  await page.waitForTimeout(waitMs);
+  await tap(page, "Edit video");
+  await button(page, "Rotate video").and(page.locator(":enabled")).waitFor();
+}
+
+async function rotateVideoToSave(page: Page) {
+  await tap(page, "Rotate video");
+  await button(page, "Save video copy").and(page.locator(":enabled")).waitFor();
+}
+
+const saveCopyButton = (page: Page) => page.getByRole("button", { name: "Save copy", exact: true }).and(page.locator(":enabled"));
+
+async function openPhotoEditor(page: Page, waitMs: number, enabled = false) {
+  await tap(page, "Edit photo");
+  const rotate = enabled ? button(page, "Rotate").and(page.locator(":enabled")) : page.getByRole("button", { name: "Rotate", exact: true });
+  await rotate.waitFor();
+  await page.waitForTimeout(waitMs);
+}
+
+async function reopenVideoEditRefused(page: Page, name: string, message: string) {
+  await page.waitForTimeout(1500);
+  await relist(page);
+  await openTile(page, name);
+  await button(page, "Edit video").waitFor();
+  await page.waitForTimeout(1500);
+  await tap(page, "Edit video");
+  await page.getByText(message).waitFor();
+}
+
+async function openKeysForEdit(capture: Capture) {
+  const { page, onPhone } = capture;
+  await onPhone((world, image) => { world.photos.editPreview = { image: image as string, width: 1200, height: 800 }; }, pictures[1] ?? "");
+  await answered(capture);
+  await openTile(page, "Keys.webp");
+  await button(page, "Edit photo").waitFor();
+  await page.waitForTimeout(1000);
+}
+
+async function applyFilterAndSave(page: Page, filter: string) {
+  await tap(page, "Edit photo");
+  await page.waitForTimeout(1000);
+  await tap(page, filter);
+  await saveCopyButton(page).click();
+}
+
+async function openHarbourAndSave(capture: Capture, filter: string) {
+  await capture.onPhone(datedNow);
+  await openPhotos(capture);
+  await openTile(capture.page, "Harbour at dusk.webp");
+  await applyFilterAndSave(capture.page, filter);
+  await capture.page.getByText("Save unconfirmed").waitFor();
+}
 
 export const photos: AreaFlows = {
   area: "photos",
@@ -785,12 +867,7 @@ export const photos: AreaFlows = {
         await allListed(page);
         await shot("one of them deleted elsewhere: only the one still listed stays selected");
         await tap(page, "Cancel selection");
-        await capture.onPhone((world) => {
-          for (const row of world.photos.rows) row.trashed = false;
-          world.photos.changed();
-        });
-        await page.waitForTimeout(2000);
-        await relist(page);
+        await restoreTrashed(capture);
         await picked(page, "Keys.webp");
         await hold(capture);
         await tap(page, "Favorite");
@@ -950,13 +1027,7 @@ export const photos: AreaFlows = {
         await tap(page, "Show more");
         await page.waitForTimeout(2000);
         await shot("Recently deleted, its second page joined");
-        await allListed(page);
-        await menu(page, "Photos tools", "Select");
-        await tap(page, "Select all");
-        await page.waitForTimeout(800);
-        await hold(capture);
-        await tap(page, "Recover");
-        await button(page, "Stop recovery").waitFor();
+        await startRecoverAll(capture);
         await shot("recovering them all: Stop recovery");
         await tap(page, "Stop recovery");
         await button(page, "Stop recovery").waitFor({ state: "hidden" });
@@ -977,10 +1048,7 @@ export const photos: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        page.setDefaultTimeout(60_000);
-        await answered(capture);
-        await onPhone(binned, [item(3), item(4), item(5), item(6)]);
-        await page.waitForTimeout(2000);
+        await openBinned(capture, [item(3), item(4), item(5), item(6)]);
         await onPhone((world) => {
           const library = globalThis as unknown as { trashRead?: (ok: boolean) => void };
           world.photos.trashGate = () => new Promise<void>((resolve, reject) => { library.trashRead = (ok) => { if (ok) resolve(); else reject(new Error("Saved media could not be loaded")); }; });
@@ -1175,13 +1243,8 @@ export const photos: AreaFlows = {
         await seeded(page, 2, true);
         await filmed(page, "Long walk.webm", fs.readFileSync(picture("clip-minute.webm")).toString("base64"), "video/webm", 60);
         await reopened(capture);
-        await openTile(page, "Long walk.webm");
-        await button(page, "Edit video").waitFor();
-        await page.waitForTimeout(2500);
-        await tap(page, "Edit video");
-        await button(page, "Rotate video").and(page.locator(":enabled")).waitFor();
-        await tap(page, "Rotate video");
-        await button(page, "Save video copy").and(page.locator(":enabled")).waitFor();
+        await openVideoEditor(page, "Long walk.webm", 2500);
+        await rotateVideoToSave(page);
         await tap(page, "Save video copy");
         await page.getByText("Saving video copy…").waitFor();
         await shot("a long video's copy being saved");
@@ -1409,12 +1472,8 @@ export const photos: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         page.setDefaultTimeout(60_000);
-        const ready = () => page.getByRole("button", { name: "Save copy", exact: true }).and(page.locator(":enabled")).waitFor();
-        const editing = async () => {
-          await tap(page, "Edit photo");
-          await page.getByRole("button", { name: "Rotate", exact: true }).waitFor();
-          await page.waitForTimeout(1500);
-        };
+        const ready = () => saveCopyButton(page).waitFor();
+        const editing = () => openPhotoEditor(page, 1500);
         await chosen(capture, "nopa.webp", "news.webp");
         await tiles(page).first().click();
         await button(page, "Edit photo").waitFor();
@@ -1531,11 +1590,7 @@ export const photos: AreaFlows = {
         const answersSave = (status: string) => onPhone((_world, said) => { (globalThis as unknown as { videoSaved?: (one: Json) => void }).videoSaved?.(said); }, status);
         await onPhone((world) => { world.photos.access = { scope: "full", images: "full", videos: "full" }; });
         await answered(capture);
-        await openTile(page, "Dinner clip.mp4");
-        await button(page, "Edit video").waitFor();
-        await page.waitForTimeout(2000);
-        await tap(page, "Edit video");
-        await button(page, "Rotate video").and(page.locator(":enabled")).waitFor();
+        await openVideoEditor(page, "Dinner clip.mp4");
         await page.waitForTimeout(1000);
         await shot("the video editor, untouched: nothing to save");
         const start = page.getByRole("slider", { name: "Start seconds" });
@@ -1581,26 +1636,14 @@ export const photos: AreaFlows = {
           for (const row of world.photos.rows) if (row.id === "m:external_primary:v:7") row.duration = 420;
           world.photos.changed();
         });
-        await page.waitForTimeout(1500);
-        await relist(page);
-        await openTile(page, "Dinner clip.mp4");
-        await button(page, "Edit video").waitFor();
-        await page.waitForTimeout(1500);
-        await tap(page, "Edit video");
-        await page.getByText("This video is too long to edit.").waitFor();
+        await reopenVideoEditRefused(page, "Dinner clip.mp4", "This video is too long to edit.");
         await shot("over five minutes: too long to edit");
         await tap(page, "Back from photo");
         await onPhone((world) => {
           for (const row of world.photos.rows) if (row.id === "m:external_primary:v:7") Object.assign(row, { duration: 5, size: 120 * 1024 * 1024 });
           world.photos.changed();
         });
-        await page.waitForTimeout(1500);
-        await relist(page);
-        await openTile(page, "Dinner clip.mp4");
-        await button(page, "Edit video").waitFor();
-        await page.waitForTimeout(1500);
-        await tap(page, "Edit video");
-        await page.getByText("This item is too large to edit.").waitFor();
+        await reopenVideoEditRefused(page, "Dinner clip.mp4", "This item is too large to edit.");
         await shot("over 100 MB: too large to edit");
         await tap(page, "Back from photo");
         await onPhone((world) => {
@@ -1608,13 +1651,7 @@ export const photos: AreaFlows = {
           for (const row of world.photos.rows) if (row.id === "m:external_primary:v:7") Object.assign(row, { size: 240_000 });
           world.photos.changed();
         });
-        await page.waitForTimeout(1500);
-        await relist(page);
-        await openTile(page, "Dinner clip.mp4");
-        await button(page, "Edit video").waitFor();
-        await page.waitForTimeout(1500);
-        await tap(page, "Edit video");
-        await page.getByText("This item cannot be edited here.").waitFor();
+        await reopenVideoEditRefused(page, "Dinner clip.mp4", "This item cannot be edited here.");
         await shot("the phone has too little room, and says so: the app says it cannot be edited here");
       },
     },
@@ -1625,11 +1662,7 @@ export const photos: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone } = capture;
         page.setDefaultTimeout(60_000);
-        await onPhone((world, image) => { world.photos.editPreview = { image: image as string, width: 1200, height: 800 }; }, pictures[1] ?? "");
-        await answered(capture);
-        await openTile(page, "Keys.webp");
-        await button(page, "Edit photo").waitFor();
-        await page.waitForTimeout(1000);
+        await openKeysForEdit(capture);
         await onPhone((world) => { world.photos.previewGate = () => Promise.reject(new Error("Preview unavailable")); });
         await tap(page, "Edit photo");
         await button(page, "Retry preview").waitFor();
@@ -1743,14 +1776,7 @@ export const photos: AreaFlows = {
           const library = globalThis as unknown as { lookedUp?: (ok: boolean) => void };
           world.photos.lookupGate = () => new Promise<void>((resolve, reject) => { library.lookedUp = (ok) => { if (ok) resolve(); else reject(new Error("Saved-copy outcome could not be confirmed")); }; });
         }, pictures[0] ?? "");
-        await onPhone(datedNow);
-        await openPhotos(capture);
-        await openTile(page, "Harbour at dusk.webp");
-        await tap(page, "Edit photo");
-        await page.waitForTimeout(1000);
-        await tap(page, "Noir");
-        await page.getByRole("button", { name: "Save copy", exact: true }).and(page.locator(":enabled")).click();
-        await page.getByText("Save unconfirmed").waitFor();
+        await openHarbourAndSave(capture, "Noir");
         await page.waitForTimeout(600);
         await shot("save unconfirmed: Check saved copy in the header, no editing");
         await tap(page, "Check saved copy");
@@ -1789,24 +1815,14 @@ export const photos: AreaFlows = {
           world.photos.editPreview = { image: image as string, width: 1200, height: 800 };
           world.photos.saveGate = () => Promise.reject(new Error("Save outcome unknown; inspect Photos before retrying"));
         }, pictures[0] ?? "");
-        await onPhone(datedNow);
-        await openPhotos(capture);
-        await openTile(page, "Harbour at dusk.webp");
-        await tap(page, "Edit photo");
-        await page.waitForTimeout(1000);
-        await tap(page, "Cool");
-        await page.getByRole("button", { name: "Save copy", exact: true }).and(page.locator(":enabled")).click();
-        await page.getByText("Save unconfirmed").waitFor();
+        await openHarbourAndSave(capture, "Cool");
         await shot("save unconfirmed");
         await tap(page, "Check saved copy");
         await page.getByText("No saved copy found").waitFor();
         await page.waitForTimeout(600);
         await shot("checked: No saved copy found, editing offered again");
         await onPhone((world) => { world.photos.saveGate = undefined; });
-        await tap(page, "Edit photo");
-        await page.waitForTimeout(1000);
-        await tap(page, "Cool");
-        await page.getByRole("button", { name: "Save copy", exact: true }).and(page.locator(":enabled")).click();
+        await applyFilterAndSave(page, "Cool");
         await button(page, "Edit photo").waitFor();
         await page.waitForTimeout(1200);
         await tap(page, "Back from photo");
@@ -2230,27 +2246,16 @@ export const photos: AreaFlows = {
         page.setDefaultTimeout(60_000);
         await onPhone(earlierAlbums, [["Harbour walks", [item(6), item(4)]]]);
         await answered(capture);
-        await picked(page, "Harbour at dusk.webp", "Keys.webp");
-        await tap(page, "Add to album");
-        await topmost(page).getByRole("button", { name: "Harbour walks" }).waitFor();
-        await page.waitForTimeout(800);
+        await openAddToAlbum(page, "Harbour walks", "Harbour at dusk.webp", "Keys.webp");
         await shot("Add to album open over two selected photos");
         await onPhone(binned, [item(9), item(8)]);
         await topmost(page).getByRole("button", { name: "Harbour walks" }).waitFor({ state: "hidden" });
         await page.waitForTimeout(2000);
         await shot("both deleted by another app: Add to album closed");
         if (await button(page, "Cancel selection").isVisible()) await tap(page, "Cancel selection");
-        await onPhone((world) => {
-          for (const row of world.photos.rows) row.trashed = false;
-          world.photos.changed();
-        });
-        await page.waitForTimeout(2000);
-        await relist(page);
+        await restoreTrashed(capture);
         await answers(capture, "unknown");
-        await picked(page, "Harbour at dusk.webp", "Keys.webp");
-        await tap(page, "Add to album");
-        await topmost(page).getByRole("button", { name: "Harbour walks" }).waitFor();
-        await page.waitForTimeout(800);
+        await openAddToAlbum(page, "Harbour walks", "Harbour at dusk.webp", "Keys.webp");
         await topmost(page).getByRole("button", { name: "Harbour walks" }).click();
         await topmost(page).getByRole("button", { name: "Harbour walks" }).waitFor({ state: "hidden" });
         await page.waitForTimeout(2000);
@@ -2519,13 +2524,7 @@ export const photos: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot, world } = capture;
-        await answered(capture);
-        await tap(page, "Harbour at dusk.webp");
-        await button(page, "Back from photo").waitFor();
-        await page.waitForTimeout(800);
-        await converse(page);
-        proposes(world, "photos-share", { type: "photos_share", ids: [item(9)] });
-        await said(page, "share this photo");
+        await shareProposed(capture, "photos-share");
         await shot("a share of the open photo proposed: review it on your phone, and no card");
         proposes(world, "photos-album", { type: "photos_album_create", name: "Dinner", ids: [item(9)] });
         await said(page, "make an album called dinner with it");
@@ -2678,10 +2677,7 @@ export const photos: AreaFlows = {
       stories: ['spec/app/photos/trash.md, "Story: See what I deleted"'],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        page.setDefaultTimeout(60_000);
-        await answered(capture);
-        await onPhone(binned, [item(3), item(4), item(5)]);
-        await page.waitForTimeout(2000);
+        await openBinned(capture, [item(3), item(4), item(5)]);
         await tap(page, "Albums");
         await tap(page, "Recently deleted");
         await tiles(page).nth(2).waitFor();
@@ -2713,13 +2709,7 @@ export const photos: AreaFlows = {
         await shot("530 in Recently deleted");
         await tap(page, "Recently deleted");
         await button(page, "Show more").waitFor();
-        await allListed(page);
-        await menu(page, "Photos tools", "Select");
-        await tap(page, "Select all");
-        await page.waitForTimeout(800);
-        await hold(capture);
-        await tap(page, "Recover");
-        await button(page, "Stop recovery").waitFor();
+        await startRecoverAll(capture);
         await shot("recovering all 530, the first 500 on their way");
         await press("back");
         await page.waitForTimeout(1500);
@@ -2794,19 +2784,11 @@ export const photos: AreaFlows = {
       title: "The crop frame prepared, refused and cancelled, and an edit left unsaved",
       stories: ['spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"'],
       async run(capture) {
-        const { page, shot, onPhone, press } = capture;
+        const { page, shot, press } = capture;
         page.setDefaultTimeout(60_000);
-        const ready = () => page.getByRole("button", { name: "Save copy", exact: true }).and(page.locator(":enabled")).waitFor();
-        const editing = async () => {
-          await tap(page, "Edit photo");
-          await button(page, "Rotate").and(page.locator(":enabled")).waitFor();
-          await page.waitForTimeout(1200);
-        };
-        await onPhone((world, image) => { world.photos.editPreview = { image: image as string, width: 1200, height: 800 }; }, pictures[1] ?? "");
-        await answered(capture);
-        await openTile(page, "Keys.webp");
-        await button(page, "Edit photo").waitFor();
-        await page.waitForTimeout(1000);
+        const ready = () => saveCopyButton(page).waitFor();
+        const editing = () => openPhotoEditor(page, 1200, true);
+        await openKeysForEdit(capture);
         await editing();
         await previewsHeld(capture);
         await tap(page, "Crop");
@@ -2930,13 +2912,8 @@ export const photos: AreaFlows = {
         await tap(page, "Close video editor");
         await tap(page, "Back from photo");
         serving = "served";
-        await openTile(page, "Dinner clip.mp4");
-        await button(page, "Edit video").waitFor();
-        await page.waitForTimeout(2000);
-        await tap(page, "Edit video");
-        await button(page, "Rotate video").and(page.locator(":enabled")).waitFor();
-        await tap(page, "Rotate video");
-        await button(page, "Save video copy").and(page.locator(":enabled")).waitFor();
+        await openVideoEditor(page, "Dinner clip.mp4");
+        await rotateVideoToSave(page);
         await page.waitForTimeout(1000);
         await shot("a video turned, not saved");
         await tap(page, "Close video editor");
