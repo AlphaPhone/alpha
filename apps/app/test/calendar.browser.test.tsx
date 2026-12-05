@@ -161,11 +161,12 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   await expect.poll(() => world.ask.turns.size).toBe(1);
   await dialog.getByRole("button", { name: "Close month", exact: true }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
-  await chooseDate.click();
+  await expect.element(chooseDate).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
   await expect.element(month).toHaveValue("10");
+  expect(world.ask.turns.size).toBe(1);
   for (const answer of world.ask.turns.values()) answer();
-  await until(alpha, assistantRuntime, Conversation, (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+  await expect.poll(async () => (await assistantRuntime.runPromise(Conversation.use((machine) => machine.get()))).turn.reply).toBe("Complete");
   await expect.element(month).toHaveValue("10");
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-calendar-month" })]);
 
