@@ -750,10 +750,15 @@ package versions, package digests and platform certificate digest. Record
 them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
 they are reviewed. Record development Cuttlefish boots as smoke evidence.
 
-On the controlled signing host, review the [signing request schema](https://github.com/elizaOS/eliza/blob/af3d34f32c38ebdfe8caec62b6f9e2b1ff39f644/packages/os/src/image/signing.vibe#L125-L139).
-Alpha supplies its descriptor, product, channel and key manifest. Bind the
+On the controlled signing host, use the signing request schema from the SDK in
+`eliza.lock.json`. Alpha supplies its descriptor, product, channel and key manifest.
+For Pixel 10a, set `source.factory` to the Google factory ZIP used for staging.
+The signer checks its SHA-256 against the Pixel channel and uses its verified-boot
+metadata to authenticate the compiler's partition layout and firmware. Bind the
 admitted source, exact target-files hash, executable releasetools, APK signer
-map and APEX container/payload maps. Verify the retained release-tools archive
+map and APEX container/payload maps. [SDK signing request](https://github.com/elizaOS/eliza/blob/ae9d394153a8a3ded9c1bdefc93c8017382e5a1d/packages/os/src/image/signing.vibe#L125-L139)
+
+Verify the retained release-tools archive
 digest before using the tools. Run `pnpm --filter @repo/app aosp sign --request FILE --dry-run`, then
 run the same command without `--dry-run` after the reviewed inputs pass.
 Keep the signed target-files, OTA archive, AVB public metadata and
