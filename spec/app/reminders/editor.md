@@ -150,7 +150,8 @@ pure def closePage(e: Editor): Editor = { ...e, page: FormPage }
 
 Turning off the date clears any time and repeat at once and returns to the
 form. Turning on a time while there is no date turns the date on too, for the
-day the phone passes in: today.
+day the phone passes in: today. Ask Alpha presses Time by name even when
+the row shows the default time and can fill Due time once it appears.
 
 ```quint
 pure def canEditTitle(e: Editor): bool = e.open

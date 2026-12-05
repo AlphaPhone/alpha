@@ -78,7 +78,8 @@ function SwitchRow({ id, title, detail, checked, disabled, onCheckedChange }: {
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <ListRow asChild title={title} detail={detail} disabled={disabled} trailing={<Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />}>
+    <ListRow asChild title={title} detail={detail} disabled={disabled}
+      trailing={<Switch id={id} aria-label={title} aria-description={detail} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />}>
       <label htmlFor={id} />
     </ListRow>
   );

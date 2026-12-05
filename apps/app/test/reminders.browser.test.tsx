@@ -131,6 +131,17 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "fill-reminder-title", outcome: "applied" })]);
   await expect.element(name).toHaveValue(title);
 
+  await send("Press Time", propose("open-reminder-time", { type: "screen_press", label: "Time" }));
+  expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "Time", role: "toggle", value: "off" }),
+  ]));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "open-reminder-time", outcome: "applied" })]));
+  const dueTime = form.getByLabelText("Due time", { exact: true });
+  await expect.element(dueTime).toHaveValue("09:00");
+  await send("Fill Due time with 14:30", propose("fill-reminder-time", { type: "screen_fill", label: "Due time", value: "14:30" }));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-reminder-time", outcome: "applied" })]));
+  await expect.element(dueTime).toHaveValue("14:30");
+
   await send("Press Repeat", propose("open-reminder-repeat", { type: "screen_press", label: "Repeat" }));
   expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "reminders", text: expect.stringContaining("New reminder"), controls: expect.arrayContaining([
     expect.objectContaining({ label: "Repeat", role: "button", value: "Never" }),
