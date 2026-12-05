@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -41,6 +44,53 @@ class MessagesLogicTest {
                 else -> SmsDispatchOutcome.BLOCKED_SAFETY_GATE
             }
         }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() {
+        val provider = FakeSmsSystemProvider(SmsPermissionsSnapshot(sendSms = true))
+        val store = MessagesStore(smsProvider = provider)
+        val originalThreads = store.uiState.value.threads
+        val assistant = Any()
+        val actions = ScreenActions<Any, MessagesUiState>(store::messagesScreenSurface)
+        fun offer() = actions.offer(assistant, store.uiState.value)
+        fun perform(id: String, input: ScreenInput) = actions.perform(assistant, store.uiState.value, id, input)
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+
+        val list = requireNotNull(offer())
+        assertEquals("messages-list", list.layer)
+        assertEquals(setOf("Search messages" to "field", "Start chat" to "button"), list.targets.map { it.label to it.role }.toSet())
+        assertTrue(perform(list.id("Search messages"), ScreenInput.Fill("Maya")))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        assertFalse(perform(list.id("Start chat"), ScreenInput.Press))
+
+        val filtered = requireNotNull(offer())
+        assertTrue(perform(filtered.id("Start chat"), ScreenInput.Press))
+        val draft = requireNotNull(offer())
+        assertEquals("messages-new-conversation", draft.layer)
+        assertEquals(
+            setOf("Recipient" to "field", "Phone number" to "field", "Cancel" to "button"),
+            draft.targets.map { it.label to it.role }.toSet(),
+        )
+        assertTrue(perform(draft.id("Recipient"), ScreenInput.Fill("QA Contact")))
+        assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Phone number"), ScreenInput.Fill("2025550100")))
+        assertEquals(NewChatDraft(recipient = "QA Contact", phoneNumber = "2025550100"), store.uiState.value.newChatDraft)
+
+        val beforeOwnerTyped = requireNotNull(offer())
+        store.updateNewChatDraft(NewChatField.MESSAGE, "Local private draft")
+        assertFalse(perform(beforeOwnerTyped.id("Cancel"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
+        assertNull(store.uiState.value.newChatDraft)
+        assertFalse(perform(draft.id("Recipient"), ScreenInput.Fill("replay")))
+        assertEquals(originalThreads, store.uiState.value.threads)
+        assertTrue(provider.carrierSent.isEmpty())
+
+        store.openThread(originalThreads.first().id)
+        assertNull(offer())
+        store.setAttachSheetOpen(true)
+        assertNull(offer())
     }
 
     @Test
