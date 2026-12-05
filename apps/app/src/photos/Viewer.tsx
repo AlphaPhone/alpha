@@ -3,10 +3,10 @@ import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
 import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, usePortalContainer } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
-import { canPlay, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
-import type { Machine } from "../../gen/app__photos__viewer.effect.vibe";
+import { canBeginCrop, canCancelCrop, canPlay, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
+import { Machine } from "../../gen/app__photos__viewer.effect.vibe";
 import { taken, type Row } from "./catalog.vibe";
-import { OpenedPhoto, photoEmailAllowed, photoLook, photoMessageType, type MediaView } from "./viewer.vibe";
+import { OpenedPhoto, photoEmailAllowed, photoLook, photoMessageType, type EditView, type MediaView } from "./viewer.vibe";
 import { photoLooks } from "../platform/index.vibe";
 import { ClipEditor } from "./ClipEditor.tsx";
 import { CropFrame, CropHeader, editFrame, editHeader, editTool } from "./CropFrame.tsx";
@@ -146,7 +146,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
   const positionId = useId();
   const [decodedClip, setDecodedClip] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
-  const [decodedStill, setDecodedStill] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
+  const [decodedStill, setDecodedStill] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean; readonly revision: number }>();
+  const [decodedCrop, setDecodedCrop] = useState<EditView>();
   const [dismissedRefusal, setDismissedRefusal] = useState<string>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -293,9 +294,9 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
     && state.preview.showing && state.preview.shown === state.preview.revision;
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
   const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
-  const thinStill = showing && state.kind === "Still" && stillScreenAllowed && !state.secure && !inTrash && !backToCamera
-    && state.openedBy === "Owner" && state.origin === "LibraryItem" && !state.info && !state.cropping
-    ? state.editing ? "photos-still-editor" : "photos-still-viewer" : undefined;
+  const thinStillAllowed = showing && state.kind === "Still" && stillScreenAllowed && !state.secure && !inTrash && !backToCamera
+    && state.openedBy === "Owner" && state.origin === "LibraryItem" && !state.info;
+  const thinStill = thinStillAllowed && !state.cropping ? state.editing ? "photos-still-editor" : "photos-still-viewer" : undefined;
   const itemVisit = `${state.open}:${state.read.ticket}:${state.revision}`;
   const stillOriginal = `${itemVisit}:viewer`;
   const stillPreview = (revision: number, look: Look, turns: number) => `${itemVisit}:${revision}:${look}:${turns}`;
@@ -306,6 +307,35 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const offersStillRotate = stillEditReady && allows(rotate);
   const offersStillOpening = thinStill === "photos-still-viewer" && chrome && decodedSource;
   const stillReady = stillEditReady ? stillPreview(state.preview.revision, state.edit.look, state.edit.turns) : offersStillOpening ? stillOriginal : undefined;
+  const cropReady = thinStillAllowed && state.cropping && edited !== undefined && decodedCrop === edited
+    && state.preview.showing && state.preview.shown === state.preview.revision ? String(state.preview.revision) : undefined;
+  const editorDecoded = stillEditReady && decodedStill?.revision === state.preview.revision ? String(state.preview.revision) : undefined;
+  const cropTarget = editorDecoded !== undefined && allows(crop) ? String(state.preview.revision + 1) : undefined;
+  const cancelCropTarget = cropReady !== undefined && allows({ type: "cancelCrop" })
+    ? stillPreview(state.preview.revision + 1, state.edit.look, state.edit.turns) : undefined;
+  const bindCrop = (button: HTMLButtonElement | null, target: string | undefined, cancel: boolean) => {
+    if (!button || target === undefined) return undefined;
+    const current = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+    const visit = (view: ViewerState) => JSON.stringify([view.open, view.read.ticket, view.revision, view.edit]);
+    const source = visit(state);
+    const revision = state.preview.revision;
+    return thinScreenDestination(button, () => {
+      const shown = button.closest("[data-alpha-subview]");
+      const before = current();
+      if (!shown || visit(before) !== source || before.preview.revision !== revision || before.cropping !== cancel
+        || !(cancel ? canCancelCrop(before, "Owner") : canBeginCrop(before, "Owner"))
+        || shown.getAttribute(cancel ? "data-alpha-thin-ready" : "data-alpha-photo-editor-decoded") !== String(revision)) return undefined;
+      return (drawn) => {
+        const after = current();
+        return visit(after) === source && after.preview.revision === revision + 1 && after.cropping !== cancel
+          && (!cancel || drawn.getAttribute("data-alpha-photo-editor-decoded") === String(revision + 1));
+      };
+    }, JSON.stringify([source, revision, cancel]));
+  };
+  const attachCrop = (button: HTMLButtonElement | null) => {
+    cropButton(button);
+    return bindCrop(button, cropTarget, false);
+  };
   const stillCancel = thinStill === "photos-still-editor" && allows({ type: "cancelEdit" });
   const returnGrid = (thinStill === "photos-still-viewer" || thinClip === "photos-clip-viewer") && chrome && !state.info
     && !state.secure && state.openedBy === "Owner" && state.origin === "LibraryItem" && allows({ type: "close" }) ? gridBack : undefined;
@@ -337,10 +367,12 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
   if (state.cropping) return (
-    <div aria-label="Crop photo" data-alpha-subview="photos-crop"
+    <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-thin-layer={cropReady ? "photos-crop" : undefined} data-alpha-thin-ready={cropReady}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
       {edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
+        onDecode={() => setDecodedCrop(edited)}
+        thinCancel={cancelCropTarget === undefined ? undefined : { ref: (button) => bindCrop(button, cancelCropTarget, true), ready: cancelCropTarget }}
         onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
         <CropHeader onCancel={close} />
         <div className="m-auto flex flex-col items-center gap-3 text-center" role="status">
@@ -358,7 +390,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
-      data-alpha-thin-layer={thinClip ?? thinStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady} data-alpha-photo-item={infoScope?.item}
+      data-alpha-thin-layer={thinClip ?? thinStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-alpha-photo-editor-decoded={editorDecoded} data-alpha-photo-item={infoScope?.item}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
@@ -390,7 +423,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
         playOverlay={playOverlay} runtime={runtime}
         onDecode={(loaded, uri = current.uri) => {
           const decoded = { readTicket: state.read.ticket, uri, loaded };
-          if (state.kind === "Still") setDecodedStill(decoded);
+          if (state.kind === "Still") setDecodedStill({ ...decoded, revision: state.preview.revision });
           else setDecodedClip(decoded);
         }} />
       {clipEditor && <AtPosition runtime={runtime}>{(position) => <ClipEditor key={state.read.ticket} duration={state.duration} edit={state.edit} position={position} playing={state.playing} status={editStatus}
@@ -425,7 +458,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
             data-alpha-thin-control={offersStillRotate ? "photos-still-editor" : undefined}
             data-alpha-thin-ready={offersStillRotate ? stillPreview(state.preview.revision + 1, state.edit.look, (state.edit.turns + 1) % 4) : undefined}
             onClick={() => action(rotate)}><RotateCw /></Button>
-          <Button ref={state.kind === "Still" ? cropButton : undefined} variant="secondary" size="icon" aria-label="Crop"
+          <Button ref={state.kind === "Still" ? attachCrop : undefined} variant="secondary" size="icon" aria-label="Crop"
+            data-alpha-thin-control={cropTarget === undefined ? undefined : "photos-crop"} data-alpha-thin-ready={cropTarget}
             aria-pressed={cropActive} disabled={!allows(crop)} onClick={openCrop}
             className={cropActive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : editTool}><Crop /></Button>
           {allows({ type: "retryPreview" }) && <Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Retry preview</Button>}

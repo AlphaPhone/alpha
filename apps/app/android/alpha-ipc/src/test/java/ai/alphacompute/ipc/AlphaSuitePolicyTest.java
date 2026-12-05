@@ -56,7 +56,10 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-viewer", "toggle", "Mono"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Mono"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "mono"));
-        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "Crop"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "toggle", "Crop"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-crop", "button", "Cancel crop"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Crop"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-crop", "button", "Apply crop"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Save copy"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Cancel edit"));
     }
@@ -149,6 +152,27 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, withBack.replace("Back to albums", "Private photo fixture")));
         assertNull(ThinNotesObservation.offer(photos, withBack.replace("\"button\"", "\"field\"")));
         assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[" + back + "," + back + "]")));
+    }
+
+    @Test public void photosCropCarriesOnlyItsPublicTitleAndCancelControl() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-crop","revision":8,
+              "controls":[{"role":"button","label":"Cancel crop","id":"%s"}]}
+            """.formatted(handle);
+        var crop = ThinNotesObservation.offer(photos, offered);
+        assertNotNull(crop);
+        assertEquals("Crop photo", crop.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Cancel crop", null, false)), crop.controls());
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"photos\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("Cancel crop", "Apply crop")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace(",\"id\":\"" + handle + "\"", "")));
     }
 
     @Test public void photosInfoCarriesOnlyItsPublicTitleAndCloseControl() {

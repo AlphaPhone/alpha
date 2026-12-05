@@ -482,6 +482,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Settings, I can see Back to Privacy." },
         { view: "settings", layer: "settings-notifications", title: "Fixture private channel", button: "Back to General",
           reply: "In Settings, I can see Back to General." },
+        { view: "photos", layer: "photos-crop", title: "Crop photo", button: "Cancel crop",
+          reply: "Crop photo is open in Photos. I can see Cancel crop." },
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];

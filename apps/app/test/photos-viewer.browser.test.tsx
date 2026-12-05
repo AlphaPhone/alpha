@@ -194,6 +194,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-editor", controls: [
     expect.objectContaining({ label: "Cancel edit", role: "button", id: expect.any(String) }),
     expect.objectContaining({ label: "Rotate", role: "button", id: expect.any(String) }),
+    expect.objectContaining({ label: "Crop", role: "toggle" }),
     ...["Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"].map((label) =>
       expect.objectContaining({ label, role: "toggle", id: expect.any(String) })),
   ] });
@@ -241,7 +242,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect(warmPixel?.[0]).not.toBe(warmPixel?.[2]);
   expect(id("Warm")).toBe("");
 
-  expect([id("Crop"), id("Save copy")]).toEqual(["", ""]);
+  expect(id("Save copy")).toBe("");
   const staleRotation = id("Rotate");
   expect(staleRotation).not.toBe("");
   await page.getByRole("button", { name: "Original", exact: true }).click();
@@ -265,6 +266,57 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const clockwise = turned.getImageData(8, 1, 1, 1).data;
   const untouched = turned.getImageData(1, 1, 1, 1).data;
   expect([clockwise[0] > clockwise[2], untouched[0] < untouched[2]]).toEqual([true, true]);
+
+  const cropButton = page.getByRole("button", { name: "Crop", exact: true });
+  await expect.element(cropButton).toBeEnabled();
+  const cropRead = Promise.withResolvers<void>();
+  const previousEditImage = mainImage.currentSrc;
+  const cropFrame = () => document.querySelector<HTMLElement>("[data-alpha-subview='photos-crop']");
+  const cropImage = () => cropFrame()?.querySelector<HTMLImageElement>("img");
+  const holdCropImage = (event: Event) => {
+    if (event.target === cropImage()) event.stopPropagation();
+  };
+  waiting = cropRead.promise;
+  document.addEventListener("load", holdCropImage, true);
+  const crop = id("Crop");
+  try {
+    expect(bridge?.perform(crop)).toBe("pending");
+    await expect.element(page.getByLabelText("Preparing photo", { exact: true })).toBeVisible();
+    expect(bridge?.status(crop)).toBe("pending");
+    cropRead.resolve();
+    await expect.poll(() => cropImage()?.naturalWidth).toBe(originalCanvas.height);
+    expect(bridge?.status(crop)).toBe("pending");
+  } finally {
+    cropRead.resolve();
+    document.removeEventListener("load", holdCropImage, true);
+    cropImage()?.dispatchEvent(new Event("load"));
+  }
+  await expect.poll(() => bridge?.status(crop)).toBe("applied");
+  expect([cropImage()?.currentSrc, cropImage()?.naturalWidth, cropImage()?.naturalHeight])
+    .toEqual([previousEditImage, originalCanvas.height, originalCanvas.width]);
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-crop", controls: [{ label: "Cancel crop", role: "button" }] });
+  expect(JSON.stringify(offer())).not.toContain("Camera.jpg");
+  expect(id("Apply crop")).toBe("");
+
+  const oldCancelCrop = id("Cancel crop");
+  const cancelCropRead = Promise.withResolvers<void>();
+  waiting = cancelCropRead.promise;
+  try {
+    expect(bridge?.perform(oldCancelCrop)).toBe("pending");
+    expect(bridge?.status(oldCancelCrop)).toBe("pending");
+  } finally {
+    cancelCropRead.resolve();
+  }
+  await expect.poll(() => bridge?.status(oldCancelCrop)).toBe("applied");
+  expect(cropFrame()).toBeNull();
+  expect(document.querySelector<HTMLImageElement>("[data-alpha-subview=photos-editor] img[alt='Camera.jpg']")?.currentSrc).toBe(previousEditImage);
+
+  await cropButton.click();
+  await expect.poll(() => cropImage()?.naturalWidth).toBeGreaterThan(0);
+  expect(bridge?.perform(oldCancelCrop)).toBe("refused");
+  await expect.poll(() => id("Cancel crop")).not.toBe("");
+  await pressOffered("Cancel crop");
+  expect(cropFrame()).toBeNull();
 
   const cancel = id("Cancel edit");
   const closed = bridge?.perform(cancel);

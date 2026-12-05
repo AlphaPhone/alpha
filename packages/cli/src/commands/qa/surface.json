@@ -181,6 +181,7 @@
     {"id":"photos.albums-tab","area":"photos","kind":"button","what":"Show albums, from Photos or from Home","cases":["camera-photos.albums","camera-photos.albums-from-home"],"journeys":["photos.test.tsx"]},
     {"id":"photos.album-back","area":"photos","kind":"button","what":"Return from the current standalone album to the loaded Albums list","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-rotate","area":"photos","kind":"flow","what":"Rotate the current unsaved photo preview and use Cancel to restore the original","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
+    {"id":"photos.standalone-crop","area":"photos","kind":"flow","what":"Open Crop for the current still photo and cancel back to its unsaved edit","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.see-open-album","area":"photos","kind":"see","what":"Describe the open album in standalone Photos while keeping its name and media private","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.library-tab","area":"photos","kind":"button","what":"Show the library, from Photos or from Home","cases":["camera-photos.library","camera-photos.library-from-home"],"journeys":["photos.test.tsx"]},
     {"id":"photos.open-photo","area":"photos","kind":"crud-read","resource":"photo","what":"Open a photo in the viewer","cases":["camera-photos.open-first-photo","camera-photos.close-first-photo"],"journeys":["photos-viewer.test.tsx","photos-viewer.browser.test.tsx"]},

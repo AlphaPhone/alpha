@@ -1,6 +1,6 @@
 // spec/app/photos/viewer.md, "Cropping a photo shows its full rotated frame, and only the area applied changes the edit"
 import { X } from "lucide-react";
-import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent, type RefCallback } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import { cropUnits, wholePhoto, type CropBounds } from "../../gen/app__photos__viewer.ts";
 
@@ -11,12 +11,14 @@ export const editFrame = "mx-8 mt-4.5 aspect-3/4 shrink self-stretch landscape:m
 interface CropHeaderProps {
   readonly onCancel: () => void;
   readonly onApply?: () => void;
+  readonly thinCancel?: { readonly ref: RefCallback<HTMLButtonElement>; readonly ready: string };
 }
 
 /** The crop actions stay available above its media and ratio controls. */
-export function CropHeader({ onCancel, onApply }: CropHeaderProps) {
+export function CropHeader({ onCancel, onApply, thinCancel }: CropHeaderProps) {
   return <header data-host-chrome="" className={editHeader}>
-    <Button variant="ghost" size="icon" aria-label="Cancel crop" onClick={onCancel}><X /></Button>
+    <Button ref={thinCancel?.ref} variant="ghost" size="icon" aria-label="Cancel crop" onClick={onCancel}
+      data-alpha-thin-control={thinCancel ? "photos-still-editor" : undefined} data-alpha-thin-ready={thinCancel?.ready}><X /></Button>
     <h1 className="sr-only">Crop photo</h1>
     <Button className="ml-auto px-4.5" size="sm" aria-label="Apply crop" disabled={onApply === undefined} onClick={onApply}>Done</Button>
   </header>;
@@ -90,10 +92,12 @@ interface Props {
   readonly bounds: CropBounds;
   readonly onCancel: () => void;
   readonly onApply: (bounds: CropBounds) => void;
+  readonly onDecode: () => void;
+  readonly thinCancel?: CropHeaderProps["thinCancel"];
 }
 
 /** Move or resize a crop over the whole rotated image. The preview changes only after applying it. */
-export function CropFrame({ source, bounds, onCancel, onApply }: Props) {
+export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCancel }: Props) {
   const [draft, setDraft] = useState<Draft>({ bounds, aspect: free });
   const imageRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<Gesture | undefined>(undefined);
@@ -142,11 +146,11 @@ export function CropFrame({ source, bounds, onCancel, onApply }: Props) {
     setDraft({ aspect, bounds: wanted === 0 ? rect : fit(wanted) });
   }
   return <>
-    <CropHeader onCancel={onCancel} onApply={() => onApply(rect)} />
+    <CropHeader onCancel={onCancel} onApply={() => onApply(rect)} thinCancel={thinCancel} />
     <div className={cn("relative flex min-h-0 items-center justify-center p-5 [container-type:size]", editFrame)}>
       <div ref={imageRef} className="relative touch-none" style={{ width: `min(100cqw, calc(100cqh * ${imageRatio}))`, aspectRatio: imageRatio }}>
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
-          <img src={source.image} alt="" draggable={false} className="absolute inset-0 size-full" />
+          <img src={source.image} alt="" draggable={false} onLoad={onDecode} className="absolute inset-0 size-full" />
           <div aria-hidden className="absolute inset-0 bg-background/65" style={{ clipPath: outside }} />
         </div>
         <div ref={frameFocus} tabIndex={0} role="group" aria-label="Crop area" aria-describedby="alpha-photos-crop-keys"
