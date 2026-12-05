@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { isRecord } from "./config.ts";
 import { onPath, tryLock, writeWhole } from "./run.ts";
+import { pool } from "./util.ts";
 import { AGENT_HOSTS, IN_REPO_WORKTREES, noteCommand, REGISTRY, unlinkWorktreeHook, vibestackCommand, WORKTREE_DIR, type AgentHost } from "./skill-links.ts";
 
 /** Who can make a worktree: `gemini` stands for Antigravity and Gemini CLI, `cursor` for Cursor and Grok Build's Agents Window, `droid` for Factory. */
@@ -143,19 +144,6 @@ async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: str
     const failed = e as { stdout?: string; stderr?: string; message: string };
     return { ok: false, out: failed.stderr || failed.stdout || failed.message };
   }
-}
-
-async function pool<T, R>(items: readonly T[], work: (item: T) => Promise<R>, concurrency = os.availableParallelism() * 2): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  const lane = async () => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await work(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(items.length, Math.max(1, concurrency)) }, lane));
-  return results;
 }
 
 const DU_CONCURRENCY = 4;

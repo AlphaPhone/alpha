@@ -593,11 +593,9 @@ describe("Phone on an Alpha image", () => {
     const review = textReview(world.notes.owner, "reviewed-voicemail", { type: "voicemail_read_selected" });
     const { alpha, runtime } = await openReviewedVoicemail(world, review);
     await until(alpha, alpha.runtime, Voicemail, (state) => state.list.status === "Loaded" && state.items === 1);
-    await pressVoicemailRow();
-    await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.carrierText && state.audio.status === "Loaded");
     await askOverPhone(alpha, runtime);
 
-    const ask = async (prompt: string) => {
+    const ask = async (prompt: string, offered = "Approve") => {
       const reads = review.pendingReads;
       world.ask.nextReplyChunks = ["Review the open voicemail on your phone."];
       world.ask.nextActions = () => {
@@ -611,8 +609,15 @@ describe("Phone on an Alpha image", () => {
       await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
       await press("Send");
       await until(alpha, runtime, Conversation, (state) => review.pendingReads > reads && state.turn.reply === "Complete");
-      await vi.waitFor(() => expect(button("Approve")).toBeDefined());
+      await vi.waitFor(() => expect(button(offered)).toBeDefined());
     };
+    await ask("What does this voicemail say?", "Decline");
+    expect([document.body.textContent?.includes("Open a voicemail in Phone to share it."), button("Approve")]).toEqual([true, undefined]);
+    await press("Decline");
+    await vi.waitFor(() => expect(review.rejections).toEqual([review.proposal.id]));
+    review.proposal = { ...review.proposal, id: "reviewed-open-voicemail", state: "pending" };
+    await pressVoicemailRow();
+    await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.carrierText && state.audio.status === "Loaded");
     await ask("Please read the voicemail I have open.");
     expect(review.receipts).toEqual([]);
     await pressVoicemailRow(true);

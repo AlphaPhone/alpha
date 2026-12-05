@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "e663ce9b7bca",
+        "e985ed6a0a64",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -538,67 +538,67 @@
         "891f6c6187aa"
       ],
       "Story: Decide what the agent may change in Google / The switches are held as the phone last read them back, with which ones were saved since and not yet confirmed": [
-        "e3b0c44298fc",
-        "b2fcf952165d",
+        "c49bd91a6bce",
+        "bd8e43f13bb3",
         "ae2f23a552f4"
       ],
       "Story: Decide what the agent may change in Google / Each switch is shown as the phone last read it back, and one saved but not yet read back is shown off": [
         "2eebee94d316",
         "95b54d1d5aba",
-        "23537d5c71c3"
+        "5fc30c004b31"
       ],
       "Story: Decide what the agent may change in Google / The switches are read from the phone, and only the newest reading is taken": [
         "e3b0c44298fc",
-        "27a78fc596b9",
-        "97ecbb665303"
+        "aa656c99dcac",
+        "a263d8c5ae57"
       ],
       "Story: Decide what the agent may change in Google / Only the owner switches, once both switches are read back, one save at a time; a save writes the other switch as read back, and every save is read back whatever the phone answers": [
         "e367bd79345c",
-        "b84e83ce7d5a",
-        "35b347daad50"
+        "0448153fc811",
+        "00f5440ef63c"
       ],
       "Story: Decide what the agent may change in Google / The agent may change mail or calendar only when both the grant and the switch allow it, and switching off never touches what it may read": [
         "e3b0c44298fc",
         "161440b4e863",
-        "6e3d91a30fa4"
+        "ae974974a566"
       ],
       "Story: Decide what the agent may change in Google / Changes to mail can be allowed as the phone read them back": [
         "e3b0c44298fc",
         "92e010ec2563",
-        "6e3d91a30fa4"
+        "ae974974a566"
       ],
       "Story: Decide what the agent may change in Google / A switch saved and not yet read back is shown off": [
         "e3b0c44298fc",
         "e77ef02d3e36",
-        "6e3d91a30fa4"
+        "ae974974a566"
       ],
       "Story: Decide what the agent may change in Google / A save can be refused and the switches read back": [
         "e3b0c44298fc",
         "b75179a473f1",
-        "23537d5c71c3"
+        "5fc30c004b31"
       ],
       "## Story: Keep the switches to their sign-in, across a restart and an erase": [
         "6a8b593466cf"
       ],
       "Story: Keep the switches to their sign-in, across a restart and an erase / A new sign-in, or signing out, shows both switches off until they are read again for it": [
         "e3b0c44298fc",
-        "3dc93c0f377b",
-        "8a909d76d5a6"
+        "b9f62d9fcc8d",
+        "560f90c252fe"
       ],
       "Story: Keep the switches to their sign-in, across a restart and an erase / A switch can be read back after a new sign-in": [
         "e3b0c44298fc",
         "55d5c7e879c0",
-        "23537d5c71c3"
+        "5fc30c004b31"
       ],
       "Story: Keep the switches to their sign-in, across a restart and an erase / A restart reads the switches again and keeps a save cut short unconfirmed": [
         "e3b0c44298fc",
-        "433506dc504b",
-        "e9ac4f3dc028"
+        "135c12320c45",
+        "4156991a020a"
       ],
       "Story: Keep the switches to their sign-in, across a restart and an erase / Erasing Alpha turns both switches off and refuses every answer still in flight": [
         "e3b0c44298fc",
-        "c0dcd3b28db0",
-        "bfcfebbc4968"
+        "5a0740267807",
+        "566b8e366e85"
       ]
     },
     "spec/kit/attempt.md": {
@@ -8178,56 +8178,56 @@
         "dabac36bcffb"
       ],
       "Story: Move between Clock tabs and sheets / Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active": [
-        "e3b0c44298fc",
-        "ad23016a465e"
+        "fcdc9f3344cd",
+        "afb4298d93be"
       ],
       "Story: Move between Clock tabs and sheets / Switching tabs happens when no sheet is open": [
         "3a348e4e6c00",
         "7bae72dd5dbb",
-        "e1462255cdbf"
+        "f69d241922ac"
       ],
       "Story: Move between Clock tabs and sheets / One sheet opens at a time, and editing an alarm requires a positive alarm id": [
         "e3b0c44298fc",
         "d67104d58241",
-        "e1462255cdbf"
+        "f69d241922ac"
       ],
       "Story: Move between Clock tabs and sheets / Back closes an open sheet before leaving Clock": [
         "e3b0c44298fc",
         "9174cca0a492",
-        "e1462255cdbf"
+        "f69d241922ac"
       ],
       "Story: Move between Clock tabs and sheets / An edit-alarm sheet always names a positive alarm id": [
         "e3b0c44298fc",
         "ba0bcd6818e1",
-        "c0e1f482b0ae"
+        "b4f23b875128"
       ],
       "## Story: Hear and prioritize ringing alerts": [
         "ea32907fd3bf"
       ],
       "Story: Hear and prioritize ringing alerts / A ringing alarm takes priority over a ringing timer": [
         "e3b0c44298fc",
-        "0264cd76ea1c",
-        "e1462255cdbf"
+        "65b286426bfc",
+        "f69d241922ac"
       ],
       "Story: Hear and prioritize ringing alerts / Syncing ringing alerts updates playback and clears mute when a new ring starts or all rings end": [
         "e3b0c44298fc",
-        "4d7fe564af31",
-        "e1462255cdbf"
+        "02c7db1b6042",
+        "f69d241922ac"
       ],
       "Story: Hear and prioritize ringing alerts / Muting silences alert audio while keeping the alert visible": [
         "e3b0c44298fc",
         "5e2b0d469923",
-        "41096142518d"
+        "6643aae7a733"
       ],
       "Story: Hear and prioritize ringing alerts / Alert ids are never negative, and audio or mute state holds only while an alert is ringing": [
         "e3b0c44298fc",
         "8a3504de5585",
-        "41096142518d"
+        "6643aae7a733"
       ],
       "Story: Hear and prioritize ringing alerts / Every tab, sheet, ringing priority, and muted state is reachable": [
         "e3b0c44298fc",
         "76022f93243f",
-        "345a5825a939"
+        "b3eb6f472735"
       ]
     },
     "spec/app/clock/timers.md": {
@@ -8466,7 +8466,7 @@
         "b7433267b95a"
       ],
       "Story: Let the agent read what I have open / The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it": [
-        "42ac31b41fe6",
+        "c488e9d718c0",
         "b0c9c18401d0"
       ],
       "Story: Let the agent read what I have open / The latest text's sender is named by its number alone, and the whole number only where the agent asked for it": [
@@ -13835,7 +13835,7 @@
         "84dbb6d01da7"
       ],
       "Story: See the map for what I am looking at / By the owner's choice, the map asks ahead for the tiles it is about to show": [
-        "8a9270c8822d",
+        "27138c4596c1",
         "cdfab4b80716"
       ],
       "Story: See the map for what I am looking at / A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing": [
@@ -17920,9 +17920,13 @@
         "73ba0b27b5e8"
       ],
       "Story: Unlock my passwords / The vault's pages hold whether they are open and shown, the lock and when it ends, the listing read, the open form, the last change sent to the vault, Android's autofill status, the field the Browser asks to fill, and what was last said": [
-        "80f0b94be44e",
-        "32375aa62c40",
-        "510daf71b3a0"
+        "865e533bce46",
+        "e12dbbfa86d9",
+        "4a006a9f1ba6"
+      ],
+      "Story: Unlock my passwords / The owner sends what a control of these pages does, and the phone sends its signals, its timers and the vault's answers": [
+        "09d93ac466c7",
+        "8144e4ad7731"
       ],
       "Story: Unlock my passwords / What the simulator tries": [
         "e3b0c44298fc",
@@ -17930,91 +17934,91 @@
       ],
       "Story: Unlock my passwords / Opening the pages pauses the agent's observation and reads the autofill status; leaving them locks the vault, forgets the form and resumes it": [
         "4ba878606228",
-        "bc9f95c5928e",
-        "2c6db2dcb00f"
+        "ee1d73db610a",
+        "3f353dc21dff"
       ],
       "Story: Unlock my passwords / Alpha going to the background locks the vault and forgets the form; coming back shows the pages locked": [
         "e3b0c44298fc",
-        "506277aa466b",
-        "f7eaef852079"
+        "7f90d55ef445",
+        "0425b6db9463"
       ],
       "Story: Unlock my passwords / Unlocking asks the vault, which asks the owner; once unlocked the list is read and the lock ends after the vault's window": [
         "e3b0c44298fc",
-        "208cfcaf326f",
-        "a210c79eac92"
+        "b1f7dad904e7",
+        "ddc0fa1f688b"
       ],
       "Story: Unlock my passwords / The list shown is the latest read, taken only while unlocked; a read that finds the vault locked locks the pages": [
         "e2854db2730b",
-        "15d4a6d52a4c",
-        "c2d5bf285e9d"
+        "3971cbdad02f",
+        "28d354e0ad97"
       ],
       "Story: Unlock my passwords / Searching filters the list by name, user name and website, and is forgotten with the list": [
         "298ead9f75dc",
-        "c9a1d0a04a3a",
-        "b54a6d7b4045"
+        "d4f6e17568c3",
+        "71d75bbd1398"
       ],
       "Story: Unlock my passwords / The unlock ends at its time, dropping the typed password but keeping the rest of the form; Lock ends it at once and forgets the form": [
         "e3b0c44298fc",
-        "129329500a41",
-        "51d04a6ab5af"
+        "5c608e037faf",
+        "9b0557885a4b"
       ],
       "Story: Unlock my passwords / Refresh reads the list and the autofill status again": [
         "e3b0c44298fc",
-        "ef4c4f3cf286",
-        "40fb84b50a4d"
+        "fee9768e22ce",
+        "908429ac7499"
       ],
       "Story: Unlock my passwords / A typed password lives only in an open form of an unlocked vault on pages that are shown": [
         "523aa1cdcb32",
         "822ef80801c5",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Unlock my passwords / The list is held only while unlocked on pages that are shown, and a list being read is fenced by the lock": [
         "e3b0c44298fc",
         "d5d2bc68ac3f",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Unlock my passwords / Names and a search are held only once the unlock has been granted": [
         "6ba5deb62c75",
         "95abeb5929fa",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Unlock my passwords / The agent's observation is paused exactly while the pages are open": [
         "e3b0c44298fc",
         "dafe14741222",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Unlock my passwords / The vault can be unlocked with a list, can lock itself with a form kept, and can be empty": [
         "e3b0c44298fc",
         "7e63f4237aae",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "## Story: Add, change and delete a password": [
         "7ffc7695b21a"
       ],
       "Story: Add, change and delete a password / A form opens on an unlocked vault the pages are not waiting on, and its fields change only while it is shown and unlocked": [
         "e3b0c44298fc",
-        "3541dbf7f0df",
-        "6a03390616b5"
+        "bb0d417eca73",
+        "db736cf4a1e5"
       ],
       "Story: Add, change and delete a password / Save checks the form and then sends it to the vault, the typed password with it, once no earlier change is still unanswered": [
         "e3b0c44298fc",
-        "1d953894ad77",
-        "1f84488f256d"
+        "55106d97ea44",
+        "84f6d0b7e5e1"
       ],
       "Story: Add, change and delete a password / Delete takes a second tap, then sends the removal once no earlier change is still unanswered": [
         "e3b0c44298fc",
-        "a44a620995a9",
-        "393366697af8"
+        "d06fea9bbd41",
+        "fa28013c1e08"
       ],
       "Story: Add, change and delete a password / The vault's answer ends the change: done closes the form, refused keeps it, locked drops the typed password, and unknown says Alpha cannot tell; done and unknown read the list again if it is unlocked": [
         "39d815b1cfb2",
-        "4fe390d94463",
-        "6e05a20ea860"
+        "84a278ebf982",
+        "2f19fb05e247"
       ],
       "Story: Add, change and delete a password / A typed password goes only to the vault, and only by Save; an entry is removed only after the second tap; and one change is unanswered at a time": [
         "e3b0c44298fc",
         "3ff059667304",
-        "1f84488f256d"
+        "84f6d0b7e5e1"
       ],
       "Story: Add, change and delete a password / A typed password leaves the vault only into its own masked field, and to the vault by Save": [
         "96bd466667b1",
@@ -18024,78 +18028,78 @@
       "Story: Add, change and delete a password / The pages wait only on an unanswered change, during the visit that sent it, and no change is left recorded but unsent": [
         "e3b0c44298fc",
         "695fa0c55a97",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Add, change and delete a password / A change the vault took, or may have taken, is read back into an unlocked list, even when its answer comes after the owner left and came back": [
         "cb0aa47b59da",
         "098d1513da28",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Add, change and delete a password / Delete is armed only on the form of a saved entry": [
         "e3b0c44298fc",
         "e76b50067a0d",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Add, change and delete a password / A password can be saved, a form refused, an entry removed, a change answered after the pages were left, and an outcome unknown": [
         "e3b0c44298fc",
         "0dbc24f4ae58",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "## Story: Recover a damaged vault": [
         "b95434c68a87"
       ],
       "Story: Recover a damaged vault / A vault whose key was lost is damaged: it locks, forgets the form, and can only be reset": [
         "e3b0c44298fc",
-        "8b78c009412e",
-        "f7eaef852079"
+        "174a845f3f44",
+        "0425b6db9463"
       ],
       "Story: Recover a damaged vault / Reset is shown with its warning, and confirmed as shown; locking, refreshing or switching away voids the confirmation": [
         "aaecb28b759f",
-        "0a717e28ec0a",
-        "787d43431b1b"
+        "ce56214f59e5",
+        "388423f15958"
       ],
       "Story: Recover a damaged vault / A damaged vault is never unlocked, a reset under way is for a damaged vault, and a reset is sent only by the owner's confirmation": [
         "e3b0c44298fc",
         "f5e62ed4ea8b",
-        "bf78448379d0"
+        "3cb1cb83912b"
       ],
       "Story: Recover a damaged vault / No reset is offered for confirmation while one is under way": [
         "1f077ec3e8f3",
         "a4ef2fd7d151",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "Story: Recover a damaged vault / A vault can be reset, and a reset can still be under way after the pages were left": [
         "e3b0c44298fc",
         "2ae24aa31495",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ],
       "## Story: Fill passwords in": [
         "2ea80e430e2f"
       ],
       "Story: Fill passwords in / The autofill status says whether Browser autofill is on and which service Android uses": [
         "e3b0c44298fc",
-        "394e08948e9b",
-        "038e02fe97e5"
+        "1f39acd1c767",
+        "d698df1f8c14"
       ],
       "Story: Fill passwords in / \"Use for autofill\" opens Android's settings, offered only where Android has autofill and Alpha is not already chosen; coming back reads the status again": [
         "e3b0c44298fc",
-        "8268aab2ebbc",
-        "a210c79eac92"
+        "865a91add40e",
+        "ddc0fa1f688b"
       ],
       "Story: Fill passwords in / A sign-in field in the Browser names its site": [
         "e3b0c44298fc",
-        "cc6e2a653af6",
-        "b54a6d7b4045"
+        "e680dac97ad1",
+        "71d75bbd1398"
       ],
       "Story: Fill passwords in / A password is filled only into a field of exactly the site it was saved for, while Alpha is shown": [
         "a6e1ee87caaf",
-        "7b7acd6e31b9",
-        "b54a6d7b4045"
+        "d6dbe2eede4c",
+        "71d75bbd1398"
       ],
       "Story: Fill passwords in / Alpha can be offered as the autofill service, and a password can be filled": [
         "e3b0c44298fc",
         "d575febc3788",
-        "b54a6d7b4045"
+        "71d75bbd1398"
       ]
     },
     "spec/app/phone/call.md": {
@@ -19821,6 +19825,13 @@
         "f7b014970ca8",
         "a03378bb089b",
         "5fb2886d42ea"
+      ],
+      "## Story: See my saved change on the page I have open": [
+        "6eb19e7a0858"
+      ],
+      "Story: See my saved change on the page I have open / Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it": [
+        "076628bb5361",
+        "8153c708103d"
       ]
     },
     "spec/app/reminders/alerts.md": {
@@ -19909,54 +19920,54 @@
         "80fc0fcc2b7c"
       ],
       "Story: Create and edit a reminder safely / The editor holds whether it is open, which reminder it edits, which of its pages shows, its draft state, validity flags, list, date, time and repeat": [
-        "54a5c28177d7",
-        "6eb3fbaafd31",
+        "6e4e1122176c",
+        "f7e1d43a0265",
         "e907f8576bcf"
       ],
       "Story: Create and edit a reminder safely / Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision": [
         "14dee2ef4bae",
-        "1e487488d751",
-        "9160cd5d5639"
+        "daec3362354a",
+        "a2b1d3c42d0d"
       ],
       "Story: Create and edit a reminder safely / Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date": [
         "e3b0c44298fc",
         "8cc5a31aada2",
-        "9160cd5d5639"
+        "a2b1d3c42d0d"
       ],
       "Story: Create and edit a reminder safely / Editing any field marks the draft edited and keeps the time and repeat dependent on a date": [
         "6fba8076c603",
-        "1daec66e60c1",
-        "a16a60551771"
+        "7b00b327f980",
+        "9b998da67228"
       ],
       "Story: Create and edit a reminder safely / Save is enabled only while open, valid and dirty, and resolves as landed or conflicted": [
         "e3b0c44298fc",
         "8b5b29c9d922",
-        "df12b8c6383a"
+        "270160aed34c"
       ],
       "Story: Create and edit a reminder safely / Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable": [
         "03b5d0d831d2",
         "ab28211c826c",
-        "ff88b9728a91"
+        "8dbd9493588c"
       ],
       "Story: Create and edit a reminder safely / The time and repeat always require a date, due minutes stay in range, the list id is valid, and the repeat and alert pages show only with a date": [
         "e3b0c44298fc",
         "5746b4889c51",
-        "9160cd5d5639"
+        "a2b1d3c42d0d"
       ],
       "Story: Create and edit a reminder safely / Save runs only when the draft is open, valid and dirty": [
         "e3b0c44298fc",
         "602e2372a08a",
-        "9160cd5d5639"
+        "a2b1d3c42d0d"
       ],
       "Story: Create and edit a reminder safely / A save in flight ends as landed or conflicted": [
         "e3b0c44298fc",
         "5deb84e21fea",
-        "9160cd5d5639"
+        "a2b1d3c42d0d"
       ],
       "Story: Create and edit a reminder safely / An editor can save, hit a conflict, set a time with no date first, open the repeat page and recover an unsaved draft after a restart": [
         "e3b0c44298fc",
         "06a0f9c9bef3",
-        "9160cd5d5639"
+        "a2b1d3c42d0d"
       ]
     },
     "spec/app/reminders/index.md": {
@@ -20264,77 +20275,77 @@
         "026ce42e7a21"
       ],
       "Story: Help the agent recover / Restart Alpha is offered only when the account area says the agent needs a restart, and Try again only when it needs another try": [
-        "f0da5490fe64",
-        "b6010d342888",
+        "4b40b3b3305c",
+        "fe37299dbb9f",
         "ef4f0fc2f2ac"
       ],
       "Story: Help the agent recover / A recovery is asked once at a time and leaves the journal alone": [
         "5740d2a87492",
-        "2aacb7eafa9c",
-        "3b112f7de96a"
+        "d4903508263a",
+        "11cfa075f261"
       ],
       "Story: Help the agent recover / Agent activity says whether the agent runs, is starting, needs the owner or is stopped": [
         "0ceb21d365d9",
-        "db789ff7c055",
-        "3b112f7de96a"
+        "772556775d93",
+        "11cfa075f261"
       ],
       "## Story: Answer for what the agent did on the phone": [
         "a415d8f15882"
       ],
       "Story: Answer for what the agent did on the phone / The journal is read only while the agent is ready, one read at a time, with ten seconds to answer": [
         "e3b0c44298fc",
-        "113da3c741e3",
-        "636cdc9c273d"
+        "d22ece3da768",
+        "d784040e747f"
       ],
       "Story: Answer for what the agent did on the phone / What is shown is what the journal held when last read; a read that fails or is not answered in time leaves it as it was and says so": [
         "e3b0c44298fc",
-        "5465d34cb13a",
-        "144cd737d6b7"
+        "d0ad8a34582b",
+        "4e2b9ac6a60d"
       ],
       "Story: Answer for what the agent did on the phone / Every read of the journal ends": [
         "e3b0c44298fc",
         "5befa4bcabe2",
-        "3b112f7de96a"
+        "11cfa075f261"
       ],
       "Story: Answer for what the agent did on the phone / A proposal can be declined, and an unsettled action marked as happened or not, while the agent is ready, from a journal read and not being read again": [
         "da3392a1f7b1",
-        "c3a3846d8097",
-        "1ebb2464fac5"
+        "d3c4031ef365",
+        "84935c9b7fbc"
       ],
       "Story: Answer for what the agent did on the phone / The owner's word goes only for an action shown that takes it, once, and is followed by reading the journal again": [
         "e3b0c44298fc",
         "e48b9eb7b694",
-        "8277435924f2"
+        "d97f25eb0507"
       ],
       "Story: Answer for what the agent did on the phone / Leaving the history forgets the proposals and retires a read": [
         "83b54e5577a1",
-        "ba02d3ac675b",
-        "a28703c3a09f"
+        "725afe639856",
+        "30a4be67b2ef"
       ],
       "Story: Answer for what the agent did on the phone / Nothing has been listed until the journal was read": [
         "e3b0c44298fc",
         "b33b03525b48",
-        "3b112f7de96a"
+        "11cfa075f261"
       ],
       "Story: Answer for what the agent did on the phone / A proposal can be waiting for the owner's word": [
         "e3b0c44298fc",
         "ca624369dae0",
-        "3b112f7de96a"
+        "11cfa075f261"
       ],
       "Story: Answer for what the agent did on the phone / An action can be waiting to be settled": [
         "e3b0c44298fc",
         "018cd8d76d04",
-        "3b112f7de96a"
+        "11cfa075f261"
       ],
       "Story: Answer for what the agent did on the phone / The journal can be read with nothing in it": [
         "e3b0c44298fc",
         "abbaeebec83c",
-        "3b112f7de96a"
+        "11cfa075f261"
       ],
       "Story: Answer for what the agent did on the phone / A read of the journal can fail with older rows still shown": [
         "e3b0c44298fc",
         "f48a32de102d",
-        "3b112f7de96a"
+        "11cfa075f261"
       ]
     },
     "spec/app/settings/android.md": {
@@ -20420,67 +20431,71 @@
       "Story: Read what my carrier needs to activate a SIM / The page holds whether it shows, the read of the identifiers and what each field returned, the separate read of the EID, and the last copy": [
         "63171c7daa60",
         "43407c636838",
-        "e5980c22c6a7"
+        "eba644675548"
+      ],
+      "Story: Read what my carrier needs to activate a SIM / The owner asks for the identifiers, the EID and a copy; the phone shows and hides the page and answers each read and copy": [
+        "5af03600e22f",
+        "8144e4ad7731"
       ],
       "Story: Read what my carrier needs to activate a SIM / Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused": [
         "669ff4c61608",
-        "e82eef5422df",
-        "21ee38fe4f0d"
+        "4e85d7d4cd2b",
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / The identifiers are read only when the owner taps Show identifiers, one read at a time, with ten seconds to answer, and a new read forgets the last": [
         "e3b0c44298fc",
-        "6f17048d310f",
-        "21ee38fe4f0d"
+        "5ac2e5b8a45a",
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / Only the newest read's answer is shown; a read that failed or was not answered in time shows nothing": [
         "d6a5080710b6",
-        "1496a5cb6aab",
-        "21ee38fe4f0d"
+        "cced3009ccd3",
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / Each field shows what Android returned, or why it returned nothing, and never a value Android did not return": [
         "e3b0c44298fc",
         "824038bc9c53",
-        "21ee38fe4f0d"
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / Identifiers are held only while the page shows them from a read that answered": [
         "e3b0c44298fc",
         "92452fc1f8e1",
-        "21ee38fe4f0d"
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / The EID is its own read, asked by the owner after the identifiers and only on a phone with an eSIM, so it never delays them": [
         "58862859a440",
-        "ebda97a0dbe5",
-        "1bdf35500cfe"
+        "eee92015c947",
+        "3ce59c9b589f"
       ],
       "Story: Read what my carrier needs to activate a SIM / Copy puts one identifier Android returned on the clipboard, one copy at a time, and the page says whether it was copied": [
         "648da4ee7ac5",
-        "0b3fb9e23eac",
-        "4848091e62c8"
+        "f514b6f2de26",
+        "0b3fb94b0914"
       ],
       "Story: Read what my carrier needs to activate a SIM / Nothing is copied that the page does not show": [
         "e3b0c44298fc",
         "7335273b95dc",
-        "35b952917516"
+        "10f270a1a122"
       ],
       "Story: Read what my carrier needs to activate a SIM / Every read and copy ends": [
         "e3b0c44298fc",
         "5b1a5ea0fa35",
-        "21ee38fe4f0d"
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / The default SMS app is offered only from a read that says Alpha can take the SMS role": [
         "e3b0c44298fc",
         "8633612dde51",
-        "21ee38fe4f0d"
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / The identifiers can be shown with one denied, the EID read, and one copied": [
         "e3b0c44298fc",
         "1e9e54751b7f",
-        "21ee38fe4f0d"
+        "7c4c0413458e"
       ],
       "Story: Read what my carrier needs to activate a SIM / A read can fail": [
         "e3b0c44298fc",
         "c1e6244c9856",
-        "21ee38fe4f0d"
+        "7c4c0413458e"
       ]
     },
     "spec/app/settings/developer.md": {
@@ -20495,20 +20510,24 @@
         "36f445d68fd6",
         "ef4f0fc2f2ac"
       ],
+      "Story: Read the problem log / The owner clears the log, exports diagnostics and recovers a store; the phone leaves the page and answers each read, clearing and export; either opens the log": [
+        "6a7177d8a9cf",
+        "8144e4ad7731"
+      ],
       "Story: Read the problem log / The log is read when the Problem log opens, on Retry, and after it was cleared, one read at a time, with ten seconds to answer": [
         "e3b0c44298fc",
-        "b4ccdc86cbd0",
-        "37857d722839"
+        "fe6c87604323",
+        "6ca81dd71848"
       ],
       "Story: Read the problem log / Leaving the Problem log retires its read, and an answer that comes later is never shown": [
         "e3b0c44298fc",
-        "2c0e259442a1",
-        "6a662e7eb8ea"
+        "4abce90e6050",
+        "2898b71eb710"
       ],
       "Story: Read the problem log / Only the newest read's answer is taken; a log that could not be read, or was not read in time, says unavailable with Retry": [
         "e3b0c44298fc",
-        "a0e350e059d9",
-        "caf71e99f2e2"
+        "6f4613c6b803",
+        "05e3e87b2eca"
       ],
       "Story: Read the problem log / A failure already shown is cleared only by a newer read that succeeded": [
         "e3b0c44298fc",
@@ -20523,17 +20542,17 @@
       "Story: Read the problem log / The log says no problems, how many, or unavailable": [
         "e3b0c44298fc",
         "dc017e87f443",
-        "e3012990f118"
+        "cec4adac18ef"
       ],
       "Story: Read the problem log / Clear is offered only for a log with problems, one at a time; once the startup area answers, the log is read again": [
         "48326af8b408",
-        "2e87bd9e67ee",
-        "a596c0be8e39"
+        "2bf99f035a40",
+        "7e85680e277c"
       ],
       "Story: Read the problem log / Export diagnostics shares the log and Alpha's diagnostics, one export at a time, with ten seconds to start": [
         "da7d4e50bda8",
-        "f4009b41831c",
-        "caf71e99f2e2"
+        "10e9c52945b0",
+        "05e3e87b2eca"
       ],
       "Story: Read the problem log / The report copies only the fields Alpha allows, so no text, address, key or identifier can reach it": [
         "7ee43dd234fb",
@@ -20546,8 +20565,8 @@
       ],
       "Story: Read the problem log / Saved data that cannot be read is listed, and each such store is handed to its owner to recover": [
         "af12616a72f4",
-        "aafb2280bccc",
-        "6285ca80d4e1"
+        "510961a00257",
+        "7ba98281d22b"
       ],
       "Story: Read the problem log / Handing a store over to recover changes nothing here": [
         "e3b0c44298fc",
@@ -20557,17 +20576,17 @@
       "Story: Read the problem log / The log can show no problems": [
         "e3b0c44298fc",
         "cdd20df1866a",
-        "ae2b456ea13e"
+        "a05a2f6fd0e6"
       ],
       "Story: Read the problem log / The log can list problems with a store that needs recovery": [
         "e3b0c44298fc",
         "a0b7509acc31",
-        "ae2b456ea13e"
+        "a05a2f6fd0e6"
       ],
       "Story: Read the problem log / The log can be unavailable after showing problems": [
         "e3b0c44298fc",
         "b474a11bcf18",
-        "ae2b456ea13e"
+        "a05a2f6fd0e6"
       ],
       "Story: Read the problem log / An export can be under way while the log is cleared": [
         "e3b0c44298fc",
@@ -20873,6 +20892,10 @@
         "83305cbeb7e9",
         "ef4f0fc2f2ac"
       ],
+      "Story: Join a nearby network / The owner joins a network; the phone opens and leaves the page and answers every scan, join and reading; both may scan again": [
+        "97104643ac42",
+        "8144e4ad7731"
+      ],
       "Story: Join a nearby network / The passphrase leaves the page only for Android to join the network": [
         "082d3d4c117c",
         "259a8ad87f0c",
@@ -20880,23 +20903,23 @@
       ],
       "Story: Join a nearby network / Opening the page scans and reads whether the phone is online, each unless already asked, with ten seconds to answer": [
         "e3b0c44298fc",
-        "4f80edd2a70e",
-        "5739771aea27"
+        "18de70045cd1",
+        "d13cff6dd690"
       ],
       "Story: Join a nearby network / The owner scans again once the last scan has ended": [
         "e3b0c44298fc",
-        "87ac9e443790",
-        "0afd4055dc86"
+        "8cfebb322dec",
+        "6b7b003b3211"
       ],
       "Story: Join a nearby network / Only the newest scan's answer is taken: the networks it found, or why it could not scan": [
         "e3b0c44298fc",
-        "1dc3ba2f2094",
-        "59cf9e645828"
+        "b7ff0d4d9afb",
+        "f63c0b49be2b"
       ],
       "Story: Join a nearby network / A scan not answered within ten seconds is given up, and the phone could not scan": [
         "e3b0c44298fc",
-        "e309a7d690f2",
-        "7182f087af76"
+        "4b7fb587ed5f",
+        "8c945f19fcc0"
       ],
       "Story: Join a nearby network / Networks are listed only from a scan that found them": [
         "e3b0c44298fc",
@@ -20910,18 +20933,18 @@
       ],
       "Story: Join a nearby network / The owner joins one network at a time, and Android shows its own approval, with a minute to answer": [
         "e3b0c44298fc",
-        "830913c5849d",
-        "510cbb2a9b9f"
+        "a1fc8e9f13b2",
+        "bc270742152a"
       ],
       "Story: Join a nearby network / Only Android's answer to the newest join settles it, and the phone is then read again; a wrong password is said only of a join that had one": [
         "7fbf23fa534d",
-        "c493dcdafef9",
-        "0afd4055dc86"
+        "c4df18d35cb7",
+        "6b7b003b3211"
       ],
       "Story: Join a nearby network / A join not answered within a minute is given up, and Alpha cannot tell whether it connected": [
         "e3b0c44298fc",
-        "8c2b65f31fba",
-        "3a1863a2c27a"
+        "02e17e718461",
+        "1b86d2ff54dd"
       ],
       "Story: Join a nearby network / A join's outcome is said only once Android answered it or it was given up": [
         "e3b0c44298fc",
@@ -20953,18 +20976,18 @@
       ],
       "Story: See whether I am online / Only the newest read is taken: Android's own flags for the active network, or unknown when it could not say": [
         "4790f3ff77a9",
-        "b5b1ea6221d5",
-        "59cf9e645828"
+        "97c52779dee1",
+        "f63c0b49be2b"
       ],
       "Story: See whether I am online / A read not answered within ten seconds is given up as unknown": [
         "e3b0c44298fc",
-        "fe01c885457f",
-        "7182f087af76"
+        "5ffaa1e9c4ee",
+        "8c945f19fcc0"
       ],
       "Story: See whether I am online / Leaving the page retires what it asked and forgets what it found; a join in flight is Android's and goes on": [
         "e3b0c44298fc",
-        "89d389946198",
-        "e40bb0b2b255"
+        "edaf4fc5f177",
+        "8067ce5330e1"
       ],
       "Story: See whether I am online / The phone can be behind a sign-in page": [
         "e3b0c44298fc",
@@ -21220,20 +21243,24 @@
         "ef198efd527e",
         "ef4f0fc2f2ac"
       ],
+      "Story: Erase all data / Only the owner asks to erase all data; the phone answers the review, gives it up and starts Alpha again": [
+        "33ef1d547379",
+        "8144e4ad7731"
+      ],
       "Story: Erase all data / Erase all data, on the phone, asks the phone to show its disclosure and check the device credential, one review at a time": [
         "e3b0c44298fc",
-        "9bf9d9ec6b1f",
-        "9e3acb536031"
+        "c9dcdedbc388",
+        "feead65fa5a2"
       ],
       "Story: Erase all data / Only the phone's answer to the latest review counts; a cancelled review needs no word, and an unavailable reset is told as unavailable": [
         "e3b0c44298fc",
-        "23082616df55",
-        "bb9685e76fbe"
+        "2109fd3832b3",
+        "d6a2f2d0623b"
       ],
       "Story: Erase all data / A review not answered within a minute is given up, and Alpha says reset is not available right now": [
         "e3b0c44298fc",
-        "5986e8cd8941",
-        "8f02918743a6"
+        "82f2e322ad21",
+        "0d87f596286f"
       ],
       "Story: Erase all data / Every review ends": [
         "e3b0c44298fc",
@@ -21242,8 +21269,8 @@
       ],
       "Story: Erase all data / Alpha starting again retires any review left in flight": [
         "e3b0c44298fc",
-        "aa663f94d253",
-        "582e01ee67ac"
+        "cd2f7baa40f7",
+        "cd198d96b8fa"
       ],
       "Story: Erase all data / The owner can cancel the review": [
         "e3b0c44298fc",
@@ -23474,9 +23501,9 @@
         "44b8a09ad847",
         "4c769db10ca7"
       ],
-      "Story: Mute, interrupt and stop / Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": [
-        "0bd5e1e58a89",
-        "ad05c92d9607",
+      "Story: Mute, interrupt and stop / Only admitted speech interrupts Alpha's thinking or spoken reply": [
+        "cb1d241a6de8",
+        "e86f2cd31aaa",
         "34458926a7ba"
       ],
       "Story: Mute, interrupt and stop / Interrupt stops Alpha speaking and listens for the next turn": [
@@ -25057,64 +25084,64 @@
         "b124466d3c39"
       ],
       "Story: See how a workflow ran / Runs holds the owner signed in, the latest run and its reading, the Run now and its review, and the stop": [
-        "e3b0c44298fc",
-        "b9e4a67eec4b",
+        "6f99d0ad02ed",
+        "3a7366a6c3d3",
         "4c87373c92d9"
       ],
       "Story: See how a workflow ran / Opening a different workflow selects its own runs; a kept Run now still names the workflow reviewed": [
         "e3b0c44298fc",
         "1eb788511254",
-        "e06b272f5585"
+        "9f4e01a8a671"
       ],
       "Story: See how a workflow ran / A run has ended once it is done, failed, stopped, missed, skipped or interrupted, and only an interrupted run's outcome is unknown": [
         "e3b0c44298fc",
         "133ec2227733",
-        "d8dd8891cb56"
+        "ae047a2ab2dc"
       ],
       "Story: See how a workflow ran / A run is unfinished while it runs, or while a Run now of it is kept": [
         "436c15f78a6d",
         "900e4fc4c6a0",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "Story: See how a workflow ran / What the agent reports of a run is taken only forward, and only of the owner signed in": [
         "ffb031df76d5",
-        "36fe74072934",
-        "e1ab10e5e86e"
+        "0f775b2665d0",
+        "0e7a321ca8f7"
       ],
       "Story: See how a workflow ran / The agent never runs two runs of a workflow at once, and a report that says so is refused": [
         "e3b0c44298fc",
-        "4d70829c293f",
-        "e1ab10e5e86e"
+        "379b81d40618",
+        "0e7a321ca8f7"
       ],
       "Story: See how a workflow ran / The latest run is read from the agent for the owner signed in, and only the newest reading is taken": [
         "e3b0c44298fc",
-        "cf39f1697565",
-        "69811069d043"
+        "5aae1a573de4",
+        "6a73b1dfe6f5"
       ],
       "Story: See how a workflow ran / A run the agent starts or ends on its own is reported to the phone, and a report for another owner is refused": [
         "e3b0c44298fc",
-        "9b6be518df56",
-        "69811069d043"
+        "92e4293a4832",
+        "6a73b1dfe6f5"
       ],
       "Story: See how a workflow ran / A run that ended never runs again, and a missed run is never replayed": [
         "28900b3990a6",
         "1586c96e9740",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "Story: See how a workflow ran / The run shown only moves forward while the same owner is signed in": [
         "e3b0c44298fc",
         "7737d1bffc08",
-        "d8dd8891cb56"
+        "ae047a2ab2dc"
       ],
       "Story: See how a workflow ran / The run shown always belongs to the owner signed in": [
         "e3b0c44298fc",
         "ff0ccfe7e135",
-        "d8dd8891cb56"
+        "ae047a2ab2dc"
       ],
       "Story: See how a workflow ran / Runs can be done, failed, missed, skipped or interrupted, and the latest reading can fail": [
         "e3b0c44298fc",
         "04afa055bd0b",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "## Story: Run a workflow now": [
         "196a23f27021"
@@ -25122,57 +25149,57 @@
       "Story: Run a workflow now / Run now is reviewed on the workflow's version, for a workflow not removed, when no run is going and no other Run now is kept": [
         "f435663a101a",
         "59d27b4e8a2c",
-        "c8a997ca3594"
+        "fd6a2f6cedff"
       ],
       "Story: Run a workflow now / Confirming records the Run now for the version reviewed and the owner signed in, if the workflow is still at it": [
         "989394b60347",
         "1f50042c4d3b",
-        "a8324bd26b69"
+        "cef11d211c3e"
       ],
       "Story: Run a workflow now / A recorded Run now is sent once, naming its number, the version reviewed and its owner": [
         "e3b0c44298fc",
         "a84d42fafdec",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "Story: Run a workflow now / The agent accepts a Run now only for the version it names, and the run it starts is shown, even when it already ended": [
         "c46493818dc2",
-        "317b9b11eddb",
-        "69811069d043"
+        "f32b1928452a",
+        "6a73b1dfe6f5"
       ],
       "Story: Run a workflow now / A Run now with no answer stays kept, and is settled by the agent's record of it": [
         "06600b8e0d06",
-        "fad82439d792",
-        "be2d491b3bd8"
+        "627c4bb47c22",
+        "8256ef8c1946"
       ],
       "Story: Run a workflow now / A Run now offered again is reviewed again before the same request is sent, or let go once checked": [
         "e3b0c44298fc",
         "22abd22fc70e",
-        "09fd66ec94dd"
+        "5931c1ae1331"
       ],
       "Story: Run a workflow now / Only a confirmed review asks for a run, of the version it showed": [
         "e3b0c44298fc",
         "2c881e8c3154",
-        "6cc5ffadf4d6"
+        "467c482bf935"
       ],
       "Story: Run a workflow now / The run a Run now started is of the version reviewed, and a kept Run now names that version and its owner still": [
         "05a54113b543",
         "e1de9b22c7d3",
-        "a56269474f77"
+        "738b92d17284"
       ],
       "Story: Run a workflow now / Run now is never sent while a run is going, and names the request it belongs to": [
         "e3b0c44298fc",
         "5bca4cfa85dc",
-        "a8324bd26b69"
+        "cef11d211c3e"
       ],
       "Story: Run a workflow now / A missed run can be run now, a quick run answered after it ended, a Run now offered again and run, or refused": [
         "e3b0c44298fc",
         "a4f7eea9aaa0",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "Story: Run a workflow now / An interrupted run claims nothing, and Run again asks for a new run": [
         "e3b0c44298fc",
         "826126a326a1",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "## Story: Stop a run": [
         "813c16e83cfe"
@@ -25180,27 +25207,27 @@
       "Story: Stop a run / A run that is going can be stopped while no stop is awaiting its answer and none was taken": [
         "77181d315395",
         "83227508b16c",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "Story: Stop a run / The agent's answer to a stop says whether it took it; a stop refused or lost can be asked again": [
         "e3b0c44298fc",
         "724ba3cbab57",
-        "d8dd8891cb56"
+        "ae047a2ab2dc"
       ],
       "Story: Stop a run / A stop never sticks: while the run is going, Stop is offered unless a stop awaits its answer or was taken": [
         "e3b0c44298fc",
         "9e3d7e14ed39",
-        "d8dd8891cb56"
+        "ae047a2ab2dc"
       ],
       "Story: Stop a run / Each stop names the run it stops and is sent once": [
         "e3b0c44298fc",
         "2c7d933fbb47",
-        "e1ab10e5e86e"
+        "0e7a321ca8f7"
       ],
       "Story: Stop a run / A run can be stopped, and a stop can be refused and asked again": [
         "e3b0c44298fc",
         "b78f4583d63e",
-        "618d1867a88b"
+        "b2e5098e60d7"
       ],
       "## Story: Keep runs to their owner and through a restart": [
         "c4da26df98f0"
@@ -25208,27 +25235,27 @@
       "Story: Keep runs to their owner and through a restart / A restart forgets the screen and keeps the run and the Run now; a stop awaiting its answer is unknown": [
         "e3b0c44298fc",
         "6ee3b53bb224",
-        "e06b272f5585"
+        "9f4e01a8a671"
       ],
       "Story: Keep runs to their owner and through a restart / When another owner signs in, the previous owner's running run is asked to stop once, their Run now is let go, and nothing of theirs stays shown": [
         "e3b0c44298fc",
         "4fceb429068a",
-        "5cf08504d217"
+        "7829bc70757d"
       ],
       "Story: Keep runs to their owner and through a restart / A kept Run now is let go only when the agent answered, its record was read, the owner let it go, or its owner signed out": [
         "e3b0c44298fc",
         "0745ef3e4d39",
-        "d8dd8891cb56"
+        "ae047a2ab2dc"
       ],
       "Story: Keep runs to their owner and through a restart / An owner change asks to stop only a run that is going and not already stopping": [
         "e3b0c44298fc",
         "3fd529238a4d",
-        "618d1867a88b"
+        "b2e5098e60d7"
       ],
       "Story: Keep runs to their owner and through a restart / A Run now can wait for the agent's record after a restart, and a run can be stopped because its owner signed out": [
         "e3b0c44298fc",
         "42160a1606b8",
-        "d8dd8891cb56"
+        "ae047a2ab2dc"
       ]
     },
     "spec/app/workflows/sheet.md": {
@@ -25239,72 +25266,72 @@
         "ab543f920a1b"
       ],
       "Story: See a workflow's history / Sheet holds the owner, the history read with the runs shown and whether more remain, the run open with its output, the speech, and the workflow's version": [
-        "e3b0c44298fc",
-        "cd5dfc8b5044",
-        "d8dd8891cb56"
+        "be1996988eba",
+        "03c5d465f872",
+        "ae047a2ab2dc"
       ],
       "Story: See a workflow's history / The history is read for the owner signed in, one page of at most 20 runs at a time, from the start or after the runs shown": [
         "a79e66657c94",
         "092f5aac6a3f",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "Story: See a workflow's history / Each page adds to the runs shown, and more are offered only after a full page": [
         "67d169790cd8",
         "6b38df9ea6a9",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "Story: See a workflow's history / The history can be empty, fail, run to a second page, or be read for a removed workflow": [
         "e3b0c44298fc",
         "7e6475d40c7e",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "## Story: Read a run's sheet": [
         "a0d6624c4406"
       ],
       "Story: Read a run's sheet / Opening a run reads its output, and notes the workflow's newest version": [
         "e3b0c44298fc",
-        "2ab534e4595c",
-        "7286d42e8daa"
+        "e883d6465ad3",
+        "4a612115b34c"
       ],
       "Story: Read a run's sheet / The run's status and the workflow's version are followed while the run is open": [
         "26161f9859b6",
         "84ef70eebbda",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "Story: Read a run's sheet / The sheet notes when the workflow has a newer version than the run, so Run again would run the newer one": [
         "e3b0c44298fc",
         "97ed426b677d",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "Story: Read a run's sheet / An ended run's output is read aloud when there is some, until it ends or the owner stops it": [
         "e3b0c44298fc",
         "45d78e47fe6a",
-        "7286d42e8daa"
+        "4a612115b34c"
       ],
       "Story: Read a run's sheet / Ask Alpha about a run hands the run to Ask Alpha": [
         "e3b0c44298fc",
         "efb100c2fb79",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "Story: Read a run's sheet / Closing the run stops its speech": [
         "e3b0c44298fc",
         "8e51e282925e",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "Story: Read a run's sheet / Speech is heard only for the open run's output, once it ended, and never without some to read": [
         "07df354e159e",
         "4988d0d973a2",
-        "7286d42e8daa"
+        "4a612115b34c"
       ],
       "Story: Read a run's sheet / Each speech is asked once and silenced only while it is heard": [
         "e3b0c44298fc",
         "cd94485725fe",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "Story: Read a run's sheet / Output can be long and cut short, empty, or fail to load, and a run can be read aloud to its end": [
         "e3b0c44298fc",
         "a98bb7bb5e8d",
-        "7286d42e8daa"
+        "4a612115b34c"
       ],
       "## Story: Keep the sheet to its owner": [
         "0c12d46ede92"
@@ -25312,7 +25339,7 @@
       "Story: Keep the sheet to its owner / A restart or another owner signing in closes the run and silences it, and forgets the history shown": [
         "e3b0c44298fc",
         "873968fa8908",
-        "c9bb36cce730"
+        "505ae52ad516"
       ],
       "## Story: Open a finished workflow from its notification": [
         "899c82562a63"
@@ -25320,7 +25347,7 @@
       "Story: Open a finished workflow from its notification / A finished run opened from its notification belongs to the signed-in owner and reads its output afresh": [
         "eb776652d4ec",
         "e654ebb89380",
-        "c9bb36cce730"
+        "505ae52ad516"
       ]
     },
     "spec/cloud/local.md": {

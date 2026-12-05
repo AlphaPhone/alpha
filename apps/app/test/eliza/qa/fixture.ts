@@ -221,7 +221,7 @@ const met = [
   /^the nearest Starbucks is found and a route to it answers$/i, /^Browser has one empty tab$/i,
   /^a back lens with a flash and a front lens$/i, /^camera granted, photo mode, back lens$/i, /^a library with photos and at least one album$/i, /^at least one album$/i,
   /^Photos last left on the Library tab$/i, /^internal storage holds a Download folder \(lease\.pdf, beach\.jpg\) and a Documents folder \(notes\.txt\)$/i,
-  /^an SD card holds song\.mp3$/i, /^the Files Trash is empty$/i, /^Files is at its top\b/i, /^Home with its app tiles$/i, /^no dialog open$/i,
+  /^an SD card holds song\.mp3$/i, /^the Files Trash is empty$/i, /^Files is at its top\b/i, /^Home with its app tiles\b/i, /^Home not being edited$/i, /^no dialog open$/i,
   /^Clock (with no alarm ringing|on its World tab)$/i, /^Settings (on its top page|open on its first page|admits its account section)$/i,
   /^the appearance (and text size )?the fake phone starts with/i,
 ];

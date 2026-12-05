@@ -147,10 +147,10 @@ jobs:
             apps/app/android/.cache/voice-engine
             apps/app/android/.cache/voice-models
           key: ${{ steps.voice-key.outputs.key }}
-      - name: Cache speech model converter Python wheels
+      - name: Restore speech model converter Python wheels
         if: steps.restore-voice.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pip
           key: android-pip-torch-v1-${{ runner.os }}-${{ runner.arch }}-py312-torch280
@@ -166,7 +166,11 @@ jobs:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
         run: pnpm --filter @repo/app android build --release
       - name: Save cached native voice libraries and models
-        if: steps.restore-voice.outputs.cache-hit != 'true' && steps.voice-key.outputs.key != ''
+        if: >-
+          steps.restore-voice.outputs.cache-hit != 'true' &&
+          steps.voice-key.outputs.key != '' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
         continue-on-error: true
         uses: actions/cache/save@v6
         with:

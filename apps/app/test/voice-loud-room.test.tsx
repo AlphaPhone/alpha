@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -8,7 +8,6 @@ import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { phoneVoiceBridge, type VoiceEvent, type VoicePreview, VoiceBridge } from "../src/platform/voice.vibe";
-import { LEVEL_FLOOR_DBFS, LOUD_ROOM_SNR_MARGIN_DB, NEAR_FIELD_DBFS, peakToDbfs, VoiceLevelTracker } from "../src/platform/voiceLevel.ts";
 import { closeAll, later, open, press, underAct, until } from "./alpha.tsx";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -117,63 +116,12 @@ async function withPhoneBridge<T>(world: Scene, run: (bridge: {
   }
 }
 
-describe("VoiceLevelTracker loud-room loudness gating", () => {
-  it("converts linear frame peaks to RMS-equivalent dBFS with a safe silence floor", () => {
-    expect(peakToDbfs(0)).toBe(LEVEL_FLOOR_DBFS);
-    expect(peakToDbfs(-0.2)).toBe(LEVEL_FLOOR_DBFS);
-    expect(peakToDbfs(Number.NaN)).toBe(LEVEL_FLOOR_DBFS);
-    expect(peakToDbfs(1)).toBe(-6);
-    expect(peakToDbfs(0.01)).toBe(-46);
-    expect(peakToDbfs(0.25)).toBe(-18);
-  });
-
-  it("adapts effective loudness below NEAR_FIELD_DBFS in loud rooms without inflating baseline during Alpha playback", () => {
-    const quiet = new VoiceLevelTracker();
-    expect(quiet.effectiveLevelDb()).toBeUndefined();
-    expect(quiet.thresholdDbfs()).toBe(NEAR_FIELD_DBFS);
-
-    for (let i = 0; i < 6; i += 1) quiet.observe(0.002, false);
-    expect(quiet.thresholdDbfs()).toBe(NEAR_FIELD_DBFS);
-    quiet.startUtterance();
-    quiet.observe(0.008, true);
-    expect(quiet.effectiveLevelDb()).toBeLessThan(NEAR_FIELD_DBFS);
-    expect(quiet.adjustLevelDb(-20)).toBe(-20);
-    quiet.endUtterance();
-
-    for (let i = 0; i < 12; i += 1) quiet.observe(0.6, true);
-    expect(quiet.thresholdDbfs()).toBe(NEAR_FIELD_DBFS);
-
-    const cafe = new VoiceLevelTracker();
-    for (let i = 0; i < 8; i += 1) cafe.observe(0.1, false);
-    expect(cafe.noiseFloorDbfs).toBe(-26);
-    expect(cafe.thresholdDbfs()).toBe(-26 + LOUD_ROOM_SNR_MARGIN_DB);
-
-    cafe.startUtterance();
-    for (let i = 0; i < 4; i += 1) cafe.observe(0.14, true);
-    expect(cafe.effectiveLevelDb()).toBeLessThan(NEAR_FIELD_DBFS);
-    expect(cafe.adjustLevelDb(-23)).toBeLessThan(NEAR_FIELD_DBFS);
-    expect(cafe.adjustLevelDb(-14)).toBeGreaterThanOrEqual(NEAR_FIELD_DBFS);
-    cafe.endUtterance();
-
-    cafe.observe(0.4, true);
-    cafe.observe(0.4, true);
-    cafe.startUtterance();
-    cafe.observe(0.08, true);
-    expect(cafe.effectiveLevelDb()).toBeGreaterThanOrEqual(NEAR_FIELD_DBFS);
-  });
-});
-
 describe("Loud-room voice protection over Cloud Talk", () => {
-  it("ignores loud-room chatter and sound tags over Alpha while admitting near-field owner barge-in", async () => {
+  it("ignores sound tags over Alpha in a loud room while admitting the owner's barge-in", async () => {
     const { world, alpha, area, sessionId, playing } = await startCloudSession("Once there was a lighthouse on a rocky coast.", { ambientPeak: 0.1 });
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.duplex);
     const hushed = world.voice.hushCalls;
 
-    await emitIgnoredCloudSpeech(world, alpha, area, sessionId, hushed, {
-      peak: 0.14,
-      interim: "pass the coffee please",
-      final: "Pass the coffee please",
-    });
     await emitIgnoredCloudSpeech(world, alpha, area, sessionId, hushed, {
       peak: 0.5,
       interim: "[Music]",
@@ -211,7 +159,7 @@ describe("Loud-room voice protection over Cloud Talk", () => {
 });
 
 describe("Loud-room voice protection, preview safety, and draining over Local Talk", () => {
-  it("adapts native barge-in above a loud ambient floor and keeps Stop-to-send and Mute clean", async () => {
+  it("admits native barge-in in a loud room and keeps Stop-to-send and Mute clean", async () => {
     const { world, alpha, area } = await openTalk({ signedIn: false, reply: "Rain starts at six.", holdAfterTools: true });
     const captureId = world.voice.activeMicSession;
     emitLocalLevels(world, captureId, 0.1, 8);
@@ -226,12 +174,6 @@ describe("Loud-room voice protection, preview safety, and draining over Local Ta
     const reopenedCaptureId = world.voice.activeMicSession;
     const hushed = world.voice.hushCalls;
 
-    emitLocalLevels(world, reopenedCaptureId, 0.14, 6, true);
-    world.voice.hearSoFar?.("pass the coffee please", { turnId: "t3", levelDbfs: -23 });
-    world.voice.hearFinal?.("Pass the coffee please", { turnId: "t3", levelDbfs: -23 });
-    await later(alpha, 50);
-    expect([(await voiceState(area)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, ["Check the weather"]]);
-
     emitLocalLevels(world, reopenedCaptureId, 0.45, 4, true);
     world.voice.hearSoFar?.("wait what time", { turnId: "t4", levelDbfs: -14 });
     await until(alpha, area, Voice.Machine, ({ heard, mic, phase }) => heard && mic === "On" && phase === "Listening");
@@ -245,7 +187,7 @@ describe("Loud-room voice protection, preview safety, and draining over Local Ta
     expect(world.ask.said).toEqual(["Check the weather", "Wait what time is it"]);
   });
 
-  it("keeps native live preview alive through a Distant final while Thinking and drains closeMic(keep=true)", async () => {
+  it("keeps native live preview alive through a final without words while Thinking and drains closeMic(keep=true)", async () => {
     const previewWorld = { ...scene(), phone: true, signedIn: false };
     let cleared = 0;
     let retired = false;
@@ -261,7 +203,7 @@ describe("Loud-room voice protection, preview safety, and draining over Local Ta
     };
     await withPhoneBridge(previewWorld, async (bridge) => {
       await bridge.openMic(1, preview);
-      previewWorld.voice.hearFinal?.("someone across the room", { turnId: "distant-thinking", levelDbfs: -55 });
+      previewWorld.voice.hearFinal?.("[Music]", { turnId: "sound-thinking" });
       expect([cleared, retired]).toEqual([1, false]);
       previewWorld.voice.hearFinal?.("What time is it", { turnId: "owner-turn", levelDbfs: -20 });
       expect(retired).toBe(true);
