@@ -11,13 +11,20 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
-class NotesActivity : ScreenActionActivity<NotesUiState>() {
+class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
+    private data class Placement(val noteId: String?, val coordinates: LayoutCoordinates)
+
     private lateinit var transport: AlphaAgentTransport
     private lateinit var database: AlphaNotesDatabase
     private lateinit var store: NotesStore
+    private var displayedNotes: NotesUiState? = null
+    private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
+    private val screenFrames = NotesScreenFrames()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,6 +53,9 @@ class NotesActivity : ScreenActionActivity<NotesUiState>() {
                     onOpenNote = store::openNote,
                     onCreateNote = { store.createNote() },
                     onCloseEditor = store::closeEditor,
+                    onEditorMenuChange = store::setEditorMenuOpen,
+                    onControlPlaced = ::controlPlaced,
+                    onCoverChanged = ::coverChanged,
                     onUpdateTitle = store::updateNoteTitle,
                     onUpdateBody = store::updateNoteBody,
                     onTogglePin = store::togglePin,
@@ -62,7 +72,10 @@ class NotesActivity : ScreenActionActivity<NotesUiState>() {
                     onDismissAlphaAnalysis = store::dismissAlphaAnalysis,
                     onAppendAlphaAnalysis = store::appendAnalysisToNote,
                 )
-                SideEffect { screenRendered(uiState) }
+                SideEffect {
+                    displayedNotes = uiState
+                    currentScreen()
+                }
             }
         }
     }
@@ -88,9 +101,26 @@ class NotesActivity : ScreenActionActivity<NotesUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen() = store.uiState.value
+    override fun currentScreen(): NotesScreenFrame? {
+        val state = displayedNotes?.takeIf { it === store.uiState.value }
+        val visible = if (state == null) emptySet() else placedControls.filterValues { placed ->
+            placed.noteId == state.editingNoteId && placed.coordinates.isAttached &&
+                !placed.coordinates.boundsInRoot().isEmpty
+        }.keys
+        return screenFrames.capture(state, visible).also(::screenRendered)
+    }
 
-    override fun describeScreen(state: NotesUiState) = store.notesScreenSurface(state)
+    override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
+
+    private fun controlPlaced(control: NotesScreenControl, noteId: String?, coordinates: LayoutCoordinates) {
+        placedControls[control] = Placement(noteId, coordinates)
+        currentScreen()
+    }
+
+    private fun coverChanged(token: Any, mounted: Boolean) {
+        screenFrames.coverChanged(token, mounted)
+        currentScreen()
+    }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
