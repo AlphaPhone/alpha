@@ -157,6 +157,8 @@ loaded HTTPS page. It also opened the address editor, filled Address, cleared
 it and cancelled back to the loaded page. The resident received the menu,
 Library and address-editor control labels. These journeys check the rendered
 control or view after each action.
+In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
+and returned from each list to the overview through Core.
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
 same Run history. The standalone app's first-page Back left the task.
