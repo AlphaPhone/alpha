@@ -24,7 +24,8 @@ afterEach(async () => {
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it('Ask to open and edit an event, then review saving it (spec/app/calendar/index.md, "Story: Look at an event"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+// spec/app/calendar/index.md, "Story: Look at an event"
+it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
   holdHomeRole(world);
@@ -66,9 +67,10 @@ it('Ask to open and edit an event, then review saving it (spec/app/calendar/inde
   await expect.element(titleField).toHaveValue(title);
   const formComposer = page.getByRole("textbox", { name: "Message Alpha" });
   const formSend = page.getByRole("button", { name: "Send", exact: true });
+  const openFormConversation = page.getByRole("button", { name: "Open conversation", exact: true });
   const sendFromForm = async (prompt: string, id: string, operation: Parameters<typeof alsoPending>[2]) => {
     await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
-    if (formSend.query() === null) await page.getByRole("button", { name: "Open conversation" }).click();
+    if (openFormConversation.query() !== null) await openFormConversation.click();
     world.ask.nextReplyChunks = ["Continuing in the calendar editor."];
     world.ask.nextActions = () => {
       alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
@@ -99,7 +101,8 @@ it('Ask to open and edit an event, then review saving it (spec/app/calendar/inde
   expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);
 });
 
-it('Ask Alpha chooses a month and day only in the open date picker (spec/app/calendar/index.md, "Story: Move through the days"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move through the days")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
   holdHomeRole(world);
@@ -125,8 +128,9 @@ it('Ask Alpha chooses a month and day only in the open date picker (spec/app/cal
   const month = dialog.getByRole("combobox", { name: "Calendar month", exact: true });
   const composer = dialog.getByRole("textbox", { name: "Message Alpha" });
   const send = dialog.getByRole("button", { name: "Send", exact: true });
+  const openConversation = dialog.getByRole("button", { name: "Open conversation", exact: true });
   const ask = async (prompt: string, proposal?: (typeof review.others)[number]) => {
-    if (send.query() === null) await dialog.getByRole("button", { name: "Open conversation" }).click();
+    if (openConversation.query() !== null) await openConversation.click();
     await composer.fill(prompt);
     world.ask.nextReplyChunks = ["I worked with the calendar date picker."];
     world.ask.nextActions = () => {
@@ -151,6 +155,7 @@ it('Ask Alpha chooses a month and day only in the open date picker (spec/app/cal
   ]));
   expect(described).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "New event" })]));
 
+  await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
   world.ask.holdAfterTools = true;
   await ask("Press Next month", review.others[0]);
   await expect.poll(() => world.ask.turns.size).toBe(1);
