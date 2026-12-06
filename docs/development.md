@@ -325,6 +325,10 @@ workflow. Keep both workflow calls wired so the pinned signer can read the
 secrets it needs in the `release` environment. The module signer reads its three
 additional secrets from that environment after the reviewed signer is enrolled.
 
+Before promoting this module key policy to `main`, enroll the signer image built
+from the reviewed revision and update the immutable workflow reference and its
+matching identity binding together. The previous signer refuses the new policy.
+
 For module-key recovery only, the release administrator uses the generation-pinned,
 GCP KMS-wrapped backup and read-only verification procedure in the
 [module key handoff](https://github.com/AlphaPhone/alpha/issues/661#issuecomment-7458547170).
