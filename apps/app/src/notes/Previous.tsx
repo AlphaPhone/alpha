@@ -66,10 +66,10 @@ export function Previous({ runtime, captureNotesReturn }: {
   return (
     <section ref={panelRef} aria-label="Previous notes" data-alpha-thin-layer={observed ? opened === undefined ? previousListLayer : previousNoteLayer : undefined}
       data-alpha-thin-describe={observed ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
-      <AppHeader title={opened === undefined ? "Previous notes" : opened.title || "Untitled"} detail={opened !== undefined} leading={can(back) && <Button size="icon" variant="ghost"
+      <AppHeader title={opened === undefined ? "Previous notes" : opened.title || "Untitled"} withholdTitle={opened !== undefined} detail={opened !== undefined} leading={can(back) && <Button size="icon" variant="ghost"
         data-alpha-thin-control={observed ? nextLayer : undefined} ref={observed ? bindBack : undefined}
         aria-label={opened === undefined ? "Return to Notes" : "Back to previous notes"} onClick={() => send(back)}><ChevronLeft /></Button>} />
-      <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3 overflow-y-auto px-4", dockClearance)}>
+      <div data-screen-withheld="" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3 overflow-y-auto px-4", dockClearance)}>
         {state.read.status === "Loading" && <Spinner className="self-center" label="Reading previous notes" />}
         {state.read.status === "Failed" && <Alert variant="warn">Couldn't load notes
           {can({ type: "retry" }) && <Button className="ml-2" size="sm" onClick={() => send({ type: "retry" })}>Try again</Button>}
