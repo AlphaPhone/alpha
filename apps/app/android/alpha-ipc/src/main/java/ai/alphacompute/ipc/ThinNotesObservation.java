@@ -127,6 +127,7 @@ public final class ThinNotesObservation {
             boolean browserFind = "browser-find".equals(layer);
             boolean browserLibrary = "browser-library".equals(layer);
             boolean calendarNewEvent = "calendar-new-event".equals(layer);
+            boolean remindersOverview = "reminders-lists".equals(layer);
             boolean photosApp = "photos".equals(profile.app().id());
             boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
             boolean photoClip = "photos-clip-editor".equals(layer) || "photos-clip-viewer".equals(layer);
@@ -182,6 +183,7 @@ public final class ThinNotesObservation {
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (browserLibrary && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
             if (photoSections && (!photos || controls.length() > 3)) return null;
             if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection) && (!photos || controls.length() != 1)) return null;
@@ -280,6 +282,8 @@ public final class ThinNotesObservation {
                     case "Once", "Daily", "Weekdays", "Weekly" -> !"toggle".equals(role);
                     default -> false;
                 }) return null;
+                if (remindersOverview && (("Search reminders".equals(label) && !"field".equals(role))
+                    || ("Clear".equals(label) && !"button".equals(role)))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;

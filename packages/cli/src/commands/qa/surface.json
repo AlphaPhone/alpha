@@ -367,6 +367,7 @@
     {"id":"clock.help","area":"clock","kind":"help","what":"Explain alarms, timers and the world clock, and whether Alpha sets alarms","cases":["help.set-alarm","help.set-timer","help.world-clock","help.can-you-set-alarms","help.snooze-dismiss-alarm"],"journeys":[]},
     {"id":"reminders.open","area":"reminders","kind":"open","what":"Open Reminders","cases":["clock-reminders.open-reminders","screen.open-reminders"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.see","area":"reminders","kind":"see","what":"What is on Reminders, as the agent reads it","cases":["screen.see-reminders"],"journeys":[]},
+    {"id":"reminders.standalone-overview-search","area":"reminders","kind":"flow","what":"Fill Search reminders and press Clear on the same mounted standalone overview","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"reminders.sort-filter","area":"reminders","kind":"button","what":"Press Sort and filter","cases":["screen.open-reminders-list","screen.press-sort-filter"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.standalone-quick-add","area":"reminders","kind":"flow","what":"Fill the current Quick add reminder draft and choose Today or Tomorrow in the same standalone list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"reminders.standalone-sort","area":"reminders","kind":"button","what":"Choose an inactive sort order and return to the same standalone Reminders list","cases":[],"journeys":["hit-test.browser.test.tsx"]},

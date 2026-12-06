@@ -939,6 +939,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"role\":\"toggle\",\"label\":\"Daily\"", "\"role\":\"field\",\"label\":\"Daily\"")));
     }
 
+    @Test public void admitsTheSignedRemindersOverviewSearchControlsWithoutValues() {
+        var policy = AlphaSuitePolicy.defaults();
+        var reminders = new ThinNotesObservation.Profile(policy.ruleForView("Reminders"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(reminders.app(), ThinNotesObservation.ACTION);
+        String displayed = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-lists","revision":2,
+             "controls":[{"role":"field","label":"Search reminders","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Clear","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var offered = ThinNotesObservation.offer(reminders, displayed);
+        assertNotNull(offered);
+        assertEquals(List.of("Search reminders", "Clear"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, displayed));
+        assertNull(ThinNotesObservation.offer(reminders, displayed.replace("\"role\":\"button\",\"label\":\"Clear\"", "\"role\":\"field\",\"label\":\"Clear\"")));
+        assertNull(ThinNotesObservation.offer(reminders, displayed.replace("\"label\":\"Search reminders\"", "\"label\":\"Search reminders\",\"value\":\"private query\"")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

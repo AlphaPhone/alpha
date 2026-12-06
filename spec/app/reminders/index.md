@@ -206,6 +206,12 @@ sort or filter on the same list after the menu closes and preserves the other
 settings. These local view preferences keep the reminder records intact.
 Clear completed stays in the app.
 
+In the standalone overview, Ask Alpha can fill Search reminders and press
+the visible Clear button. It confirms the search after the current query's
+results draw on the same loaded overview. Clear restores its smart lists.
+The query and matching reminders stay on the phone, with the reminder
+records and schedules intact.
+
 ```quint
 pure def canSelectSmartView(s: Reminders, view: SmartView): bool =
   s.view != Smart({ view: view })

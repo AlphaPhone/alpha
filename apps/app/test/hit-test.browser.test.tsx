@@ -1748,15 +1748,46 @@ describe("Browser hit-test", () => {
     // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"
     const smartViews = ["Today", "Scheduled", "All", "Overdue", "Completed"] as const;
     const overview = page.getByRole("region", { name: "Smart lists", exact: true });
+    const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
+    const home = search.element().closest("[data-alpha-thin-layer='reminders-lists']");
+    const schedules = [...world.reminders.scheduled];
+    await actThin("Search reminders", "Zipper repair");
+    await expect.element(search).toHaveValue("Zipper repair");
+    await expect.element(page.getByText("Zipper repair", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Alphabetical errand", { exact: true })).not.toBeInTheDocument();
+    const results = thinOffer();
+    expect(results).toMatchObject({ view: "reminders", layer: "reminders-lists" });
+    expect(results?.controls.map(({ role, label }) => ({ role, label })))
+      .toEqual([{ role: "button", label: "New reminder" }, { role: "field", label: "Search reminders" }, { role: "button", label: "Clear" }]);
+    expect(JSON.stringify(results)).not.toMatch(/Zipper repair|Alphabetical errand|Confidential packing/u);
+    const staleClear = results?.controls.find(({ label }) => label === "Clear")?.id ?? "";
+    expect(staleClear).not.toBe("");
+    await search.fill("Alphabetical errand");
+    await expect.element(page.getByText("Alphabetical errand", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(staleClear)).toBe("refused");
+    await expect.element(search).toHaveValue("Alphabetical errand");
+    await actThin("Search reminders", "No matching reminder fixture");
+    await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+    await actThin("Clear");
+    await expect.element(search).toHaveValue("");
+    await expect.element(overview).toBeVisible();
+    expect(search.element().closest("[data-alpha-thin-layer='reminders-lists']")).toBe(home);
+    expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
+
     const viewHandles = () => thinOffer()?.controls.filter(({ label }) => smartViews.some((view) => view === label));
     await expect.poll(() => viewHandles()?.length).toBe(smartViews.length);
     expect(viewHandles()?.map(({ role, label, id }) => ({ role, label, actionable: id !== undefined })))
       .toEqual(smartViews.map((label) => ({ role: "button", label, actionable: true })));
-    const staleScheduled = viewHandles()?.find(({ label }) => label === "Scheduled")?.id ?? "";
+    const overviewOffer = thinOffer();
+    const staleScheduled = overviewOffer?.controls.find(({ label }) => label === "Scheduled")?.id ?? "";
+    const staleSearch = overviewOffer?.controls.find(({ label }) => label === "Search reminders")?.id ?? "";
+    expect(staleSearch).not.toBe("");
     await overview.getByRole("button", { name: /^\d+ Today$/u }).click();
     await expect.element(page.getByRole("heading", { name: "Today", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(staleScheduled)).toBe("refused");
     await actThin("Back");
+    expect(thinBridge()?.perform(staleSearch, "Retired reminder query")).toBe("refused");
+    await expect.element(search).toHaveValue("");
     for (const view of ["Today", "Scheduled", "Overdue"]) {
       await actThin(view);
       await expect.element(page.getByRole("heading", { name: view, exact: true })).toBeVisible();
