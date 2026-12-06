@@ -252,7 +252,14 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
       <Screen as="div" title="Telegram" leading={backButton(onBack)} className={launcherTop}>
         {shown.absent
           ? <EmptyState title="Telegram isn’t on this phone yet" icon={<MessageSquare />} />
-          : <div className="flex justify-center py-8"><Spinner label="Loading Telegram" /></div>}
+          : shown.unreachable
+            ? (
+              <EmptyState title="Telegram unreachable" icon={<MessageSquare />}>
+                <p className="text-sm text-muted-foreground">Could not reach the Alpha agent. Start Alpha or try again.</p>
+                <Button variant="secondary" onClick={() => run(runtime, (desk) => desk.look())}>Try again</Button>
+              </EmptyState>
+            )
+            : <div className="flex justify-center py-8"><Spinner label="Loading Telegram" /></div>}
       </Screen>
     );
   }

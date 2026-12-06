@@ -36,6 +36,7 @@ import type { Alpha } from "../runtime/ui.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { shallow, useTimed } from "../runtime/ui.tsx";
+import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import type { Cloud } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -553,15 +554,16 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
  * @model spec/app/inbox/index.md
  */
 export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
-  const standalone = use(StandaloneView) === "Inbox";
+  const standaloneInbox = use(StandaloneView) === "Inbox";
   const { state, cause, can, send } = useList(runtime);
   const message = useMessage(runtime);
   const changes = useTimed(runtime, useChanges);
   const drafts = useDrafts(runtime, whole, besideTheLetter);
   const shell = useShell(runtime, shellOf, shallow).state;
   const canvas = useCanvas(runtime, canvasOf, shallow).state;
+  const standalone = useStandaloneAppSurface();
   // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": as v119 45f6bed30 prototype/model.js:6415 drew Inbox's Back only off the launcher.
-  const firstPageBack = shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
+  const firstPageBack = !standalone && shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
   const remote = useRemote(runtime);
   const [selection, setSelection] = useState<string>();
   const [unopenedDraft, setUnopenedDraft] = useState<number>();
@@ -622,7 +624,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const folderKey = `${account}/${folder}`;
   const searching = searchOpen(state); // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
   const selecting = !draftsFolder && selection === folderKey && !searching && readable(state) && !state.saved && state.pages > 0;
-  const listVisit = standalone && !searching && !draftsFolder && account !== 0
+  const listVisit = standaloneInbox && !searching && !draftsFolder && account !== 0
     ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
   const chosenMessages = new Set(state.chosen);
   const today = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))).toDateString();

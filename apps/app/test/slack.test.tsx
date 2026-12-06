@@ -4,12 +4,15 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { mounts } from "../src/areas.ts";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, hardware, heard, input, later, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { mountsFor } from "../src/surface.ts";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, heard, input, later, only, open, openOver, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(async () => {
@@ -972,5 +975,22 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await sendSlack();
     await vi.waitFor(() => expect(shownText()).toContain("#general"));
     expect(shownText()).not.toContain("#design");
+  });
+
+  it("exits the loading spinner with a retry state when the agent is unreachable and hides the dead root back button in standalone mode", async () => {
+    const world = { ...scene(), phone: true };
+    world.slack.unreachable = true;
+    const surface = { mode: "app", view: "Slack" } as const;
+    await openOver(fakeWorld(world), mountsFor(surface, mounts), { surface, world });
+    await vi.waitFor(() => expect(shownText()).toContain("Slack unreachable"));
+    expect(document.querySelector('[aria-label="Loading Slack"]')).toBeNull();
+    expect(button("Try again")).toBeDefined();
+    expect(button(/^Back/)).toBeUndefined();
+
+    world.slack.unreachable = false;
+    await press("Try again");
+    await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
+    expect(shownText()).not.toContain("Slack unreachable");
+    expect(button(/^Back/)).toBeUndefined();
   });
 });

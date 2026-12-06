@@ -395,7 +395,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps 
   const readSuggestions = () => hasLibrary ? loadLibrary(runtime) : undefined;
   const cover = (layer: State["layer"]) => (browser.can({ type: "cover", layer }) ? () => void browser.send({ type: "cover", layer }) : undefined);
   const uncover = () => { if (browser.can({ type: "uncover" })) void browser.send({ type: "uncover" }); };
-  const leading = <AppBack alpha={alpha} />;
+  const leading = <AppBack alpha={alpha} standaloneHide />;
   const submit = (text: string, from: "Address" | "NewTab" = "Address") => {
     const input = inputOf(text);
     if (!can({ type: "submit", i: input })) return;

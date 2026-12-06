@@ -472,7 +472,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {(now === "Browse" || now === "Search" || now === "Place") && (
         <MapsSearchBar
           className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(2))] z-10 in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(2))]"
-          leading={now === "Browse" && <AppBack alpha={alpha} />}
+          leading={now === "Browse" && <AppBack alpha={alpha} standaloneHide />}
           lead={now === "Browse" ? "search" : "back"}
           onLead={now === "Browse" ? openSearch : leave}
           leadLayer={now === "Browse" && openSearch ? "maps-search" : now === "Search" ? "maps-browse" : undefined}

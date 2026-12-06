@@ -45,7 +45,7 @@ import { isIOS, native } from "./platform/device.vibe";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
 import { versions } from "./settings/build.ts";
-import { AppBack } from "./shell/AppBack.tsx";
+import { AppBack, SurfaceProvider } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
 import { exposeThinWebScreen } from "./assistant/thin-web-screen.ts";
@@ -624,15 +624,20 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
  */
 export function App({ alpha, surface }: AppProps) {
   const resolved = surface ?? currentSurface();
+  let content: ReactNode;
   switch (resolved.mode) {
     case "overlay":
-      return <OverlaySurface alpha={alpha} />;
+      content = <OverlaySurface alpha={alpha} />;
+      break;
     case "app":
-      return <AppSurface alpha={alpha} view={resolved.view} />;
+      content = <AppSurface alpha={alpha} view={resolved.view} />;
+      break;
     case "monolith":
     case "launcher":
-      return <MonolithApp alpha={alpha} surface={resolved} />;
+      content = <MonolithApp alpha={alpha} surface={resolved} />;
+      break;
   }
+  return <SurfaceProvider surface={resolved}>{content}</SurfaceProvider>;
 }
 
 function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonly surface: AlphaSurface }) {
