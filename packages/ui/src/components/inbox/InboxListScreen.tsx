@@ -1,5 +1,5 @@
 import { Archive, Check, ChevronLeft, Ellipsis, Mail, MailOpen, Plus, RotateCw, Search, Star, Trash2 } from "lucide-react";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, type RefCallback, useCallback, useRef } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
@@ -58,6 +58,8 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     onOpenSearch?: () => void;
     /** Closes the search and returns to the unfiltered folder. */
     onCloseSearch?: () => void;
+    thinSearch?: { readonly to: "inbox-search"; readonly navigate: RefCallback<HTMLButtonElement> }
+      | { readonly to: "inbox-list"; readonly navigate: RefCallback<HTMLButtonElement>; readonly form: RefCallback<HTMLDivElement> };
     /** Called with the folder chosen; offered only where mail can be read. */
     onChooseFolder?: InboxFolderBarProps["onChoose"];
     /** What the list is in need of telling: saved, out of date, missing newer mail, or access withdrawn. */
@@ -109,17 +111,20 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
  * @model spec/app/inbox/index.md
  */
 export function InboxListScreen({
-  account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch,
+  account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch,
   notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
   onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
   const focusSearchAfterCloseRef = useRef(false);
+  const opening = thinSearch?.to === "inbox-search" ? thinSearch.navigate : undefined;
+  const activeSearch = searching && thinSearch?.to === "inbox-list" ? thinSearch : undefined;
   const attachSearchButton = useCallback((button: HTMLButtonElement | null) => {
     if (button && focusSearchAfterCloseRef.current) {
       focusSearchAfterCloseRef.current = false;
       button.focus();
     }
-  }, []);
+    return opening?.(button);
+  }, [opening]);
   const closeSearch = () => {
     focusSearchAfterCloseRef.current = true;
     onCloseSearch?.();
@@ -131,7 +136,8 @@ export function InboxListScreen({
   const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading || onAddAccount);
   const actions = (
     <>
-      <Button variant="ghost" size="icon" aria-label="Search email" disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
+      <Button variant="ghost" size="icon" aria-label="Search email" data-alpha-thin-control={opening ? "inbox-search" : undefined}
+        disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
       {!asksSignIn ? <Button variant="ghost" size="icon" aria-label="Compose" data-alpha-thin-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
       {hasOptions ? (
         <Menu>
@@ -170,9 +176,12 @@ export function InboxListScreen({
   );
   return (
     <Screen
+      ref={activeSearch?.form} data-alpha-thin-layer={activeSearch ? "inbox-search" : undefined}
       title={chosen > 0 || onFinishSelection ? `${chosen} selected` : inboxFolders[folder]}
-      leading={(searching && !launcher) || (!searching && onBack) ? <Button variant="ghost" size="icon" aria-label={searching ? "Back to inbox" : "Back to apps"} onClick={searching ? closeSearch : onBack}><ChevronLeft aria-hidden className="size-5.5" /></Button> : undefined}
-      titleControl={searching ? <InboxSearchBar key={`${account ?? ""}/${folder}`} value={search} onValueChange={onSearchChange} onSearch={onSearch} onClose={closeSearch} focusOnOpen /> : undefined}
+      leading={(searching && !launcher) || (!searching && onBack) ? <Button variant="ghost" size="icon" aria-label={searching ? "Back to inbox" : "Back to apps"}
+        data-alpha-thin-control={activeSearch?.to} ref={activeSearch?.navigate} onClick={searching ? closeSearch : onBack}><ChevronLeft aria-hidden className="size-5.5" /></Button> : undefined}
+      titleControl={searching ? <InboxSearchBar key={`${account ?? ""}/${folder}`} value={search} onValueChange={onSearchChange} onSearch={onSearch}
+        onClose={closeSearch} focusOnOpen thin={activeSearch !== undefined} /> : undefined}
       actions={searching ? undefined : actions}
       className={cn("@container [&_main>div]:gap-0 [&_main>div]:pt-1 in-data-[alpha-wide]:[&>header]:max-w-none", searching ? searchHeader : launcherHeader)}
     >

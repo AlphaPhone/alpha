@@ -6,7 +6,7 @@ import {
 } from "@repo/ui";
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
-import { type ReactNode, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefCallback, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type Folder, type Mailbox, accessOf, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
@@ -34,6 +34,7 @@ import { useMachine as usePreferences } from "../../gen/app__settings__preferenc
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
+import { bindScreenFill, fillElement } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { shallow, useTimed } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
@@ -314,6 +315,12 @@ type InboxListVisit = { readonly pane: RefObject<HTMLDivElement | null>; readonl
 
 function listVisitOf(list: Mailbox, owner: number, generation: number): string {
   return JSON.stringify([owner, generation, list.selected.account, list.selected.folder, list.list.ticket]);
+}
+
+function localSearchReady(list: Mailbox): boolean {
+  const { account, folder, query } = list.selected;
+  return account !== 0 && folder !== "DraftsFolder" && query === "" && list.list.status === "Loaded"
+    && !list.saved && list.chosen.length === 0 && readable(list) && searchableIn(folder, list);
 }
 
 function messageVisitOf({ account, message, body, revision, fromPhone }: MessageView, card: MailCard | undefined): string {
@@ -656,7 +663,41 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const chooseAll = { type: "chooseAll", shown: letters.map((letter) => letter.message) } as const;
   const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
   const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
+  const openSearch = { type: "openSearch" } as const;
+  const closeSearch = { type: "closeSearch" } as const;
   const clearSearch = { type: "clearSearch" } as const;
+  const searchVisit = standalone && !canvas.launcher && !readerOpen && !covered && !selecting && changes.state?.review.showing === false
+    && localSearchReady(state) && can(searching ? closeSearch : openSearch)
+    ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
+  const searchIsCurrent = (open: boolean) => {
+    if (searchVisit === undefined || !mail.ownerConfirmed()) return false;
+    const current = runtime.runSync(Effect.flatMap(List, (machine) => machine.get()));
+    return localSearchReady(current) && searchOpen(current) === open
+      && listVisitOf(current, mail.generation(), mail.generation(current.selected.account)) === searchVisit;
+  };
+  const searchInput = "input[type='search'][data-alpha-thin-control]";
+  const bindSearchVisit: RefCallback<HTMLButtonElement> = (button) => {
+    if (button === null || searchVisit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const pane = retainedListRef.current;
+      if (!pane?.contains(button) || pane.dataset.inboxSearchVisit !== searchVisit || !searchIsCurrent(searching)) return undefined;
+      const departed = searching ? pane.querySelector(searchInput) : button;
+      if (departed === null) return undefined;
+      return (anchor) => retainedListRef.current === pane && pane.dataset.inboxSearchVisit === searchVisit
+        && !pane.inert && !departed.isConnected && searchIsCurrent(!searching)
+        && (searching ? anchor === pane && anchor.querySelector("button[data-alpha-thin-control='inbox-search']") !== null
+          : anchor.parentElement === pane && anchor.querySelector(searchInput) !== null);
+    }, `${searchVisit}:${searching}`);
+  };
+  const bindSearchForm: RefCallback<HTMLDivElement> = (form) => {
+    const input = form?.querySelector<HTMLInputElement>(searchInput);
+    if (!input || !form) return;
+    const current = () => form.parentElement === retainedListRef.current && input.isConnected && searchIsCurrent(true);
+    return bindScreenFill(input, (value) => current() ? {
+      apply: () => { fillElement(input, value); },
+      confirmed: () => current() && input.value === value,
+    } : undefined);
+  };
   const clearSelection = () => {
     for (const message of chosenMessages) void send({ type: "unchoose", message });
   };
@@ -701,7 +742,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
-        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer="inbox-list" data-alpha-thin-ready={listVisit}
+        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer={searching ? undefined : "inbox-list"} data-alpha-thin-ready={listVisit}
+          data-inbox-search-visit={searchVisit}
           data-alpha-thin-describe={describeSavedList ? "" : undefined} tabIndex={-1} inert={covered}
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
           className={covered ? "hidden" : split ? "h-full w-[clamp(300px,36%,400px)] shrink-0 border-r border-border" : "min-h-0 min-w-0 flex-1"}>
@@ -718,11 +760,13 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
             }
           } : undefined}
           searching={searching} search={query}
-          onOpenSearch={canOpenSearch && can({ type: "openSearch" }) ? () => {
+          onOpenSearch={canOpenSearch && can(openSearch) ? () => {
             finishSelection();
-            void send({ type: "openSearch" });
+            void send(openSearch);
           } : undefined}
-          onCloseSearch={() => { if (can({ type: "closeSearch" })) void send({ type: "closeSearch" }); }}
+          onCloseSearch={() => { if (can(closeSearch)) void send(closeSearch); }}
+          thinSearch={searchVisit === undefined ? undefined : searching ? { to: "inbox-list", navigate: bindSearchVisit, form: bindSearchForm }
+            : { to: "inbox-search", navigate: bindSearchVisit }}
           onSearchChange={(text) => { if (text === "" && can(clearSearch)) void send(clearSearch); }}
           onSearch={canSearch ? (text) => {
             const event = { type: "search", query: text } as const;

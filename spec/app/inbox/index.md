@@ -214,6 +214,15 @@ and keeps the field open, a search kept through a restart too. Leaving Inbox clo
 next visit opens on the folder. Off the launcher the field draws its own Back; on the
 launcher Inbox draws no Back, so the field runs the full width.
 
+On the standalone phone, a ready online folder can offer Search email.
+Once the search field is open, Search mail and Back to inbox can be offered
+for that same account, folder and loaded page. Filling Search mail edits the
+unsubmitted draft through the ordinary input, and Back discards it and
+confirms that the original list is visible again. Neither starts a Gmail
+read. An edit retires the offer. A submitted search, changed account or
+listing, selection or review ends it. The search text, account and mail
+are kept on the phone.
+
 ```quint
 pure def searchOpen(s: Mailbox): bool = s.searching or s.selected.query != ""
 

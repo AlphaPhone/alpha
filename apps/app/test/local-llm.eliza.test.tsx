@@ -459,6 +459,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Filter files is open in Files. I can see Apply filter." },
         { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",
           reply: "Message details is open in Inbox. I can see Back to the list." },
+        { view: "inbox", layer: "inbox-search", title: "Search mail", button: "Back to inbox", field: "Search mail",
+          reply: "Search mail is open in Inbox. I can see Back to inbox and Search mail." },
+        { view: "inbox", layer: "inbox-search", title: "Fixture private mail query", field: "Search mail",
+          reply: "In Inbox, I can see Search mail." },
         { view: "maps", layer: "maps-place", title: "Place details", button: "Close place",
           reply: "Place details is open in Maps. I can see Close place." },
         { view: "maps", layer: "maps-place-name", title: "Rename place", button: "Cancel",
@@ -530,13 +534,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];
-      for (const [index, { view, layer, title, button, reply, question }] of visibleScreens.entries()) {
+      for (const [index, { view, layer, title, button, field, reply, question }] of visibleScreens.entries()) {
         const revision = index + 3;
         const answer = await agentStream(agent, `/api/conversations/${panels.id}/messages/stream`, {
           text: question ?? visibleQuestion,
           metadata: encodeTurnContext({
             observation: { view, revision, sensitive: false },
-            screen: { view, layer, revision, controls: button === undefined ? [] : [{ role: "button", label: button }],
+            screen: { view, layer, revision, controls: [
+              ...(button === undefined ? [] : [{ role: "button" as const, label: button }]),
+              ...(field === undefined ? [] : [{ role: "field" as const, label: field }]),
+            ],
               text: title, truncated: false },
           }, { optionalFields: true }),
         }, deviceHeaders);

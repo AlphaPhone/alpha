@@ -115,6 +115,7 @@ public final class ThinNotesObservation {
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
+            boolean inboxSearch = "inbox-search".equals(layer);
             boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
                 case "telegram-composer" -> "Back to chats";
@@ -143,6 +144,7 @@ public final class ThinNotesObservation {
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
+            if (inboxSearch && (!inbox || controls.length() != 2)) return null;
             if (directions && (!maps(profile) || controls.length() > 3)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
             if ((alarmDraft || savedAlarm) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -182,6 +184,7 @@ public final class ThinNotesObservation {
                 case "photos-crop" -> "Crop photo";
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
+                case "inbox-search" -> "Search mail";
                 case "workflows-run-history" -> "Run history";
                 case "workflows-run-details" -> "Run details";
                 default -> settingsTitle == null ? mediaInfoTitle : settingsTitle;
@@ -227,6 +230,8 @@ public final class ThinNotesObservation {
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
+                    || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
+                        || "field".equals(role) && "Search mail".equals(label))))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
@@ -293,7 +298,7 @@ public final class ThinNotesObservation {
         boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && photosAlbumNameLayer(layer)
             && "field".equals(role) && "Album name".equals(label);
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
-        boolean lines = "field".equals(role) && !albumName && !startingPoint && (!editor
+        boolean lines = "field".equals(role) && !albumName && !startingPoint && !"inbox-search".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
         int limit = albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300

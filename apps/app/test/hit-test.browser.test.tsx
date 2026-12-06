@@ -1002,7 +1002,7 @@ describe("Browser hit-test", () => {
     expect([world.inbox.drafts.size, world.inbox.changes, world.inbox.attached]).toEqual([0, [], []]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/index.md, "Story: See my mail"
   it('Returns from Inbox messages (spec/app/inbox/message.md, "Story: Read a message")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
@@ -1028,10 +1028,51 @@ describe("Browser hit-test", () => {
       expect.objectContaining({ label: "Compose", id: expect.any(String) }),
       expect.objectContaining({ label: "More folders", id: expect.any(String) }),
     ]));
-    await page.getByRole("button", { name: "Search email", exact: true }).click();
-    await expect.element(page.getByRole("searchbox", { name: "Search mail", exact: true })).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
-    await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+    const openSearch = page.getByRole("button", { name: "Search email", exact: true });
+    const search = page.getByRole("searchbox", { name: "Search mail", exact: true });
+    const closeSearch = page.getByRole("button", { name: "Back to inbox", exact: true });
+    const query = "private budget test query";
+    const targetList = list.element();
+    const pageReads = [...world.inbox.pageReads];
+    await expect.element(openSearch).toBeEnabled();
+    await actThin("Search email");
+    await expect.element(search).toHaveValue("");
+    const openedSearch = thinOffer();
+    expect(openedSearch).toMatchObject({ view: "inbox", layer: "inbox-search", controls: [
+      { role: "button", label: "Back to inbox", id: expect.any(String) },
+      { role: "field", label: "Search mail", id: expect.any(String) },
+    ] });
+    const beforeTyping = openedSearch?.controls.find(({ label }) => label === "Search mail")?.id ?? "";
+    await search.fill("Something the owner typed");
+    await search.fill("");
+    expect(thinBridge()?.perform(beforeTyping, query)).toBe("refused");
+    await actThin("Search mail", query);
+    await expect.element(search).toHaveValue(query);
+    for (const privateValue of [query, world.inbox.google?.email ?? "missing account", fixture.card.subject]) {
+      expect(JSON.stringify(thinOffer())).not.toContain(privateValue);
+    }
+    await actThin("Back to inbox");
+    await expect.element(openSearch).toBeEnabled();
+    expect(list.element()).toBe(targetList);
+    expect(world.inbox.pageReads).toEqual(pageReads);
+
+    await openSearch.click();
+    await search.fill(query);
+    const beforeSubmitting = thinOffer()?.controls.find(({ label }) => label === "Search mail")?.id ?? "";
+    expect(beforeSubmitting).not.toBe("");
+    const loadingSearch = Promise.withResolvers<void>();
+    world.inbox.pageReply = loadingSearch.promise;
+    try {
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => world.inbox.pageReads.at(-1)?.query).toContain(query);
+      expect(thinBridge()?.perform(beforeSubmitting, "stale query")).toBe("refused");
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      delete world.inbox.pageReply;
+      loadingSearch.resolve();
+    }
+    await closeSearch.click();
+    await expect.element(standup).toBeEnabled();
     await page.getByRole("button", { name: "More folders", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Drafts", exact: true }).click();
     await expect.element(page.getByText("No drafts", { exact: true })).toBeVisible();
@@ -1080,6 +1121,7 @@ describe("Browser hit-test", () => {
       await expect.element(page.getByText("Saved list", { exact: true })).toBeVisible();
       await expect.element(revised).toBeVisible();
       expect(thinOffer()?.controls.length).not.toBe(0);
+      expect(thinOffer()?.controls.find(({ label }) => label === "Search email")).toBeUndefined();
     } finally {
       held.resolve();
     }

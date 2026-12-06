@@ -16,6 +16,29 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
+        var policy = AlphaSuitePolicy.defaults();
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-search","revision":8,"controls":[
+              {"role":"button","label":"Back to inbox","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"field","label":"Search mail","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]}
+            """;
+        var search = ThinNotesObservation.offer(inbox, offered);
+        assertNotNull(search);
+        assertEquals("Search mail", search.publicTitle());
+        assertEquals(List.of("Back to inbox", "Search mail"), search.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"inbox\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("Back to inbox", "Submit search")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"label\":\"Search mail\"", "\"label\":\"Search mail\",\"value\":\"private query\"")));
+        assertTrue(ThinNotesObservation.acceptsInput(inbox, "inbox-search", "field", "Search mail", "subject:review"));
+        assertFalse(ThinNotesObservation.acceptsInput(inbox, "inbox-search", "field", "Search mail", "subject:\nreview"));
+    }
+
     @Test public void admitsOnlyCancelOnTheSignedSavedAlarmEditor() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);

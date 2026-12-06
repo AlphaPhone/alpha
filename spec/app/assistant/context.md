@@ -590,7 +590,9 @@ packaged app and foreground layer. The labels, roles, disabled state and
 consequence come from the drawn controls. A disabled control can be described without
 giving the assistant an action. A consequential control can require an
 owner review. Workflows can change draft filters and apply them together,
-and Inbox can choose which mailbox folder to show. The elected Assistant carries these
+and Inbox can choose which mailbox folder to show. On the same loaded
+mailbox, Inbox can open Search email, fill its visible Search mail draft and
+go Back to inbox. The owner submits a search. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
