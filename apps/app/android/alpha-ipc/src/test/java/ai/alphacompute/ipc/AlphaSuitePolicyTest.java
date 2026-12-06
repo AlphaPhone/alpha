@@ -984,6 +984,27 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(reminders, displayed.replace("\"label\":\"Search reminders\"", "\"label\":\"Search reminders\",\"value\":\"private query\"")));
     }
 
+    @Test public void admitsOnlyTheSignedMapsSearchControlsWithoutQueryOrPlaces() {
+        var policy = AlphaSuitePolicy.defaults();
+        var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
+        String displayed = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-search","revision":2,
+             "controls":[{"role":"field","label":"Search Maps","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                         {"role":"button","label":"Clear search","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var offered = ThinNotesObservation.offer(maps, displayed);
+        assertNotNull(offered);
+        assertEquals("Map search", offered.publicTitle());
+        assertEquals(List.of("Search Maps", "Back", "Clear search"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, displayed));
+        assertNull(ThinNotesObservation.offer(maps, displayed.replace("maps-search", "maps-browse")));
+        assertNull(ThinNotesObservation.offer(maps, displayed.replace("Clear search", "Clear recent searches")));
+        assertNull(ThinNotesObservation.offer(maps, displayed.replace("Clear search", "Private place")));
+        assertNull(ThinNotesObservation.offer(maps, displayed.replace("\"label\":\"Search Maps\"", "\"label\":\"Search Maps\",\"value\":\"private query\"")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

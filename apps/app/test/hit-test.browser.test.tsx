@@ -2596,7 +2596,47 @@ describe("Browser hit-test", () => {
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");
     await actThin("Search");
+    const mapsSearch = page.getByRole("searchbox", { name: "Search Maps", exact: true });
+    const searchSheet = page.getByRole("region", { name: "Search results", exact: true });
+    const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
+    const kinds = searchSheet.getByRole("navigation", { name: "Kinds of place", exact: true });
+    await expect.element(kinds).toBeVisible();
+    const openedSearch = searchSheet.element();
+    await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
+    await mapsSearch.click();
+    await userEvent.keyboard("{Enter}");
+    const harbour = searchSheet.getByRole("button", { name: "Harbour Cafe", exact: true });
+    await expect.element(harbour).toBeVisible();
+    const searchActivity = () => ({
+      provider: maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search").length,
+      coverage: maps.maps.coverageReads,
+      location: [...maps.maps.watches],
+    });
+    const beforeClear = searchActivity();
+    expect(beforeClear.provider).toBeGreaterThan(0);
+    const searched = thinOffer();
+    expect(searched?.controls.find(({ label }) => label === "Clear search")?.id).toBeTypeOf("string");
+    expect(JSON.stringify(searched)).not.toMatch(/harbour|private lookout|43\.73/iu);
+    await actThin("Clear search");
+    await expect.element(clearSearch).not.toBeInTheDocument();
+    await expect.element(mapsSearch).toHaveValue("");
+    await expect.element(kinds).toBeVisible();
+    await expect.element(harbour).not.toBeInTheDocument();
+    await expect.element(searchSheet.getByRole("button", { name: "Search harbour", exact: true })).toBeVisible();
+    expect(searchSheet.element()).toBe(openedSearch);
     await fillThin({ label: "Search Maps", value: "coffee", layer: "maps-search", role: "searchbox" });
+    const retiredClear = thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    expect(retiredClear).not.toBe("");
+    await mapsSearch.fill("owner map replacement");
+    expect(thinBridge()?.perform(retiredClear)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("owner map replacement");
+    await actThin("Clear search");
+    await later(mapsView.alpha, 400);
+    expect(searchActivity()).toEqual(beforeClear);
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
+    await actThin("Back");
+    expect(thinOffer()?.layer).toBe("maps-browse");
+    await expect.element(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
     await mapsView.close();
 
     const signedOut = { ...scene(), phone: true, signedIn: false };
@@ -2611,6 +2651,9 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.some(({ label }) => label === "Sign in" || label === "My location")).toBe(false);
     await actThin("Search");
     await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
+    await actThin("Clear search");
+    await expect.element(mapsSearch).toHaveValue("");
+    await expect.element(kinds).toBeVisible();
     expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
 
     // spec/app/maps/index.md, "Story: Look at a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

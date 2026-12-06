@@ -341,6 +341,11 @@ coverage is read where it may be, and the search is sent once a provider
 is installed; Back or another search drops it. A hidden screen takes no
 input.
 
+In standalone Maps, Ask Alpha can press Clear search in the ordinary
+Search view. Maps confirms it after the same search field and sheet show
+the empty prompt. Previous searches and saved places stay available to the
+owner. Query text and place details stay on the phone.
+
 ```quint
 pure def canOpenSearch(m: Maps): bool = mode(m) == Browse and onScreen(m)
 

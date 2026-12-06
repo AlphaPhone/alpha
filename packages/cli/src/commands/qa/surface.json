@@ -239,6 +239,7 @@
     {"id":"maps.open","area":"maps","kind":"open","what":"Open Maps","cases":["maps.open","screen.open-maps"],"journeys":["maps.test.tsx"]},
     {"id":"maps.see","area":"maps","kind":"see","what":"What is on Maps, as the agent reads it","cases":["screen.see-maps"],"journeys":[]},
     {"id":"maps.search-field","area":"maps","kind":"field","what":"Type into the Maps search field","cases":["screen.fill-maps-search"],"journeys":["maps.test.tsx"]},
+    {"id":"maps.standalone-clear-search","area":"maps","kind":"flow","what":"Clear the visible search on the same standalone Maps sheet and return to Browse","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"maps.places-near","area":"maps","kind":"ask","what":"Find places near me, from Home or Maps","cases":["maps.coffee-near-me","maps.coffee-near-me.from-maps","maps.nearest-starbucks"],"journeys":["maps.test.tsx"]},
     {"id":"maps.unfunded","area":"maps","kind":"state","what":"Out of credits: Maps says to add Alpha Cloud credits","cases":["maps.coffee-near-me.unfunded"],"journeys":["maps.test.tsx"]},
     {"id":"maps.what-city","area":"maps","kind":"ask","what":"Say what city I am in","cases":["maps.what-city"],"journeys":[]},

@@ -2,20 +2,21 @@
 import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, type MapViewProps, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
-import { type CSSProperties, type PointerEvent, type ReactNode, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type PointerEvent, type ReactNode, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { AppBack, SharePanel } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { useMachine as useScreen } from "../../gen/app__maps.react.ts";
-import { followsThePhone, goBack as backState, googleShown, mode, panPixels, saysOutsideCoverage } from "../../gen/app__maps.ts";
+import { canContinueDisclosure, canSearch, followsThePhone, goBack as backState, googleShown, mode, panPixels, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
 import type { CopyNotice, GuideNotice, Maps as State, SavedNotice, Sheet } from "../../gen/app__maps.ts";
-import type { Machine as ScreenMachine } from "../../gen/app__maps.effect.vibe";
+import { Machine as ScreenMachine } from "../../gen/app__maps.effect.vibe";
 import { useMachine as useCredits } from "../../gen/app__maps__credits.react.ts";
 import { aheadLimit, breaksThePlane, cameraAim, coarserMaxZoom, coarsestMaxZoom, compassShown, framesAhead, fitPadding, followZoom, northUpAfterGuidance, placeZoom, resultsMaxZoom, ringAhead, routeMaxZoom } from "../../gen/app__maps__credits.ts";
-import type { Machine as CreditsMachine } from "../../gen/app__maps__credits.effect.vibe";
+import { Machine as CreditsMachine } from "../../gen/app__maps__credits.effect.vibe";
 import { badgeOnly, holding, needsSettings } from "../../gen/app__maps__connection.ts";
 import { offers } from "../../gen/app__maps__navigation.ts";
 import type { Travel } from "../../gen/app__maps__navigation.ts";
@@ -335,6 +336,7 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
 export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | Atlas | Resident>) {
   const screen = useScreen(runtime);
   const credits = useCredits(runtime);
+  const standalone = use(StandaloneView) === "Maps";
   const store = runtime.runSync(Atlas);
   const seen = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [field, setField] = useState<Field>({ text: "", query: "" });
@@ -373,10 +375,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     if (can({ type: "typeQuery", query, chars: query.length, now: untimed })) void send({ type: "typeQuery", query, chars: query.length, now: untimed });
   };
   // spec/app/maps/index.md, "Story: Search for a place"
-  const clear = () => {
-    typing("");
-    if (can({ type: "search", query: "", chars: 0 })) void send({ type: "search", query: "", chars: 0 });
-  };
+  const clear = () => typing("");
   // spec/app/maps/index.md, "Story: Search for a place": the field's Clear on a place leaves it for an empty search, as v119's clearQuery did (ui/maps/maps-screen.ts:612-624)
   const clearPlace = () => {
     setTyped("");
@@ -410,6 +409,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
+  const thinClear = standalone && typed !== "" && !info.infoOpen && ordinarySearch(state)
+    ? { layer: "maps-search" as const, ref: (button: HTMLButtonElement | null) => bindClearSearch(button, runtime, state, typed) } : undefined;
   const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
     || state.question !== "NoQuestion" || state.explaining || state.fromEvent !== 0
     ? undefined : state.searching ? "maps-search" : "maps-browse";
@@ -494,6 +495,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           onChange={(event) => typing(event.target.value)}
           onSubmit={submit}
           onClear={typed === "" ? undefined : now === "Search" ? clear : now === "Place" && back ? clearPlace : undefined}
+          thinClear={thinClear}
         />
       )}
       {(now === "Directions" || now === "Navigating") && (
@@ -586,6 +588,36 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {now === "Directions" && <DirectionsSheet screen={screen} state={state} store={store} way={way} alternatives={alternatives} height={cardHeight} onScreen={settledDirections} />}
     </section>
   );
+}
+
+function ordinarySearch(state: State): boolean {
+  return canSearch(state, "", 0) && state.link.known && state.link.locator === "Nobody" && !holding(state.link)
+    && !canContinueDisclosure(state) && !state.explaining && !state.handedOver && state.fromEvent === 0 && state.question === "NoQuestion";
+}
+
+const searchVisit = (state: State) => JSON.stringify([state.link.account, state.search.ticket, state.search.status, state.types, state.sheet]);
+
+function bindClearSearch(button: HTMLButtonElement | null, runtime: Shown<ScreenMachine | CreditsMachine | Atlas | Resident>["runtime"], state: State, typed: string) {
+  if (button === null) return undefined;
+  const current = () => runtime.runSync(Effect.all([
+    Effect.flatMap(ScreenMachine, (machine) => machine.get()), Effect.flatMap(CreditsMachine, (machine) => machine.get()),
+  ]));
+  return thinScreenDestination(button, () => {
+    const root = button.closest("[data-alpha-thin-layer='maps-search']");
+    const input = button.closest("form")?.querySelector<HTMLInputElement>("input[type='search']");
+    const sheet = root?.querySelector("[aria-label='Search results']");
+    const [before, info] = current();
+    if (!root || !input || !sheet || input.value !== typed || !root.contains(input) || info.infoOpen
+      || !ordinarySearch(before) || searchVisit(before) !== searchVisit(state) || before.query !== state.query) return undefined;
+    const expected = searchState(before, "", 0).state;
+    return (anchor) => {
+      if (anchor !== root || button.isConnected || !root.contains(input) || input.value !== "" || !root.contains(sheet)
+        || !sheet.querySelector("[aria-label='Kinds of place']")) return false;
+      const [after, credits] = current();
+      return !credits.infoOpen && ordinarySearch(after) && searchVisit(after) === searchVisit(expected)
+        && after.query === "" && after.results === 0 && !after.waitingProvider && !after.pausing;
+    };
+  }, searchVisit(state));
 }
 
 /** The search sheet: the recent searches and saved places before typing, then the places found. */
