@@ -21,7 +21,7 @@ import { views } from "../shell/views.tsx";
 import { currentSurface, drawnView } from "../surface.ts";
 import { useDayCards } from "./Cards.tsx";
 import { homeFrame } from "./firstFrame.ts";
-import { actOnAddHome, addLayerAt, openAddHome, reconcileAddHome } from "./addHome.vibe";
+import { actOnAddHome, addLayerAt, addedTileKept, openAddHome, reconcileAddHome } from "./addHome.vibe";
 import { catalog, labelOf } from "./catalog.vibe";
 import { type AppsInput, type HomeEditInput, actInApps, beginHomeEditing, chooseApp, closeApps, editHome, openApps, openHomeFavorite, openOwnInApps, openOwnTile, told } from "./home.vibe";
 import { launcherHeld, openNotifications, pullAdmitted, watchHomePull } from "./pull.vibe";
@@ -185,6 +185,23 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       && mount.frame.ownerDocument.querySelector('[data-home-add-visit][data-state="open"]') === null
       && mountedTileOrder(mount.frame) === before));
   } : undefined;
+  const onAddToHome = addLayer !== undefined && !saving(h.tiles) ? (id: string, control: HTMLButtonElement) => {
+    const before = mount === undefined ? undefined : mountedTileOrder(mount.frame);
+    const sheet = control.closest('[data-home-add-visit][data-state="open"]');
+    const action = runtime.runPromise(actOnAddHome(addLayer, tileOf(id)));
+    reportScreenPress(control, action.then(async (added) => {
+      if (added === undefined) return false;
+      const kept = await runtime.runPromise(addedTileKept(added));
+      if (kept === false) return false;
+      return () => {
+        if (kept !== true || mount === undefined || !added.current() || sheet === null || control.isConnected) return false;
+        const active = mount.frame.ownerDocument.querySelector('[data-home-add-visit][data-state="open"]');
+        const expected = before === "" ? id : `${before}\n${id}`;
+        return (added.sheetStays ? active === sheet : active === null)
+          && mountedTileOrder(mount.frame) === expected;
+      };
+    }));
+  } : undefined;
   const showingApps = Home.offersDrawer(h) && s.drawer && Home.onPhone(h);
   const paired = showingApps && adjacentAskSheet(s, landscapePhone);
   const drawerActive = showingApps && layers !== undefined && !layers.inert && s.textAsk.tag === "NoTextAsk"
@@ -244,7 +261,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       addVisit={addLayer}
       addInFrame={alongside ? mount?.frame : undefined}
       hidden={Home.hiddenApps(h, s).map((view) => tileItem({ tag: "Own", view }, known.apps))}
-      onAddToHome={addLayer !== undefined && !saving(h.tiles) ? (id) => { void runtime.runPromise(actOnAddHome(addLayer, tileOf(id))); } : undefined}
+      onAddToHome={onAddToHome}
       onCloseAdding={addLayer === undefined ? undefined : () => { void runtime.runPromise(actOnAddHome(addLayer)); }}
     />
   );

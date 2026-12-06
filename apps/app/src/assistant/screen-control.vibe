@@ -39,6 +39,7 @@ interface DomScreenPlace {
   readonly tab: SeenScreen["tab"]
   readonly heading: SeenScreen["heading"]
   readonly layerVisit: number | undefined
+  readonly homeAddVisit: string | undefined
   readonly exposed: ReadonlyMap<HTMLElement, ScreenControl>
 }
 
@@ -66,7 +67,7 @@ export function screenVisit(captured: CapturedScreen | undefined, words: string)
   if (captured?.place === undefined) return undefined
   const { description: screen, place } = captured
   const visit = { view: screen.view, revision: screen.revision, place }
-  if (screen.view !== "home" || screen.layer !== undefined) return visit
+  if (screen.view !== "home" || (screen.layer !== undefined && (place.kind !== "dom" || place.homeAddVisit === undefined))) return visit
   const label = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu.exec(words.trim())?.[1]
   if (label === undefined) return visit
   const normal = (value: string) => value.trim().replace(/\s+/gu, " ").toLowerCase()
@@ -92,6 +93,11 @@ function shownAs(view: string): ScreenView {
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 
+function homeAddVisitOf(root: Element): string | undefined {
+  return root.matches('[role="dialog"][data-state="open"][data-home-add-visit]')
+    ? root.getAttribute("data-home-add-visit") ?? undefined : undefined
+}
+
 /** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view. */
 export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
   const page = frontDocument()
@@ -106,7 +112,8 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   const described = new Set(description.controls)
   const exposed = new Map<HTMLElement, ScreenControl>()
   for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, control)
-  return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open } }
+  return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
+    homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
 
 /** Describes the app's admitted native controls without sending Android action handles, leases or field values. */
@@ -127,17 +134,21 @@ interface Named {
 function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Named | undefined {
   const page = frontDocument()
   if (page === undefined || visit?.place.kind !== "dom") return undefined
-  const home = page.querySelector("[data-alpha-shell-page] [data-alpha-home-layer]:not([inert])")
-  if ((home !== null) !== (visit.view === "home") || (home !== null && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
   const seen = seeScreen(page)
   const { place } = visit
+  const home = page.querySelector("[data-alpha-shell-page] [data-alpha-home-layer]:not([inert])")
+  const homeAdd = place.homeAddVisit !== undefined && homeAddVisitOf(place.root) === place.homeAddVisit
+  const atHome = home !== null || homeAdd
+  if (atHome !== (visit.view === "home") || (atHome && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
   if (seen === undefined || seen.root !== place.root || seen.layer !== place.layer || seen.tab !== place.tab || seen.heading !== place.heading
-    || (place.layerVisit !== undefined && place.layerVisit !== layerVisit(place.root)) || (home !== null && seen.layer !== undefined)) return undefined
+    || (place.layerVisit !== undefined && place.layerVisit !== layerVisit(place.root)) || (atHome && seen.layer !== undefined && !homeAdd)) return undefined
   const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
-  return exposed?.label === label && exposed.role === role && (home === null || (label === visit.homeLabel && home.contains(target.element)))
+  const insideHome = homeAdd ? target.element.hasAttribute("data-home-add-row") && place.root.contains(target.element)
+    : home?.contains(target.element) === true
+  return exposed?.label === label && exposed.role === role && (!atHome || (label === visit.homeLabel && insideHome))
     ? { seen, target } : undefined
 }
 

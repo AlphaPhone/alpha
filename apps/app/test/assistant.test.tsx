@@ -429,6 +429,7 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
 
 it('Confirms the Home edit buttons from the landscape Ask sheet when Home performs their work (spec/app/home/index.md, "Story: What Alpha\'s agent may do on Home"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const world = { ...scene(), phone: true, image: true };
+  localStorage.setItem(savedKey, written([{ tag: "Own", view: "Notes" }]));
   const review = textReview(world.notes.owner, "home-add-unavailable", { type: "screen_press", label: "Add to Home" });
   world.telephony.textReview = review;
   const { alpha } = await open(world, only("home", "assistant"));
@@ -464,7 +465,7 @@ it('Confirms the Home edit buttons from the landscape Ask sheet when Home perfor
     lostForeground = true;
     visibility.mockReturnValue("hidden");
   }, { once: true });
-  const askToPress = async (id: string, label: string) => {
+  const submitPress = async (id: string, label: string) => {
     Object.assign(review.proposal, { id, state: "pending" });
     review.proposal.payload.operation = { type: "screen_press", label };
     world.ask.nextReplyChunks = [`Pressing ${label}.`];
@@ -476,6 +477,9 @@ it('Confirms the Home edit buttons from the landscape Ask sheet when Home perfor
     write(`Press ${label}`);
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
     await press("Send");
+  };
+  const askToPress = async (id: string, label: string) => {
+    await submitPress(id, label);
     await vi.waitFor(() => expect(review.claims).toContain(id));
     await later(alpha, 600);
     await until(alpha, runtime, Conversation, (state) => state.turn.reply === "Complete");
@@ -491,12 +495,41 @@ it('Confirms the Home edit buttons from the landscape Ask sheet when Home perfor
   const saved = localStorage.getItem(savedKey);
   await askToPress("home-add-open", "Add to Home");
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Add to Home"));
+  expect(localStorage.getItem(savedKey)).toBe(saved);
   expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-add-open", outcome: "applied" }));
+  const addVisit = () => button("Files")?.closest('[role="dialog"]')?.getAttribute("data-home-add-visit");
+  const firstVisit = addVisit();
+  expect(firstVisit).toBeTruthy();
+  const pending = Promise.withResolvers<void>();
+  const beforeRead = review.pendingReads;
+  review.proposalsGate = pending.promise;
+  try {
+    await submitPress("home-add-files-old", "Files");
+    await vi.waitFor(() => expect(review.pendingReads).toBeGreaterThan(beforeRead));
+    await hardware("back");
+    await until(alpha, homes, Home, (state) => state.editing && !state.adding);
+    await press("Add to Home");
+    await vi.waitFor(() => {
+      expect(addVisit()).toBeTruthy();
+      expect(addVisit()).not.toBe(firstVisit);
+    });
+  } finally {
+    review.proposalsGate = undefined;
+    pending.resolve();
+  }
+  await until(alpha, runtime, Conversation, (state) => state.turn.reply === "Complete");
+  expect(review.claims).not.toContain("home-add-files-old");
+  expect([tileOrder(), localStorage.getItem(savedKey)]).toEqual([original, saved]);
+  await askToPress("home-add-files", "Files");
+  const withFiles = [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Files" }] as const;
+  await until(alpha, homes, Home, (state) => state.tiles.save.outcome === "Confirmed");
+  expect([tileOrder(), localStorage.getItem(savedKey)]).toEqual([[...original, "view:Files"], written(withFiles)]);
+  expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-add-files", outcome: "applied" }));
   await hardware("back");
   await until(alpha, homes, Home, (state) => state.editing && !state.adding);
   await askToPress("home-done", "Done");
   await until(alpha, homes, Home, (state) => !state.editing);
-  expect([button("Done"), tileOrder(), localStorage.getItem(savedKey)]).toEqual([undefined, original, saved]);
+  expect([button("Done"), tileOrder(), localStorage.getItem(savedKey)]).toEqual([undefined, [...original, "view:Files"], written(withFiles)]);
   expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-done", outcome: "applied" }));
 });
 

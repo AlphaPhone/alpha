@@ -843,6 +843,11 @@ Done takes the same owner path as a tap. Add to Home is confirmed when
 that press opens its own mounted sheet on the same Home. Done is confirmed
 when that press ends editing on the same mounted Home. The tiles keep their
 order. A press from an earlier editing visit cannot act on a reopened one.
+While Add to Home is visible beside Ask Alpha, an exact press of one of its
+visible app rows adds only that app using its own button. Home confirms
+the press after it saves that tile and draws it in the same order as the
+owner's tap. The sheet's own visit ends when it closes. A row on a reopened
+sheet needs a new request.
 
 ```quint
 pure def lawTheAgentChangesNothingOnHome(home: Home, shell: S::Shell, drawer: D::Drawer, app: str, tile: T::Tile, onto: T::Tile, view: S::View, landscapePhone: bool): bool =

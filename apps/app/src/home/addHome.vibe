@@ -11,6 +11,7 @@ import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 type AddVisit = { readonly id: string; readonly route: number; readonly beside: boolean; readonly mounted: () => boolean }
+type AddedTile = { readonly ticket: number; readonly sheetStays: boolean; readonly current: () => boolean }
 const addPrefix = (route: number, beside: boolean) => `home-add:${route}:${beside}:`
 
 export service HomeAdd {
@@ -95,7 +96,7 @@ export effect function actOnAddHome(id: string, tile?: Tile) {
   const home = try Home.Machine
   const shell = try Shell
   const layers = try Layers.Machine
-  try Semaphore.withPermit(owner.turn, effect {
+  return try Semaphore.withPermit(owner.turn, effect {
     const visit = try Ref.get(owner.visit)
     if (visit === undefined || visit.id !== id) return
     const current = try surface(visit.route, visit.beside, visit.mounted)
@@ -105,16 +106,30 @@ export effect function actOnAddHome(id: string, tile?: Tile) {
       return state.adding && current() && live.image === where.image && live.contacts === where.contacts
         && addLayerAt(Effect.runSync(layers.get()), visit.route, visit.beside) === id
     }
-    if (!admitted(try home.get())) return
+    const before = try home.get()
+    if (!admitted(before)) return
     if (tile === undefined) {
       try retireAdd(visit)
       return
     }
     const event = { type: "addToHome", tile, shell: where, beside: visit.beside } as const
-    if (try contained(home.send(event, From.owner, admitted), "restoring a Home tile")) {
-      if (!(try home.get()).adding) try retireAdd(visit)
-    }
+    if (!(try contained(home.send(event, From.owner, admitted), "restoring a Home tile"))) return
+    const sheetStays = (try home.get()).adding
+    if (!sheetStays) try retireAdd(visit)
+    return { ticket: before.tiles.save.id + 1, sheetStays, current }
   })
+}
+
+export effect function addedTileKept(added: AddedTile) {
+  const home = try Home.Machine
+  const settled = (state: Home.Home) => state.tiles.save.id >= added.ticket
+    && (state.tiles.save.id !== added.ticket || state.tiles.save.outcome !== "Sent")
+  const current = try home.get()
+  const after = settled(current) ? current : Option.flatten(try Effect.timeoutOption(
+    Stream.runHead(Stream.filter(home.changes, settled)), "5 seconds")).pipe(Option.getOrUndefined)
+  if (after?.tiles.save.id !== added.ticket || !added.current()) return undefined
+  if (after.tiles.save.outcome === "Confirmed") return true
+  return after.tiles.save.outcome === "Refused" ? false : undefined
 }
 
 const followingAdd = started(effect {

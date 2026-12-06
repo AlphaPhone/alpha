@@ -62,7 +62,7 @@ export type HomeScreenProps = {
   /** What Add to Home lists: Alpha's own apps this phone admits that Home does not hold. */
   hidden?: readonly Omit<HomeTileItem, "badge">[];
   /** Puts an app back on Home from Add to Home; left out while a change is being saved. */
-  onAddToHome?: (id: string) => void;
+  onAddToHome?: (id: string, control: HTMLButtonElement) => void;
   /** Closes Add to Home. */
   onCloseAdding?: () => void;
   className?: string;

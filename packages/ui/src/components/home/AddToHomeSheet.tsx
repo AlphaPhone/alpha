@@ -14,7 +14,7 @@ export type AddToHomeSheetProps = {
   /** Alpha's own apps this phone admits and Home does not hold, in Home order. */
   apps: readonly Omit<HomeTileItem, "badge">[];
   /** Puts an app back on Home; left out while a change is being saved, so the rows refuse. */
-  onAdd?: (id: string) => void;
+  onAdd?: (id: string, control: HTMLButtonElement) => void;
   /** Closes the sheet: Back, Escape or a press outside. */
   onClose: () => void;
 };
@@ -49,7 +49,9 @@ export function AddToHomeSheet({ open, visit, inFrame, apps, onAdd, onClose }: A
               leading={<span className="grid size-10 place-items-center rounded-list-icon bg-secondary text-foreground [&>svg]:size-6">{app.icon}</span>}
               className="min-h-13 gap-3.5 rounded-lg px-2 py-1"
               disabled={!onAdd}
-              onClick={() => onAdd?.(app.id)}
+              data-home-add-row={visit === undefined ? undefined : ""}
+              data-screen-press-receipt={visit === undefined ? undefined : ""}
+              onClick={(event) => onAdd?.(app.id, event.currentTarget)}
             />
           ))}
         </ListGroup>
