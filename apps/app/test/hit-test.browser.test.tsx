@@ -2050,7 +2050,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
-  it('Navigates thin Phone, searches Messages and visits a New message draft (spec/app/messages/index.md, "Story: See my conversations"); (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+  it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true };
     phone.telephony.callStateKnown = false;
@@ -2136,7 +2136,7 @@ describe("Browser hit-test", () => {
     const opening = page.getByRole("button", { name: "New message", exact: true });
     await expect.element(opening).toBeEnabled();
     const threads = () => [...document.querySelectorAll("[data-alpha-messages-threads] ul button")].map((row) => row.getAttribute("aria-label"));
-    await vi.waitFor(() => expect(threads().length).toBeGreaterThan(0));
+    await expect.poll(() => threads().length).toBeGreaterThan(0);
     const original = threads();
     await actThin("New message");
     const to = page.getByRole("textbox", { name: "To", exact: true });
