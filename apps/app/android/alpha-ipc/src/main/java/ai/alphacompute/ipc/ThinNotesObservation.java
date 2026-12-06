@@ -271,7 +271,7 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscribing || notesPreviousFailed || notesCancelReview || notesActiveRecorder || notesRecorderReview)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions || notesVoice ? 4 : notesFolderRename || notesDetail || notesVoicePlayback || notesPreviousFailed ? 2 : 1))) return null;
+                    || controls.length() > (notesOptions ? 5 : notesVoice ? 4 : notesFolderRename || notesDetail || notesVoicePlayback || notesPreviousFailed ? 2 : 1))) return null;
             if (notesChecklist && !notesChecklistView(profile, layer)) return null;
             if (((notesSelection || notesShare || notesTranscribing || notesCancelReview || notesRecorderReview) && controls.length() != 1)
                 || ((notesDetail || notesVoicePlayback) && controls.length() == 0)) return null;
@@ -636,7 +636,9 @@ public final class ThinNotesObservation {
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
-                        && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
+                        && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label)
+                            || "Previous notes".equals(label) || "Select".equals(label)))))
+                    || (VIEW.equals(profile.app().id()) && "Previous notes".equals(label) && !notesOptions)
                     || (notesEditorActions && (id == null || disabled || consequence != null || !"button".equals(role) || !"Share note".equals(label)))
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
                     || ((notesShare || (VIEW.equals(profile.app().id()) && "Close share".equals(label)))

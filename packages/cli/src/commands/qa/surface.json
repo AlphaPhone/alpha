@@ -526,6 +526,7 @@
     {"id":"notes.options-ask","area":"notes","kind":"button","what":"Ask Alpha to press New folder inside the open Notes options menu","cases":[],"journeys":["dock.browser.test.tsx"]},
     {"id":"notes.standalone-folder-rename-draft","area":"notes","kind":"flow","what":"Describe Rename folder, fill Folder name, and cancel to the same selected folder","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"notes.standalone-previous-back","area":"notes","kind":"flow","what":"Describe owner-opened Previous notes and go Back from an old note and the list","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"notes.previous-open","area":"notes","kind":"flow","what":"Open the actual Previous notes menu item and confirm the matching older library read","cases":[],"journeys":["notes.browser.test.tsx"]},
     {"id":"notes.previous-retry","area":"notes","kind":"flow","what":"Retry the visible Previous notes error and confirm the matching loaded list in Launcher and Notes","cases":[],"journeys":["notes.browser.test.tsx"]},
     {"id":"notes.standalone-trash-back","area":"notes","kind":"flow","what":"Open Recently deleted from Notes options, describe it, and press Back to notes","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"notes.trash-empty-cancel","area":"notes","kind":"flow","what":"Cancel the visible Delete all question and return to the same Recently deleted list","cases":[],"journeys":["notes.browser.test.tsx"]},

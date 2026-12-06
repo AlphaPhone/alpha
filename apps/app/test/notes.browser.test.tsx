@@ -780,7 +780,7 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   const body = "Private text from the earlier library";
   const store = { records: [{ id: "old-launcher", kind: "text" as const, title, body }], trash: [], failing: true };
   world.notes.previous = store;
-  const review = textReview(world.notes.owner, "failed-earlier-retry", { type: "screen_press", label: "Try again" });
+  const review = textReview(world.notes.owner, "failed-earlier-open", { type: "screen_press", label: "Previous notes" });
   world.telephony.textReview = review;
   const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
   const asking = assistant.runtime(alpha);
@@ -792,12 +792,14 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   await expect.element(options).toBeEnabled();
   const original = options.element();
   await options.click();
-  await page.getByRole("menuitem", { name: "Previous notes", exact: true }).click();
+  const option = page.getByRole("menuitem", { name: "Previous notes", exact: true });
+  const menuAsk = page.getByRole("dialog").filter({ has: option }).getByRole("region", { name: "Ask Alpha", exact: true });
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askToPress = async (label: "Back to previous notes" | "Return to Notes" | "Try again", id: string) => {
-    const open = ask.getByRole("button", { name: "Open conversation", exact: true });
+  const askToPress = async (label: "Previous notes" | "Back to previous notes" | "Return to Notes" | "Try again", id: string) => {
+    const dock = label === "Previous notes" ? menuAsk : ask;
+    const open = dock.getByRole("button", { name: "Open conversation", exact: true });
     if (open.query() !== null) await open.click();
-    await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Checking Previous notes."];
     world.ask.nextActions = () => {
@@ -805,17 +807,20 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
       alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
       return [directProposal(id)];
     };
-    await ask.getByRole("button", { name: "Send", exact: true }).click();
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
     const observed = (label === "Try again" ? ["Return to Notes", label] : [label]).map((name) => ({ role: "button", label: name }));
-    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", observed);
+    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", label === "Previous notes" ? expect.arrayContaining(observed) : observed);
     expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private/u);
   };
   const previous = page.getByRole("region", { name: "Previous notes", exact: true });
+  await expect.element(menuAsk).toBeInTheDocument();
+  await askToPress("Previous notes", review.proposal.id);
   await expect.element(previous.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
-  const earlierList = previous.element();
-  await askToPress("Try again", review.proposal.id);
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "unknown" }));
+  const earlierList = previous.element();
+  await askToPress("Try again", "failed-earlier-retry");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "failed-earlier-retry", outcome: "unknown" }));
   await expect.element(previous.getByText("Couldn't load previous notes", { exact: false })).toBeVisible();
   store.failing = false;
   await askToPress("Try again", "loaded-earlier-retry");
@@ -851,6 +856,13 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "return-to-current-notes", outcome: "applied" }));
   expect(options.element()).toBe(original);
   expect(earlierList.isConnected).toBe(false);
+  if (minimize.query() !== null) await minimize.click();
+  await options.click();
+  await expect.element(menuAsk).toBeInTheDocument();
+  await askToPress("Previous notes", "loaded-earlier-open");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "loaded-earlier-open", outcome: "applied" }));
+  await expect.element(earlier).toBeVisible();
+  expect(previous.element()).not.toBe(earlierList);
   await close();
 });
 
@@ -875,7 +887,19 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await options.click();
   const previous = page.getByRole("menuitem", { name: "Previous notes", exact: true });
   await expect.element(previous).toBeEnabled();
-  expect(read()?.offer?.controls.some(({ label }) => label === "Previous notes")).toBe(false);
+  const optionsOffer = read()?.offer;
+  expect(optionsOffer?.controls).toContainEqual({ id: expect.any(String), role: "button", label: "Previous notes" });
+  expect(JSON.stringify(optionsOffer)).not.toMatch(/Private/u);
+  const oldOpen = optionsOffer?.controls.find(({ label }) => label === "Previous notes")?.id ?? "";
+  store.failing = false;
+  await pressNamed("Previous notes");
+  await expect.element(page.getByRole("button", { name: new RegExp(title, "u") })).toBeVisible();
+  await pressNamed("Return to Notes");
+  expect(options.element()).toBe(original);
+  store.failing = true;
+  await options.click();
+  await expect.element(previous).toBeEnabled();
+  expect(host.alphaThinScreen?.perform(oldOpen)).toBe("refused");
   await previous.click();
   await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
   const failure = read()?.offer;

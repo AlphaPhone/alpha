@@ -11,6 +11,7 @@ import { Machine as EditorMachine } from "../../gen/app__notes__editor.effect.vi
 import { Machine as ActionsMachine, canOpenMenu, canReviewShare } from "../../gen/app__notes__actions.effect.vibe";
 import * as Trash from "../../gen/app__notes__trash.ts";
 import { Machine as TrashMachine } from "../../gen/app__notes__trash.effect.vibe";
+import { Machine as PreviousMachine, canShow as canReadPrevious } from "../../gen/app__notes__previous.effect.vibe";
 import { Machine as LinkMachine } from "../../gen/app__notes__linkNote.effect.vibe";
 import { Machine as VoiceMachine } from "../../gen/app__notes__voice.effect.vibe";
 import type { Destination, VoiceNote as VoiceNoteState } from "../../gen/app__notes__voice.ts";
@@ -42,6 +43,7 @@ import { NoteEditor } from "./editor.vibe";
 import { deleteSelection, discardNote, enter } from "./notes.vibe";
 import { record } from "./recording.vibe";
 import { Previous } from "./Previous.tsx";
+import { earlierReadLoaded } from "./previous.vibe";
 import { clock, dated, preview, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
@@ -1628,27 +1630,40 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     }, opens ? selectionVisit : state);
   };
   const canOpenTrash = bin.can(openTrash, "Owner");
-  const captureTrash = (item: HTMLDivElement) => {
+  const captureNotesMenuRead = (item: HTMLDivElement) => {
     const shelf = listRef.current;
     const trigger = optionsRef.current;
     const menu = item.closest('[data-alpha-thin-layer="notes-options"]:is([role="menu"],[data-alpha-menu-dialog])');
     const current = read();
     const { owner } = current;
-    const trashNow = () => runtime.runSync(Effect.flatMap(TrashMachine, (machine) => machine.get()));
-    const before = trashNow();
     const held = captureNotesReturn(owner);
     const draft = runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
     if (!shelf?.isConnected || !trigger || !shelf.contains(trigger) || !menu?.isConnected || !menu.id
       || trigger.getAttribute("aria-controls") !== menu.id || trigger.getAttribute("aria-expanded") !== "true"
       || owner !== state.owner || current.shelf !== state.shelf || current.filter !== state.filter
-      || before.owner !== owner || !held || !Trash.canShow(before, Editor.waiting(draft), "Owner")) return undefined;
+      || current.read.ticket !== state.read.ticket || current.read.status !== state.read.status
+      || !held || Editor.waiting(draft)) return undefined;
+    return { owner, returned: () => !menu.isConnected && held(shelf) };
+  };
+  const openReadSource = `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`;
+  const showsRead = (item: HTMLDivElement, layer: "notes-trash" | "notes-previous-list", confirmed: (anchor: Element) => boolean) => {
+    const root = seeScreen(item.ownerDocument)?.root;
+    const selector = `[data-alpha-thin-layer="${layer}"]`;
+    const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
+    return anchor != null && anchor.getClientRects().length > 0 && confirmed(anchor);
+  };
+  const captureTrash = (item: HTMLDivElement) => {
+    const origin = captureNotesMenuRead(item);
+    const trashNow = () => runtime.runSync(Effect.flatMap(TrashMachine, (machine) => machine.get()));
+    const before = trashNow();
+    if (!origin || before.owner !== origin.owner || !Trash.canShow(before, false, "Owner")) return undefined;
     const attempt: { request?: Parameters<typeof trashReadLoaded>[0] } = {};
-    return { attempt, owner, source: before.read.ticket, confirmed: (anchor: Element) => {
+    return { attempt, owner: origin.owner, source: before.read.ticket, confirmed: (anchor: Element) => {
       const request = attempt.request;
       const after = trashNow();
-      return request !== undefined && !menu.isConnected && held(shelf) && anchor.matches('[data-alpha-thin-layer="notes-trash"]')
+      return request !== undefined && origin.returned() && anchor.matches('[data-alpha-thin-layer="notes-trash"]')
         && anchor.getAttribute("data-alpha-trash-read") === String(request.ticket)
-        && after.owner === owner && after.showing && after.read.ticket === request.ticket
+        && after.owner === origin.owner && after.showing && after.read.ticket === request.ticket
         && after.read.status === "Loaded" && after.opened === 0 && Trash.ready(after);
     } };
   };
@@ -1658,7 +1673,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     return thinScreenDestination(item, () => {
       proposedTrash = captureTrash(item);
       return proposedTrash?.confirmed;
-    }, `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`, "read");
+    }, openReadSource, "read");
   };
   const showTrash = (event: Event) => {
     const item = event.target;
@@ -1672,15 +1687,48 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
       if (!captured || request?.tag !== "Lists" || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
       captured.attempt.request = request;
       const loaded = await runtime.runPromise(trashReadLoaded(request));
-      return () => {
-        const root = seeScreen(item.ownerDocument)?.root;
-        const selector = '[data-alpha-thin-layer="notes-trash"]';
-        const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
-        return loaded && anchor != null && anchor.getClientRects().length > 0 && captured.confirmed(anchor);
-      };
+      return () => loaded && showsRead(item, "notes-trash", captured.confirmed);
     }));
   };
   const canShowPrevious = previous.can(showPrevious, "Owner");
+  const capturePrevious = (item: HTMLDivElement) => {
+    const origin = captureNotesMenuRead(item);
+    const previousNow = () => runtime.runSync(Effect.flatMap(PreviousMachine, (machine) => machine.get()));
+    const before = previousNow();
+    if (!origin || before.owner !== origin.owner || !canReadPrevious(before, false, "Owner")) return undefined;
+    const attempt: { request?: Parameters<typeof earlierReadLoaded>[0] } = {};
+    return { attempt, owner: origin.owner, source: before.read.ticket, confirmed: (anchor: Element) => {
+      const request = attempt.request;
+      const after = previousNow();
+      return request !== undefined && origin.returned() && anchor.matches('[data-alpha-thin-layer="notes-previous-list"]')
+        && anchor.getAttribute("data-alpha-previous-read") === String(request.ticket)
+        && after.owner === origin.owner && after.asked === origin.owner && after.showing && after.old === 0
+        && after.read.ticket === request.ticket && after.read.status === "Loaded";
+    } };
+  };
+  let proposedPrevious: ReturnType<typeof capturePrevious>;
+  const bindPrevious = (item: HTMLDivElement | null) => {
+    if (item === null) return;
+    return thinScreenDestination(item, () => {
+      proposedPrevious = capturePrevious(item);
+      return proposedPrevious?.confirmed;
+    }, openReadSource, "read");
+  };
+  const openPrevious = (event: Event) => {
+    const item = event.target;
+    const captured = proposedPrevious ?? (item instanceof HTMLDivElement ? capturePrevious(item) : undefined);
+    proposedPrevious = undefined;
+    const opened = previous.send(showPrevious, From.owner);
+    if (!(item instanceof HTMLDivElement)) return;
+    reportScreenPress(item, opened.then(async (result) => {
+      if (!Exit.isSuccess(result)) return false;
+      const request = result.value.out[0];
+      if (!captured || request?.tag !== "ListsPrevious" || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
+      captured.attempt.request = request;
+      const loaded = await runtime.runPromise(earlierReadLoaded(request));
+      return () => loaded && showsRead(item, "notes-previous-list", captured.confirmed);
+    }));
+  };
   const canAddFolder = available && can(folderChange("AddFolder", 0, "New"));
   const rename = folder !== undefined && available ? { op: "RenameFolder", folder, owner: state.owner, shelf: state.shelf, ticket: state.read.ticket } as const : undefined;
   const canOfferRename = over === undefined && !draftWaiting && form === undefined && rename !== undefined && sameRenameFolder(state, rename);
@@ -1759,7 +1807,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
               data-alpha-thin-control={offerSelect ? emptySelectionLayer : undefined} ref={offerSelect ? (item) => bindSelection(item, "select") : undefined}><ListChecks /> Select</MenuItem>}
             {canOpenTrash && <MenuItem className={notesOption} data-alpha-thin-control="notes-trash" data-screen-press-receipt=""
               ref={bindTrash} onSelect={showTrash}><Trash2 /> Recently deleted</MenuItem>}
-            {canShowPrevious && <MenuItem className={notesOption} onSelect={() => void previous.send(showPrevious, From.owner)}><Folder /> Previous notes</MenuItem>}
+            {canShowPrevious && <MenuItem className={notesOption} data-alpha-thin-control="notes-previous-list" data-screen-press-receipt=""
+              ref={bindPrevious} onSelect={openPrevious}><Folder /> Previous notes</MenuItem>}
             {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
             {rename && <MenuItem className={notesOption} data-alpha-thin-control={canOfferRename ? renameFolderLayer : undefined}
               ref={canOfferRename ? bindRename : undefined} onSelect={() => { setForm(rename); setFolderName(rename.folder.name); }}>Rename folder</MenuItem>}

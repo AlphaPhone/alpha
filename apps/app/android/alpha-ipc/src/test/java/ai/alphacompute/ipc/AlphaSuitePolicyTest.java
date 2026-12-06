@@ -2636,6 +2636,17 @@ public final class AlphaSuitePolicyTest {
             choosing.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(notes, choosingMenu.replace("\"label\":\"Select\"", "\"label\":\"Select a private note\"")));
 
+        String allOptions = choosingMenu.replace("}]", """
+            },{"role":"button","label":"Previous notes","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6"}]
+            """);
+        var previous = ThinNotesObservation.offer(notes, allOptions);
+        assertNotNull(previous);
+        assertEquals(List.of("New folder", "Rename folder", "Recently deleted", "Select", "Previous notes"),
+            previous.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, allOptions));
+        assertNull(ThinNotesObservation.offer(notes, allOptions.replace("notes-options", "notes-list")));
+        assertNull(ThinNotesObservation.offer(notes, allOptions.replace("Previous notes", "Private earlier memo")));
+
         String emptySelection = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-selection-empty","revision":9,
              "controls":[{"role":"button","label":"Done","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
