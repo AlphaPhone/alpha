@@ -2,6 +2,7 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -542,6 +543,7 @@ public final class AlphaAgentService extends AgentService {
 
   private static void teardownLocalRuntime(Context context) {
     Context appContext = context.getApplicationContext();
+    AlphaLinuxLoopbackBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();
     AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;

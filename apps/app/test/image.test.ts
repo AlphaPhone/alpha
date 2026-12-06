@@ -17,7 +17,7 @@ import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningRequest, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -1933,7 +1933,11 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const enrolled = zipped(directory, "stock-firmware", {
       ...board, "META/apkcerts.txt": "", "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`,
     });
-    await Effect.runPromise(admitPixelTargetFiles(enrolled));
+    const request = { targetFiles: enrolled, targetFilesSha256: digestOf(readFileSync(enrolled)), out: join(directory, "signed") };
+    const admittedRequest = pixelSigningRequest(write(directory, "request.json", request));
+    expect(admittedRequest).toEqual({ ...request, apksigner: "/usr/local/bin/apksigner" });
+    expect(() => pixelSigningRequest(write(directory, "override.json", { ...request, apksigner: join(directory, "apksigner") }))).toThrow(/executable or policy overrides/);
+    await Effect.runPromise(admitPixelTargetFiles(admittedRequest.targetFiles));
     expect((await osBuildOf(enrolled, plan, pin, target)).build).toMatchObject({ abUpdate: true, hooks: false });
     for (const [name, entries] of [
       ["missing-firmware", { ...admitted, "META/misc_info.txt": board["META/misc_info.txt"] }],
@@ -2457,11 +2461,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     }
   });
 
-  it('stages a headless core-debug.apk when Launcher3 holds Home, and refuses one without --with-launcher3 (spec/app/image/index.md, "A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused")', async () => {
-    const directory = scratch();
-    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => {
-      storedApk(dir, "core-debug.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
-    });
+  const writeFakeHeadlessCoreAapt = (directory: string): string => {
     const badging = [`package: name='${ALPHA}' versionCode='1' versionName='1.0'`, ...launcherRequests.map((name) => `uses-permission: name='${name}'`)].join("\n");
     const xmltree = [
       "N: android=http://schemas.android.com/apk/res/android",
@@ -2487,6 +2487,15 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     ].join("\n");
     const fakeAapt = join(directory, "fake-aapt");
     writeFileSync(fakeAapt, `#!${process.execPath}\nconst mode = process.argv[3];\nprocess.stdout.write(mode === "badging" ? ${JSON.stringify(`${badging}\n`)} : ${JSON.stringify(`${xmltree}\n`)});\n`, { mode: 0o755 });
+    return fakeAapt;
+  };
+
+  it('stages a headless core-debug.apk when Launcher3 holds Home, and refuses one without --with-launcher3 (spec/app/image/index.md, "A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused")', async () => {
+    const directory = scratch();
+    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => {
+      storedApk(dir, "core-debug.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
+    });
+    const fakeAapt = writeFakeHeadlessCoreAapt(directory);
     const fakeApksigner = join(directory, "fake-apksigner");
     writeFileSync(fakeApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${digest("headless-core-signer")}\\n");\n`, { mode: 0o755 });
 
@@ -2510,5 +2519,144 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const refused = await run("suite", "stage", "--target", "cuttlefish", "--output", refusedOutput, "--apks-dir", apksDir, "--aosp-source", source,
       "--aapt", fakeAapt, "--apksigner", fakeApksigner, "--with-control-bridge");
     expect(refused).toMatchObject({ ok: false, problems: ["headless core APK requires --with-launcher3"] });
+  });
+
+  it("stages pure-native suite with --with-native-ui, skips overlapping thin APKs, prevents Soong override collisions, updates roles and Launcher3 layout, and enforces Core signer parity", async () => {
+    const directory = scratch();
+    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => {
+      storedApk(dir, "core-debug.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
+    });
+    const nativeDir = join(directory, "native-apks");
+    mkdirSync(nativeDir, { recursive: true });
+    for (const apkName of [
+      "AlphaOsSettings.apk",
+      "AlphaOverlay.apk",
+      "AlphaAssistant.apk",
+      "AlphaNativePhone.apk",
+      "AlphaMessages.apk",
+      "AlphaNotes.apk",
+    ]) {
+      storedApk(nativeDir, apkName, { "META-INF/MANIFEST.MF": Buffer.from("Manifest-Version: 1.0\n") });
+    }
+    const fakeAapt = writeFakeHeadlessCoreAapt(directory);
+    const sharedSigner = digest("shared-native-core-signer");
+    const fakeApksigner = join(directory, "fake-apksigner");
+    writeFileSync(fakeApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${sharedSigner}\\n");\n`, { mode: 0o755 });
+
+    const validated = await run("suite", "validate", "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui");
+    expect(validated).toMatchObject({
+      ok: true,
+      value: {
+        valid: true,
+        thinAppCount: 14,
+        nativeAppCount: 6,
+        skippedThinAppIds: ["phone", "messages", "notes", "settings"],
+        modules: { nativeSuite: { enabled: true, present: true } },
+      },
+    });
+    const releaseSignerSha256 = (validated.ok ? (validated.value as { signerSha256?: string }).signerSha256 : undefined) ?? "";
+    expect(releaseSignerSha256).toMatch(/^[0-9a-f]{64}$/);
+
+    const output = join(directory, "staged-native-cf");
+    const staged = await run(
+      "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
+      "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui",
+    );
+    expect(staged).toMatchObject({
+      ok: true,
+      value: {
+        skippedThinAppIds: ["phone", "messages", "notes", "settings"],
+        roleOverrides: { BROWSER: "ai.alphacompute.browser", NOTES: "ai.alphacompute.native.notes" },
+      },
+    });
+
+    const suiteMk = readFileSync(join(output, "alpha-suite.mk"), "utf8");
+    const bp = readFileSync(join(output, "Android.bp"), "utf8");
+    const nativeBp = readFileSync(join(output, "native-suite/Android.bp"), "utf8");
+    const rolesConfig = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
+    const partnerLayout = readFileSync(join(output, "launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
+    const manifestJson = JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as {
+      nativeApps: { moduleName: string; matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
+      apps: { id: string }[];
+    };
+
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
+    for (const skippedModule of ["AlphaPhoneApp", "AlphaMessagesApp", "AlphaNotesApp", "AlphaSettingsApp"]) {
+      expect(suiteMk).not.toContain(skippedModule);
+      expect(bp).not.toContain(`name: "${skippedModule}"`);
+    }
+    expect((bp.match(/android_app_import \{/g) ?? []).length).toBe(14);
+    for (const nativeOverride of ['"Dialer",', '"Contacts",', '"messaging",', '"QuickSearchBox",']) {
+      expect(bp).not.toContain(nativeOverride);
+    }
+    expect(nativeBp).toContain('name: "AlphaNativePhone"');
+    expect(existsSync(join(output, "native-suite/apks/AlphaOsSettings.apk"))).toBe(true);
+    expect(existsSync(join(output, "native-suite/apks/AlphaNotes.apk"))).toBe(true);
+    expect(existsSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"))).toBe(false);
+    expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    expect(manifestJson.nativeApps).toHaveLength(6);
+    expect(manifestJson.nativeApps.every((row) => row.matchesCoreSigner && !row.matchesReleaseSigner && row.certificateSha256 === sharedSigner)).toBe(true);
+    expect(manifestJson.apps).toHaveLength(15);
+
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(19);
+    for (const nativePkg of [
+      'packageName="ai.alphacompute.native.phone"',
+      'packageName="ai.alphacompute.native.messages"',
+      'packageName="ai.alphacompute.native.notes"',
+      'packageName="ai.alphacompute.os.settings"',
+      'packageName="ai.alphacompute.native.assistant"',
+    ]) {
+      expect(partnerLayout).toContain(nativePkg);
+    }
+    for (const skippedPkg of [
+      'packageName="ai.alphacompute.phone"',
+      'packageName="ai.alphacompute.messages"',
+      'packageName="ai.alphacompute.notes"',
+      'packageName="ai.alphacompute.settings"',
+    ]) {
+      expect(partnerLayout).not.toContain(skippedPkg);
+    }
+    if (existsSync("/usr/bin/xmllint")) execFileSync("/usr/bin/xmllint", ["--noout", join(output, "launcher3/partner/res/xml/partner_default_layout.xml")]);
+
+    const mismatchedSigner = digest("wrong-native-signer");
+    const mismatchApksigner = join(directory, "mismatch-apksigner");
+    writeFileSync(
+      mismatchApksigner,
+      `#!${process.execPath}\nconst apk = process.argv.at(-1) ?? "";\nconst sha = apk.endsWith("AlphaNotes.apk") ? "${mismatchedSigner}" : "${sharedSigner}";\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: " + sha + "\\n");\n`,
+      { mode: 0o755 },
+    );
+    const refusedOutput = join(directory, "staged-native-mismatch");
+    const refused = await run(
+      "suite", "stage", "--target", "cuttlefish", "--output", refusedOutput, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
+      "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", mismatchApksigner,
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui",
+    );
+    expect(refused).toMatchObject({ ok: false });
+    expect(existsSync(refusedOutput)).toBe(false);
+
+    const refusedReleaseOutput = join(directory, "staged-native-non-release");
+    const refusedRelease = await run(
+      "suite", "stage", "--target", "cuttlefish", "--output", refusedReleaseOutput, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
+      "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui", "--require-release-signer",
+    );
+    expect(refusedRelease).toMatchObject({ ok: false });
+    expect(existsSync(refusedReleaseOutput)).toBe(false);
+
+    const releaseApksigner = join(directory, "release-apksigner");
+    writeFileSync(releaseApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${releaseSignerSha256}\\n");\n`, { mode: 0o755 });
+    const releaseOutput = join(directory, "staged-native-release");
+    const stagedRelease = await run(
+      "suite", "stage", "--target", "cuttlefish", "--output", releaseOutput, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
+      "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", releaseApksigner,
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui", "--require-release-signer",
+    );
+    expect(stagedRelease).toMatchObject({ ok: true });
+    const releaseManifest = JSON.parse(readFileSync(join(releaseOutput, "suite-stage-manifest.json"), "utf8")) as {
+      nativeApps: { matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
+    };
+    expect(releaseManifest.nativeApps).toHaveLength(6);
+    expect(releaseManifest.nativeApps.every((row) => row.matchesCoreSigner && row.matchesReleaseSigner && row.certificateSha256 === releaseSignerSha256)).toBe(true);
   });
 });

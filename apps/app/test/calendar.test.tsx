@@ -2545,11 +2545,11 @@ describe("the agent on a phone", () => {
       kind: "applied", result: { kind: "calendar-draft", status: "draft-open" },
     });
 
-    // spec/app/calendar/actions.md, "Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"
-    world.calendar.review = "cancelled";
-    expect(await executeMedia(alpha, { type: "calendar_read_next" }, call("next-1"), approved)).toEqual({ kind: "refused", code: "cancelled" });
-    expect(world.calendar.reviewed).toEqual(["calendar_read_next next-1"]);
+    // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone": the next event is read from the phone's own calendar, and nothing reaches the phone's review.
+    expect(await executeMedia(alpha, { type: "calendar_read_next" }, call("next-1"), approved)).toMatchObject({ kind: "applied", result: { kind: "calendar_read_next" } });
+    expect(world.calendar.reviewed).toEqual([]);
 
+    // spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review"
     world.calendar.review = "applied";
     const createOnPhone = { type: "calendar_create", source: { sourceId: "local", sourceRevision: "1".repeat(64) }, fields: { title: "Dentist", description: "Annual checkup", location: "Main St", start: fields.start, end: fields.end, timeZone: "UTC" } } as const;
     expect(await executeMedia(alpha, createOnPhone, call("create-phone-1"), approved)).toMatchObject({ kind: "applied" });
@@ -2558,7 +2558,7 @@ describe("the agent on a phone", () => {
     // spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen": no event is open, so nothing reaches the phone's review.
     const target = { sourceId: "local", sourceRevision: "1".repeat(64), eventId: "p1", revision: "2".repeat(64) };
     expect(await executeMedia(alpha, { type: "calendar_delete", target }, call("delete-1"), approved)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-    expect(world.calendar.reviewed).toHaveLength(2);
+    expect(world.calendar.reviewed).toHaveLength(1);
 
     // spec/app/calendar/sharing.md, "The phone's Share review is offered only for the event open on a Calendar screen that is not sensitive"; spec/app/calendar/sharing.md, "What Calendar tells the agent says shared exactly when the event was shared, and otherwise why not"
     expect(await executeMedia(alpha, { type: "calendar_named", action: "read", name: "Gym" }, call("named-1"), approved)).toEqual({

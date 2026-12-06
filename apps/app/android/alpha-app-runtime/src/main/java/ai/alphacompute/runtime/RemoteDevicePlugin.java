@@ -219,9 +219,18 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 call.reject("Alpha view is unavailable");
                 return;
             }
-            WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
-            bars.setAppearanceLightStatusBars(!dark);
-            bars.setAppearanceLightNavigationBars(!dark);
+            AlphaThinThemeSync.Palette curated = AlphaThinThemeSync.curatedPaletteForMode(
+                AlphaThinThemeSync.queryActiveThemeMode(activity)
+            );
+            boolean effectiveDark = AlphaThinThemeSync.effectiveSystemBarDark(curated, dark);
+            if (curated != null) {
+                var bridge = getBridge();
+                AlphaThinThemeSync.applyToWindow(activity, bridge == null ? null : bridge.getWebView(), curated, true);
+            } else {
+                WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
+                bars.setAppearanceLightStatusBars(!effectiveDark);
+                bars.setAppearanceLightNavigationBars(!effectiveDark);
+            }
             call.resolve();
         });
     }

@@ -3,8 +3,8 @@ import { NOT_DISPATCHED, readResult } from "@elizaos/agent"
 import { type FeedDay, dayRead, dayWhole } from "../../gen/app__calendar__sharing.effect.vibe"
 import { Device, PhoneCalendar } from "../platform/index.vibe"
 import { readWhole } from "./calendar.vibe"
-import { type DayRead, civilOf, eventsOn, phoneTimed } from "./pointed.ts"
-import { dayStart, zone } from "./time.ts"
+import { type DayRead, type NextRead, civilOf, eventsOn, nextOf, phoneTimed } from "./pointed.ts"
+import { civilDay, dayStart, zone } from "./time.ts"
 
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 
@@ -31,8 +31,28 @@ export effect function readDays(operation: DayRead, current: () => Promise<boole
   }
 }
 
+/** The agent's read of the next event: the phone's own calendar from now to the start of the thirtieth day ahead, read while Alpha is in sight, told as one title and its times. */
+export effect function readNext(operation: NextRead, current: () => Promise<boolean>) {
+  const phone = try PhoneCalendar
+  const approved = tryPromise(current) catch () => false
+  const seen = approved && phone.present && (try (try Device).showing())
+  const now = try Clock.currentTimeMillis
+  const until = dayStart(civilDay(now) + 30)
+  const granted = seen && (try phone.grant()) === "Granted"
+  const listed = granted ? (phone.list({ begin: dayStart(civilDay(now)), end: until }) catch () => undefined) : undefined
+  const whole = listed?.status === "ready" && !listed.truncated
+  switch (dayRead(seen, granted && listed?.status !== "permission-required", whole)) {
+    case "DayUnavailable": case "DayNeedsAccess": return refused
+    case "DayShared": {
+      const timeZone = zone()
+      const window = { start: new Date(now).toISOString(), end: new Date(until).toISOString(), timeZone }
+      return admitted(operation, { version: 1, kind: "calendar_read_next", window, event: whole ? nextOf(listed.events, now, until, timeZone) : null })
+    }
+  }
+}
+
 /** The answer as the agent's wire admits it, or a refusal where it does not. */
-function admitted(operation: DayRead, answer: unknown) {
+function admitted(operation: DayRead | NextRead, answer: unknown) {
   const result = readResult(operation, answer)
   return result === undefined ? refused : { kind: "applied", result } as const
 }

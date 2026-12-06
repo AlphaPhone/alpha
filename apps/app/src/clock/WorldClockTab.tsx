@@ -76,7 +76,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onA
   };
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-      <SheetContent ref={sheetRef} title="Add city" data-alpha-thin-layer="clock-add-city" withAskAlpha>
+      <SheetContent ref={sheetRef} data-alpha-clock-sheet="" title="Add city" data-alpha-thin-layer="clock-add-city" withAskAlpha>
         <div className="flex flex-col gap-3 py-1">
           <SearchField ref={searchRef} aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query} onValueChange={setQuery}
             clearButtonProps={query !== "" && query === asked
