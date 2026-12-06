@@ -356,8 +356,22 @@ with distinct public keys. It exposes only public fingerprints.
    Soong patch. Build and review the host OTA tools from the admitted source, then record
    the archive's SHA-256 independently. Build the host tools in a disposable second copy of the
    admitted AOSP checkout. Apply [the verified-boot image staging patch](../infra/pixel-release/image/vbmeta-regular-images.patch)
-   in `build/make` before running `m otatools-package`. Keep the device checkout on the input
-   snapshot at its admitted revision. The patch stages regular partition images for Android's
+   in `build/make`. For the current tools, rebuild `add_img_to_target_files`, `build_image`,
+   `merge_target_files`, `ota_from_target_files` and `sign_target_files_apks` with Soong.
+   Each embeds the patched Python module. Replace those five binaries and the loose
+   `releasetools/verity_utils.py` in a copy of the previous archive. Verify the complete
+   member list, permissions and uncompressed hashes against the operator receipt. The other
+   484 entries retain their previous contents. Authorized operators can fetch the rebuild
+   commands, archive coordinates and per-file hashes on either computer by running
+
+   ```bash
+   gcloud storage cp 'gs://alpha-aosp-lab-20261024-pixel-tfstate/handoff/otatools/618c6cf0cc31d7bbf6b0fa530583474b39e8439a1a14fe756152243b3aea24dc/operator-11d4e6c45f6803251d1fdf77b1cc8ecfe57fd549dd7f8f6c5ed66b377655c92f.zip#1796567549170915' pixel-host-tools-operator.zip
+   printf '%s  pixel-host-tools-operator.zip\n' '11d4e6c45f6803251d1fdf77b1cc8ecfe57fd549dd7f8f6c5ed66b377655c92f' | sha256sum -c -
+   unzip -p pixel-host-tools-operator.zip operator.json
+   ```
+
+   Keep the device checkout on the input snapshot at its admitted revision.
+   The patch stages regular partition images for Android's
    verified-boot digest calculation. It preserves the precedence of `IMAGES` over `RADIO` and
    `PREBUILT_IMAGES`, and allows the signing job to keep its temporary filesystems mounted with
    `nosymfollow`. Check the digest against `META/vbmeta_digest.txt` in the original target files
@@ -457,7 +471,7 @@ operator's Google account and the reviewed bake subnet, run:
 bash infra/pixel-release/image/bake.sh bake-signer "$SIGNER_COMMIT"
 ```
 
-The command creates a fresh `alpha-owner-signer-bake-*` worker and disks outside the compiler identity’s permissions. It uses the pinned Ubuntu image and R3 snapshot,
+The command creates a fresh `alpha-owner-signer-bake-*` worker and disks outside the compiler identity’s permissions. It uses the Ubuntu image and source snapshot pinned in the signer revision,
 installs the signer checkout offline, and checks the resulting GCE image's
 `sourceDiskId` against the owner worker. Keep the reported image ID and link with
 the operator's bake log and reviewed Terraform plan. In the main-only GitHub
