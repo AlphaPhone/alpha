@@ -34,6 +34,10 @@ editor and does not add, save or run a step.
 When the owner opens Input from, Ask Alpha can describe the picker and
 press a visible Step option. The real picker closes and the same editor
 shows the selected step. Closing or reopening the picker ends an offer.
+When the owner opens Step, Ask Alpha describes the visible operations.
+It can press Supplied text or Compose text in the empty editable draft
+when the Step field could select them. The same editor shows the chosen
+operation after the picker closes. Editing the draft retires those presses.
 Back keeps both steps in the local draft. The offer carries control names
 only. The review, its Save, and generation remain with the owner.
 

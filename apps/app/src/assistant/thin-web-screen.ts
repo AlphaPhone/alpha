@@ -2,7 +2,7 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenObserveOnly, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -107,7 +107,7 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
 }
 
 function actionOf({ control, element }: SeenControl): Action | undefined {
-  if (screenControlRun(control, false) !== "ControlRunsNow") return undefined;
+  if (screenObserveOnly(element) || screenControlRun(control, false) !== "ControlRunsNow") return undefined;
   if (control.role === "field") {
     return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value } : undefined;
   }
@@ -257,7 +257,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
-      "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker,
+      "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker, "data-screen-observe-only",
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 

@@ -2,7 +2,7 @@
 import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetClose, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
 import { Effect } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
 import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { type Builder, type Event, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
@@ -24,7 +24,7 @@ interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | Generate
   readonly offered?: boolean;
 }
 
-const titles: Readonly<Record<string, string>> = {
+const titles: Readonly<Record<DraftOperation, string>> = {
   supplied_text: "Supplied text", selected_notes: "Selected notes", selected_reminders: "Reminders", calendar_range: "Calendar",
   contains: "Check for text", compose_draft: "Compose text", model_draft: "Draft with Alpha", save_note: "Save a note",
   app_notification: "Notify me", read_aloud: "Read aloud",
@@ -36,6 +36,8 @@ const presets: readonly { key: Preset; label: string }[] = [
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const builderLayer = "workflows-step-draft";
 const inputChoicesLayer = "workflows-step-input-options";
+const operationChoicesLayer = "workflows-step-operation-options";
+const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
 
 function scheduleTime(value: string): Extract<Event, { type: "setTime" }> | undefined {
   const parts = /^(\d{2}):(\d{2})$/u.exec(value);
@@ -58,6 +60,18 @@ interface StepScreen {
   readonly draft: string;
   readonly current: () => boolean;
   readonly bindCompose: (button: HTMLButtonElement, draft: ComposeStepDraft) => () => void;
+}
+
+interface PickerChoice {
+  readonly value: string;
+  readonly label: string;
+}
+
+interface StepPicker {
+  readonly layer: string;
+  readonly trigger: RefObject<HTMLButtonElement | null>;
+  readonly choices: readonly PickerChoice[];
+  readonly held: PickerChoice | undefined;
 }
 
 function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
@@ -86,6 +100,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const [revision, setRevision] = useState(0);
   const stepForm = useRef<HTMLFormElement>(null);
   const sourceTrigger = useRef<HTMLButtonElement>(null);
+  const operationTrigger = useRef<HTMLButtonElement>(null);
   const revised = () => setRevision((current) => current + 1);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
@@ -117,6 +132,10 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const offersInput = compose !== undefined;
   const offersSource = offersInput && sourceChoices.length > 1;
   const heldSource = sourceChoices.find(({ value }) => value === sourceValue);
+  const operationChoices = options.map((value) => ({ value, label: titles[value] }));
+  const sourcePicker = { layer: inputChoicesLayer, trigger: sourceTrigger, choices: sourceChoices, held: heldSource };
+  const operationPicker = { layer: operationChoicesLayer, trigger: operationTrigger, choices: operationChoices,
+    held: operationChoices.find(({ value }) => value === selected) };
   const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
   const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
     && text === "" && suffix === "" && choices.length === 0;
@@ -132,9 +151,10 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   };
   const bindStep = (button: HTMLButtonElement | null) => {
     if (!button || !screen || !offersStep) return;
-    return bindScreenFill(button, (value) => {
+    operationTrigger.current = button;
+    const release = bindScreenFill(button, (value) => {
       const form = stepForm.current;
-      const chosen = options.find((item) => (item === "compose_draft" || item === "supplied_text") && titles[item] === value);
+      const chosen = options.find((item) => defaultOperations.has(item) && titles[item] === value);
       if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
         || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
       return {
@@ -143,9 +163,13 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
           && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
       };
     });
+    return () => {
+      release();
+      if (operationTrigger.current === button) operationTrigger.current = null;
+    };
   };
-  const sourceShown = (form: HTMLFormElement, button: HTMLButtonElement, label: string, edit: number, open: boolean) =>
-    stepForm.current === form && sourceTrigger.current === button && form.contains(button)
+  const choiceShown = (picker: StepPicker, form: HTMLFormElement, button: HTMLButtonElement, label: string, edit: number, open: boolean) =>
+    stepForm.current === form && picker.trigger.current === button && form.contains(button)
     && form.dataset.alphaDraftRevision === String(edit) && screen?.current() === true
     && button.getAttribute("aria-expanded") === String(open) && button.textContent?.trim() === label;
   const bindSource = (button: HTMLButtonElement | null) => {
@@ -154,10 +178,10 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     const release = offersSource ? bindScreenFill(button, (value) => {
       const form = stepForm.current;
       const chosen = sourceChoices.find((choice) => choice.label === value);
-      if (!form || !heldSource || !chosen || chosen === heldSource || !sourceShown(form, button, heldSource.label, revision, false)) return undefined;
+      if (!form || !heldSource || !chosen || chosen === heldSource || !choiceShown(sourcePicker, form, button, heldSource.label, revision, false)) return undefined;
       return {
         apply: () => chooseSource(chosen.value),
-        confirmed: () => sourceShown(form, button, chosen.label, revision + 1, false),
+        confirmed: () => choiceShown(sourcePicker, form, button, chosen.label, revision + 1, false),
       };
     }) : undefined;
     return () => {
@@ -165,19 +189,20 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       if (sourceTrigger.current === button) sourceTrigger.current = null;
     };
   };
-  const bindSourceOption = (element: HTMLElement | null, choice: typeof sourceChoices[number]) => {
-    if (!element || !screen || !heldSource || !offersInput) return;
-    const keeping = choice === heldSource;
-    const visit = JSON.stringify([screen.draft, revision, sourceValue, choice.value, ...sourceChoices.map(({ value }) => value)]);
+  const bindPickerOption = (element: HTMLElement | null, picker: StepPicker, choice: PickerChoice) => {
+    const { held } = picker;
+    if (!element || !screen || !held) return;
+    const keeping = choice === held;
+    const visit = JSON.stringify([screen.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
     return thinScreenDestination(element, () => {
       const form = stepForm.current;
-      const trigger = sourceTrigger.current;
-      const picker = element.closest(`[role='listbox'][data-alpha-thin-layer='${inputChoicesLayer}']`);
-      if (!form || !trigger || !picker?.id || trigger.getAttribute("aria-controls") !== picker.id
+      const trigger = picker.trigger.current;
+      const listbox = element.closest(`[role='listbox'][data-alpha-thin-layer='${picker.layer}']`);
+      if (!form || !trigger || !listbox?.id || trigger.getAttribute("aria-controls") !== listbox.id
         || element.getAttribute("data-state") !== (keeping ? "checked" : "unchecked")
-        || !sourceShown(form, trigger, heldSource.label, revision, true)) return undefined;
-      return (anchor) => !picker.isConnected && anchor.contains(form)
-        && sourceShown(form, trigger, choice.label, revision + (keeping ? 0 : 1), false);
+        || !choiceShown(picker, form, trigger, held.label, revision, true)) return undefined;
+      return (anchor) => !listbox.isConnected && anchor.contains(form)
+        && choiceShown(picker, form, trigger, choice.label, revision + (keeping ? 0 : 1), false);
     }, visit, "local-draft");
   };
   return (
@@ -188,7 +213,15 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       <label className="grid gap-1 text-sm">Step
         <Select value={selected} onValueChange={chooseStep}>
           <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined} />
-          <SelectContent>{options.map((item) => <SelectItem key={item} value={item}>{titles[item]}</SelectItem>)}</SelectContent>
+          <SelectContent aria-label="Step" data-alpha-thin-layer={screen ? operationChoicesLayer : undefined}>
+            {operationChoices.map((choice) => {
+              const offered = offersStep && defaultOperations.has(choice.value);
+              return <SelectItem key={choice.value} value={choice.value}
+                data-alpha-thin-control={screen ? (offered ? builderLayer : "") : undefined}
+                data-screen-observe-only={offered ? undefined : ""}
+                ref={offered ? (element) => bindPickerOption(element, operationPicker, choice) : undefined}>{choice.label}</SelectItem>;
+            })}
+          </SelectContent>
         </Select>
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
@@ -197,7 +230,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
           <SelectContent aria-label="Input from" data-alpha-thin-layer={offersInput ? inputChoicesLayer : undefined}>
             {sourceChoices.map((choice) => <SelectItem key={choice.value} value={choice.value}
               data-alpha-thin-control={offersInput ? builderLayer : undefined}
-              ref={offersInput ? (element) => bindSourceOption(element, choice) : undefined}>{choice.label}</SelectItem>)}
+              ref={offersInput ? (element) => bindPickerOption(element, sourcePicker, choice) : undefined}>{choice.label}</SelectItem>)}
           </SelectContent>
         </Select>
       </label>}

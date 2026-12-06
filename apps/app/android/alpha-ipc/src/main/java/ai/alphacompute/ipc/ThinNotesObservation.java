@@ -45,6 +45,9 @@ public final class ThinNotesObservation {
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
     private static final Pattern WORKFLOW_STEP_ORDINAL = Pattern.compile("Step (?:[1-9]|[12][0-9]|3[0-2])");
+    private static final Set<String> WORKFLOW_STEP_OPERATIONS = Set.of("Supplied text", "Selected notes", "Reminders", "Calendar",
+        "Check for text", "Compose text", "Draft with Alpha", "Save a note", "Notify me", "Read aloud");
+    private static final Set<String> WORKFLOW_STEP_PRESSES = Set.of("Supplied text", "Compose text");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
@@ -325,6 +328,7 @@ public final class ThinNotesObservation {
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean workflowsClock = "workflows-clock-alarms".equals(layer);
             boolean workflowsInput = "workflows-step-input-options".equals(layer);
+            boolean workflowsOperation = "workflows-step-operation-options".equals(layer);
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             boolean digestList = "workflows-digests".equals(layer);
@@ -358,7 +362,7 @@ public final class ThinNotesObservation {
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
             if (workflowsClock && (!workflows || controls.length() != 1)) return null;
-            if (workflowsInput && !workflows) return null;
+            if ((workflowsInput || workflowsOperation) && !workflows) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
@@ -443,6 +447,7 @@ public final class ThinNotesObservation {
                 case "workflows-run-history" -> "Run history";
                 case "workflows-clock-alarms" -> "Clock alarms";
                 case "workflows-step-input-options" -> "Input from";
+                case "workflows-step-operation-options" -> "Step";
                 case "workflows-run-details" -> "Run details";
                 case "workflows-digests" -> "Scheduled digests";
                 case "workflows-digest-draft" -> "Schedule digest";
@@ -490,6 +495,9 @@ public final class ThinNotesObservation {
                 if (workflows) {
                     boolean stepOrdinal = WORKFLOW_STEP_ORDINAL.matcher(label).matches();
                     if (workflowsInput ? !stepOrdinal || !"option".equals(role) || disabled || consequence != null || id == null : stepOrdinal) return null;
+                    boolean stepOperation = "option".equals(role) && WORKFLOW_STEP_OPERATIONS.contains(label);
+                    if (workflowsOperation ? !stepOperation || consequence != null
+                        || (id != null && (disabled || !WORKFLOW_STEP_PRESSES.contains(label))) : stepOperation) return null;
                 }
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;

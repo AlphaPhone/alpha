@@ -190,6 +190,11 @@ export function isScreenTargetProtected(element: HTMLElement): boolean {
   return false;
 }
 
+/** Whether an owner control can be described without accepting an Ask Alpha action. @throws {never} */
+export function screenObserveOnly(element: HTMLElement): boolean {
+  return element.closest("[data-screen-observe-only]") !== null;
+}
+
 type Role = ScreenControl["role"];
 
 function roleOf(element: Element): Role | undefined {
