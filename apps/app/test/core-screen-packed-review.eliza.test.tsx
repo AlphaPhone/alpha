@@ -203,8 +203,10 @@ it('Fills the same Wallet draft after an earlier screen press (spec/app/assistan
   const fill = `Fill Pass title with ${title}`;
   const factPrompts: string[] = [];
   const releaseFacts = Promise.withResolvers<void>();
+  const modelErrors: NodeJS.ErrnoException[] = [];
   const model = net.createServer((connection) => {
     let pending = "";
+    connection.on("error", (error) => { modelErrors.push(error); });
     connection.setEncoding("utf8").on("data", (chunk: string) => {
       pending += chunk;
       const lines = pending.split("\n");
@@ -308,18 +310,26 @@ it('Fills the same Wallet draft after an earlier screen press (spec/app/assistan
     send("fill-same-room", fill, original);
     await vi.waitFor(() => expect(traffic.get(streamOf(original))).toContain('"type":"reply_ready"'), { timeout: 15_000 });
     await done("fill-same-room").catch(() => undefined);
-    expect({
+    const withFactsHeld = {
       previousRoomFactModelCalls: factPrompts.length,
       terminal: traffic.get(streamOf(original))?.includes('"type":"done"'),
       reply: replies.get("fill-same-room"),
       draft,
-      actions,
-    }).toEqual({
+      actions: [...actions],
+    };
+    const applied = [{ role: "button", label: "Add pass" }, { role: "field", label: "Pass title", value: title }];
+    releaseFacts.resolve();
+    if (!withFactsHeld.terminal) {
+      await done("fill-same-room");
+      expect({ draft, actions }).toEqual({ draft: title, actions: applied });
+    }
+    expect(modelErrors).toEqual([]);
+    expect(withFactsHeld).toEqual({
       previousRoomFactModelCalls: 0,
       terminal: true,
       reply: { kind: "finished", text: "Done." },
       draft: title,
-      actions: [{ role: "button", label: "Add pass" }, { role: "field", label: "Pass title", value: title }],
+      actions: applied,
     });
   } finally {
     releaseFacts.resolve();
