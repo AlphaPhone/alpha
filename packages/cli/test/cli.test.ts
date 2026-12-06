@@ -785,10 +785,12 @@ sys.exit(2)
         fs.writeFileSync(file, "");
       }
       const platform = "build/make/target/product/security/platform";
+      const moduleSource = "packages/modules/AdServices/adservices/apk/com.android.adservices.api";
       const inputs = {
         apk: 'name="AlphaPhone.apk" certificate="PRESIGNED" private_key=""\n' +
           `name="Settings.apk" certificate="${platform}.x509.pem" private_key="${platform}.pk8"\n` +
-          'name="Unpackaged.apk" certificate="unmapped.x509.pem" private_key="unmapped.pk8"\n',
+          `name="AdServicesApk.apk" certificate="${moduleSource}.x509.pem" private_key="${moduleSource}.pk8" partition="system"\n` +
+          'name="Unpackaged.apk" certificate="unmapped.x509.pem" private_key="unmapped.pk8" partition="data"\n',
         apex: 'name="com.android.foo.apex" public_key="apex/foo.avbpubkey" private_key="apex/foo.pem" container_certificate="apex/foo.x509.pem" container_private_key="apex/foo.pk8"\n',
       };
       const archive = (name: string, apk: string, apex: string) => {
@@ -800,12 +802,12 @@ sys.exit(2)
       };
       const mapping = pixelReleaseMapping(archive("reviewed", inputs.apk, inputs.apex));
       expect(mapping).toEqual({
-        keyMap: { [platform]: "platform" },
+        keyMap: { [platform]: "platform", [moduleSource]: "adservices_api" },
         apexKeys: { "com.android.foo.apex": { container: "apex", payload: "apex_payload" } },
       });
       expect(pixelReleaseMappingSha256(mapping)).toBe(pixelReleaseMappingSha256({
         apexKeys: { "com.android.foo.apex": { payload: "apex_payload", container: "apex" } },
-        keyMap: { [platform]: "platform" },
+        keyMap: { [platform]: "platform", [moduleSource]: "adservices_api" },
       }));
       const launcher = path.join(directory, "PRODUCT/priv-app/AlphaPhone/AlphaPhone.apk");
       fs.writeFileSync(launcher, "voice-qualified APK");
@@ -815,6 +817,8 @@ sys.exit(2)
       expect(() => verifyPixelLauncher(archive("signed", inputs.apk, inputs.apex), enrolled, directory)).toThrow("Packaged launcher differs");
       expect(() => pixelReleaseMapping(archive("unknown-apk", inputs.apk.replaceAll(platform, "vendor/other/platform"), inputs.apex)))
         .toThrow(/unreviewed source certificate/);
+      expect(() => pixelReleaseMapping(archive("remapped-inner", inputs.apk.replaceAll(moduleSource, platform).replace('partition="system"', 'partition="data"'), inputs.apex)))
+        .toThrow(/differs from its enrolled module source/);
       expect(() => pixelReleaseMapping(archive("partial-apex", inputs.apk, inputs.apex.replace("apex/foo.pk8", "PRESIGNED"))))
         .toThrow(/partly presigned/);
       expect(() => pixelReleaseMapping(archive("nonstandard-key", inputs.apk, inputs.apex.replace("apex/foo.pk8", "apex/foo@bar.pk8"))))
