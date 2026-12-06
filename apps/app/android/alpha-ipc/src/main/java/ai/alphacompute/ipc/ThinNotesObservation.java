@@ -594,6 +594,9 @@ public final class ThinNotesObservation {
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
                 boolean notesOpenTranscript = (notesVoice || notesVoicePlayback) && "button".equals(role) && "Review transcript".equals(label)
                     && id != null && !disabled && consequence == null;
+                boolean recognitionButton = "Generate transcript".equals(label) || "Try again".equals(label);
+                boolean notesStartTranscript = notesVoice && recognitionButton && "button".equals(role)
+                    && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
@@ -622,7 +625,8 @@ public final class ThinNotesObservation {
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (VIEW.equals(profile.app().id()) && "Play recording".equals(label) && !notesPlay)
                     || (VIEW.equals(profile.app().id()) && "Review transcript".equals(label) && !notesOpenTranscript)
-                    || (notesBack != null && !notesMore && !notesPlay && !notesOpenTranscript && (id == null || !"button".equals(role) || !notesBack.equals(label)
+                    || (VIEW.equals(profile.app().id()) && recognitionButton && !notesStartTranscript)
+                    || (notesBack != null && !notesMore && !notesPlay && !notesOpenTranscript && !notesStartTranscript && (id == null || !"button".equals(role) || !notesBack.equals(label)
                         || (notesDetail && (disabled || consequence != null))))
                     || (VIEW.equals(profile.app().id()) && "More".equals(label) && !notesMore)
                     || (VIEW.equals(profile.app().id()) && "Clear filter".equals(label)
@@ -742,7 +746,9 @@ public final class ThinNotesObservation {
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             boolean voicePlayOnly = notesVoice && allowed.stream().anyMatch(control -> "Play recording".equals(control.label()))
-                && allowed.stream().allMatch(control -> "Play recording".equals(control.label()) || "Review transcript".equals(control.label()));
+                && allowed.stream().allMatch(control -> "Play recording".equals(control.label()) || "Review transcript".equals(control.label())
+                    || "Generate transcript".equals(control.label()) || "Try again".equals(control.label()));
+            if (notesVoice && allowed.stream().filter(control -> "Generate transcript".equals(control.label()) || "Try again".equals(control.label())).count() > 1) return null;
             if (notesDetail && ((!voicePlayOnly && allowed.stream().noneMatch(control -> "Back to notes".equals(control.label())))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if (notesVoicePlayback && (allowed.stream().noneMatch(control -> "Stop recording playback".equals(control.label()))

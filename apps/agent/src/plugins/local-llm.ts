@@ -701,6 +701,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["notes-detail-actions", "Note actions"],
     ["notes-checklist-draft", "Checklist"],
     ["notes-share", "Share"],
+    ["notes-voice-note", "Voice note"],
     ["notes-voice-playback", "Voice note"],
     ["notes-voice-transcribing", "Voice transcription"],
     ["notes-voice-transcript-review", "Review transcript"],

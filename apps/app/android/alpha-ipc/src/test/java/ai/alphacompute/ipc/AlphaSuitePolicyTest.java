@@ -2252,6 +2252,15 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(complete);
         assertEquals(3, complete.controls().size());
         String reviewOpener = playButton.replace("Play recording", "Review transcript").replace("b63c7", "b63c8");
+        String generateTranscript = reviewOpener.replace("Review transcript", "Generate transcript");
+        String retryTranscript = reviewOpener.replace("Review transcript", "Try again").replace("b63c8", "b63c9");
+        assertNotNull(ThinNotesObservation.offer(notes, fullDetail.replace(playButton, playButton + "," + generateTranscript)));
+        assertNotNull(ThinNotesObservation.offer(notes, fullDetail.replace(playButton, playButton + "," + retryTranscript)));
+        assertNull(ThinNotesObservation.offer(notes, detail.formatted(playButton + "," + generateTranscript + "," + retryTranscript)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(entry + "," + generateTranscript)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(entry + "," + retryTranscript)));
+        assertNull(ThinNotesObservation.offer(notes, detail.formatted(playButton + "," + generateTranscript.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, detail.formatted(playButton + "," + retryTranscript)));
         var staged = ThinNotesObservation.offer(notes, fullDetail.replace(playButton, playButton + "," + reviewOpener));
         assertNotNull(staged);
         assertEquals(List.of("Back to notes", "More", "Play recording", "Review transcript"),

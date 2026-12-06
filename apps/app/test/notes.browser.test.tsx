@@ -332,7 +332,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
 });
 
 // spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"; spec/app/notes/voice.md, "Story: Share the text of a saved voice note"; spec/app/notes/voice.md, "Story: Read and use the transcript"
-it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Read and use the transcript")', async () => {
+it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Read and use the transcript")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
@@ -353,7 +353,9 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   world.voice.noteTranscription = ({ noteId, recordingId, offsetMs }) => {
     expect({ noteId, recordingId }).toEqual({ noteId: reviewClip.noteId, recordingId: reviewClip.audioId });
     transcribedWindows.push(offsetMs);
-    return transcribedWindows.length === 1 ? stoppedTranscription.promise : retryTranscription.promise;
+    if (transcribedWindows.length === 1) return stoppedTranscription.promise;
+    if (transcribedWindows.length === 2) return retryTranscription.promise;
+    return Promise.resolve(transcribedWindows.length === 3 ? "" : transcriptWords);
   };
   const openPage = vi.spyOn(window, "open").mockReturnValue(null);
   onTestFinished(() => openPage.mockRestore());
@@ -608,7 +610,9 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   const retryTranscript = page.getByRole("button", { name: "Try again", exact: true });
   const reviewTranscript = page.getByRole("button", { name: "Review transcript", exact: true });
   const findReviewControl = (label: string) => read()?.offer?.controls.find((control) => control.label === label);
-  await generateTranscript.click();
+  const originalGenerate = findReviewControl("Generate transcript");
+  expect(originalGenerate).toMatchObject({ role: "button", id: expect.any(String) });
+  await pressNamed("Generate transcript");
   await expect.element(cancelTranscription).toBeEnabled();
   await expect.poll(() => transcribedWindows).toEqual([0]);
   expect(read()?.offer).toMatchObject({ layer: "notes-voice-transcribing", controls: [
@@ -622,7 +626,7 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   expect(retryTranscript.element().closest("section")).toBe(retainedPane);
   expect(read()?.offer?.layer).toBe("notes-voice-note");
   stoppedTranscription.resolve("An old private result stayed cancelled.");
-  await retryTranscript.click();
+  await pressNamed("Try again");
   await expect.element(cancelTranscription).toBeEnabled();
   await expect.poll(() => transcribedWindows).toEqual([0, 0]);
   expect(host.alphaThinScreen?.perform(oldTranscription)).toBe("refused");
@@ -712,8 +716,18 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   await expect.element(transcriptDialog).not.toBeInTheDocument();
   await expect.element(reviewTranscript).toBeEnabled();
   expect(page.getByRole("region", { name: reviewClip.title, exact: true }).element()).toBe(retainedPane);
+  await back.click();
+  await page.getByRole("button", { name: `Open ${reviewClip.title}`, exact: true }).click();
+  await expect.element(generateTranscript).toBeEnabled();
+  expect(host.alphaThinScreen?.perform(originalGenerate?.id ?? "")).toBe("refused");
+  await generateTranscript.click();
+  await expect.element(page.getByText("Transcription failed", { exact: true })).toBeVisible();
+  expect(transcribedWindows).toEqual([0, 0, 0]);
+  await pressNamed("Try again");
+  await expect.element(reviewTranscript).toBeEnabled();
+  expect(JSON.stringify(read())).not.toMatch(/private meeting|Private field recording|held-transcript/u);
   expect({ revision: world.notes.revision, mutations, transcribedWindows, playing: world.notes.playing, copied: world.settings.copied })
-    .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0, 0], playing: undefined, copied: [] });
+    .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0, 0, 0, 0], playing: undefined, copied: [] });
   await close();
 });
 

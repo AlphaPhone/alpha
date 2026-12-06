@@ -109,6 +109,11 @@ pure def openVoice(v: VoiceNote, note: int, revision: int, segments: int, heard:
 
 ### The phone transcribes all the audio not yet transcribed, one request at a time, shown or not, until the owner cancels or a transcription fails
 
+On a saved recording with playback stopped, Ask Alpha can press Generate
+transcript or Try again when the corresponding control is visible. A receipt
+requires the same note to show the new request in progress or its staged
+transcript ready to review. The recording and staged words stay on the phone.
+
 ```quint
 pure def canTranscribe(v: VoiceNote, by: Actor): bool =
   by == Phone and v.note > 0 and v.listen.status != R::Loading and v.heard < v.segments and not(v.deaf) and not(v.quiet)

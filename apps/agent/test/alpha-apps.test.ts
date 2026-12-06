@@ -1717,6 +1717,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Cancel transcription", transcribing)).toMatchObject(proposal({
           type: "screen_press", label: "Cancel transcription",
         }));
+        const readyVoiceNote = { displayed: [{ role: "button", label: "Generate transcript" }], reading: {
+          layer: "notes-voice-note", text: "Voice note",
+        } } as const;
+        expect(await ask("What is on this screen", readyVoiceNote)).toMatchObject({
+          text: "[answer] Voice note is open in Notes. I can see Generate transcript.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Generate transcript", readyVoiceNote)).toMatchObject(proposal({
+          type: "screen_press", label: "Generate transcript",
+        }));
 
         const stale = new SecretSwapSession().substituteText(phone);
         const mismatched = secretSwapSession.substituteText("+1 415 555 0109");

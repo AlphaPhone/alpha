@@ -45,7 +45,7 @@ import { Previous } from "./Previous.tsx";
 import { clock, dated, preview, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
-import { VoiceReview, copyTranscript, generateTranscript, pageOf, voicePlaybackRequest } from "./sides.vibe";
+import { VoiceReview, copyTranscript, generateTranscript, pageOf, voicePlaybackRequest, type TranscriptionRequest } from "./sides.vibe";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Alpha["runtime"];
@@ -871,6 +871,7 @@ function VoiceNote(props: NoteDetailProps) {
   const staged = useSyncExternalStore(review.subscribe, review.snapshot, review.snapshot);
   const moreRef = useRef<HTMLButtonElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
+  const transcriptionPress = useRef<{ button: HTMLButtonElement; before: VoiceNoteState; issued?: TranscriptionRequest }>(undefined);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
   const state = voice.state;
@@ -925,7 +926,6 @@ function VoiceNote(props: NoteDetailProps) {
   const canRecognize = device.canTranscribe && (native() || browserReady);
   const canTranscribe = canRecognize && audio && current && state.added === 0 && voice.can(transcribe, "Phone");
   const canRetry = canRecognize && audio && current && voice.can(retry, "Owner");
-  const generate = (again = false) => void runtime.runPromise(generateTranscript(state.note, state.revision, again));
   const canUseTranscript = current && note !== undefined && lines.length > 0 && voice.can(ask, "Owner");
   const copy = canUseTranscript ? () => void runtime.runPromise(copyTranscript({
     owner: state.owner, number: state.note, opened: state.opened,
@@ -945,6 +945,40 @@ function VoiceNote(props: NoteDetailProps) {
     && audio && canRecognize && canCancelTranscription && state.play.status === "Idle" && !state.review.showing
     && !state.sharing && !state.halting && !state.unconfirmed
     && state.writing.outcome !== "Sent" && state.handoff.status !== "Loading";
+  const offersTranscription = props.captureNotesReturn !== undefined && quiet && audio && !state.halting && !state.unconfirmed
+    && state.play.status === "Idle" && state.added === 0;
+  const generate = (button: HTMLButtonElement, again: boolean) => {
+    const press: NonNullable<typeof transcriptionPress.current> = { button, before: state };
+    transcriptionPress.current = press;
+    void runtime.runPromise(generateTranscript(state, again)).then((issued) => {
+      if (issued !== undefined) press.issued = issued;
+    }, () => undefined);
+  };
+  const bindStartTranscription = (button: HTMLButtonElement | null) => {
+    if (!button || !offersTranscription) return;
+    return thinScreenDestination(button, () => {
+      const pane = button.closest(`[data-alpha-thin-layer="${voiceNoteLayer}"]`);
+      const before = readVoice();
+      const previous = transcriptionPress.current;
+      if (!pane || before !== state || !sameClip(before) || review.snapshot() !== staged) return undefined;
+      return (anchor) => {
+        const press = transcriptionPress.current;
+        const issued = press?.issued;
+        const after = readVoice();
+        if (anchor !== pane || press === previous || press?.before !== before || press.button !== button || issued === undefined
+          || issued.owner !== before.owner || issued.note !== before.note || !sameClip(after)
+          || after.listen.ticket !== issued.ticket || after.asked !== issued.upTo || after.play !== before.play
+          || after.added !== before.added || after.sharing || after.review.showing) return false;
+        if (after.listen.status === "Loading") {
+          return pane.querySelector('button[aria-label="Cancel transcription"]:not([disabled])') !== null;
+        }
+        const preview = review.match(after);
+        const reviewButton = reviewButtonRef.current;
+        return after.listen.status === "Loaded" && after.heard === issued.upTo && preview !== undefined && preview !== staged
+          && reviewButton !== null && pane.contains(reviewButton) && !reviewButton.disabled;
+      };
+    }, state, "read", voiceNoteLayer);
+  };
   const bindCancelTranscription = (button: HTMLButtonElement | null) => {
     if (!button || !transcribing) return;
     return thinScreenDestination(button, () => {
@@ -1115,7 +1149,9 @@ function VoiceNote(props: NoteDetailProps) {
         choose={chooseDestination} canSave={!native() || runtime.runSync(NoteDocuments).available}
         screenClose={shareReturnLayer ? { layer: shareLayer, returnLayer: shareReturnLayer, bind: bindCloseVoiceShare } : undefined}
         restore={() => moreRef.current?.focus({ preventScroll: true })} />
-      {canTranscribe && <Button className="mt-4" variant="secondary" onClick={() => generate()}>Generate transcript</Button>}
+      {canTranscribe && <Button ref={offersTranscription ? bindStartTranscription : undefined}
+        data-alpha-thin-control={offersTranscription ? voiceTranscribingLayer : undefined}
+        className="mt-4" variant="secondary" onClick={(event) => generate(event.currentTarget, false)}>Generate transcript</Button>}
       {state.listen.status === "Loading" && <div className="mt-4 flex items-center gap-2">
         <Spinner label={native() ? "Transcribing on this phone" : "Transcribing on this computer"} />
         <span className="text-sm text-muted-foreground">Transcribing…</span>
@@ -1124,7 +1160,15 @@ function VoiceNote(props: NoteDetailProps) {
           variant="ghost" size="sm" aria-label="Cancel transcription" onClick={cancelTranscription}>Cancel</Button>}
       </div>}
       {state.deaf && <Alert variant="warn" className="mt-4">Transcription failed</Alert>}
-      {canRetry && <Button ref={retryRef} className="mt-4" variant="secondary" onClick={() => generate(true)}>Try again</Button>}
+      {canRetry && <Button ref={(button) => {
+        retryRef.current = button;
+        const cleanup = offersTranscription ? bindStartTranscription(button) : undefined;
+        return () => {
+          cleanup?.();
+          if (retryRef.current === button) retryRef.current = null;
+        };
+      }} data-alpha-thin-control={offersTranscription ? voiceTranscribingLayer : undefined}
+        className="mt-4" variant="secondary" onClick={(event) => generate(event.currentTarget, true)}>Try again</Button>}
       {canShowReview && <Button ref={bindTranscriptReview} data-alpha-thin-control={openReview ? voiceTranscriptLayer : undefined}
         className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, From.owner)}>Review transcript</Button>}
       {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
