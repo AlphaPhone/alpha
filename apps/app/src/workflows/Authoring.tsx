@@ -45,7 +45,19 @@ const draftStamp = (state: Builder) => `${draftScope(state)}/${state.draft.base}
 const confirmsDraftEdit = (before: Builder, after: Builder) => after.open && !after.review.showing
   && draftScope(after) === draftScope(before) && after.draft.edits === before.draft.edits + 1;
 
-function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd }: {
+interface ComposeStepDraft {
+  readonly source: number;
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly revision: number;
+}
+
+interface StepScreen {
+  readonly current: () => boolean;
+  readonly bindCompose: (button: HTMLButtonElement, draft: ComposeStepDraft) => () => void;
+}
+
+function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
   options: readonly DraftOperation[];
   prior: readonly { id: number }[];
   notes: readonly { id: string; title: string }[] | undefined;
@@ -58,6 +70,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   zone: string;
   runDay: boolean;
   onAdd: (operation: DraftOperation, source: number, text: string, suffix: string, selected: readonly string[], runDays?: number) => Promise<boolean>;
+  screen?: StepScreen;
 }) {
   const [operation, setOperation] = useState<DraftOperation>("supplied_text");
   const [source, setSource] = useState(0);
@@ -67,6 +80,9 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const [rejected, setRejected] = useState(false);
   const [relative, setRelative] = useState(false);
   const [days, setDays] = useState("1");
+  const [revision, setRevision] = useState(0);
+  const stepForm = useRef<HTMLFormElement>(null);
+  const revised = () => setRevision((current) => current + 1);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
   const from = prior.find((step) => step.id === source) ?? prior.at(-1);
@@ -86,31 +102,51 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       setText("");
       setSuffix("");
       setChoices([]);
+      revised();
     }
     return added;
   };
   const suppliedText = selected === "supplied_text";
+  const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
+  const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
+    && text === "" && suffix === "" && choices.length === 0;
+  const chooseStep = (value: string) => {
+    const chosen = options.find((item) => item === value);
+    if (chosen === undefined || chosen === selected) return;
+    setOperation(chosen);
+    setRejected(false);
+    setText("");
+    setSuffix("");
+    setChoices([]);
+    revised();
+  };
+  const bindStep = (button: HTMLButtonElement | null) => {
+    if (!button || !screen || !offersStep) return;
+    return bindScreenFill(button, (value) => {
+      const form = stepForm.current;
+      const chosen = options.find((item) => (item === "compose_draft" || item === "supplied_text") && titles[item] === value);
+      if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
+        || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
+      return {
+        apply: () => chooseStep(chosen),
+        confirmed: () => stepForm.current === form && form.contains(button) && screen.current()
+          && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
+      };
+    });
+  };
   return (
-    <form className="flex flex-col gap-3" onSubmit={(event) => {
+    <form ref={stepForm} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
       void submit();
     }}>
       <label className="grid gap-1 text-sm">Step
-        <Select value={selected} onValueChange={(value) => {
-          const chosen = options.find((item) => item === value);
-          if (chosen === undefined || chosen === selected) return;
-          setOperation(chosen);
-          setRejected(false);
-          setText("");
-          setSuffix("");
-          setChoices([]);
-        }}>
-          <SelectTrigger aria-label="Step" />
+        <Select value={selected} onValueChange={chooseStep}>
+          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined} />
           <SelectContent>{options.map((item) => <SelectItem key={item} value={item}>{titles[item]}</SelectItem>)}</SelectContent>
         </Select>
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
-        <Select value={String(from?.id ?? "")} onValueChange={(id) => setSource(Number(id))}>
+        <Select value={String(from?.id ?? "")} onValueChange={(id) => { setSource(Number(id)); revised(); }}>
           <SelectTrigger aria-label="Input from" />
           <SelectContent>{prior.map((step, index) => <SelectItem key={step.id} value={String(step.id)}>Step {index + 1}</SelectItem>)}</SelectContent>
         </Select>
@@ -162,20 +198,23 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
         </fieldset>
       ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
         : <label className="grid gap-1 text-sm">{selected === "compose_draft" ? "Prefix" : selected === "model_draft" ? "Instructions" : selected === "save_note" ? "Note title" : selected === "app_notification" ? "Notification title" : "Text"}
-          <Textarea data-alpha-thin-control={suppliedText ? "" : undefined} value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000} onChange={(event) => setText(event.currentTarget.value)} />
+          <Textarea data-alpha-thin-control={suppliedText || compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
+            value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000}
+            onChange={(event) => { setText(event.currentTarget.value); revised(); }} />
         </label>}
       {selected === "compose_draft" && <label className="grid gap-1 text-sm">Suffix
-        <Input value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => setSuffix(event.currentTarget.value)} />
+        <Input data-alpha-thin-control={compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
+          value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => { setSuffix(event.currentTarget.value); revised(); }} />
       </label>}
       {rejected && <Alert variant="warn" role="status">{calendar
         ? "Pick calendars · max 7 days"
         : "Invalid step inputs"}</Alert>}
       <Button type="submit" variant="secondary" disabled={missing || (!first && from === undefined)}
-        data-alpha-thin-control={suppliedText ? "" : undefined}
+        data-alpha-thin-control={suppliedText ? "" : compose ? "workflows-step-draft" : undefined}
         ref={suppliedText ? (element) => element ? thinScreenConfirmation(element, JSON.stringify([prior.length, text]), async (press) => {
           let added: Promise<boolean> | undefined;
           return press(() => { added = submit(); }) && (await added) === true;
-        }) : undefined : undefined}>
+        }) : undefined : screen && compose ? (element) => element ? screen.bindCompose(element, compose) : undefined : undefined}>
         <Plus aria-hidden />Add step
       </Button>
     </form>
@@ -191,6 +230,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const draft = useSyncExternalStore(draftWords.subscribe, draftWords.snapshot, draftWords.snapshot);
   const [prompt, setPrompt] = useState("");
   const builderRef = useRef<HTMLElement>(null);
+  const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
   const state = builder.state;
   const model = generate.state;
@@ -231,6 +271,34 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
   const thinSchedule = mayOfferPrompt && state.schedules;
   const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+  const stepScreen: StepScreen | undefined = mayOfferPrompt ? {
+    current: () => {
+      const current = readBuilder();
+      return draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
+    },
+    bindCompose: (button, contents) => thinScreenDestination(button, () => {
+      const before = readBuilder();
+      const builderElement = builderRef.current;
+      const list = stepsRef.current;
+      const form = button.form;
+      if (!builderElement || !form || !builderElement.contains(form) || !list || list.children.length !== before.steps.length
+        || form.dataset.alphaDraftRevision !== String(contents.revision) || draftStamp(before) !== draftRevision
+        || !unlocked(before) || before.review.showing) return undefined;
+      const source = runtime.runSync(draftWords.view()).steps[before.steps.findIndex(({ id }) => id === contents.source)]?.id;
+      if (source === undefined) return undefined;
+      return (anchor) => {
+        const after = readBuilder();
+        const added = after.steps.at(-1);
+        const appended = runtime.runSync(draftWords.view()).steps.at(-1);
+        return anchor.contains(builderElement) && builderRef.current === builderElement && stepsRef.current === list
+          && confirmsDraftEdit(before, after) && after.steps.length === before.steps.length + 1
+          && added?.op === "ComposeDraft" && added.id === before.next && added.source === contents.source
+          && appended?.operation === "compose_draft" && appended.source === source
+          && appended.prefix === contents.prefix && appended.suffix === contents.suffix
+          && list.children.length === after.steps.length && list.lastElementChild?.textContent === titles.compose_draft;
+      };
+    }, `${draftRevision}/${contents.source}/${contents.revision}`),
+  } : undefined;
   const bindPreset = (button: HTMLButtonElement | null, preset: Preset) => {
     if (button === null) return;
     return thinScreenDestination(button, () => {
@@ -283,10 +351,10 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
       <label className="grid gap-1 text-sm">Name
         <Input data-alpha-thin-control="" disabled={!canRename} value={draft.name} maxLength={maxName} onChange={(event) => void runtime.runPromiseExit(renameDraft(event.currentTarget.value))} />
       </label>
-      <ol aria-label="Workflow steps" className="divide-y divide-border">
+      <ol ref={stepsRef} aria-label="Workflow steps" className="divide-y divide-border">
         {draft.steps.map((step) => <li key={step.id} className="py-2">{titles[step.operation]}</li>)}
       </ol>
-      {editable && <StepInput options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources}
+      {editable && <StepInput options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
         notes={choices?.tag === "SelectedNotes" ? choices.rows : undefined}
         calendars={choices?.tag === "CalendarRange" ? choices.rows : undefined}
         calendarAccess={state.access.grant === "Granted" || state.access.grant === "Limited"}
