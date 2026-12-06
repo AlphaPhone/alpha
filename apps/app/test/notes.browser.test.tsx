@@ -1,13 +1,15 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
 import { describeScreen, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
-import { closeAll, coverLifted, later, only, openOver } from "./alpha.tsx";
+import { closeAll, coverLifted, later, only, openOver, until } from "./alpha.tsx";
 import { developedRecording, note } from "./fakes/notes.ts";
-import { scene, services } from "./fakes/scene.ts";
-import { textReview } from "./fakes/text-review.ts";
+import { holdHomeRole, scene, services } from "./fakes/scene.ts";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import "../src/main.css";
 
@@ -52,6 +54,74 @@ it('Keeps the exact checklist Add item review in the mounted Notes editor (spec/
   await add.click();
   await expect.element(next).toHaveValue("");
   await expect.element(page.getByRole("textbox", { name: "Item", exact: true }).last()).toHaveValue(item);
+  await close();
+});
+
+it('Works Launcher voice transcription (spec/app/notes/voice.md, "Story: Read and use the transcript")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const noteId = "launcher-voice";
+  const audioId = "launcher-voice-audio";
+  const title = "Launcher recording";
+  const durationMs = 4_000;
+  const review = textReview(world.notes.owner, "generate-launcher-transcript", { type: "screen_press", label: "Generate transcript" });
+  world.telephony.textReview = review;
+  world.notes.notes.unshift(note(noteId, title, "", world.now, { kind: "voice", data: { audioId, durationMs, segments: [{ durationMs }] } }));
+  world.notes.audio.set(audioId, { noteId, durationMs });
+  const held = Promise.withResolvers<string>();
+  const words = "The private rehearsal starts at noon.";
+  let requests = 0;
+  world.voice.noteTranscription = () => ++requests === 1 ? Promise.resolve("") : held.promise;
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const noteRegion = page.getByRole("region", { name: title, exact: true });
+  const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const askToPress = async (label: "Generate transcript" | "Try again" | "Cancel transcription", id: string) => {
+    const open = ask.getByRole("button", { name: "Open conversation", exact: true });
+    if (open.query() !== null) await open.click();
+    await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Working on this recording."];
+    world.ask.nextActions = () => {
+      if (id === review.proposal.id) return bindDirect(world, review);
+      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await ask.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+      expect.objectContaining({ role: "button", label }),
+    ]));
+    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(words);
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  };
+  await expect.element(noteRegion.getByRole("button", { name: "Generate transcript", exact: true })).toBeEnabled();
+  const mounted = noteRegion.element();
+  const revision = world.notes.revision;
+  await askToPress("Generate transcript", review.proposal.id);
+  await expect.poll(async () => {
+    await later(alpha, 150);
+    return { requests, claims: review.claims };
+  }).toEqual({ requests: 1, claims: [review.proposal.id] });
+  await expect.element(noteRegion.getByText("Transcription failed", { exact: true })).toBeVisible();
+  await later(alpha, 300);
+  expect(review.receipts).not.toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "applied" }));
+  await askToPress("Try again", "retry-launcher-transcript");
+  await expect.element(noteRegion.getByRole("button", { name: "Cancel transcription", exact: true })).toBeEnabled();
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "retry-launcher-transcript", outcome: "applied" }));
+  await askToPress("Cancel transcription", "cancel-launcher-transcript");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "cancel-launcher-transcript", outcome: "applied" }));
+  await expect.element(noteRegion.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
+  held.resolve(words);
+  expect(noteRegion.element()).toBe(mounted);
+  await expect.element(noteRegion.getByRole("button", { name: "Review transcript", exact: true })).not.toBeInTheDocument();
+  expect({ requests, revision: world.notes.revision }).toEqual({ requests: 2, revision });
   await close();
 });
 

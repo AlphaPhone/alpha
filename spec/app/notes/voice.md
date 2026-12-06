@@ -112,7 +112,8 @@ pure def openVoice(v: VoiceNote, note: int, revision: int, segments: int, heard:
 On a saved recording with playback stopped, Ask Alpha can press Generate
 transcript or Try again when the corresponding control is visible. A receipt
 requires the same note to show the new request in progress or its staged
-transcript ready to review. The recording and staged words stay on the phone.
+transcript ready to review. The embedded Notes view and the Notes APK both
+require this confirmation. The recording and staged words stay on the phone.
 
 ```quint
 pure def canTranscribe(v: VoiceNote, by: Actor): bool =
