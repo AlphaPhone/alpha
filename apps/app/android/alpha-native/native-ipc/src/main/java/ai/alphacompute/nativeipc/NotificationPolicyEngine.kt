@@ -15,7 +15,7 @@ class NotificationPolicyEngine(
 ) {
     companion object {
         /** Minimum RAM threshold in GB for running local Gemma 4 E2B summarization smoothly. */
-        const val MIN_LOCAL_MODEL_RAM_GB = 8.0
+        const val MIN_LOCAL_MODEL_RAM_GB = 7.0
 
         /** Android 16/17 NotificationAssistant adjustment key for shade summaries. */
         const val KEY_SUMMARIZATION = "key_summarization"
@@ -30,7 +30,7 @@ class NotificationPolicyEngine(
             return ((gb * 10.0).roundToInt() / 10.0).coerceAtLeast(0.5)
         }
 
-        /** Whether [ramGb] meets the 8 GB RAM guardrail for local Gemma 4 E2B inference. */
+        /** Whether [ramGb] meets [MIN_LOCAL_MODEL_RAM_GB] for local Gemma 4 E2B inference. */
         fun meetsLocalModelRamGuardrail(ramGb: Double): Boolean = ramGb >= MIN_LOCAL_MODEL_RAM_GB
 
         fun defaultFallbackApps(): List<InstalledAppDescriptor> = listOf(
@@ -52,7 +52,7 @@ class NotificationPolicyEngine(
 
     init {
         val meetsGuardrail = meetsLocalModelRamGuardrail(deviceRamGb)
-        val defaultMode = if (meetsGuardrail) NotificationSummaryMode.HYBRID else NotificationSummaryMode.HYBRID
+        val defaultMode = if (meetsGuardrail) NotificationSummaryMode.HYBRID else NotificationSummaryMode.CLOUD_ONLY
         val savedShade = prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)
         val savedBundles = prefs.getBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true)
         val savedModeRaw = prefs.getString(SettingsPreferenceStore.KEY_SUMMARY_MODE, defaultMode.id)
