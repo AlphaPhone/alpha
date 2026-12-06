@@ -244,6 +244,16 @@ Reopening it showed the same finished run and output.
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
 
+With signed Core and Messages from `d3fadf1b8a`, **Press New message**
+opened the standalone draft while SMS read, SMS send and Contacts read
+access were all denied. The renderer showed the draft and Core reported
+that it could not confirm the open. **Fill To with 415-555-0139** put that exact
+synthetic text in the visible **To** field. Core replied **Done.** after the
+field was confirmed. The draft kept the number as uncommitted search text.
+The newer readback for **New message** waits for the protected local draft
+and the actual **To** field. Its mounted journey holds the storage answer
+past the original deadline and confirms the first press when the field opens.
+
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
 explicit offer and a handler that checks the current view. Google Play also
