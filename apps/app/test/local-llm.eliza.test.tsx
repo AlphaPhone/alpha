@@ -1262,6 +1262,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           data: ownerApproval ? { approvalRequired: true, awaitingUserInput: true }
             : { proposalId: expect.any(String), state: "pending", executed: false, awaitingDeviceExecution: true },
         }]);
+        if (ownerApproval) {
+          expect(reply.actionResults?.[0]?.data).not.toMatchObject({ awaitingDeviceExecution: true });
+          expect(reply.actionResults?.[0]?.data).not.toMatchObject({ executed: true });
+        }
         if (!ownerApproval) requestMessageIds.push(reply.userMessageId);
       }
       expect(fs.existsSync(path.join(stateDir, "phone-shaped-uuid-used"))).toBe(true);
@@ -1270,11 +1274,15 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(listed.status).toBe(200);
       const { proposals } = Schema.decodeUnknownSync(Schema.Struct({ proposals: Schema.Array(Schema.Unknown) }))(listed.body);
       const directRequests = exactScreenRequests.filter((request) => !("ownerApproval" in request && request.ownerApproval));
-      expect(proposals).toHaveLength(directRequests.length);
+      expect(proposals).toHaveLength(exactScreenRequests.length);
       expect(proposals).toEqual(expect.arrayContaining(directRequests.map(({ operation }, index) => expect.objectContaining({
         state: "pending", id: expect.any(String), digest: expect.any(String),
         payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }),
       }))));
+      expect(proposals).toEqual(expect.arrayContaining([expect.objectContaining({
+        id: expect.any(String), digest: expect.any(String),
+        payload: expect.objectContaining({ operation: { type: "screen_press", label: "Save workflow" }, installationId: agentId, enrollmentId }),
+      })]));
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>
         agentCall(agent, "POST", "/api/alpha-control/observe", {
