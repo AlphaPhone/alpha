@@ -142,11 +142,11 @@ it('Closes the exact file details from its Ask Alpha dock (spec/app/files/previe
     await expect.element(details).not.toBeInTheDocument();
     await expect.element(preview.getByText(content, { exact: true })).toBeVisible();
     expect([portal.isConnected, preview.element() === opened, world.files.calls.slice(providerCalls)]).toEqual([false, true, []]);
-    const screen = world.ask.metadata.at(-1)?.screen;
-    expect(screen).toMatchObject({ view: "files", layer: "File details", controls: [
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "files", layer: "File details", controls: [
       expect.objectContaining({ label: "Close details", role: "button" }),
-    ] });
-    for (const privateValue of ["notes.txt", content, "Internal storage", "Documents", "Message Alpha"]) expect(JSON.stringify(screen)).not.toContain(privateValue);
+    ] } });
+    for (const privateValue of ["notes.txt", content, "Internal storage", "Documents", "Message Alpha"]) expect(JSON.stringify(metadata)).not.toContain(privateValue);
   } finally {
     await closeAll();
   }
