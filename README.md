@@ -269,6 +269,10 @@ Reopening the fixture showed the original item and the one approved
 addition, with **New item** blank. The same two items remained after
 restarting Notes.
 
+With signed Core from `a205cfd067` and Notes from `32ee781ce6`, **Press
+Close share** dismissed the owner-opened Share dialog and restored the same
+Note actions menu on the same saved checklist. Core confirmed the press.
+
 With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
