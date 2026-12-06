@@ -9,6 +9,7 @@ import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { type Shell, enabled } from "../../gen/app__shell.ts";
 import { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
+import { liveCall } from "../../gen/app__phone.ts";
 import { type Messages as MessagesState, addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, removing, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { Machine as MessagesMachine, canSearch, canSearchAsked } from "../../gen/app__messages.effect.vibe";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
@@ -1278,7 +1279,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
         const draft = readNewDraft();
         return sameDraft(live) && live.newDraft.recipient === 0 && live.newDraft.picking === fresh.picking
           && draft.revision === fresh.revision && draft.body === "" && isUnaddressedTextDraft(draft)
-          && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
+          && !liveCall(runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())));
       };
       if (value.trim() === "" || value.length > field.maxLength || !ready()) return undefined;
       let saved = false;

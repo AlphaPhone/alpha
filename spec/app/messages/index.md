@@ -972,6 +972,9 @@ or picture, Ask Alpha can offer to fill Message with reviewed single-line
 text. The owner reviews the exact text before it is saved. The same New
 draft displays the kept text and stays unaddressed. Its earlier offer
 expires if the owner edits the draft or To, or leaves the visit.
+The edit writes only the local draft and leaves focus in place. It can be
+offered when the call state is unknown. A call reported live retires the
+offer before the draft write.
 
 ```quint
 pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int): bool =

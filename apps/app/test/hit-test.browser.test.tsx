@@ -2692,11 +2692,12 @@ describe("Browser hit-test", () => {
   it('Saves a reviewed New message body (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     const messages = { ...scene(), phone: true, image: true };
     messages.telephony.sms = "denied";
+    messages.telephony.callStateKnown = false;
     const reads: unknown[] = [];
     const world = fakeWorld(messages, { nativePlugins: { AlphaLegacyMessagesDraft: () => ({
       presence: (options: unknown) => { reads.push(options); return Promise.resolve({ status: "absent" }); },
     }) } });
-    const { close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    const { alpha, close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
     try {
       const opening = page.getByRole("button", { name: "New message", exact: true });
       const to = page.getByRole("textbox", { name: "To", exact: true });
@@ -2712,6 +2713,7 @@ describe("Browser hit-test", () => {
       await expect.element(body).toHaveValue("");
       await expect.element(to).toHaveValue("");
       expect(reads).toEqual([{ threadId: null }]);
+      await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "CallUnknown");
       await expect.poll(bodyId).not.toBe("");
       expect(thinOffer()?.controls.find(({ label }) => label === "Message")).toMatchObject({ role: "field", consequence: "destructive" });
       const stale = bodyId();
@@ -2734,6 +2736,21 @@ describe("Browser hit-test", () => {
       await leaveDraft();
       await actThin("New message");
       await expect.element(to).toHaveValue("");
+      await expect.element(body).toHaveValue("");
+      const beforeCall = bodyId();
+      expect(beforeCall).not.toBe("");
+      messages.telephony.callStateKnown = true;
+      messages.telephony.emergency = true;
+      messages.telephony.live = [{ id: "draft-call-fixture", state: "active", connectedAt: messages.now }];
+      messages.telephony.report();
+      await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "MaybeEmergencyCall");
+      expect(thinBridge()?.perform(beforeCall, "Do not write while a call is live", true)).toBe("refused");
+      expect(bodyId()).toBe("");
+      expect(messages.secrets.get(slot)).toBe(before);
+      messages.telephony.live = [];
+      messages.telephony.callStateKnown = false;
+      messages.telephony.report();
+      await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "CallUnknown");
       await expect.element(body).toHaveValue("");
       const field = body.element();
       const focus = document.activeElement;

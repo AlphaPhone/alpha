@@ -65,7 +65,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   const editable = !newDraftHeld(state, revision);
   const hasContent = Boolean(body.trim()) || draft.pictures.length > 0;
   const saved = saveStatus === undefined && draft.revision === revision && body === draft.body;
-  const thinBody = screenBody !== undefined && saved && editable && phone.state.clear && !phone.state.live;
+  const thinBody = screenBody !== undefined && saved && editable && !phone.state.live;
   const sending = state.newSend.revision === revision && busy(state.outgoing);
   const checking = state.newSend.revision === revision && uncertain(state.outgoing);
   const supportedSend = runtime.runSync(supported(addresses.length, draft.pictures.length));
