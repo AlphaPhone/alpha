@@ -545,6 +545,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   const stoppedTranscription = Promise.withResolvers<string>();
   const playingTranscription = Promise.withResolvers<string>();
   const finishingTranscription = Promise.withResolvers<string>();
+  const pendingReadbackTranscription = Promise.withResolvers<string>();
   const retryTranscription = Promise.withResolvers<string>();
   const transcribedWindows: number[] = [];
   world.notes.notes.unshift(note(reviewClip.noteId, reviewClip.title, "", world.now, {
@@ -557,8 +558,9 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
     if (transcribedWindows.length === 1) return stoppedTranscription.promise;
     if (transcribedWindows.length === 2) return playingTranscription.promise;
     if (transcribedWindows.length === 3) return finishingTranscription.promise;
-    if (transcribedWindows.length === 4) return retryTranscription.promise;
-    return Promise.resolve(transcribedWindows.length === 5 ? "" : transcriptWords);
+    if (transcribedWindows.length === 4) return pendingReadbackTranscription.promise;
+    if (transcribedWindows.length === 5) return retryTranscription.promise;
+    return Promise.resolve(transcribedWindows.length === 6 ? "" : transcriptWords);
   };
   const openPage = vi.spyOn(window, "open").mockReturnValue(null);
   onTestFinished(() => openPage.mockRestore());
@@ -863,6 +865,27 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await retryTranscript.click();
   await expect.element(cancelTranscription).toBeEnabled();
   await expect.poll(() => transcribedWindows).toEqual([0, 0, 0, 0]);
+  await playReviewClip.click();
+  await expect.poll(() => world.notes.playing).toEqual({ audioId: reviewClip.audioId, noteId: reviewClip.noteId, offsetMs: 0 });
+  const renderAfterFinish = retainedPane.ownerDocument.createElement("style");
+  renderAfterFinish.textContent = '[data-test-cancel-readback][data-alpha-thin-layer="notes-voice-playback"] { display: none !important; }';
+  retainedPane.setAttribute("data-test-cancel-readback", "");
+  retainedPane.ownerDocument.head.append(renderAfterFinish);
+  try {
+    const cancellation = findReviewControl("Cancel transcription")?.id ?? "";
+    expect(host.alphaThinScreen?.perform(cancellation)).toBe("pending");
+    world.notes.endPlaying?.();
+    await expect.poll(() => host.alphaThinScreen?.status(cancellation)).toBe("applied");
+  } finally {
+    renderAfterFinish.remove();
+    retainedPane.removeAttribute("data-test-cancel-readback");
+  }
+  await expect.element(playReviewClip).toBeEnabled();
+  await expect.element(retryTranscript).toBeEnabled();
+  pendingReadbackTranscription.resolve("A cancelled result during playback completion stayed private.");
+  await retryTranscript.click();
+  await expect.element(cancelTranscription).toBeEnabled();
+  await expect.poll(() => transcribedWindows).toEqual([0, 0, 0, 0, 0]);
   await expect.element(reviewTranscript).not.toBeInTheDocument();
   retryTranscription.resolve(transcriptWords);
   await expect.element(reviewTranscript).toBeEnabled();
@@ -955,12 +978,12 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   expect(host.alphaThinScreen?.perform(originalGenerate?.id ?? "")).toBe("refused");
   await generateTranscript.click();
   await expect.element(page.getByText("Transcription failed", { exact: true })).toBeVisible();
-  expect(transcribedWindows).toEqual([0, 0, 0, 0, 0]);
+  expect(transcribedWindows).toEqual([0, 0, 0, 0, 0, 0]);
   await pressNamed("Try again");
   await expect.element(reviewTranscript).toBeEnabled();
   expect(JSON.stringify(read())).not.toMatch(/private meeting|Private field recording|held-transcript/u);
   expect({ revision: world.notes.revision, mutations, transcribedWindows, playing: world.notes.playing, copied: world.settings.copied })
-    .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0, 0, 0, 0, 0, 0], playing: undefined, copied: [] });
+    .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0, 0, 0, 0, 0, 0, 0], playing: undefined, copied: [] });
   await close();
 });
 
