@@ -86,6 +86,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -585,25 +586,31 @@ private fun NoteEditorScreen(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NoteTint.entries.forEach { tintOption ->
+                            val control = NotesScreenControl.Tint(tintOption)
                             val swatch = resolveTintColor(tintOption)
-                            val selected = note.tint == tintOption
+                            val chosen = note.tint == tintOption
                             Box(
                                 modifier = Modifier
                                     .size(26.dp)
                                     .clip(CircleShape)
                                     .background(swatch)
                                     .border(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        width = if (chosen) 2.dp else 1.dp,
+                                        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                                         shape = CircleShape,
                                     )
-                                    .clickable { onSetTint(tintOption) },
+                                    .clickable { onSetTint(tintOption) }
+                                    .semantics {
+                                        contentDescription = control.label
+                                        selected = chosen
+                                    }
+                                    .onGloballyPositioned { onControlPlaced(control, it) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (selected) {
+                                if (chosen) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
-                                        contentDescription = tintOption.label,
+                                        contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(14.dp),
                                     )

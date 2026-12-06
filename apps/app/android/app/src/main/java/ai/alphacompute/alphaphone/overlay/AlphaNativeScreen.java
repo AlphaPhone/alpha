@@ -47,6 +47,7 @@ final class AlphaNativeScreen {
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
+    private static final int NATIVE_NOTES_CONTROL_LIMIT = 20;
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
@@ -65,7 +66,9 @@ final class AlphaNativeScreen {
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
                     new Control("button", "Back"), new Control("button", "More options"),
                     new Control("button", "Pin note"), new Control("button", "Unpin note"),
-                    new Control("button", "Add checklist"), new Control("button", "List item")))),
+                    new Control("button", "Add checklist"), new Control("button", "List item"),
+                    new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
+                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
         new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
                 "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "Contact")),
@@ -125,7 +128,8 @@ final class AlphaNativeScreen {
 
         @SuppressWarnings("deprecation")
         static Offer parse(Target target, List<DirectAction> actions, long generation) {
-            if (actions == null || actions.isEmpty() || actions.size() > 16) return null;
+            int controlLimit = NATIVE_NOTES.equals(app.activity().getPackageName()) ? NATIVE_NOTES_CONTROL_LIMIT : 16;
+            if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
             App app = target.app();
             ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
             if (thin != null) return thinWeb(app, thin, actions, generation);

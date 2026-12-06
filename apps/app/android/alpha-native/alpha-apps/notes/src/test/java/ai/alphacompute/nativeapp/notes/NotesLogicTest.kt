@@ -247,7 +247,8 @@ class NotesLogicTest {
         val store = createStore(persistence)
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
-        val frames = NotesScreenFrames()
+        var drawTint = false
+        val frames = NotesScreenFrames { state, control -> drawTint && state.editingNote?.tint == control.tint }
         var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE)
         fun frame() = frames.capture(store.uiState.value, placed)
         fun offer() = actions.offer(assistant, frame())
@@ -286,6 +287,22 @@ class NotesLogicTest {
         assertTrue(perform(titled.id("Note"), ScreenInput.Fill(body)))
         val saved = persistence.loadAll().single { it.id == noteId }
         assertEquals("Prototype note" to body, saved.title to saved.body)
+
+        val sage = NotesScreenControl.Tint(NoteTint.SAGE)
+        val mist = NotesScreenControl.Tint(NoteTint.MIST)
+        val otherNotes = persistence.loadAll().filterNot { it.id == noteId }
+        placed = setOf(sage, mist)
+        val colors = requireNotNull(offer())
+        assertEquals(setOf(sage.label, mist.label), colors.targets.map { it.label }.toSet())
+        assertNull(actions.perform(assistant, frame(), colors.id(sage.label), ScreenInput.Press))
+        assertEquals(NoteTint.SAGE, persistence.loadAll().single { it.id == noteId }.tint)
+        assertFalse(perform(colors.id(mist.label), ScreenInput.Press))
+        drawTint = true
+        val afterSage = requireNotNull(offer())
+        assertEquals(listOf(mist.label), afterSage.targets.map { it.label })
+        assertTrue(perform(afterSage.id(mist.label), ScreenInput.Press))
+        assertEquals(NoteTint.MIST, persistence.loadAll().single { it.id == noteId }.tint)
+        assertEquals(otherNotes, persistence.loadAll().filterNot { it.id == noteId })
 
         placed = setOf(NotesScreenControl.PIN, NotesScreenControl.CHECKLIST)
         val editorActions = requireNotNull(offer())

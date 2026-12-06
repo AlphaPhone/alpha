@@ -16,15 +16,19 @@ internal sealed interface NotesScreenControl {
     data object PIN : NotesScreenControl
     data object CHECKLIST : Fixed("Add checklist")
     data object ADD_ITEM : Fixed("List item")
+    data class Tint(val tint: NoteTint) : Fixed("${tint.label} tint")
     data class ChecklistField(val itemId: String) : NotesScreenControl
 }
 
 class NotesScreenFrame internal constructor(
     internal val state: NotesUiState,
     internal val visible: Set<NotesScreenControl>,
+    internal val confirmsTint: suspend (NotesUiState, NotesScreenControl.Tint) -> Boolean,
 )
 
-internal class NotesScreenFrames {
+internal class NotesScreenFrames(
+    private val confirmsTint: suspend (NotesUiState, NotesScreenControl.Tint) -> Boolean = { _, _ -> false },
+) {
     private var current: NotesScreenFrame? = null
     private val covers = mutableSetOf<Any>()
 
@@ -37,7 +41,7 @@ internal class NotesScreenFrames {
         if (state == null || covers.isNotEmpty()) {
             current = null
         } else if (current?.state !== state || current?.visible != visible) {
-            current = NotesScreenFrame(state, visible)
+            current = NotesScreenFrame(state, visible, confirmsTint)
         }
         return current
     }
@@ -111,7 +115,18 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 }
             }
         }
-        return controls.take(16).takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
+        val tints = NoteTint.entries.mapNotNull { tint ->
+            val control = NotesScreenControl.Tint(tint)
+            if (control !in visible || tint == note.tint) null
+            else ScreenControl.Button(control.label) {
+                if (runCatching { setNoteTint(note.id, tint) }.isFailure) return@Button null
+                val updated = uiState.value
+                val shown = updated.editingNote
+                if (shown?.id != note.id || shown.tint != tint) false
+                else if (frame.confirmsTint(updated, control)) true else null
+            }
+        }
+        return (controls.take(16) + tints).takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
     }
     val controls = buildList {
         add(ScreenControl.Field(NOTES_SEARCH_LABEL) { value ->

@@ -21,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
@@ -31,9 +33,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private lateinit var database: AlphaNotesDatabase
     private lateinit var store: NotesStore
     private var isActivityResumed by mutableStateOf(false)
-    private var displayedNotes: NotesUiState? = null
+    private val displayedNotes = MutableStateFlow<NotesUiState?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
-    private val screenFrames = NotesScreenFrames()
+    private val screenFrames = NotesScreenFrames { expected, control ->
+        val drawn = displayedNotes.first { it === expected || store.uiState.value !== expected }
+        drawn === expected && currentScreen()?.visible?.contains(control) == true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,7 +98,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onAppendAlphaAnalysis = store::appendAnalysisToNote,
                 )
                 SideEffect {
-                    displayedNotes = uiState
+                    displayedNotes.value = uiState
                     currentScreen()
                 }
             }
@@ -136,7 +141,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun currentScreen(): NotesScreenFrame? {
-        val state = displayedNotes?.takeIf { it === store.uiState.value }
+        val state = displayedNotes.value?.takeIf { it === store.uiState.value }
         placedControls.entries.removeAll { (control, placed) ->
             control is NotesScreenControl.ChecklistField && !placed.coordinates.isAttached
         }
