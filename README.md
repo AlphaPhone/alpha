@@ -128,8 +128,14 @@ enabled. Send `Press Edit address`, `Fill Address with Alpha Address Fixture`,
 address field after each change and the original tab when the editor closes.
 
 Browser Find offers its search field and Close. The pinned Android bridge
-reports match positions against the search ticket. Giving Ask Alpha the
-Previous and Next buttons requires a result tied to the individual press.
+reports match positions against the search ticket. In the Android 35 lab,
+signed Core from `2e37b73c1e` and a Browser debug build paired with Eliza
+`19ca50a825` exposed **Previous match** and **Next match** as well. Core
+received all four controls. **Previous match** moved the search for
+`domain` on `example.com` from **1 of 2** to **2 of 2** and the activity
+confirmed the change. The subsequent **Next match** received a ready
+reply, then timed out before Core dispatched the action. This lab pairing
+uses the per-press WebView result from that Eliza revision.
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
 The launcher and its optional per-view Android tasks share the React
@@ -165,6 +171,9 @@ foreground activity on Android 35, with each installed checksum verified.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
+The `943395b3a2` Launcher with `--view-tasks` also passed those checks, with
+the per-view activity aliases present in the APK manifest. Its SHA-256 is
+`7f13dc4c64b8547a4f23ad54648f7a5708b614d3ec344ed59da8028fd650e5cc`.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
