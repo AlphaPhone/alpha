@@ -161,6 +161,10 @@ Contacts has no owner search button or search field, and the closed Ask
 Alpha bar addresses Alpha without filtering the list. A filter Alpha
 applies or a filter chip narrows the list, and clearing it or pressing Back
 while filtered returns to All contacts before Back leaves Contacts.
+In the standalone loaded list, Ask Alpha can press Clear filter on the
+current filter. The offer names the button without the query or contact
+names. The press settles when the same list shows the accepted unfiltered
+read.
 
 ```quint
 pure def narrowed(s: Contacts): bool = s.sought or s.chip != Everyone
@@ -387,6 +391,10 @@ pure def shown(s: Contacts): bool = s.opened and s.card.status == R::Loaded
 
 ### Closing the contact returns to the list
 
+On the standalone loaded contact, Ask Alpha can press Back to contacts to
+return to the same list and filter. The offer covers a read-only contact too,
+keeps its details private, and is withheld during a change or review.
+
 ```quint
 pure def canCloseContact(s: Contacts): bool = s.opened
 
@@ -452,6 +460,20 @@ pure def sometimesNotesUnavailable(s: Contacts): bool = shown(s) and not(s.held.
 
 A contact is not opened for changes while a change to the address book is
 being written.
+
+In standalone Contacts, Ask Alpha can open the local Edit form of the
+current writable contact, fill First name and Last name, and fill the
+default Phone or Email field when that label names one field. Notes can be
+filled where the form offers it. A change by the owner ends the current
+offer. Cancel returns to the same contact. The offer withholds all contact
+and draft values and custom labels. A write still requires the owner's Save.
+
+In standalone Contacts, the New contact form also offers fills for the
+uniquely named default Phone and Email fields and its writable Notes field.
+These fills stay in the local draft and its offer withholds their values.
+The name-only Save review is available on a new contact without a number,
+address or notes. The owner can save a draft containing those fields, or
+Cancel to return to the unchanged list.
 
 ```quint
 pure def canCompose(s: Contacts): bool = readable(s) and s.editable and s.form == Shut and not(s.opened)

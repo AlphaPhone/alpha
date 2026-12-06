@@ -48,7 +48,7 @@ import type { Telephony } from "../platform/index.vibe"
 import { syncRemindersNow } from "../reminders/reminders.vibe"
 import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
-import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, getNativeScreen, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
+import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, getNativeScreen, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext, patience } from "../platform/index.vibe"
 import { AgentNoticeTaps, Device, native } from "../platform/index.vibe"
 import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
@@ -509,7 +509,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
-  const nativeScreen = seeSelection && view === "notes" && currentSurface().mode === "overlay" ? try getNativeScreen() : undefined
+  const nativeScreen = seeSelection && currentSurface().mode === "overlay" ? try getNativeScreen() : undefined
   // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
   const accountOpen = (view === "settings" || view === "inbox") && layerListed(layerState, accountLayerId)
   const account = accountOpen ? accountSectionNow() : undefined
@@ -1972,7 +1972,8 @@ effect function repaired(board: Board, slot: DraftSlot, held: SlotReading): Slot
 
 // spec/app/assistant/composer.md, "The slot's answer fills the empty editor with the saved draft, or reports it damaged or unreadable"; spec/app/assistant/composer.md, "A damaged slot is recovered on the owner's word"; spec/app/assistant/composer.md, "A draft the earlier Alpha kept for the conversation is taken once into an unused slot, and one it was sending comes back for review"
 effect function slotRead(ticket: number, binding: Composer.Binding, recover: boolean, keep: boolean): Composer.Event!!(Agent | KeyValueStore.KeyValueStore | Talk | Composer.Machine) {
-  const { board } = try Talk
+  const { board, initialDraftOwner } = try Talk
+  try Deferred.await(initialDraftOwner)
   const machine = try Composer.Machine
   const slot = draftSlot(board, binding)
   let held = try slotOf(board, slot)
@@ -2178,27 +2179,39 @@ const reached = started(effect {
   const time = try Time
   let ownerNumber = (try composer.get()).binding.owner
   const authorityRetryDelaysMs = [250, 750, 2000] as const
-  const waitForAuthority = effect {
+  const waitForAuthority = (initial: boolean) => effect {
     for (const delayMs of authorityRetryDelaysMs) {
       try time.until((try time.now()) + delayMs)
       const latest = life.status() catch () => undefined
-      if (latest?.available !== true || latest.state !== "running") return undefined
-      const retry = try attachmentAuthority()
-      if (retry !== undefined) return { current: latest, next: retry }
+      if (latest?.available !== true || (latest.state !== "running" && !(initial && latest.state === "starting"))) return undefined
+      if (latest.state === "running") {
+        const retry = try attachmentAuthority()
+        if (retry !== undefined) return retry
+      }
     }
     return undefined
   }
   const reported = Stream.catch(life.changes, () => Stream.empty)
   const seen = Stream.merge(Stream.as(refresh, undefined), reported)
   const status = Stream.switchMap(seen, (said) => Stream.unwrap(effect {
-    const current = said === undefined ? (life.status() catch () => undefined) : said
-    const immediate = current?.available === true && current.state === "running" ? try attachmentAuthority() : undefined
-    const first = Stream.succeed({ current, next: immediate })
-    if (immediate !== undefined || current?.available !== true || current.state !== "running") return first
-    return Stream.concat(first, Stream.filter(Stream.fromEffect(waitForAuthority), (found): found is NonNullable<typeof found> => found !== undefined))
+    const initial = !(try Deferred.isDone(talk.initialDraftOwner))
+    const lookup = effect {
+      const current = said === undefined ? (life.status() catch () => undefined) : said
+      const next = current?.available === true && current.state === "running" ? try attachmentAuthority() : undefined
+      const retry = current?.available === true && (current.state === "running" || (initial && current.state === "starting"))
+      return { next, settled: next !== undefined || !retry }
+    }
+    const observed = initial ? (timeout(lookup, patience) catch () => ({ next: undefined, settled: false })) : try lookup
+    const first = Stream.succeed(observed)
+    if (observed.settled) return first
+    return Stream.concat(first, Stream.fromEffect(effect {
+      const retry = waitForAuthority(initial)
+      const next = initial ? (timeout(retry, patience) catch () => undefined) : try retry
+      return { next, settled: true }
+    }))
   }))
   const reach = (ready: boolean) => contained(conversation.send({ type: "reach", ready }, (state) => Conversation.enabled(state, { type: "reach", ready })), "telling Ask Alpha whether the agent is ready")
-  try Stream.runForEach(status, effect ({ next }) => {
+  try Stream.runForEach(status, effect ({ next, settled }) => {
     const before = board.draftSeat?.authority
     const same = before !== undefined && next !== undefined && Attachments.sameArchiveAuthority(before, next)
     if (!same && (before !== undefined || next !== undefined || (try composer.get()).binding.owner !== 0)) {
@@ -2220,6 +2233,7 @@ const reached = started(effect {
         if (!known) {
           if (!(try talk.markSeat(false)) || !(try contained(chats.send({ type: "switchSession" }), "retiring the old chat session"))) {
             try talk.seat(undefined)
+            try Deferred.succeed(talk.initialDraftOwner, undefined)
             return
           }
           try talk.markSeat(true)
@@ -2228,6 +2242,7 @@ const reached = started(effect {
         try ignore(composer.send({ type: "switchOwner", owner: ownerNumber }))
       }
     }
+    if (settled) try Deferred.succeed(talk.initialDraftOwner, undefined)
     try ignore(reach(next !== undefined))
   })
 }, "following Ask Alpha's agent")

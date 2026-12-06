@@ -1,19 +1,21 @@
-// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"
+// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 import type { ClockSound } from "@repo/launcher-records";
-import { Button, Chip, ChoiceSelect, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Switch } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Button, Chip, ChoiceSelect, Input, Label, Sheet, SheetContent, Switch } from "@repo/ui";
+import { Effect, type ManagedRuntime } from "effect";
 import { Minus, Plus, Trash2, Volume2 } from "lucide-react";
-import { useState } from "react";
-import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
+import { type RefObject, use, useState } from "react";
+import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
-import type { Alarm } from "../../gen/app__clock__alarms.effect.vibe";
+import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { createAlarm, deleteAlarmWithUndo, updateAlarm } from "./alarms.vibe";
+import { StandaloneView } from "../surface.ts";
+import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, updateAlarm } from "./alarms.vibe";
 import { playChimePulse } from "./chime.ts";
 import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, alarmMetaOf, isAlarmSound } from "./records.ts";
 import type { ClockResident } from "./sync.vibe";
@@ -31,6 +33,7 @@ import {
 } from "./time.ts";
 import { useClockMeta, useClockReading } from "./useClockStore.ts";
 
+const soundChoices = ALARM_SOUNDS.map(({ id, label }) => ({ value: id, label }));
 const snoozeChoices = SNOOZE_OPTIONS.map((minutes) => ({ value: String(minutes), label: `${minutes}m` }));
 
 export interface AlarmEditorSheetProps {
@@ -40,6 +43,8 @@ export interface AlarmEditorSheetProps {
   alarmId?: number;
   /** Called when the sheet closes or finishes saving/deleting. */
   onClose: () => void;
+  /** The retained Clock tabs beneath an existing alarm editor. */
+  returnTabs?: RefObject<HTMLDivElement | null>;
 }
 
 interface AlarmEditorFormProps {
@@ -48,13 +53,15 @@ interface AlarmEditorFormProps {
   readonly existingMeta?: AlarmMeta;
   readonly hour24: boolean;
   readonly onClose: () => void;
+  readonly returnTabs?: AlarmEditorSheetProps["returnTabs"];
 }
 
 const presetChip = "text-xs [&_button]:px-2.5";
 
-function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: AlarmEditorFormProps) {
+function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
+  const standalone = use(StandaloneView) === "Clock";
 
   const [hour, setHour] = useState<number>(() => existing?.hour ?? 7);
   const [minute, setMinute] = useState<number>(() => existing?.minute ?? 0);
@@ -76,6 +83,32 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
     ? alarms.can({ type: "update", id: existing.id, hour, minute, daysMask, snoozeMinutes, vibrate, fireAt: 1 })
     : alarms.can({ type: "create", hour, minute, daysMask, snoozeMinutes, vibrate, fireAt: 1 });
   const canDelete = existing !== undefined && alarms.can({ type: "requestDelete", id: existing.id, now: untimed });
+  const thinDraft = existing === undefined && !saving ? "clock-alarm-draft" : undefined;
+  const draft: AlarmDraft = { hour, minute, daysMask, label, sound, snoozeMinutes, vibrate };
+  const pristine = existing !== undefined && existing.phase === "Idle" && hour === existing.hour && minute === existing.minute
+    && daysMask === existing.daysMask && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar")
+    && snoozeMinutes === existing.snoozeMinutes && vibrate === existing.vibrate;
+  const savedVisit = standalone && pristine && !saving && canClose && view.state?.tab === "Alarms"
+    && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
+    ? JSON.stringify([existing.id, existing.revision]) : undefined;
+  const bindSavedCancel = (element: HTMLButtonElement | null) => {
+    if (!element || !existing || !returnTabs || savedVisit === undefined) return undefined;
+    return thinScreenDestination(element, () => {
+      const sheet = element.closest("[data-alpha-thin-layer='clock-alarm-edit']");
+      const tabs = returnTabs.current;
+      const [clock, stored] = runtime.runSync(Effect.all([
+        Effect.flatMap(ClockViewMachine, (machine) => machine.get()), Effect.flatMap(AlarmsMachine, (machine) => machine.get()),
+      ]));
+      if (!sheet || !tabs || sheet.getAttribute("data-alpha-thin-ready") !== savedVisit || clock.tab !== "Alarms"
+        || clock.sheet.tag !== "EditAlarm" || clock.sheet.alarmId !== existing.id
+        || !stored.items.some(({ id, phase, revision }) => id === existing.id && phase === "Idle" && revision === existing.revision)) return undefined;
+      return (anchor) => {
+        const returned = runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+        return anchor === tabs && returnTabs.current === tabs && !sheet.isConnected && returned.tab === "Alarms" && returned.sheet.tag === "NoSheet"
+          && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
+      };
+    }, savedVisit);
+  };
 
   const adjustHour = (delta: number) => setHour((prev) => (prev + delta + 24) % 24);
   const adjustMinute = (delta: number) => setMinute((prev) => (prev + delta + 60) % 60);
@@ -87,7 +120,6 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
 
   const handleSave = () => {
     if (!canSave || saving) return;
-    const draft = { hour, minute, daysMask, label, sound, snoozeMinutes, vibrate };
     setSaving(true);
     if (existing !== undefined) {
       void runtime.runPromise(updateAlarm(existing.id, draft)).then(
@@ -123,18 +155,23 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : handleClose())}>
       <SheetContent
+        data-alpha-clock-sheet=""
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
+        data-alpha-thin-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
+        data-alpha-thin-ready={savedVisit}
+        withAskAlpha
         actions={
           <>
-            <Button variant="ghost" disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
+            <Button variant="ghost" ref={savedVisit === undefined ? undefined : bindSavedCancel}
+              data-alpha-thin-control={thinDraft === undefined && savedVisit === undefined ? undefined : "clock-alarms"} disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
             {existing !== undefined && (
               <Button variant="destructive" aria-label="Delete alarm" disabled={!canDelete || saving} onClick={handleDelete}>
                 <Trash2 aria-hidden className="size-4.5" />
                 Delete
               </Button>
             )}
-            <Button disabled={!canSave || saving} onClick={handleSave}>Save</Button>
+            <Button data-consequence="outward" data-alpha-thin-control={thinDraft === undefined ? undefined : ""} disabled={!canSave || saving} onClick={handleSave}>Save</Button>
           </>
         }
       >
@@ -194,6 +231,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
           <Input
             id="alarm-label-input"
             aria-label="Alarm label"
+            data-alpha-thin-control={thinDraft === undefined ? undefined : ""}
             placeholder="Label"
             maxLength={200}
             value={label}
@@ -205,14 +243,10 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
           <div className="flex flex-col gap-2.5 rounded-tile bg-secondary p-3">
             <div className="flex items-center gap-2">
               <Label htmlFor="alarm-sound-select" className="w-18 shrink-0">Sound</Label>
-              <Select value={sound} onValueChange={(next) => { if (isAlarmSound(next)) setSound(next); }}>
-                <SelectTrigger id="alarm-sound-select" aria-label="Alarm sound" className="flex-1 bg-background" />
-                <SelectContent>
-                  {ALARM_SOUNDS.map((option) => (
-                    <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ChoiceSelect id="alarm-sound-select" label="Alarm sound" value={sound}
+                choices={soundChoices} className="flex-1 bg-background"
+                thin={thinDraft === undefined ? undefined : { layer: "clock-alarm-sound", returnLayer: thinDraft }}
+                onValueChange={(next) => { if (isAlarmSound(next)) setSound(next); }} />
               <Button variant="ghost" size="icon" aria-label="Preview sound" onClick={() => playChimePulse(sound, false)}>
                 <Volume2 aria-hidden className="size-4.5" />
               </Button>
@@ -222,6 +256,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
               <Label htmlFor="alarm-snooze-select" className="w-18 shrink-0">Snooze</Label>
               <ChoiceSelect id="alarm-snooze-select" label="Snooze duration" value={String(snoozeMinutes)}
                 choices={snoozeChoices} className="flex-1 bg-background"
+                thin={thinDraft === undefined ? undefined : { layer: "clock-alarm-snooze", returnLayer: thinDraft }}
                 onValueChange={(next) => {
                   const parsed = Number(next);
                   if (Number.isInteger(parsed) && SNOOZE_OPTIONS.includes(parsed)) setSnoozeMinutes(parsed);
@@ -240,14 +275,14 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
 }
 
 /** Bottom sheet for creating or editing an alarm. */
-export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheetProps) {
+export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs }: AlarmEditorSheetProps) {
   const alarmsState = useAlarms(runtime).state;
   const meta = useClockMeta(runtime);
 
   if (alarmId !== undefined && alarmsState === undefined) {
     return (
       <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-        <SheetContent title="Edit alarm">
+        <SheetContent data-alpha-clock-sheet="" title="Edit alarm">
           <div aria-busy className="py-6 text-center text-sm text-muted-foreground">Loading</div>
         </SheetContent>
       </Sheet>
@@ -259,6 +294,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheet
     return (
       <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
         <SheetContent
+          data-alpha-clock-sheet=""
           title="Alarm unavailable"
           actions={<Button variant="ghost" onClick={onClose}>Close</Button>}
         >
@@ -279,6 +315,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheet
       existingMeta={existingMeta}
       hour24={meta.hour24}
       onClose={onClose}
+      returnTabs={returnTabs}
     />
   );
 }

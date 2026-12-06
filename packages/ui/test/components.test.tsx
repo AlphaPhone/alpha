@@ -642,6 +642,33 @@ describe("UI component contracts", () => {
     expect(opened).toEqual(["https://en.wikipedia.org/wiki/Alpha_(phone)"]);
   });
 
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("renders richBody, afterBody, and belowBubble slots in MessageItem without triggering message actions on interactive children", () => {
+    const onReply = vi.fn();
+    const onInlineAction = vi.fn();
+    const host = render(
+      <MessageItem
+        layout="bubble"
+        sender="Alpha Bot"
+        time="14:30"
+        body="Plain fallback"
+        richBody={<strong>Rich body content</strong>}
+        afterBody={<a href="https://docs.alpha.test" target="_blank" rel="noopener noreferrer">Preview Card</a>}
+        belowBubble={<button type="button" onClick={onInlineAction}>Inline Button</button>}
+        onReply={onReply}
+      />,
+    );
+
+    expect(host.querySelector("strong")?.textContent).toBe("Rich body content");
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("https://docs.alpha.test");
+    const inlineBtn = [...host.querySelectorAll("button")].find((one) => one.textContent === "Inline Button")!;
+    act(() => {
+      inlineBtn.click();
+    });
+    expect(onInlineAction).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[role="menu"]')).toBeNull();
+  });
+
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
   it("supports IME-safe Enter and Cmd/Ctrl+Enter submission in ChatComposer while keeping Shift+Enter for newlines", () => {
     const onSend = vi.fn();

@@ -6,7 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { DateTime, Effect } from "effect";
 import type { RuntimeJsonBridge, RuntimeStatus, RuntimeStreamFrame } from "@elizaos/agent";
-import { type Cloud, type DeviceKey, packCheckout, said, scratch, startCloud } from "@repo/eliza-harness";
+import { type Cloud, type DeviceKey, packagedWorkflowWorker, said, scratch, startCloud } from "@repo/eliza-harness";
 
 /** The owner every journey of the pack signs in. */
 const owner = "owner@alpha.test";
@@ -50,16 +50,11 @@ export const manifest = () => JSON.parse(fs.readFileSync(path.join(pack, "bundle
 };
 
 /**
- * The workflow worker the bundle pinned, where the pack's clone built it, the clone prepared where a build cache
- * restored the pack without it: the phone stages the same executable beside the bundle and names it in the launch
+ * The workflow worker artifact the bundle pinned, as the phone stages it beside the bundle and names it in the launch
  * (`spec/agent/index.md`, "The launch names the pack's pinned workflow worker").
  */
-export async function pinnedWorker() {
-  const plugins = (read("policy.json") as { plugins: { load: string[] } }).plugins.load.filter((name) => name.startsWith("@elizaos/plugin-"));
-  const clone = await packCheckout(plugins);
-  const runtimeDir = path.join(clone.packages.get("@elizaos/plugin-workflow") ?? "", "dist");
-  const { executable } = JSON.parse(fs.readFileSync(path.join(runtimeDir, "workflow-worker.json"), "utf8")) as { executable: string };
-  return { runtimeDir, executable, sha256: manifest().workflowWorkerSha256 ?? "" };
+export function pinnedWorker() {
+  return packagedWorkflowWorker();
 }
 
 /**
@@ -77,7 +72,7 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
   fs.writeFileSync(file, JSON.stringify({
     schema: 1, character: read("character.json"), policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins }, model,
     account: { userId: key.accountId, organizationId: key.organizationId }, embeddings: host.embeddings, persistMemory: host.persistMemory,
-    callerRole: host.callerRole, views: host.views, privacy: host.privacy, google: host.google, ...(extra ?? { workflowWorker: await pinnedWorker() }),
+    callerRole: host.callerRole, views: host.views, privacy: host.privacy, google: host.google, ...(extra ?? { workflowWorker: pinnedWorker() }),
   }), { mode: 0o600 });
   return file;
 }

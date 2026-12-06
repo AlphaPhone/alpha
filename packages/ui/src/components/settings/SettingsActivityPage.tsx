@@ -39,6 +39,8 @@ export type SettingsActivityPageProps = {
   development?: boolean;
   /** Goes back to About. */
   onBack?: () => void;
+  /** Back to About can be used in the standalone Settings view. */
+  thinBack?: boolean;
   /** Asks the account area to restart Alpha or to try again. */
   onRecover?: SettingsAgentRecoveryProps["onRecover"];
   /** Reads the journal again; offered while the agent is ready and no read is in flight. */
@@ -57,10 +59,11 @@ export type SettingsActivityPageProps = {
  * owner.
  * @model spec/app/settings/activity.md
  */
-export function SettingsActivityPage({ connection, actions, reading = false, failed = false, unconfirmed = false, children, development = false, onBack, onRecover, onRefresh, onDecline, onReconcile, onHandOver }: SettingsActivityPageProps) {
+export function SettingsActivityPage({ connection, actions, reading = false, failed = false, unconfirmed = false, children, development = false, onBack, thinBack, onRecover, onRefresh, onDecline, onReconcile, onHandOver }: SettingsActivityPageProps) {
   const ready = connection === "ready";
   return (
-    <SettingsPage title="Agent activity" onBack={onBack} backLabel="Back to About">
+    <SettingsPage title="Agent activity" onBack={onBack} backLabel="Back to About"
+      thinLayer={thinBack ? "settings-activity" : undefined} backLayer={thinBack ? "settings-about" : undefined}>
       {ready ? null : <SettingsAgentRecovery connection={connection} onRecover={onRecover} />}
       {children}
       {unconfirmed ? <Banner variant="warn">Alpha could not confirm the action decision</Banner> : null}

@@ -80,6 +80,7 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     onRefresh?: () => void;
     /** Starts a new message; offered once an account is chosen. */
     onCompose?: () => void;
+    composeLayer?: string;
     /** The accounts mail can be read from; with more than one, each is a chip under the folders that shows its mail. */
     accounts?: { id: string; email: string }[];
     /** Shows the mail of the account chosen among `accounts`. */
@@ -110,7 +111,7 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
 export function InboxListScreen({
   account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch,
   notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
-  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
+  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
   const focusSearchAfterCloseRef = useRef(false);
   const attachSearchButton = useCallback((button: HTMLButtonElement | null) => {
@@ -131,7 +132,7 @@ export function InboxListScreen({
   const actions = (
     <>
       <Button variant="ghost" size="icon" aria-label="Search email" disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
-      {!asksSignIn ? <Button variant="ghost" size="icon" aria-label="Compose" disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
+      {!asksSignIn ? <Button variant="ghost" size="icon" aria-label="Compose" data-alpha-thin-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
       {hasOptions ? (
         <Menu>
           <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options"><Ellipsis aria-hidden /></Button></MenuTrigger>

@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import android.content.Context;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -13,6 +14,10 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "AlphaCallState")
 public final class AlphaCallStatePlugin extends Plugin {
  private AlphaCallStateWatch watch;
+
+ public static boolean confirmedIdle(Context context) {
+  return Boolean.FALSE.equals(AlphaCallState.read(context).inCall);
+ }
 
  @Override public void load() {
   super.load();

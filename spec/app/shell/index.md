@@ -194,6 +194,11 @@ away from the launcher the first page keeps it too.
 The control is only how Back is drawn: Android's own Back gesture still
 closes the app as the rule above says.
 
+In a standalone Android app, the header Back lets the current detail,
+sheet or assistant visit take its step first. At the app root it asks
+Android to leave that task while the app is still the active view. When
+the owner opens the app again, its rendered view and session agree.
+
 Phone, Messages and Contacts draw their first page the same way, as v119's
 telephony headers did: the Phone tabs (on Recents, Keypad, Voicemail and
 Contacts), the Messages conversation list and the Contacts list have no

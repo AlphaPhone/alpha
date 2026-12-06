@@ -16,6 +16,8 @@ export type SettingsAboutPageProps = SettingsAndroidProps &
     androidVersion: Reading;
     /** Alpha runs on the phone, where it has an agent and an Android Settings page. */
     onPhone?: boolean;
+    /** Agent activity can be opened in the standalone Settings view. */
+    thinActivity?: boolean;
     /** What Alpha tells about the last start of an Android page. */
     told?: AndroidTold;
     /** Goes back to the first page. */
@@ -31,10 +33,10 @@ export type SettingsAboutPageProps = SettingsAndroidProps &
  * activity and the licences.
  * @model spec/app/settings/index.md
  */
-export function SettingsAboutPage({ alphaVersion, androidVersion, onPhone = true, told, onBack, onOpen, place, onPlace, children }: SettingsAboutPageProps) {
+export function SettingsAboutPage({ alphaVersion, androidVersion, onPhone = true, thinActivity, told, onBack, onOpen, place, onPlace, children }: SettingsAboutPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
   return (
-    <SettingsPage title="About" told={told} onBack={onBack} backLabel="Back to Settings">
+    <SettingsPage title="About" told={told} onBack={onBack} backLabel="Back to Settings" backLayer="settings-top">
       <div className="flex flex-col items-center gap-2.5 px-6 pt-5.5 pb-4.5 text-center">
         <span className="flex size-16 items-center justify-center overflow-hidden rounded-full bg-alpha text-alpha-foreground">
           <Mark aria-hidden className="size-[118%] shrink-0" />
@@ -50,8 +52,9 @@ export function SettingsAboutPage({ alphaVersion, androidVersion, onPhone = true
         </ListGroup>
       ) : null}
       <ListGroup>
-        {onPhone ? <SettingsNavRow title="Agent activity" icon={<Clock />} onOpen={onOpen && (() => onOpen("activity"))} {...at(0)} /> : null}
-        <SettingsNavRow title="Licenses" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("licences"))} {...at(1)} />
+        {onPhone ? <SettingsNavRow title="Agent activity" data-alpha-thin-control={thinActivity ? "settings-activity" : undefined}
+          icon={<Clock />} onOpen={onOpen && (() => onOpen("activity"))} {...at(0)} /> : null}
+        <SettingsNavRow title="Licenses" data-alpha-thin-control="settings-licences" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("licences"))} {...at(1)} />
       </ListGroup>
       {children}
     </SettingsPage>

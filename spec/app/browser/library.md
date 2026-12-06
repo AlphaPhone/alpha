@@ -8,6 +8,15 @@ versions. It uses saved titles when their ordered addresses match the list. A pa
 history when it commits in a normal tab ([Address](./address.md)), and
 clearing all browsing data ([Browser](./index.md)) empties history too.
 
+In standalone Browser, Ask Alpha can press Menu on a committed, secure
+normal page and open Library, bookmarks and history from that menu. The
+library offers Bookmarks, History, and Back to page. Opening, switching
+sections and returning keep the same browser visit. The offer uses fixed
+controls and keeps record titles and addresses private. Besides Library,
+the menu offers Ask Alpha only Close menu ([Browser](./index.md)) and Find
+in page ([Address](./address.md)); its other actions and Clear history stay
+with the owner.
+
 ## Story: Keep bookmarks
 
 > As the owner, I want to bookmark a page and find it again, and never to

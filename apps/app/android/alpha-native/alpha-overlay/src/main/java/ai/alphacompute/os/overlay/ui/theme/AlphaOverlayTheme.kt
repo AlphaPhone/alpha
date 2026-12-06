@@ -1,7 +1,18 @@
 package ai.alphacompute.os.overlay.ui.theme
 
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.nativeui.theme.AlphaThemePalette
+import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
+import ai.alphacompute.nativeui.theme.LocalAlphaColors
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import ai.alphacompute.nativeui.theme.hexColor
+import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import ai.alphacompute.nativeui.theme.resolveAlphaSemanticColors
+import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
+import ai.alphacompute.nativeui.theme.toMaterial3ColorScheme
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -11,16 +22,17 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 /**
  * Semantic status accents aligned with Alpha's OKLCH design tokens while letting
@@ -192,27 +204,90 @@ private val AlphaOverlayShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+data class ResolvedAlphaOverlayTheme(
+    val isDark: Boolean,
+    val colorScheme: ColorScheme,
+    val statusColors: AlphaOverlayStatusColors,
+)
+
+fun AlphaThemePalette.toOverlayStatusColors(): AlphaOverlayStatusColors {
+    val card = hexColor(settingsCardSurfaceHex)
+    val fg = hexColor(foregroundHex)
+    val ok = hexColor(okHex)
+    val warn = hexColor(warnHex)
+    val containerBlend = if (isDark) 0.22f else 0.16f
+    val contentBlend = if (isDark) 0.45f else 0.72f
+    return AlphaOverlayStatusColors(
+        verified = ok,
+        verifiedContainer = lerp(card, ok, containerBlend),
+        onVerifiedContainer = lerp(fg, ok, contentBlend),
+        caution = warn,
+        cautionContainer = lerp(card, warn, containerBlend),
+        onCautionContainer = lerp(fg, warn, contentBlend),
+        liveDot = ok,
+        scrim = if (isDark) DarkStatusColors.scrim else LightStatusColors.scrim,
+    )
+}
+
+fun resolveAlphaOverlayTheme(
+    themeMode: AlphaThemeMode,
+    systemDarkTheme: Boolean,
+    dynamicColor: Boolean = true,
+    dynamicColorSchemeProvider: (Boolean) -> ColorScheme? = { null },
+): ResolvedAlphaOverlayTheme {
+    val isDark = resolveIsDarkTheme(themeMode, systemDarkTheme)
+    if (themeMode == AlphaThemeMode.MaterialYou) {
+        val dynamic = if (dynamicColor) dynamicColorSchemeProvider(isDark) else null
+        val colorScheme = dynamic ?: if (isDark) {
+            AlphaFallbackDarkColorScheme
+        } else {
+            AlphaFallbackLightColorScheme
+        }
+        val statusColors = if (isDark) DarkStatusColors else LightStatusColors
+        return ResolvedAlphaOverlayTheme(
+            isDark = isDark,
+            colorScheme = colorScheme,
+            statusColors = statusColors,
+        )
+    }
+
+    val palette = AlphaThemeRegistry.paletteFor(themeMode) ?: AlphaThemeRegistry.InkDark
+    return ResolvedAlphaOverlayTheme(
+        isDark = palette.isDark,
+        colorScheme = palette.toMaterial3ColorScheme(),
+        statusColors = palette.toOverlayStatusColors(),
+    )
+}
+
 @Composable
 fun AlphaOverlayTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
+    themeMode: AlphaThemeMode = rememberAlphaThemeMode(),
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> AlphaFallbackDarkColorScheme
-        else -> AlphaFallbackLightColorScheme
-    }
-    val statusColors = if (darkTheme) DarkStatusColors else LightStatusColors
+    val resolved = resolveAlphaOverlayTheme(
+        themeMode = themeMode,
+        systemDarkTheme = darkTheme,
+        dynamicColor = dynamicColor,
+        dynamicColorSchemeProvider = { dark ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            } else {
+                null
+            }
+        },
+    )
+    val semanticColors = resolveAlphaSemanticColors(themeMode, darkTheme, resolved.colorScheme)
 
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalAlphaOverlayStatusColors provides statusColors,
+    CompositionLocalProvider(
+        LocalAlphaOverlayStatusColors provides resolved.statusColors,
+        LocalAlphaColors provides semanticColors,
+        LocalAlphaDarkTheme provides resolved.isDark,
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = resolved.colorScheme,
             typography = AlphaOverlayTypography,
             shapes = AlphaOverlayShapes,
             content = content,

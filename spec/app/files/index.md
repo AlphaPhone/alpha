@@ -608,6 +608,12 @@ pure def sometimesInsideAFolder(s: Files): bool = browse(s) == Showing and s.tra
 
 ### The owner chooses a grid or a list, and a sort; choosing the same sort again reverses it
 
+In a standalone folder showing files without a filter, Ask Alpha can press
+Grid view or List view. It confirms the new display in the same folder with
+the same rows in order. Ask Alpha can also press a different sort shown in
+Files options and confirms its chosen direction and the reordered rows of
+that same listing. File names stay out of these offers.
+
 ```quint
 pure def canShowAs(s: Files, layout: Layout, by: Actor): bool = by == Owner and layout != s.layout
 
@@ -664,6 +670,11 @@ The filter's own rules are those of [Search](./search.md). A filter may also
 limit the dates a file last changed. A filter the
 agent set and is still waiting on is answered as failed when the owner
 replaces it.
+
+After an owner filter finishes successfully for a standalone storage folder
+whose unfiltered listing has rows, closing its controls leaves a Clear the
+filter button that Ask Alpha can press. It confirms the same unfiltered
+listing without reading storage again or sharing the filter text or file names.
 
 ```quint
 pure def asking(wanted: S::Filter, asker: int, s: Files): Moved =
@@ -943,6 +954,11 @@ pure def sometimesTheAgentFiltered(s: Files): bool = S::finding(s.search) == S::
 > As the owner, I want to select items and make a folder, rename, move,
 > copy, share or delete them, one change at a time, a deletion only after I
 > confirmed what goes, and the agent's request only as I approved it.
+
+The New folder and Rename dialogs keep Ask Alpha beside the Name field so
+the owner can change the draft. Creating or renaming through Ask Alpha needs
+review. The private file preview’s Rename dialog shares neither its contents
+nor its controls with Ask Alpha.
 
 ### A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows
 

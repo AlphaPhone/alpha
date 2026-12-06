@@ -87,8 +87,6 @@ object NotesDbSchema {
  * and an isolated durable in-memory fake in JVM unit tests.
  */
 interface NotesPersistence {
-    fun isSeeded(): Boolean
-    fun markSeeded()
     fun loadAll(): List<NoteEntry>
     fun upsert(note: NoteEntry)
     fun upsertAll(notes: List<NoteEntry>)
@@ -99,11 +97,8 @@ interface NotesPersistence {
  * Pure-Kotlin in-memory persistence double for JVM unit tests simulating restart reload.
  */
 class InMemoryNotesPersistence : NotesPersistence {
-    private var seeded = false
     private val map = LinkedHashMap<String, NoteEntry>()
 
-    override fun isSeeded(): Boolean = seeded
-    override fun markSeeded() { seeded = true }
     override fun loadAll(): List<NoteEntry> = map.values.sortedByDescending { it.updatedEpochSec }
     override fun upsert(note: NoteEntry) { map[note.id] = note }
     override fun upsertAll(notes: List<NoteEntry>) { notes.forEach { map[it.id] = it } }
@@ -133,35 +128,6 @@ class AlphaNotesDatabase(context: Context) : SQLiteOpenHelper(
 class SqliteNotesPersistence(
     private val dbHelper: AlphaNotesDatabase,
 ) : NotesPersistence {
-
-    override fun isSeeded(): Boolean {
-        val db = dbHelper.readableDatabase
-        db.query(
-            NotesDbSchema.TABLE_META,
-            arrayOf(NotesDbSchema.COL_META_VALUE),
-            "${NotesDbSchema.COL_META_KEY} = ?",
-            arrayOf(NotesDbSchema.META_KEY_SEEDED),
-            null,
-            null,
-            null,
-        ).use { cursor ->
-            return cursor.moveToFirst() && cursor.getString(0) == "1"
-        }
-    }
-
-    override fun markSeeded() {
-        val db = dbHelper.writableDatabase
-        val values = ContentValues().apply {
-            put(NotesDbSchema.COL_META_KEY, NotesDbSchema.META_KEY_SEEDED)
-            put(NotesDbSchema.COL_META_VALUE, "1")
-        }
-        db.insertWithOnConflict(
-            NotesDbSchema.TABLE_META,
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_REPLACE,
-        )
-    }
 
     override fun loadAll(): List<NoteEntry> {
         val db = dbHelper.readableDatabase

@@ -31,6 +31,7 @@ export type BrowserNewTabProps = {
   onOpen?: (host: string) => void;
   /** Compact vertical padding when native Safari Co-Pilot content renders directly below. */
   compact?: boolean;
+  thinSearch?: boolean;
 };
 
 const tones = { ink: "bg-foreground text-background", blue: "bg-alpha text-alpha-foreground", green: "bg-call text-alpha-foreground" } as const;
@@ -80,7 +81,7 @@ function GoogleWordmark({ monochrome, compact = false }: { monochrome: boolean; 
 }
 
 /** A tab with no page: Google search landing with the wordmark, pill search input, and recent sites. */
-export function BrowserNewTab({ private: privateTab = false, privateNotice, onSearch, onSubmit, onQueryChange, refusal, recent = [], onOpen, compact = false }: BrowserNewTabProps) {
+export function BrowserNewTab({ private: privateTab = false, privateNotice, onSearch, onSubmit, onQueryChange, refusal, recent = [], onOpen, compact = false, thinSearch }: BrowserNewTabProps) {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const inline = onSubmit !== undefined;
@@ -103,6 +104,7 @@ export function BrowserNewTab({ private: privateTab = false, privateNotice, onSe
             ref={inputRef}
             type="search"
             aria-label="Search Google or type a URL"
+            data-alpha-thin-control={thinSearch ? "" : undefined}
             placeholder="Search Google or type a URL"
             enterKeyHint="search"
             autoCapitalize="none"

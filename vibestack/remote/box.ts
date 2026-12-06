@@ -1104,11 +1104,18 @@ async function runBoxMaintenance(bare: string, currentRunId: string) {
   } catch { /* best-effort maintenance */ }
 }
 
+let supportsLiteralScopeArgs: boolean | undefined;
+
 /** OOMPolicy=continue keeps systemd from SIGTERMing the rest of the scope when the kernel kills a process. */
-const inScope = (limit: number, argv: readonly string[], unit?: string) => [
-  "systemd-run", "--user", "--scope", "--quiet", "--collect", `--slice=${SLICE}`, ...(unit ? [`--unit=${unit}`] : []),
-  "-p", `MemoryMax=${limit}`, "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--", ...argv,
-];
+function inScope(limit: number, argv: readonly string[], unit?: string): string[] {
+  supportsLiteralScopeArgs ??= spawnSync("systemd-run", ["--help"], { encoding: "utf8", timeout: 10_000 }).stdout?.includes("--expand-environment=") ?? false;
+  return [
+    "systemd-run", "--user", "--scope", "--quiet", "--collect", `--slice=${SLICE}`,
+    ...(supportsLiteralScopeArgs ? ["--expand-environment=no"] : []),
+    ...(unit ? [`--unit=${unit}`] : []),
+    "-p", `MemoryMax=${limit}`, "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--", ...argv,
+  ];
+}
 
 /** Keeps `current` and the newest refs under a prefix, `keep` in all: ref names lead with their run's time, and snapshot commits all share one date. */
 async function pruneRefs(bare: string, prefix: string, keep: number, current: string) {

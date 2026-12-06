@@ -15,8 +15,10 @@ import org.json.JSONObject;
 
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
+    public static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
+    private static final String NOTIFICATIONS_PATH = "/api/notifications";
     private static final byte[] CONTROL_RESUME_BODY = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
@@ -117,6 +119,11 @@ public final class AlphaSuitePolicy {
         return packageName == null ? null : byPackage.get(packageName);
     }
 
+    public AppRule ruleForThinActivity(String packageName, String className) {
+        AppRule rule = ruleForPackage(packageName);
+        return rule != null && "app".equals(rule.surface()) && THIN_ACTIVITY.equals(className) ? rule : null;
+    }
+
     public AppRule ruleForView(String view) {
         return view == null ? null : byView.get(view);
     }
@@ -139,12 +146,19 @@ public final class AlphaSuitePolicy {
     public boolean isAgentUnaryRequestAllowed(
         String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
     ) {
-        if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalizePath(path))) {
+        String normalized = normalizePath(path);
+        if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalized)) {
             return isKnownPackage(packageName)
                 && "POST".equals(method)
                 && CONTROL_LEASE_PATH.equals(path)
                 && !hasBodyDescriptor
                 && Arrays.equals(CONTROL_RESUME_BODY, inlineBody);
+        }
+        if (OVERLAY_PACKAGE.equals(packageName) && NOTIFICATIONS_PATH.equals(normalized)) {
+            return isKnownPackage(packageName)
+                && "GET".equals(method)
+                && !hasBodyDescriptor
+                && (inlineBody == null || inlineBody.length == 0);
         }
         return isAgentRouteAllowed(packageName, path);
     }
@@ -319,7 +333,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
             Set.of("/api/health", "/api/status", "/api/notes/ask"), Set.of(), Set.of(), false);
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
-            Set.of("/api/health", "/api/status", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         return new AlphaSuitePolicy(rules);

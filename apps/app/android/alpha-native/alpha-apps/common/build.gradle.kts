@@ -30,6 +30,8 @@ kotlin {
 }
 
 dependencies {
+    api(project(":native-ui"))
+
     val composeBom = platform("androidx.compose:compose-bom:2025.05.00")
     api(composeBom)
     api("androidx.core:core-ktx:1.16.0")

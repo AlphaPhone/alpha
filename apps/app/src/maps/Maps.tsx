@@ -409,6 +409,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
+  const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
+    || state.question !== "NoQuestion" || state.explaining || state.fromEvent !== 0
+    ? undefined : state.searching ? "maps-search" : "maps-browse";
   const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, visible);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
   const showSaved = now === "Browse" && saved.length > 0;
@@ -441,7 +444,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
-    <section aria-label="Maps" className="relative isolate flex flex-1 flex-col overflow-hidden">
+    <section aria-label="Maps" data-alpha-thin-layer={!disclosing ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined} className="relative isolate flex flex-1 flex-col overflow-clip">
       {googleMapMissing ? (
         <div role="status" className="absolute inset-0 grid place-items-center bg-background p-6 text-center text-sm text-muted-foreground">
           Map unavailable
@@ -469,11 +472,13 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {(now === "Browse" || now === "Search" || now === "Place") && (
         <MapsSearchBar
           className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(2))] z-10 in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(2))]"
-          leading={now === "Browse" && <AppBack alpha={alpha} />}
+          leading={now === "Browse" && <AppBack alpha={alpha} standaloneHide />}
           lead={now === "Browse" ? "search" : "back"}
           onLead={now === "Browse" ? openSearch : leave}
+          leadLayer={now === "Browse" && openSearch ? "maps-search" : now === "Search" ? "maps-browse" : undefined}
           aria-label="Search Maps"
           data-screen-value-withheld=""
+          data-alpha-thin-control={now === "Search" ? "" : undefined}
           placeholder="Search"
           maxLength={300}
           // spec/app/maps/index.md, "Story: Look at a place": a place's field holds the query or stays empty under "Search", never the place's name, which the card's title carries, as v119 live (prototype/maps-adapter.ts:456 `q`)
@@ -571,7 +576,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {state.copyNotice !== "Uncopied" && <ToastRegion><Toast>{copies[state.copyNotice]}</Toast></ToastRegion>}
 
       {now === "Search" && <SearchSheet screen={screen} state={state} seen={seen} store={store} saved={saved} height={sheetHeights[state.sheet]} onRecent={setTyped} />}
-      {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`} screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)} />}
+      {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`} screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)} returnLayer={placeReturnLayer} />}
       {now === "Directions" && <DirectionsSheet screen={screen} state={state} store={store} way={way} alternatives={alternatives} height={cardHeight} />}
     </section>
   );
@@ -640,28 +645,36 @@ const sharedFromThePanel = [
 ] as const;
 
 /** A place's card: its name and kind, Directions, Save, Share and the like, its address and number. */
-function PlaceSheet({ screen, state, spot, kept, height, back, outside }: { screen: Screen; state: State; spot: Spot; kept: Kept | undefined; height: number | string; back: (() => void) | undefined; outside: boolean }) {
-  const [name, setName] = useState("");
+function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLayer }: { screen: Screen; state: State; spot: Spot; kept: Kept | undefined; height: number | string; back: (() => void) | undefined; outside: boolean; returnLayer: "maps-search" | "maps-browse" | undefined }) {
+  const [draft, setDraft] = useState({ name: "", revision: 0 });
+  const setName = (name: string) => setDraft((previous) => ({ name, revision: previous.revision + 1 }));
   const [sharing, setSharing] = useState(0);
   const { can, send } = screen;
   const shareTo = sharedFromThePanel.filter(({ kind }) => can({ type: "handOn", kind })).map(({ label, Icon, kind }) => ({ label, Icon, choose: () => { setSharing(0); void send({ type: "handOn", kind }); } }));
   // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": Save keeps the pin under the name the owner gave it, as v119's toggleSaved kept its label (ui/maps/maps-screen.ts:843-856)
   const saveName = kept?.name ?? (pinNameOf(state) || spot.name);
-  const applied = name.trim() || (kept === undefined ? titleOf(spot, kept, state) : saveName);
+  const applied = draft.name.trim() || (kept === undefined ? titleOf(spot, kept, state) : saveName);
   const apply = kept === undefined ? { type: "namePin", name: applied } as const : { type: "namePlace", name: applied } as const;
   const subtitle = subtitleOf(spot, kept !== undefined);
+  const editingName = state.renaming && can(apply);
+  const sharingPlace = sharing === state.place && shareTo.length > 0;
+  const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
+    : editingName ? "maps-place-name" : "maps-place";
   return (
-    <MapsSheet aria-label="Place details" height={height} grows className="z-sheet">
+    <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
+      data-alpha-thin-layer={placeLayer} data-alpha-thin-ready={placeLayer === undefined ? undefined : ""}
+      data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <h2 data-screen-withheld="" className="font-display text-3xl font-light break-words">{titleOf(spot, kept, state)}</h2>
-            {can({ type: "startRenaming" }) && <button type="button" aria-label="Rename place" className={cn(focusRing, "min-h-12 rounded-md px-3 text-primary")} onClick={() => { setName(kept === undefined ? titleOf(spot, kept, state) : saveName); void send({ type: "startRenaming" }); }}>Rename</button>}
+            {can({ type: "startRenaming" }) && <button type="button" aria-label="Rename place" data-alpha-thin-control={placeLayer === "maps-place" ? "maps-place-name" : undefined}
+              data-alpha-thin-ready={placeLayer === "maps-place" ? "" : undefined} className={cn(focusRing, "min-h-12 rounded-md px-3 text-primary")} onClick={() => { setName(kept === undefined ? titleOf(spot, kept, state) : saveName); void send({ type: "startRenaming" }); }}>Rename</button>}
             <div data-screen-withheld="" className="mt-1.5 text-sm text-muted-foreground">{subtitle ?? "Place"}</div>
             {spot.hours !== undefined && <div data-screen-withheld="" className="mt-1 text-sm"><span className="font-semibold">Hours</span><span className="text-muted-foreground">{` · ${spot.hours}`}</span></div>}
           </div>
-          <MapsRoundButton tone="fill" size="sm" aria-label="Close place" className="-mt-0.5 -mr-1.5" disabled={!back} onClick={back}><X className="size-4.5" /></MapsRoundButton>
+          <MapsRoundButton tone="fill" size="sm" aria-label="Close place" data-alpha-thin-control={placeLayer === "maps-place" ? returnLayer : undefined} className="-mt-0.5 -mr-1.5" disabled={!back} onClick={back}><X className="size-4.5" /></MapsRoundButton>
         </div>
         <div className="mt-5 flex items-center gap-2">
           {can({ type: "openDirections" }) && <MapsPillButton className="flex-1" aria-label="Directions" onClick={() => void send({ type: "openDirections" })}><Car aria-hidden className="size-5.5" />Directions</MapsPillButton>}
@@ -680,17 +693,21 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside }: { scre
             {can({ type: "handOn", kind: "CopyNumber" }) && <button type="button" aria-label="Copy phone number" data-consequence="outward" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "CopyNumber" })}>Copy</button>}
           </div>
         )}
-        {state.renaming && can(apply) && (
+        {editingName && (
           <form className="mt-3.5 flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void send(apply); setName(""); }}>
-            <Input aria-label="Place name" data-screen-value-withheld="" placeholder={saveName} maxLength={300} value={name} onChange={(event) => setName(event.target.value)}
+            <Input aria-label="Place name" data-screen-value-withheld="" data-alpha-thin-control={placeLayer === "maps-place-name" ? "" : undefined}
+              placeholder={saveName} maxLength={300} value={draft.name} onChange={(event) => setName(event.target.value)}
               className="h-11 min-w-0 flex-1 rounded-full border-0 bg-secondary px-3.5" />
             <MapsPillButton tone="fill" size="md" type="submit" aria-label="Apply place name">Done</MapsPillButton>
-            {can({ type: "goBack" }) && <MapsPillButton tone="fill" size="md" type="button" onClick={() => { setName(""); void send({ type: "goBack" }); }}>Cancel</MapsPillButton>}
+            {can({ type: "goBack" }) && <MapsPillButton tone="fill" size="md" type="button"
+              data-alpha-thin-control={placeLayer === "maps-place-name" ? "maps-place" : undefined}
+              data-alpha-thin-ready={placeLayer === "maps-place-name" ? "" : undefined}
+              onClick={() => { setName(""); void send({ type: "goBack" }); }}>Cancel</MapsPillButton>}
           </form>
         )}
         {!hasRoom(state.saved, state.place) && !googleShown(state) && kept === undefined && <p className="mt-2 text-sm text-muted-foreground">Saved places full</p>}
       </div>
-      <SharePanel open={sharing === state.place && shareTo.length > 0} close={() => setSharing(0)} destinations={shareTo} />
+      <SharePanel open={sharingPlace} close={() => setSharing(0)} destinations={shareTo} />
     </MapsSheet>
   );
 }
@@ -766,8 +783,10 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverag
 function DirectionsSheet({ screen, state, store, way, alternatives, height }: { screen: Screen; state: State; store: AtlasStore; way: Way | undefined; alternatives: readonly Way[]; height: number | string }) {
   const { can, send } = screen;
   const from = state.startPlace === 0 ? undefined : store.spot(state.startPlace);
+  const settledRoute = way !== undefined && state.trip.plan.status === "Loaded";
   return (
-    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet">
+    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet"
+      data-alpha-thin-layer={settledRoute ? "maps-directions" : undefined} data-alpha-thin-describe={settledRoute ? "" : undefined}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet" />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div role={way === undefined ? "status" : undefined} className="flex items-baseline gap-3">
@@ -798,7 +817,8 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height }: { 
         </div>
         {way !== undefined && way.turns.length > 0 && (
           <details className="mt-3.5 shrink-0">
-            <summary className={cn(focusRing, "min-h-12 cursor-pointer content-center rounded-md text-base font-semibold")}>Steps</summary>
+            <summary data-alpha-thin-control={settledRoute ? "" : undefined}
+              className={cn(focusRing, "min-h-12 cursor-pointer content-center rounded-md text-base font-semibold")}>Steps</summary>
             <ol data-screen-withheld="">
               {way.turns.map((step) => (
                 <li key={`${state.trip.route}:${state.chosen}:${step.at.lat}:${step.at.lng}:${step.meters}:${step.instruction}`} className="flex justify-between gap-3 border-t border-border py-3 text-sm"><span className="min-w-0">{step.instruction}</span><span className="shrink-0 text-muted-foreground">{distance(step.meters)}</span></li>

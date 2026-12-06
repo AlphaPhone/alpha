@@ -6,14 +6,14 @@ import {
 } from "@repo/ui";
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
-import { type ReactNode, type RefObject, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type Folder, type Mailbox, accessOf, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
 import { useMachine as useMarks } from "../../gen/app__inbox__marking.react.ts";
-import type { Event as Showing, Fault, Handling } from "../../gen/app__inbox__message.ts";
-import type { Machine as Shown } from "../../gen/app__inbox__message.effect.vibe";
+import type { Event as Showing, Fault, Handling, MessageView } from "../../gen/app__inbox__message.ts";
+import { Machine as Shown } from "../../gen/app__inbox__message.effect.vibe";
 import { imagesLoad } from "../../gen/app__inbox__message.ts";
 import { useMachine as useMessage } from "../../gen/app__inbox__message.react.ts";
 import type { Machine as Changes } from "../../gen/app__inbox__sending.effect.vibe";
@@ -34,11 +34,14 @@ import { useMachine as usePreferences } from "../../gen/app__settings__preferenc
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { shallow, useTimed } from "../runtime/ui.tsx";
+import { useStandaloneAppSurface } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import type { Cloud } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { Time } from "../runtime/index.vibe";
-import { Compose, FileOffer, Suggested } from "./Compose.tsx";
+import { Compose, FileOffer, Suggested, inboxComposeLayer } from "./Compose.tsx";
 import type { Offers } from "./suggestion.vibe";
 import type { Machine as Offering } from "../../gen/app__inbox__suggestion.effect.vibe";
 import type { ContactAddresses, Incoming } from "./adding.vibe";
@@ -308,8 +311,24 @@ function useRemote(runtime: Runtime): boolean {
   return preferences !== undefined && loadsImages(preferences);
 }
 
+type InboxListVisit = { readonly pane: RefObject<HTMLDivElement | null>; readonly visit: string };
+
+function listVisitOf(list: Mailbox, owner: number, generation: number): string {
+  return JSON.stringify([owner, generation, list.selected.account, list.selected.folder, list.list.ticket]);
+}
+
+function messageVisitOf({ account, message, body, revision, fromPhone }: MessageView, card: MailCard | undefined): string {
+  return JSON.stringify([account, message, body.ticket, body.status, revision, fromPhone, card?.metadata.historyId]);
+}
+
+function ordinaryMessage({ link, attachment }: MessageView): boolean {
+  return link === 0 && attachment === 0;
+}
+
 /** The message open: its body, links and attachments each reviewed before use, its marks, Archive and Trash, Retry and Ask Alpha. */
-function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list: Mailbox; onRefresh: (() => void) | undefined; onBegin: (beginning: Beginning) => (() => void) | undefined }) {
+function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
+  runtime: Runtime; list: Mailbox; onRefresh: (() => void) | undefined; onBegin: (beginning: Beginning) => (() => void) | undefined; thinList?: InboxListVisit;
+}) {
   const { state, can, send } = useMessage(runtime);
   const marking = useMarks(runtime);
   const changes = useTimed(runtime, useChanges);
@@ -328,6 +347,30 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
   const access = accessOf(list, state.account);
   const card = mail.card(state.message) ?? read?.message;
   const loaded = state.body.status === "Loaded" && read !== undefined;
+  const savedBody = state.fromPhone ? mail.savedBody(list, state.message) : undefined;
+  const close = { type: "close" } as const;
+  const visit = thinList !== undefined && (loaded || savedBody !== undefined) && ordinaryMessage(state)
+    && changes.state?.review.showing === false && can(close) ? messageVisitOf(state, card) : undefined;
+  const bindBack = (button: HTMLButtonElement | null) => {
+    if (button === null || thinList === undefined || visit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const retained = thinList.pane.current;
+      const source = button.closest("[data-alpha-thin-layer='inbox-message']");
+      if (!source?.isConnected || !retained?.isConnected || retained.dataset.alphaThinReady !== thinList.visit || !mail.ownerConfirmed()) return undefined;
+      const [current, selected] = runtime.runSync(Effect.all([
+        Effect.flatMap(Shown, (machine) => machine.get()),
+        Effect.flatMap(List, (machine) => machine.get()),
+      ]));
+      const available = current.fromPhone ? mail.savedBody(selected, current.message) : mail.body(current.body.ticket);
+      if (available === undefined || !ordinaryMessage(current) || searchOpen(selected)) return undefined;
+      const currentCard = mail.card(current.message) ?? (typeof available === "string" ? undefined : available.message);
+      const owner = mail.generation(), generation = mail.generation(current.account);
+      if (messageVisitOf(current, currentCard) !== visit || listVisitOf(selected, owner, generation) !== thinList.visit) return undefined;
+      return (anchor) => anchor === retained && thinList.pane.current === retained
+        && retained.dataset.alphaThinReady === thinList.visit && !retained.inert && !source.isConnected
+        && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(current.account) === generation;
+    }, JSON.stringify([thinList.visit, visit]));
+  };
   const unread = card?.isUnread ?? false;
   const mark = { type: "mark", access, account: state.account, message: state.message, unread: !unread } as const;
   const retry = { type: "retry", access, remote } as const;
@@ -408,6 +451,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
   return (
     <>
       <InboxMessageScreen
+        thinBack={visit === undefined ? undefined : bindBack}
         subject={card?.subject || "(no subject)"}
         sender={senderName(card?.from ?? "")}
         address={from}
@@ -421,7 +465,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
         threadRows={threadRows}
         onOlder={threadPage ? selectPosition(conversation?.earlier.get(threadPage.offset), true) : can(earlier) ? () => void send(earlier) : undefined}
         onNewer={threadPage ? selectPosition(threadPage.nextOffset, true) : can(newer) ? () => void send(newer) : undefined}
-        onClose={() => { if (can({ type: "close" })) void send({ type: "close" }); }}
+        onClose={() => { if (can(close)) void send(close); }}
         reading={state.body.status === "Loading"}
         fault={fault}
         onFaultAction={faultAction}
@@ -449,7 +493,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
         onForward={loaded ? onBegin({ kind: "Forward", account: state.account, message: answered }) : undefined}
       >
         <div data-screen-withheld="" className="contents">
-          {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Not saved offline"}</p> : null}
+          {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{savedBody ?? "Not saved offline"}</p> : null}
           {loaded && contents ? (
             <Body text={read.bodyText} contents={contents} images={imagesLoad(state)} onReview={reviewLink} />
           ) : null}
@@ -479,10 +523,12 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
 const sizeOf = (bytes: number) => (bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : bytes >= 1_000 ? `${Math.round(bytes / 1_000)} KB` : `${bytes} B`);
 
 function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean; split: boolean; covered: boolean }) {
+  const retainedListRef = useRef<HTMLDivElement>(null);
   const lastPaneRef = useRef<"list" | "reader">(undefined);
   const openingRowRef = useRef<number>(undefined);
   const wasReadingRef = useRef(false);
   const listPaneRef = useCallback((pane: HTMLDivElement | null) => {
+    retainedListRef.current = pane;
     if (!pane || readerOpen || covered || !wasReadingRef.current) return;
     wasReadingRef.current = false;
     const focused = document.activeElement;
@@ -498,7 +544,7 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
       pane.focus({ preventScroll: true });
     }
   }, [split]);
-  return { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef };
+  return { lastPaneRef, openingRowRef, retainedListRef, listPaneRef, readerPaneRef };
 }
 
 /**
@@ -508,14 +554,16 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
  * @model spec/app/inbox/index.md
  */
 export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
+  const standaloneInbox = use(StandaloneView) === "Inbox";
   const { state, cause, can, send } = useList(runtime);
   const message = useMessage(runtime);
   const changes = useTimed(runtime, useChanges);
   const drafts = useDrafts(runtime, whole, besideTheLetter);
   const shell = useShell(runtime, shellOf, shallow).state;
   const canvas = useCanvas(runtime, canvasOf, shallow).state;
+  const standalone = useStandaloneAppSurface();
   // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": as v119 45f6bed30 prototype/model.js:6415 drew Inbox's Back only off the launcher.
-  const firstPageBack = shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
+  const firstPageBack = !standalone && shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
   const remote = useRemote(runtime);
   const [selection, setSelection] = useState<string>();
   const [unopenedDraft, setUnopenedDraft] = useState<number>();
@@ -524,7 +572,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const readerOpen = !composingNow && openMessage !== 0;
   const split = readerOpen && canvas.split;
   const covered = composingNow || (readerOpen && !split);
-  const { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
+  const { lastPaneRef, openingRowRef, retainedListRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
   const actionsFor = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
   const shownLetters = state === undefined ? noLetters : runtime.runSync(Mail).shown(state);
   const rowActions = useMemo(() => new Map(shownLetters.map((letter) => [letter, actionsFor(letter)] as const)), [shownLetters, actionsFor]);
@@ -576,6 +624,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const folderKey = `${account}/${folder}`;
   const searching = searchOpen(state); // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
   const selecting = !draftsFolder && selection === folderKey && !searching && readable(state) && !state.saved && state.pages > 0;
+  const listVisit = standaloneInbox && !searching && !draftsFolder && account !== 0
+    ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
   const chosenMessages = new Set(state.chosen);
   const today = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))).toDateString();
   const editable = draftsFolder && !selectingDrafts && !state.saved && readable(state);
@@ -648,10 +698,13 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const mustChoose = state.accounts.status === "Loaded" && account === 0 && state.connected.length > 0;
   const rows = draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row);
   const notice = asksSignIn && rows.length === 0 ? undefined : noticeOf(state);
+  const describeSavedList = listVisit !== undefined && !readerOpen && !covered && changes.state?.review.showing === false
+    && state.saved && state.accounts.status === "Failed" && state.failure === "Fine" && !readable(state) && rows.length > 0;
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
-        <div ref={listPaneRef} data-alpha-subview="inbox-list" tabIndex={-1} inert={covered}
+        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer="inbox-list" data-alpha-thin-ready={listVisit}
+          data-alpha-thin-describe={describeSavedList ? "" : undefined} tabIndex={-1} inert={covered}
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
           className={covered ? "hidden" : split ? "h-full w-[clamp(300px,36%,400px)] shrink-0 border-r border-border" : "min-h-0 min-w-0 flex-1"}>
         <InboxListScreen
@@ -704,6 +757,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onMarkUnread={chosenChange("MarkUnread")}
           onRefresh={refresh}
           onCompose={selectingDrafts ? undefined : onBegin({ kind: "Fresh", account })}
+          composeLayer={readable(state) && !readerOpen && !selecting && !selectingDrafts ? inboxComposeLayer : undefined}
           accounts={accounts}
           onChooseAccount={chooseAccount}
           onAddAccount={addGoogleAccount}
@@ -718,9 +772,10 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         </div>
         {readerOpen ? <div ref={readerPaneRef} data-alpha-subview="inbox-detail" tabIndex={-1}
           onFocusCapture={() => { lastPaneRef.current = "reader"; }} className="min-h-0 min-w-0 flex-1">
-          <Opened runtime={runtime} list={state} onRefresh={refresh} onBegin={onBegin} />
+          <Opened runtime={runtime} list={state} onRefresh={refresh} onBegin={onBegin}
+            thinList={listVisit === undefined || split || selecting || selectingDrafts ? undefined : { pane: retainedListRef, visit: listVisit }} />
         </div> : null}
-        {composingNow ? <Compose runtime={runtime} list={state} /> : null}
+        {composingNow ? <Compose runtime={runtime} list={state} backLayer={openMessage === 0 ? "inbox-list" : undefined} /> : null}
       </div>
       <InboxDiscardDialog open={selectingDrafts && shelf.reviewing}
         drafts={shelf.picks.map(({ draft }) => ({ id: draft, subject: localLetters.words(draft).subject || "(No subject)" }))}

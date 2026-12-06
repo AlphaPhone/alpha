@@ -64,6 +64,11 @@ the model to open the addressed conversation with an empty composer. A
 request to create a contact with only a phone number once met an unnecessary
 request for a name, so the prompt directs the model to open the new-contact
 form with the number alone, for the person to review and save.
+
+An explicit owner question about the current screen uses the turn's
+validated screen description. The agent reports the description as
+unavailable when this turn carries none.
+
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
 it. The new-event form gets start and end in ISO timestamps with the
@@ -1405,6 +1410,17 @@ plan with AI ([account session](../app/account/session.md), "Signed in to an
 account whose plan allows AI, a language model or voice the owner never
 chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
+An explicit question about the current screen, its visible controls, or its
+open menu can be answered on the phone from the description paired with the
+owner's turn. The answer can name the view, an established public menu name,
+and shared control labels. A read-only Photos album can be identified as an
+open photo album using its fixed description. The answer can also name
+**Sound**, **Battery**, and **Notifications** in Settings and **Run details**
+and **Run history** in Workflows when the current view and layer carry their
+corresponding fixed public headings. When the observation is partial, the
+answer says so. It leaves draft values and descriptive body text out of that
+answer and makes no device proposal.
+
 ```quint
 pure val localTextProvider: str = "alpha-local-llm"
 pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
@@ -1425,7 +1441,10 @@ The manifest is the one `readBundleManifest` reads back for the bundle's own
 bytes (eliza's "A manifest is read only for its own bundle bytes and only when
 it is one a build could write"). The pin is `eliza.lock.json`'s commit as the
 harness reads it. eliza pins the workflow worker's digest exactly when the
-bundle carries the workflow plugin.
+bundle carries the workflow plugin. The pack uses the pinned worker
+artifact builder to verify the executable, its dependency tree and
+compiler assets from the same source and lockfile. Android stages that
+artifact and keys its reuse by the full worker manifest.
 
 ```quint
 type Manifest = { sourceCommit: str, node: str, localInference: bool, plugins: List[str], productPlugin: str, workerPinned: bool, actions: List[str] }

@@ -15,7 +15,9 @@ export interface CameraScene {
   startGate: Promise<unknown>;
   recordingGate?: Promise<void>;
   photoGate?: Promise<void>;
-  flashGate?: Promise<void>;
+  flashGate?: () => Promise<void>;
+  zoomGate?: Promise<void>;
+  startZoom?: number;
   refuseMode?: boolean;
   galleryVolume?: string;
   volumeShutter: boolean;
@@ -23,6 +25,7 @@ export interface CameraScene {
   readonly modes: string[];
   /** Each flash setting Camera wrote, in order. */
   readonly flashes: string[];
+  readonly zooms: Array<{ direction: CameraPreviewOptions["direction"]; zoom: number }>;
   readonly focus: Array<{ x: number; y: number }>;
   readonly savedVideos: string[];
   /** What Android's camera prompt answers when Camera asks; unset, it answers the permission as it stands. */
@@ -33,6 +36,8 @@ export interface CameraScene {
   stopGate?: Promise<void>;
   /** When set, Android's camera prompt stays open until it settles. */
   promptGate?: Promise<void>;
+  /** The Android microphone prompt and the result it delivers separately from current grants. */
+  microphonePrompt?: () => Promise<CameraGrant>;
   /** When set, a photo waits for it before the phone answers. */
   captureGate?: Promise<void>;
   /** The saved photo's thumbnail, a JPEG's base64, in place of the boarding pass. */
@@ -42,7 +47,7 @@ export interface CameraScene {
 }
 
 export const cameraScene = (): CameraScene => ({
-  permission: "granted", microphone: "granted", preview: undefined, startGate: Promise.resolve(), volumeShutter: false, photos: [], modes: [], flashes: [], focus: [], savedVideos: [],
+  permission: "granted", microphone: "granted", preview: undefined, startGate: Promise.resolve(), volumeShutter: false, photos: [], modes: [], flashes: [], zooms: [], focus: [], savedVideos: [],
 });
 
 /** The native key interceptor records the latest setting sent by Camera. */
@@ -81,7 +86,7 @@ export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
   const permissions = () => Promise.resolve({ camera: world.permission, microphone: world.microphone, photos: "granted" as const });
   const preview = (options: CameraPreviewOptions): CameraPreviewResult => ({
     width: 1280, height: 720, captureSize: { width: 3000, height: 4000 }, deviceId: options.direction ?? "back", minZoom: 1,
-    maxZoom: options.direction === "front" ? 1 : 5, zoom: 1, hasFlash: options.direction !== "front", flash: "off",
+    maxZoom: options.direction === "front" ? 1 : 5, zoom: settings.zoom, hasFlash: options.direction !== "front", flash: "off",
   });
   let recording = false;
   return plugin<CameraPlugin, CameraEvents>((emit, onUnplug) => {
@@ -95,7 +100,10 @@ export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
       return permission();
     },
     checkPermissions: permissions,
-    requestPermissions: permissions,
+    requestPermissions: async () => {
+      const microphone = world.microphonePrompt === undefined ? world.microphone : await world.microphonePrompt();
+      return { ...await permissions(), microphone };
+    },
     getDevices: () => Promise.resolve({
       devices: (["back", "front"] as const).map((direction) => ({
         deviceId: direction, direction, label: direction, hasZoom: direction === "back", hasFlash: direction === "back",
@@ -106,6 +114,8 @@ export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
     async startPreview(options) {
       if (world.permission !== "granted") throw rejection("Camera off", "CAMERA_PERMISSION_DENIED");
       await world.startGate;
+      settings.zoom = world.startZoom ?? settings.zoom;
+      if (options.direction === "front" && settings.zoom !== 1) throw rejection("Zoom unsupported on the front lens", "CAMERA_START_FAILED");
       world.preview = options;
       nativeLayer(true);
       return preview(options);
@@ -158,13 +168,17 @@ export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
     getRecordingState: () => Promise.resolve({ isRecording: recording, duration: recording ? 1 : 0, fileSize: recording ? 10_000 : 0 }),
     getSettings: () => Promise.resolve({ settings }),
     async setSettings({ settings: update }) {
-      if (update.flash !== undefined && world.flashGate !== undefined) await world.flashGate;
+      if (update.flash !== undefined && world.flashGate !== undefined) await world.flashGate();
       Object.assign(settings, update);
       if (update.flash !== undefined) world.flashes.push(update.flash);
     },
-    setZoom: ({ zoom }) => {
+    async setZoom({ zoom }) {
+      const active = world.preview;
+      if (active === undefined) throw rejection("No live view", "PREVIEW_STOPPED");
+      world.zooms.push({ direction: active.direction, zoom });
+      await world.zoomGate;
+      if (world.preview !== active) throw rejection("Preview changed", "CAMERA_INACTIVE");
       settings.zoom = zoom;
-      return Promise.resolve();
     },
     setFocusPoint: (point) => {
       world.focus.push(point);

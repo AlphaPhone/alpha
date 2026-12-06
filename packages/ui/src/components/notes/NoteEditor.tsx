@@ -30,6 +30,8 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   onFormat?: () => void;
   /** Leaves the note for the list. */
   onBack?: () => void;
+  /** The destination of the mounted Back button when offered to the phone assistant. */
+  backLayer?: string;
   /** Ends writing and leaves the note for the list. */
   onDone?: () => void;
 };
@@ -116,12 +118,12 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
 }
 
 /** Writing a text note or a checklist: its title, then its words or its items, under Back, the format, its actions and Done. */
-export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, onBack, onDone, className, ...props }: NoteEditorProps) {
+export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, onBack, onDone, backLayer, className, ...props }: NoteEditorProps) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} aria-label="New note" className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
       <div className="flex h-13 shrink-0 items-center gap-0.5 px-2">
-        <button type="button" aria-label="Back to notes" disabled={onBack === undefined} onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
+        <button type="button" aria-label="Back to notes" data-alpha-thin-control={backLayer} disabled={onBack === undefined} onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
         <div className="grow" />
         {onFormat && (
           <button type="button" aria-label={kind === "list" ? "Turn into text" : "Turn into checklist"} onClick={onFormat} className={cn(iconButton, kind === "list" && "text-primary")}>

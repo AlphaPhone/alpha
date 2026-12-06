@@ -9,7 +9,8 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { mounts } from "../src/areas.ts";
 import { Machine, type Overlay } from "../gen/app__control__overlay.effect.vibe";
 import { ControlBanner } from "../src/control/ControlBanner.tsx";
@@ -34,6 +35,8 @@ import { Device, phoneDevice } from "../src/platform/device.vibe";
 import { Install, install, timeOver, whole } from "../src/runtime/index.vibe";
 import {
   SURFACE_VIEWS,
+  canWriteSharedAccountPreferences,
+  isStandaloneAppSurface,
   lockNameFor,
   mountsFor,
   needsLocalOcr,
@@ -268,6 +271,147 @@ describe("Shared preference store split routing", () => {
       expect(remoteCalls).not.toContain("set:alpha.install");
     } finally {
       unplug();
+    }
+  });
+
+  it('skips Core-owned shared preference boot writes and hides dead root back controls in standalone app surfaces (spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/shell/index.md, "Story: Move between Home and the apps")', async () => {
+    expect(isStandaloneAppSurface({ mode: "monolith" })).toBe(false);
+    expect(isStandaloneAppSurface({ mode: "launcher" })).toBe(false);
+    expect(isStandaloneAppSurface({ mode: "overlay" })).toBe(false);
+    expect(isStandaloneAppSurface({ mode: "app", view: "Calendar" })).toBe(true);
+    expect(canWriteSharedAccountPreferences({ mode: "monolith" })).toBe(true);
+    expect(canWriteSharedAccountPreferences({ mode: "launcher" })).toBe(true);
+    expect(canWriteSharedAccountPreferences({ mode: "overlay" })).toBe(true);
+    expect(canWriteSharedAccountPreferences({ mode: "app", view: "Settings" })).toBe(true);
+    expect(canWriteSharedAccountPreferences({ mode: "app", view: "Calendar" })).toBe(false);
+
+    vi.stubEnv("VITE_ALPHA_SURFACE", "app");
+    vi.stubEnv("VITE_ALPHA_VIEW", "Calendar");
+    const prefWrites: string[] = [];
+    const prefReads: string[] = [];
+    const stored = new Map<string, string>();
+    const nativePlugins = {
+      AlphaPreferences: () => ({
+        get: (options: { readonly key: string }) => {
+          prefReads.push(options.key);
+          const value = stored.get(options.key);
+          return Promise.resolve({ found: value !== undefined, value: value ?? null });
+        },
+        set: (options: { readonly key: string }) => {
+          prefWrites.push(options.key);
+          return Promise.reject(new Error(`Package ai.alphacompute.calendar may not write shared key ${options.key}`));
+        },
+        remove: (options: { readonly key: string }) => {
+          prefWrites.push(`remove:${options.key}`);
+          return Promise.reject(new Error(`Package ai.alphacompute.calendar may not remove shared key ${options.key}`));
+        },
+        snapshot: () => Promise.resolve({ values: Object.fromEntries(stored.entries()) }),
+      }),
+    };
+    try {
+      expect(isStandaloneAppSurface()).toBe(true);
+      const calendarSurface = { mode: "app", view: "Calendar" } as const;
+      const world = { ...scene(), phone: true };
+      const opened = await openOver(fakeWorld(world, { nativePlugins }), mountsFor(calendarSurface, mounts), { surface: calendarSurface, world });
+      try {
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return document.querySelector('[data-alpha-surface="app"][data-alpha-view="Calendar"]');
+        }, { timeout: 20_000 }).not.toBeNull();
+        expect(prefReads).toContain("alpha.install");
+        expect(prefWrites).toEqual([]);
+        expect(button(/^Back/)).toBeUndefined();
+
+        stored.set("alpha.install", "core-owned-install-id");
+        const keptId = await Effect.runPromise(
+          Effect.map(Install, (info) => info.id).pipe(
+            Effect.provide(install.pipe(Layer.provide(sharedStore(KeyValueStore.layerMemory)))),
+          ),
+        );
+        expect(keptId).toBe("core-owned-install-id");
+        expect(prefWrites).toEqual([]);
+      } finally {
+        await opened.close();
+      }
+
+      vi.stubEnv("VITE_ALPHA_SURFACE", "app");
+      vi.stubEnv("VITE_ALPHA_VIEW", "Settings");
+      const settingsWrites: string[] = [];
+      const settingsStored = new Map<string, string>();
+      const settingsPlugins = {
+        AlphaPreferences: () => ({
+          get: (options: { readonly key: string }) => {
+            const value = settingsStored.get(options.key);
+            return Promise.resolve({ found: value !== undefined, value: value ?? null });
+          },
+          set: (options: { readonly key: string; readonly value: string }) => {
+            settingsWrites.push(options.key);
+            if (options.key === "alpha.install") {
+              return Promise.reject(new Error("Package ai.alphacompute.settings may not write shared key alpha.install"));
+            }
+            settingsStored.set(options.key, options.value);
+            return Promise.resolve({ ok: true });
+          },
+          remove: (options: { readonly key: string }) => {
+            settingsStored.delete(options.key);
+            return Promise.resolve({ ok: true });
+          },
+          snapshot: () => Promise.resolve({ values: Object.fromEntries(settingsStored.entries()) }),
+        }),
+      };
+      const settingsSurface = { mode: "app", view: "Settings" } as const;
+      const settingsWorld = { ...scene(), phone: true };
+      const settingsOpened = await openOver(
+        fakeWorld(settingsWorld, { nativePlugins: settingsPlugins }),
+        mountsFor(settingsSurface, mounts),
+        { surface: settingsSurface, world: settingsWorld },
+      );
+      try {
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return document.querySelector('[data-alpha-surface="app"][data-alpha-view="Settings"]');
+        }, { timeout: 20_000 }).not.toBeNull();
+        expect(settingsWrites).not.toContain("alpha.install");
+        expect(settingsWrites).toContain("alpha.llmModeChosen");
+        expect(settingsWrites).toContain("alpha.voiceModeChosen");
+      } finally {
+        await settingsOpened.close();
+      }
+
+      vi.stubEnv("VITE_ALPHA_SURFACE", "app");
+      vi.stubEnv("VITE_ALPHA_VIEW", "Calendar");
+
+      const standaloneViews = ["Browser", "Inbox", "Camera", "Maps", "Reminders", "Workflows", "Files", "Contacts", "Photos"] as const;
+      for (const view of standaloneViews) {
+        const viewSurface = { mode: "app", view } as const;
+        const viewWorld = { ...scene(), phone: true };
+        const mounted = await openOver(fakeWorld(viewWorld), mountsFor(viewSurface, mounts), { surface: viewSurface, world: viewWorld });
+        try {
+          await expect.poll(async () => {
+            await drawn(() => undefined);
+            return document.querySelector(`[data-alpha-surface="app"][data-alpha-view="${view}"]`);
+          }, { timeout: 20_000 }).not.toBeNull();
+          expect(button(/^Back/), `${view} should hide dead root back chevron in standalone surface=app mode`).toBeUndefined();
+        } finally {
+          await mounted.close();
+        }
+      }
+
+      vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+      vi.stubEnv("VITE_ALPHA_VIEW", "");
+      const monolithWorld = { ...scene(), phone: true };
+      const monolith = await openOver(fakeWorld(monolithWorld), mounts, { surface: { mode: "monolith" }, world: monolithWorld });
+      try {
+        await drawn(() => monolith.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" }))));
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return button(/^Back/);
+        }, { timeout: 20_000 }).toBeDefined();
+      } finally {
+        await monolith.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

@@ -63,15 +63,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,13 +92,16 @@ private fun resolveTintColor(tint: NoteTint, darkTheme: Boolean = isSystemInDark
 }
 
 @Composable
-fun NotesScreen(
+internal fun NotesScreen(
     uiState: NotesUiState,
     onSearchChange: (String) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onCreateNote: () -> Unit,
     onCloseEditor: () -> Unit,
+    onEditorMenuChange: (Boolean) -> Unit,
+    onControlPlaced: (NotesScreenControl, String?, LayoutCoordinates) -> Unit,
+    onCoverChanged: (Any, Boolean) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
     onUpdateBody: (String, String) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -104,7 +110,7 @@ fun NotesScreen(
     onAddChecklistItem: (String) -> Unit,
     onUpdateChecklistItemText: (String, String, String) -> Unit,
     onRemoveChecklistItem: (String, String) -> Unit,
-    onConvertBodyToChecklist: (String) -> Unit,
+    onAddToChecklist: (String) -> Unit,
     onDeleteNote: (String) -> Unit,
     onAskAlpha: (String) -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
@@ -119,26 +125,33 @@ fun NotesScreen(
             onOpenNote = onOpenNote,
             onToggleChecklistItem = onToggleChecklistItem,
             onCreateNote = onCreateNote,
+            onNewNotePlaced = { onControlPlaced(NotesScreenControl.NEW_NOTE, null, it) },
         )
     } else {
-        NoteEditorScreen(
-            note = editingNote,
-            alphaAnalysis = uiState.alphaAnalysis,
-            onBack = onCloseEditor,
-            onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
-            onUpdateBody = { onUpdateBody(editingNote.id, it) },
-            onTogglePin = { onTogglePin(editingNote.id) },
-            onSetTint = { onSetTint(editingNote.id, it) },
-            onToggleChecklistItem = { itemId -> onToggleChecklistItem(editingNote.id, itemId) },
-            onAddChecklistItem = { onAddChecklistItem(editingNote.id) },
-            onUpdateChecklistItemText = { itemId, text -> onUpdateChecklistItemText(editingNote.id, itemId, text) },
-            onRemoveChecklistItem = { itemId -> onRemoveChecklistItem(editingNote.id, itemId) },
-            onConvertBodyToChecklist = { onConvertBodyToChecklist(editingNote.id) },
-            onDeleteNote = { onDeleteNote(editingNote.id) },
-            onAskAlpha = { onAskAlpha(editingNote.id) },
-            onDismissAlphaAnalysis = onDismissAlphaAnalysis,
-            onAppendAlphaAnalysis = { onAppendAlphaAnalysis(editingNote.id) },
-        )
+        key(editingNote.id) {
+            NoteEditorScreen(
+                note = editingNote,
+                alphaAnalysis = uiState.alphaAnalysis,
+                overflowExpanded = uiState.editor?.menuOpen == true,
+                onOverflowChange = onEditorMenuChange,
+                onControlPlaced = { control, coordinates -> onControlPlaced(control, editingNote.id, coordinates) },
+                onCoverChanged = onCoverChanged,
+                onBack = onCloseEditor,
+                onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
+                onUpdateBody = { onUpdateBody(editingNote.id, it) },
+                onTogglePin = { onTogglePin(editingNote.id) },
+                onSetTint = { onSetTint(editingNote.id, it) },
+                onToggleChecklistItem = { itemId -> onToggleChecklistItem(editingNote.id, itemId) },
+                onAddChecklistItem = { onAddChecklistItem(editingNote.id) },
+                onUpdateChecklistItemText = { itemId, text -> onUpdateChecklistItemText(editingNote.id, itemId, text) },
+                onRemoveChecklistItem = { itemId -> onRemoveChecklistItem(editingNote.id, itemId) },
+                onAddToChecklist = { onAddToChecklist(editingNote.id) },
+                onDeleteNote = { onDeleteNote(editingNote.id) },
+                onAskAlpha = { onAskAlpha(editingNote.id) },
+                onDismissAlphaAnalysis = onDismissAlphaAnalysis,
+                onAppendAlphaAnalysis = { onAppendAlphaAnalysis(editingNote.id) },
+            )
+        }
     }
 }
 
@@ -150,6 +163,7 @@ private fun NotesHomeScreen(
     onOpenNote: (String) -> Unit,
     onToggleChecklistItem: (String, String) -> Unit,
     onCreateNote: () -> Unit,
+    onNewNotePlaced: (LayoutCoordinates) -> Unit,
 ) {
     val partitions = remember(uiState.notes, uiState.searchQuery) {
         NotesOrganizer.filterAndPartition(uiState.notes, uiState.searchQuery)
@@ -186,59 +200,75 @@ private fun NotesHomeScreen(
                 onClick = onCreateNote,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier.navigationBarsPadding().onGloballyPositioned(onNewNotePlaced),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "New note",
+                    contentDescription = NotesScreenControl.NEW_NOTE.label,
                 )
             }
         },
     ) { innerPadding ->
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Fixed(if (uiState.isGridMode) 2 else 1),
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalItemSpacing = 10.dp,
-        ) {
-            if (partitions.pinned.isNotEmpty()) {
-                item(key = "section-pinned", span = StaggeredGridItemSpan.FullLine) {
-                    Text(
-                        text = "Pinned",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
-                    )
-                }
-                items(partitions.pinned, key = { it.id }) { note ->
-                    NoteGridCard(
-                        note = note,
-                        onClick = { onOpenNote(note.id) },
-                        onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
-                    )
-                }
+        if (partitions.pinned.isEmpty() && partitions.others.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (uiState.searchQuery.isBlank()) "No notes yet" else "No matching notes",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-
-            if (partitions.others.isNotEmpty()) {
+        } else {
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(if (uiState.isGridMode) 2 else 1),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalItemSpacing = 10.dp,
+            ) {
                 if (partitions.pinned.isNotEmpty()) {
-                    item(key = "section-others", span = StaggeredGridItemSpan.FullLine) {
+                    item(key = "section-pinned", span = StaggeredGridItemSpan.FullLine) {
                         Text(
-                            text = "Others",
+                            text = "Pinned",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(partitions.pinned, key = { it.id }) { note ->
+                        NoteGridCard(
+                            note = note,
+                            onClick = { onOpenNote(note.id) },
+                            onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
                     }
                 }
-                items(partitions.others, key = { it.id }) { note ->
-                    NoteGridCard(
-                        note = note,
-                        onClick = { onOpenNote(note.id) },
-                        onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
-                    )
+
+                if (partitions.others.isNotEmpty()) {
+                    if (partitions.pinned.isNotEmpty()) {
+                        item(key = "section-others", span = StaggeredGridItemSpan.FullLine) {
+                            Text(
+                                text = "Others",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
+                            )
+                        }
+                    }
+                    items(partitions.others, key = { it.id }) { note ->
+                        NoteGridCard(
+                            note = note,
+                            onClick = { onOpenNote(note.id) },
+                            onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
+                        )
+                    }
                 }
             }
         }
@@ -349,6 +379,10 @@ private fun NoteGridCard(
 private fun NoteEditorScreen(
     note: NoteEntry,
     alphaAnalysis: NoteAgentAnalysis?,
+    overflowExpanded: Boolean,
+    onOverflowChange: (Boolean) -> Unit,
+    onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
+    onCoverChanged: (Any, Boolean) -> Unit,
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateBody: (String) -> Unit,
@@ -358,13 +392,12 @@ private fun NoteEditorScreen(
     onAddChecklistItem: () -> Unit,
     onUpdateChecklistItemText: (String, String) -> Unit,
     onRemoveChecklistItem: (String) -> Unit,
-    onConvertBodyToChecklist: () -> Unit,
+    onAddToChecklist: () -> Unit,
     onDeleteNote: () -> Unit,
     onAskAlpha: () -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
     onAppendAlphaAnalysis: () -> Unit,
 ) {
-    var overflowExpanded by remember { mutableStateOf(false) }
     val surfaceColor = if (note.tint == NoteTint.DEFAULT) {
         MaterialTheme.colorScheme.surface
     } else {
@@ -378,50 +411,59 @@ private fun NoteEditorScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = surfaceColor),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.BACK, it) },
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = NotesScreenControl.BACK.label,
                         )
                     }
                 },
                 title = {},
                 actions = {
-                    IconButton(onClick = onTogglePin) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.PIN, it) },
+                    ) {
                         Icon(
                             imageVector = if (note.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                            contentDescription = if (note.isPinned) "Unpin note" else "Pin note",
+                            contentDescription = pinNoteLabel(note.isPinned),
                             tint = if (note.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     IconButton(
-                        onClick = {
-                            if (note.checklist.isEmpty()) onConvertBodyToChecklist() else onAddChecklistItem()
-                        },
+                        onClick = onAddToChecklist,
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.CHECKLIST, it) },
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.CheckBox,
-                            contentDescription = "Add checklist",
+                            contentDescription = NotesScreenControl.CHECKLIST.label,
                         )
                     }
                     Box {
-                        IconButton(onClick = { overflowExpanded = true }) {
+                        IconButton(
+                            onClick = { onOverflowChange(true) },
+                            modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.MORE_OPTIONS, it) },
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More options",
+                                contentDescription = NotesScreenControl.MORE_OPTIONS.label,
                             )
                         }
                         DropdownMenu(
                             expanded = overflowExpanded,
-                            onDismissRequest = { overflowExpanded = false },
+                            onDismissRequest = { onOverflowChange(false) },
                         ) {
+                            NotesCover(onCoverChanged)
                             DropdownMenuItem(
                                 leadingIcon = {
                                     Icon(Icons.Outlined.Memory, contentDescription = null)
                                 },
                                 text = { Text("Ask Alpha") },
                                 onClick = {
-                                    overflowExpanded = false
+                                    onOverflowChange(false)
                                     onAskAlpha()
                                 },
                             )
@@ -431,7 +473,7 @@ private fun NoteEditorScreen(
                                 },
                                 text = { Text("Delete") },
                                 onClick = {
-                                    overflowExpanded = false
+                                    onOverflowChange(false)
                                     onDeleteNote()
                                 },
                             )
@@ -493,6 +535,9 @@ private fun NoteEditorScreen(
             }
         },
     ) { innerPadding ->
+        val checklistOrder = remember(note.checklist) {
+            note.checklist.withIndex().associate { (index, item) -> item.id to index }
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -504,7 +549,7 @@ private fun NoteEditorScreen(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (note.title.isEmpty()) {
                         Text(
-                            text = "Title",
+                            text = NotesScreenControl.TITLE.label,
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                         )
@@ -516,7 +561,10 @@ private fun NoteEditorScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = NotesScreenControl.TITLE.label }
+                            .onGloballyPositioned { onControlPlaced(NotesScreenControl.TITLE, it) },
                     )
                 }
             }
@@ -525,6 +573,8 @@ private fun NoteEditorScreen(
                 items(note.uncheckedItems, key = { it.id }) { item ->
                     ChecklistEditorRow(
                         item = item,
+                        label = checklistItemLabel(checklistOrder.getValue(item.id)),
+                        onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
                         onToggle = { onToggleChecklistItem(item.id) },
                         onTextChange = { onUpdateChecklistItemText(item.id, it) },
                         onRemove = { onRemoveChecklistItem(item.id) },
@@ -538,6 +588,7 @@ private fun NoteEditorScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onAddChecklistItem)
+                            .onGloballyPositioned { onControlPlaced(NotesScreenControl.ADD_ITEM, it) }
                             .padding(horizontal = 4.dp, vertical = 10.dp),
                     ) {
                         Icon(
@@ -548,7 +599,7 @@ private fun NoteEditorScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "List item",
+                            text = NotesScreenControl.ADD_ITEM.label,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -571,6 +622,8 @@ private fun NoteEditorScreen(
                     items(note.checkedItems, key = { it.id }) { item ->
                         ChecklistEditorRow(
                             item = item,
+                            label = checklistItemLabel(checklistOrder.getValue(item.id)),
+                            onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
                             onToggle = { onToggleChecklistItem(item.id) },
                             onTextChange = { onUpdateChecklistItemText(item.id, it) },
                             onRemove = { onRemoveChecklistItem(item.id) },
@@ -579,12 +632,12 @@ private fun NoteEditorScreen(
                 }
             }
 
-            if (note.checklist.isEmpty() || note.body.isNotEmpty()) {
+            if (note.showsBodyEditor) {
                 item(key = "body") {
                     Box(modifier = Modifier.fillMaxWidth()) {
                         if (note.body.isEmpty()) {
                             Text(
-                                text = "Note",
+                                text = NotesScreenControl.BODY.label,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                             )
@@ -596,7 +649,10 @@ private fun NoteEditorScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = NotesScreenControl.BODY.label }
+                                .onGloballyPositioned { onControlPlaced(NotesScreenControl.BODY, it) },
                         )
                     }
                 }
@@ -609,6 +665,7 @@ private fun NoteEditorScreen(
             onDismissRequest = onDismissAlphaAnalysis,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
+            NotesCover(onCoverChanged)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -661,8 +718,19 @@ private fun NoteEditorScreen(
 }
 
 @Composable
+private fun NotesCover(onCoverChanged: (Any, Boolean) -> Unit) {
+    DisposableEffect(onCoverChanged) {
+        val token = Any()
+        onCoverChanged(token, true)
+        onDispose { onCoverChanged(token, false) }
+    }
+}
+
+@Composable
 private fun ChecklistEditorRow(
     item: ChecklistItem,
+    label: String,
+    onFieldPlaced: (LayoutCoordinates) -> Unit,
     onToggle: () -> Unit,
     onTextChange: (String) -> Unit,
     onRemove: () -> Unit,
@@ -691,7 +759,10 @@ private fun ChecklistEditorRow(
                     textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None,
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = label }
+                    .onGloballyPositioned(onFieldPlaced),
             )
         }
         IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {

@@ -34,6 +34,8 @@ export type SettingsNotificationsPageProps = SettingsAndroidProps & {
   told?: AndroidTold;
   /** The heading of the parent page Back returns to. */
   backLabel?: "Back to General" | "Back to Privacy";
+  /** The standalone screen scope Back returns to when opened from General. */
+  backLayer?: "settings-general";
   /** Goes back to the parent settings page. */
   onBack?: () => void;
   /** Hands over to the notices area, which collects other apps' notifications. */
@@ -52,10 +54,10 @@ export const NotificationAccessRowContext = createContext<ReactNode>(null);
  * card, notification access, and the collection of other apps' notifications. The web shows its own saved Alerts choice.
  * @model spec/app/settings/facts.md
  */
-export function SettingsNotificationsPage({ browserAlerts, alerts, doNotDisturb, collection, collectionPolicy, onPhone = true, channels, told, backLabel = "Back to General", onBack, onHandOver, starting, onAndroid }: SettingsNotificationsPageProps) {
+export function SettingsNotificationsPage({ browserAlerts, alerts, doNotDisturb, collection, collectionPolicy, onPhone = true, channels, told, backLabel = "Back to General", backLayer, onBack, onHandOver, starting, onAndroid }: SettingsNotificationsPageProps) {
   if (!onPhone) {
     return (
-      <SettingsPage title="Notifications" onBack={onBack} backLabel={backLabel}>
+      <SettingsPage title="Notifications" onBack={onBack} backLabel={backLabel} backLayer={backLayer}>
         {browserAlerts?.saveFailed ? <Banner variant="warn">Couldn’t save alerts</Banner> : null}
         <ListGroup>
           <SettingsSwitchRow title="Alerts" checked={browserAlerts?.enabled === true} onCheckedChange={browserAlerts?.onChoose}
@@ -66,7 +68,7 @@ export function SettingsNotificationsPage({ browserAlerts, alerts, doNotDisturb,
   }
   const android = { starting, onAndroid };
   return (
-    <SettingsPage title="Notifications" told={told} onBack={onBack} backLabel={backLabel}>
+    <SettingsPage title="Notifications" told={told} onBack={onBack} backLabel={backLabel} backLayer={backLayer}>
       <ListGroup>
         <SettingsFactRow title="Alpha notifications" reading={alerts} />
         {doNotDisturb ? <SettingsFactRow title="Do Not Disturb" reading={doNotDisturb} /> : null}

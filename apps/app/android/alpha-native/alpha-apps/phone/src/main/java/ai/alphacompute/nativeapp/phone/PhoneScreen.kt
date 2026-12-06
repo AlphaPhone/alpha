@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.phone
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +82,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,8 +100,11 @@ fun PhoneScreen(
     onEnrichRecent: (String) -> Unit,
     onSelectContact: (ContactEntry?) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onAddContactDialogChange: (Boolean) -> Unit,
-    onAddContact: (name: String, number: String, role: String) -> Unit,
+    onNewContact: () -> Unit,
+    onNewContactDraftChange: (Long, NewContactField, String) -> Unit,
+    onCloseContactDraft: (Long) -> Unit,
+    onSaveContactDraft: (Long) -> Unit,
+    onContactDraftRendered: (View) -> Unit,
     onDialChar: (String) -> Unit,
     onDialBackspace: () -> Unit,
     onDialClear: () -> Unit,
@@ -106,22 +114,64 @@ fun PhoneScreen(
     onEndCall: () -> Unit,
     onRequestPermissions: () -> Unit = {},
 ) {
+    var callOverlayMinimized by remember(uiState.activeCall?.phoneNumber) { mutableStateOf(false) }
+
+    BackHandler(enabled = uiState.activeCall != null && !callOverlayMinimized) {
+        callOverlayMinimized = true
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            if (uiState.selectedTab != PhoneTab.KEYPAD) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    MaterialPillSearchBar(
-                        query = uiState.searchQuery,
-                        onQueryChange = onSearchChange,
-                        placeholder = "Search contacts & places",
-                    )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding(),
+            ) {
+                val activeCall = uiState.activeCall
+                if (activeCall != null && callOverlayMinimized) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { callOverlayMinimized = false },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Active call - ${activeCall.displayName}",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Return",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                if (uiState.showsPhoneSearch) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        MaterialPillSearchBar(
+                            query = uiState.searchQuery,
+                            onQueryChange = onSearchChange,
+                            placeholder = PHONE_SEARCH_LABEL,
+                        )
+                    }
                 }
             }
         },
@@ -168,13 +218,13 @@ fun PhoneScreen(
         floatingActionButton = {
             if (uiState.selectedTab == PhoneTab.CONTACTS) {
                 FloatingActionButton(
-                    onClick = { onAddContactDialogChange(true) },
+                    onClick = onNewContact,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PersonAdd,
-                        contentDescription = "New contact",
+                        contentDescription = NEW_CONTACT_LABEL,
                     )
                 }
             }
@@ -185,6 +235,8 @@ fun PhoneScreen(
                 recents = uiState.recents,
                 contacts = uiState.contacts,
                 searchQuery = uiState.searchQuery,
+                hasCallLogPermission = uiState.permissions.readCallLog,
+                onRequestPermissions = onRequestPermissions,
                 expandedRecentId = uiState.expandedRecentId,
                 onToggleExpand = { id ->
                     onToggleExpandRecent(id)
@@ -233,20 +285,25 @@ fun PhoneScreen(
         )
     }
 
-    if (uiState.showAddContactDialog) {
+    uiState.newContactDraft?.let { draft ->
         AddContactDialog(
-            onDismiss = { onAddContactDialogChange(false) },
-            onConfirm = onAddContact,
+            draft = draft,
+            onChange = { field, value -> onNewContactDraftChange(draft.visit, field, value) },
+            onDismiss = { onCloseContactDraft(draft.visit) },
+            onConfirm = { onSaveContactDraft(draft.visit) },
+            onRendered = onContactDraftRendered,
         )
     }
 
     uiState.activeCall?.let { callState ->
-        ActiveCallOverlay(
-            callState = callState,
-            onToggleMute = onToggleMute,
-            onToggleSpeaker = onToggleSpeaker,
-            onEndCall = onEndCall,
-        )
+        if (!callOverlayMinimized) {
+            ActiveCallOverlay(
+                callState = callState,
+                onToggleMute = onToggleMute,
+                onToggleSpeaker = onToggleSpeaker,
+                onEndCall = onEndCall,
+            )
+        }
     }
 }
 
@@ -255,6 +312,8 @@ private fun RecentsTab(
     recents: List<CallLogEntry>,
     contacts: List<ContactEntry>,
     searchQuery: String,
+    hasCallLogPermission: Boolean,
+    onRequestPermissions: () -> Unit,
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
     onCall: (String, String?) -> Unit,
@@ -280,6 +339,50 @@ private fun RecentsTab(
         modifier = modifier,
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
+        if (!hasCallLogPermission && searchQuery.isBlank()) {
+            item(key = "recents-perm-row") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Allow Call Log access to show recent calls",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRequestPermissions) {
+                            Text("Allow")
+                        }
+                    }
+                }
+            }
+        }
+        if (grouped.isEmpty()) {
+            item(key = "recents-empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (searchQuery.isBlank()) "No recent calls" else "No matching calls",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         grouped.forEach { (group, entries) ->
             item(key = "header-$group") {
                 AlphaSectionLabel(text = group)
@@ -509,6 +612,23 @@ private fun ContactsTab(
             }
         }
 
+        if (grouped.isEmpty()) {
+            item(key = "contacts-empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (searchQuery.isBlank()) "No contacts yet" else "No matching contacts",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         grouped.forEach { (letter, sectionContacts) ->
             item(key = "letter-$letter") {
                 Text(
@@ -563,18 +683,6 @@ private fun ContactsTab(
         }
     }
 }
-
-private data class DialKeySpec(
-    val digit: String,
-    val letters: String,
-)
-
-private val KeypadRows = listOf(
-    listOf(DialKeySpec("1", ""), DialKeySpec("2", "ABC"), DialKeySpec("3", "DEF")),
-    listOf(DialKeySpec("4", "GHI"), DialKeySpec("5", "JKL"), DialKeySpec("6", "MNO")),
-    listOf(DialKeySpec("7", "PQRS"), DialKeySpec("8", "TUV"), DialKeySpec("9", "WXYZ")),
-    listOf(DialKeySpec("*", ""), DialKeySpec("0", "+"), DialKeySpec("#", "")),
-)
 
 @Composable
 private fun KeypadTab(
@@ -665,7 +773,7 @@ private fun KeypadTab(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Backspace,
-                        contentDescription = "Backspace",
+                        contentDescription = DIAL_BACKSPACE_LABEL,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -684,7 +792,7 @@ private fun KeypadTab(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            KeypadRows.forEach { row ->
+            keypadRows.forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -697,7 +805,7 @@ private fun KeypadTab(
                                 .weight(1f)
                                 .height(64.dp)
                                 .clip(RoundedCornerShape(28.dp))
-                                .clickable {
+                                .clickable(enabled = dialInput.hasRoomForDialDigit, role = Role.Button) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onDialChar(key.digit)
                                 },
@@ -862,49 +970,50 @@ private fun ContactDetailBottomSheet(
 
 @Composable
 private fun AddContactDialog(
+    draft: NewContactDraft,
+    onChange: (NewContactField, String) -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, number: String, role: String) -> Unit,
+    onConfirm: () -> Unit,
+    onRendered: (View) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var number by remember { mutableStateOf("") }
-    var role by remember { mutableStateOf("") }
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New contact") },
+        title = { Text(NEW_CONTACT_LABEL) },
         text = {
+            val view = LocalView.current
+            SideEffect { onRendered(view) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name") },
+                    value = draft.name,
+                    onValueChange = { onChange(NewContactField.NAME, it) },
+                    label = { Text(NewContactField.NAME.label) },
                     singleLine = true,
                 )
                 OutlinedTextField(
-                    value = number,
-                    onValueChange = { number = it },
-                    label = { Text("Phone") },
+                    value = draft.phone,
+                    onValueChange = { onChange(NewContactField.PHONE, it) },
+                    label = { Text(NewContactField.PHONE.label) },
                     singleLine = true,
                 )
                 OutlinedTextField(
-                    value = role,
-                    onValueChange = { role = it },
-                    label = { Text("Label (optional)") },
+                    value = draft.label,
+                    onValueChange = { onChange(NewContactField.LABEL, it) },
+                    label = { Text(NewContactField.LABEL.label) },
                     singleLine = true,
                 )
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(name, number, role) },
-                enabled = name.isNotBlank() && number.isNotBlank(),
+                onClick = onConfirm,
+                enabled = draft.name.isNotBlank() && draft.phone.isNotBlank(),
             ) {
                 Text("Save")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(CANCEL_CONTACT_LABEL)
             }
         },
     )
