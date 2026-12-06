@@ -18,6 +18,11 @@ that commits in a normal tab becomes an entry of the
 The secure mark, the tab's back and forward, the refusal message under the
 address bar and the find bar belong to the page too.
 
+Ask Alpha can press Edit address on a blank normal tab in standalone
+Browser once the session has restored and no page is waiting to load.
+It opens the empty Address field in that same tab and leaves navigation
+to a separate request.
+
 ```quint
 import read as R from "../../kit/read"
 import shared.* from "./shared"
@@ -376,8 +381,12 @@ pure def lawEveryTabHasTheSameHint(p: Page): bool = addressHint(p) == addressHin
 
 ### The find bar opens over a shown page
 
-On Android, choosing Find with no shown page keeps the menu open and asks
-the owner to load a page. The phone draws a shown page below Alpha, at its
+On Android, choosing Find in page with no shown page keeps the menu open
+and asks the owner to load a page. On an ordinary secure loaded tab, Ask
+Alpha can press that menu row, fill the Find in page field and press Close
+find in page. These controls stay bound to the same loaded page. The
+screen offer withholds the query, match count and page content.
+The phone draws a shown page below Alpha, at its
 full size whether or not the find bar is open, so Ask Alpha's bar is always
 drawn over the page, and the find bar with its ring and its shadow. Only
 Alpha's controls drawn over the page are Alpha's to touch: the find bar and

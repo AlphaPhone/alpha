@@ -38,6 +38,7 @@ interface Held {
 /** What the fake phone's tab host keeps, as `AlphaBrowserPlugin` keeps it: its saved session, bookmarks and the tabs it holds. */
 export interface BrowserScene {
   saved: BrowserSavedState;
+  holdRestore?: Promise<unknown>;
   beforeSave?: (saved: BrowserSavedState) => Promise<void>;
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
@@ -470,7 +471,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
         world.calls.push("browsingState");
         session = asked;
         if (refuses("browsingState")) return Promise.reject(rejection("Could not read the session"));
-        return Promise.resolve(world.saved);
+        return Promise.resolve(world.holdRestore).then(() => world.saved);
       },
       saveBrowsingState: async ({ session: asked, ...saved }) => {
         world.calls.push("saveBrowsingState");

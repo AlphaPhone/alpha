@@ -1,7 +1,7 @@
 import { Button, Toast, ToastRegion } from "@repo/ui";
 import { Effect } from "effect";
 import { ChevronLeft } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { type RefCallback, useCallback, useRef, useState } from "react";
 import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.vibe";
 import { openAlphaOverlay } from "../platform/index.vibe";
 import { Time } from "../runtime/index.vibe";
@@ -15,8 +15,35 @@ export interface MessagingAlphaRuntime {
 }
 
 /** The header's way back in Telegram and Slack, named `label`, drawn only while there is somewhere to go back to. */
-export function backButton(onBack: (() => void) | undefined, label = "Back") {
-  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
+export function BackButton({ onBack, label = "Back", thin }: {
+  readonly onBack: (() => void) | undefined;
+  readonly label?: string;
+  readonly thin?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> };
+}) {
+  return onBack ? <Button ref={thin?.bind} variant="ghost" size="icon" aria-label={label}
+    data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : null;
+}
+
+/** The header's way back in Telegram and Slack, named `label`, drawn only while there is somewhere to go back to. */
+export function backButton(onBack: (() => void) | undefined, label = "Back", thin?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> }) {
+  return onBack ? <Button ref={thin?.bind} variant="ghost" size="icon" aria-label={label}
+    data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
+}
+
+const listVisits = new WeakMap<Element, string>();
+
+/** Records the current list visit on its mounted element without putting identity into markup. */
+export function useMessagingListVisit(visit: string | undefined): RefCallback<HTMLDivElement> {
+  return useCallback((element: HTMLDivElement | null) => {
+    if (element === null || visit === undefined) return;
+    listVisits.set(element, visit);
+    return () => { if (listVisits.get(element) === visit) listVisits.delete(element); };
+  }, [visit]);
+}
+
+/** The visible list belongs to the expected owner and route of the conversation just closed. */
+export function hasMessagingListVisit(element: Element | null, visit: string): boolean {
+  return element !== null && listVisits.get(element) === visit;
 }
 
 /** Reads the app's Time service when mounted, falling back to `fallbackMs` in isolated runtimes without a clock. */

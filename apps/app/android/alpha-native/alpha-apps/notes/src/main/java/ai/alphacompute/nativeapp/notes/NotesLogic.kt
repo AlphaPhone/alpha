@@ -1,7 +1,13 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,14 +49,19 @@ data class NotesPartitions(
     val others: List<NoteEntry>,
 )
 
+data class NotesEditor(val noteId: String, val menuOpen: Boolean = false)
+
 data class NotesUiState(
-    val notes: List<NoteEntry> = defaultNotes(),
+    val notes: List<NoteEntry> = emptyList(),
     val searchQuery: String = "",
     val isGridMode: Boolean = true,
-    val editingNoteId: String? = null,
+    val editor: NotesEditor? = null,
     val alphaAnalysis: NoteAgentAnalysis? = null,
     val isAskingAlpha: Boolean = false,
 ) {
+    val editingNoteId: String?
+        get() = editor?.noteId
+
     val editingNote: NoteEntry?
         get() = editingNoteId?.let { id -> notes.firstOrNull { it.id == id } }
 }
@@ -96,81 +107,10 @@ object NotesOrganizer {
     }
 }
 
-fun defaultNotes(): List<NoteEntry> = listOf(
-    NoteEntry(
-        id = "note-groceries",
-        title = "Weekend Market",
-        body = "",
-        checklist = listOf(
-            ChecklistItem("g1", "Sourdough loaf", checked = false),
-            ChecklistItem("g2", "Honeycrisp apples", checked = false),
-            ChecklistItem("g3", "Oat milk", checked = false),
-            ChecklistItem("g4", "Fresh basil", checked = false),
-            ChecklistItem("g5", "Espresso beans", checked = true),
-            ChecklistItem("g6", "Sparkling water", checked = true),
-        ),
-        isPinned = true,
-        tint = NoteTint.SAGE,
-        updatedEpochSec = 1_764_708_900L,
-        editedLabel = "Edited 2:10 PM",
-    ),
-    NoteEntry(
-        id = "note-design-sync",
-        title = "4:30 Design Sync",
-        body = "Review Material 3 Expressive type scale on 412dp viewport.\n\nConfirm edge-to-edge inset behavior for gesture nav bar and adaptive icon monochrome silhouettes.",
-        isPinned = true,
-        tint = NoteTint.MIST,
-        updatedEpochSec = 1_764_707_400L,
-        editedLabel = "Edited 1:45 PM",
-    ),
-    NoteEntry(
-        id = "note-packing",
-        title = "Tokyo Flight Checklist",
-        body = "",
-        checklist = listOf(
-            ChecklistItem("p1", "Passport & Suica card", checked = true),
-            ChecklistItem("p2", "65W USB-C GaN charger", checked = false),
-            ChecklistItem("p3", "SIM ejector pin", checked = false),
-            ChecklistItem("p4", "Noise-cancelling earbuds", checked = false),
-        ),
-        isPinned = false,
-        tint = NoteTint.SAND,
-        updatedEpochSec = 1_764_700_000L,
-        editedLabel = "Edited 11:40 AM",
-    ),
-    NoteEntry(
-        id = "note-coffee",
-        title = "Pour-over recipe",
-        body = "18g medium-fine grind\n300g water at 93°C\n45g bloom for 40s\nTwo steady pours to 2:45 total drawdown.",
-        isPinned = false,
-        tint = NoteTint.DEFAULT,
-        updatedEpochSec = 1_764_640_000L,
-        editedLabel = "Edited Yesterday",
-    ),
-    NoteEntry(
-        id = "note-books",
-        title = "Reading list",
-        body = "• The Design of Everyday Things\n• Designing Data-Intensive Applications\n• Making Things See",
-        isPinned = false,
-        tint = NoteTint.TERRACOTTA,
-        updatedEpochSec = 1_764_590_000L,
-        editedLabel = "Edited Mon",
-    ),
-    NoteEntry(
-        id = "note-home",
-        title = "Hardware bench",
-        body = "Pixel 10a test unit on bench 4. South lobby unlocked until 6 PM.",
-        isPinned = false,
-        tint = NoteTint.DEFAULT,
-        updatedEpochSec = 1_764_520_000L,
-        editedLabel = "Edited Sun",
-    ),
-)
-
 class NotesStore(
     private val transport: AlphaAgentTransport,
     private val persistence: NotesPersistence = InMemoryNotesPersistence(),
-    initialSeedNotes: List<NoteEntry> = defaultNotes(),
+    initialSeedNotes: List<NoteEntry> = emptyList(),
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
     val uiState: StateFlow<NotesUiState>
@@ -179,12 +119,13 @@ class NotesStore(
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     init {
-        val loaded = if (!persistence.isSeeded()) {
-            persistence.upsertAll(initialSeedNotes)
-            persistence.markSeeded()
-            persistence.loadAll()
-        } else {
-            persistence.loadAll()
+        val loaded = persistence.loadAll().ifEmpty {
+            if (initialSeedNotes.isNotEmpty()) {
+                persistence.upsertAll(initialSeedNotes)
+                persistence.loadAll()
+            } else {
+                emptyList()
+            }
         }
         val maxExistingEpoch = loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L
         if (epochClock <= maxExistingEpoch) {
@@ -203,7 +144,14 @@ class NotesStore(
     }
 
     fun openNote(noteId: String) {
-        _uiState.update { it.copy(editingNoteId = noteId, alphaAnalysis = null) }
+        _uiState.update { it.copy(editor = NotesEditor(noteId), alphaAnalysis = null) }
+    }
+
+    fun setEditorMenuOpen(open: Boolean) {
+        _uiState.update { state ->
+            val editor = state.editor ?: return@update state
+            state.copy(editor = editor.copy(menuOpen = open))
+        }
     }
 
     fun closeEditor() {
@@ -215,14 +163,14 @@ class NotesStore(
                 _uiState.update { state ->
                     state.copy(
                         notes = state.notes.filterNot { it.id == currentId },
-                        editingNoteId = null,
+                        editor = null,
                         alphaAnalysis = null,
                     )
                 }
                 return
             }
         }
-        _uiState.update { it.copy(editingNoteId = null, alphaAnalysis = null) }
+        _uiState.update { it.copy(editor = null, alphaAnalysis = null) }
     }
 
     fun createNote(
@@ -243,7 +191,7 @@ class NotesStore(
         _uiState.update { state ->
             state.copy(
                 notes = listOf(fresh) + state.notes,
-                editingNoteId = if (openInEditor) id else state.editingNoteId,
+                editor = if (openInEditor) NotesEditor(id) else state.editor,
                 alphaAnalysis = null,
             )
         }
@@ -326,7 +274,12 @@ class NotesStore(
         }
     }
 
-    fun convertBodyToChecklist(noteId: String) {
+    fun addToChecklist(noteId: String) {
+        val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
+        if (note.checklist.isEmpty()) convertBodyToChecklist(noteId) else addChecklistItem(noteId)
+    }
+
+    private fun convertBodyToChecklist(noteId: String) {
         mutateNote(noteId) { note ->
             if (note.checklist.isNotEmpty()) return@mutateNote note
             val lines = note.body.lines()
@@ -346,7 +299,7 @@ class NotesStore(
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
-                editingNoteId = if (state.editingNoteId == noteId) null else state.editingNoteId,
+                editor = state.editor?.takeUnless { it.noteId == noteId },
                 alphaAnalysis = null,
             )
         }
@@ -399,5 +352,98 @@ class NotesStore(
             )
         }
         updatedNote?.let(persistence::upsert)
+    }
+}
+
+object NotesContextBuilder {
+    fun fromState(state: NotesUiState): ForegroundContextSnapshot {
+        val editing = state.editingNote
+        return if (editing != null) {
+            ForegroundContextSnapshot(
+                view = "notes",
+                route = "/notes/${editing.id}",
+                screen = "editor",
+                focusedEntityId = editing.id,
+                summary = editing.title.ifBlank { "Untitled note" },
+                sensitive = false,
+                metadata = mapOf(
+                    "pinned" to editing.isPinned.toString(),
+                    "checklistCount" to editing.checklist.size.toString(),
+                    "uncheckedCount" to editing.uncheckedItems.size.toString(),
+                ),
+            )
+        } else {
+            ForegroundContextSnapshot(
+                view = "notes",
+                route = "/notes",
+                screen = "list",
+                summary = if (state.searchQuery.isNotBlank()) {
+                    "${state.notes.size} notes (filtered)"
+                } else {
+                    "${state.notes.size} notes"
+                },
+                sensitive = false,
+                metadata = mapOf(
+                    "layout" to if (state.isGridMode) "grid" else "list",
+                    "noteCount" to state.notes.size.toString(),
+                    "searchActive" to state.searchQuery.isNotBlank().toString(),
+                ),
+            )
+        }
+    }
+}
+
+object NotesAgentOpenHandler {
+    fun apply(store: NotesStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "notes")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val first = target.firstSegment()
+        val firstLower = first?.lowercase(Locale.ROOT)
+        val createTitle = target.queryOrPayload("title").orEmpty()
+        val createBody = target.queryOrPayload("body").orEmpty()
+        if (firstLower == "new") {
+            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = true)
+            verified.reply(true, """{"view":"notes","action":"create"}""", null)
+            return true
+        }
+        if (firstLower == "list") {
+            store.closeEditor()
+            val search = target.queryOrPayload("search", "q")
+            if (!search.isNullOrBlank()) {
+                store.updateSearch(search)
+            }
+            verified.reply(true, """{"view":"notes"}""", null)
+            return true
+        }
+        val explicitNoteId = when {
+            firstLower == "note" -> target.secondSegment()
+            firstLower != null && firstLower != "search" -> first
+            else -> target.queryOrPayload("id", "noteId")
+        }
+        if (!explicitNoteId.isNullOrBlank()) {
+            val exists = store.uiState.value.notes.any { it.id == explicitNoteId }
+            if (!exists) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            store.openNote(explicitNoteId)
+            verified.reply(true, """{"view":"notes","noteId":"${BinderJsonCodec.escape(explicitNoteId)}"}""", null)
+            return true
+        }
+        if (firstLower == null && (createTitle.isNotEmpty() || createBody.isNotEmpty())) {
+            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = true)
+            verified.reply(true, """{"view":"notes","action":"create"}""", null)
+            return true
+        }
+        val search = target.queryOrPayload("search", "q")
+        if (!search.isNullOrBlank()) {
+            store.closeEditor()
+            store.updateSearch(search)
+        }
+        verified.reply(true, """{"view":"notes"}""", null)
+        return true
     }
 }

@@ -269,17 +269,25 @@ describe("Notes", () => {
     expect(button("Recover")).toBeUndefined();
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a row named by the owner's title is not consequential, the view's own Empty still is
     const consequences = new Map(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence]));
-    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted")]).toEqual([true, undefined, "destructive"]);
+    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted"), consequences.has("Back to notes")]).toEqual([true, undefined, "destructive", true]);
 
     await press(deleted.title);
     await until(alpha, runtime, Trash, (state) => state.opened !== 0);
     const dialog = () => document.querySelector("[role=dialog]");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
     expect(dialog()?.querySelector("p")?.textContent).toMatch(/^Deleted /);
+    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
+      ["Delete now", "destructive", undefined],
+      ["Recover", undefined, undefined],
+    ]);
 
     await press("Delete now");
     await until(alpha, runtime, Trash, (state) => state.question === "AskErase");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(`Delete “${deleted.title}”?`);
+    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
+      ["Cancel", undefined, undefined],
+      ["Delete", "destructive", true],
+    ]);
     await press("Cancel");
     await until(alpha, runtime, Trash, (state) => state.question === "NoQuestion" && state.opened !== 0);
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
@@ -1628,6 +1636,7 @@ describe("Notes", () => {
     await hardware("back");
     await until(alpha, runtime, Trash, (state) => state.opened === 0 && state.showing);
     expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(seeScreen(document)?.controls.map(({ control }) => control.label)).toContain("Back to notes");
     await hardware("back");
     await until(alpha, runtime, Trash, (state) => !state.showing);
     expect(document.querySelector('section[aria-label="Recently deleted"]')).toBeNull();
@@ -1641,6 +1650,11 @@ describe("Notes", () => {
     await rendered(() => expect(document.body.textContent).toContain("Recording deletion needs review"));
     await press("Review");
     await until(alpha, runtime, Recovery.Machine, (state) => state.review.showing);
+    expect(document.querySelector("[role=dialog] h2")?.textContent).toBe("Delete the recording?");
+    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
+      ["Keep recording", undefined, undefined],
+      ["Delete recording", "destructive", true],
+    ]);
     await pressOnTop("Keep recording");
     await until(alpha, runtime, Recovery.Machine, (state) => state.stage === "Free");
     expect(document.body.textContent).not.toContain("Recording deletion needs review");

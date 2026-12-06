@@ -28,6 +28,7 @@ export function InboxFileOfferSheet({ open, name, size, source, into, onTakeIn, 
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onLeaveOut(); }}>
       <SheetContent
+        data-screen-withheld=""
         title={into === "draft" ? "Attach to your draft?" : "Start a new email with this file?"}
         description={`From ${source}`}
         actions={

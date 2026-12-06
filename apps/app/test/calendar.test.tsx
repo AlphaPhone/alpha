@@ -2086,15 +2086,28 @@ describe("on a phone", () => {
     await closeAll();
     const { world, alpha, agent } = await fileTwoCalendarRequests(...requests);
     world.calendar.syncedEvents = [...world.calendar.events];
+    world.calendar.holdCalendars = true;
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
     expect(world.calendar.writes).toEqual([`approve ${requests[0]}`, "create ev-camera-setup"]);
-    await waitForApprovalOutcomeRows((rows) => {
-      const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
-      const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
-      const outcome = rows.findIndex((row) => row.includes("Sent, not yet visible"));
-      expect([earlierReply >= 0, outcome - earlierReply, laterReply > outcome]).toEqual([true, 1, true]);
-    });
+    const nextProposal = agent.runPromise(relistRequests);
+    try {
+      await vi.waitFor(() => expect(world.calendar.heldCalendars.length).toBeGreaterThan(0));
+      await waitForApprovalOutcomeRows((rows) => {
+        const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
+        const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
+        expect(earlierReply, rows.join("\n")).toBeGreaterThanOrEqual(0);
+        expect(rows[earlierReply + 1]).toContain("Sent, not yet visible");
+        expect(laterReply).toBeGreaterThan(earlierReply + 1);
+      });
+    } finally {
+      world.calendar.holdCalendars = false;
+      await drawn(() => world.calendar.heldCalendars.splice(0).forEach((release) => release()));
+      await nextProposal;
+    }
+    await vi.waitFor(() => expect(askedCard()).toContain("lens check"));
+    expect([Boolean(button("Approve")), document.body.textContent?.includes("Sent, not yet visible"), world.calendar.writes])
+      .toEqual([true, false, [`approve ${requests[0]}`, "create ev-camera-setup"]]);
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
@@ -2545,11 +2558,11 @@ describe("the agent on a phone", () => {
       kind: "applied", result: { kind: "calendar-draft", status: "draft-open" },
     });
 
-    // spec/app/calendar/actions.md, "Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"
-    world.calendar.review = "cancelled";
-    expect(await executeMedia(alpha, { type: "calendar_read_next" }, call("next-1"), approved)).toEqual({ kind: "refused", code: "cancelled" });
-    expect(world.calendar.reviewed).toEqual(["calendar_read_next next-1"]);
+    // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone": the next event is read from the phone's own calendar, and nothing reaches the phone's review.
+    expect(await executeMedia(alpha, { type: "calendar_read_next" }, call("next-1"), approved)).toMatchObject({ kind: "applied", result: { kind: "calendar_read_next" } });
+    expect(world.calendar.reviewed).toEqual([]);
 
+    // spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review"
     world.calendar.review = "applied";
     const createOnPhone = { type: "calendar_create", source: { sourceId: "local", sourceRevision: "1".repeat(64) }, fields: { title: "Dentist", description: "Annual checkup", location: "Main St", start: fields.start, end: fields.end, timeZone: "UTC" } } as const;
     expect(await executeMedia(alpha, createOnPhone, call("create-phone-1"), approved)).toMatchObject({ kind: "applied" });
@@ -2558,7 +2571,7 @@ describe("the agent on a phone", () => {
     // spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen": no event is open, so nothing reaches the phone's review.
     const target = { sourceId: "local", sourceRevision: "1".repeat(64), eventId: "p1", revision: "2".repeat(64) };
     expect(await executeMedia(alpha, { type: "calendar_delete", target }, call("delete-1"), approved)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-    expect(world.calendar.reviewed).toHaveLength(2);
+    expect(world.calendar.reviewed).toHaveLength(1);
 
     // spec/app/calendar/sharing.md, "The phone's Share review is offered only for the event open on a Calendar screen that is not sensitive"; spec/app/calendar/sharing.md, "What Calendar tells the agent says shared exactly when the event was shared, and otherwise why not"
     expect(await executeMedia(alpha, { type: "calendar_named", action: "read", name: "Gym" }, call("named-1"), approved)).toEqual({

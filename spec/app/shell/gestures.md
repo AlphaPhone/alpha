@@ -5,10 +5,12 @@ way it went and what shows: Back from a side edge, Home from the bottom bar
 on the launcher, Android's notifications from a pull on bare Home, and a
 sheet closed by a drag down its grip. Android owns the very top edge and,
 in gesture navigation, the side edges: the shell answers only what reaches
-the page. Distances are in points of the canvas, not of the window. Home
-says whether a pull may ask Android for its shade (its spec, "A pull on
-bare Home asks Android for its shade only when Alpha is the launcher"); Ask
-Alpha's own drags are its dock's.
+the page. Distances are whole points of the canvas, not of the window: a
+finger lands between pixels, so the shell rounds where it is to the nearest
+point before asking any of these rules. Home says whether a pull may ask
+Android for its shade (its spec, "A pull on bare Home asks Android for its
+shade only when Alpha is the launcher"); Ask Alpha's own drags are its
+dock's.
 
 ## Story: Swipe the way the phone expects
 

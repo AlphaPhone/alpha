@@ -1,7 +1,7 @@
 // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 import {
-  ChatListMachine, ConversationMachine, MediaMimeWire, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, telegramAccountClient, telegramMediaMaxBytes,
-  type Change, type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type ForwardMessagesInput, type Person, type PinMessageInput, type Proposal, type SearchPage, type SendMediaInput, type Status, type TelegramAccountClient, type TelegramChat, type TelegramForwardResult, type TelegramMediaMime, type TelegramMeProfile, type TelegramMessageMedia, type TelegramPeerProfile, type TelegramPinResult, type Told, type UpdateMeProfileInput,
+  ChatListMachine, ConversationMachine, MediaMimeWire, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, isHttpsUrl, telegramAccountClient, telegramMediaMaxBytes,
+  type BotCallbackInput, type Change, type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type ForwardMessagesInput, type Person, type PinMessageInput, type Proposal, type RequestWebAppInput, type SearchPage, type SendMediaInput, type Status, type TelegramAccountClient, type TelegramBotCallbackAnswer, type TelegramBotCommand, type TelegramChat, type TelegramForwardResult, type TelegramMediaMime, type TelegramMeProfile, type TelegramMessageMedia, type TelegramPeerProfile, type TelegramPinResult, type Told, type UpdateMeProfileInput,
 } from "@elizaos/plugin-telegram-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramPhotoIsCurrent, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
@@ -23,6 +23,8 @@ export interface TelegramShown {
   readonly status: Status | undefined
   /** Whether the agent answered that it has no Telegram account routes, as an agent without eliza's Telegram module does. */
   readonly absent: boolean
+  /** Whether the last status check failed because the resident agent could not be reached. */
+  readonly unreachable: boolean
   readonly asking: boolean
   readonly list: ChatListView
   readonly conversation: ConversationView
@@ -39,10 +41,19 @@ export interface TelegramShown {
   readonly meAbout: string | undefined
   readonly pinnedByChat: Readonly<Record<string, number>>
   readonly openedFrom: TelegramChat | undefined
+  readonly botCommands: readonly TelegramBotCommand[]
 }
 
 export type TelegramMeProfileOutcome =
   | { readonly ok: true; readonly profile: TelegramMeProfile }
+  | { readonly ok: false; readonly message: string }
+
+export type TelegramBotCallbackOutcome =
+  | { readonly ok: true; readonly answer: TelegramBotCallbackAnswer }
+  | { readonly ok: false; readonly message: string }
+
+export type TelegramWebAppOutcome =
+  | { readonly ok: true; readonly url: string }
   | { readonly ok: false; readonly message: string }
 
 type Photo = { readonly revision: string; readonly src: string | undefined }
@@ -87,6 +98,12 @@ export service TelegramDesk {
   pin(input: PinMessageInput): TelegramPinResult!!
   /** Send a photo, file, or voice note to a chat with optional caption and reply target. */
   sendMedia(input: Omit<SendMediaInput, "key">): Change!!
+  /** Load slash bot commands for the open chat (withheld on `user:777000`). */
+  loadBotCommands(chat: string): void!!
+  /** Invoke a bot inline callback button via `POST /api/telegram/account/bot-callback`. */
+  botCallback(input: BotCallbackInput): TelegramBotCallbackOutcome!!
+  /** Request an HTTPS-only Telegram Mini App URL via `POST /api/telegram/account/web-app`. */
+  requestWebApp(input: RequestWebAppInput): TelegramWebAppOutcome!!
   approve(): void!!
   decline(): void!!
   /** Read the sign-in, the list and the open chat again, and show what changed. */
@@ -154,6 +171,7 @@ function wantedPhotos(shown: TelegramShown): ReadonlyArray<readonly [string, str
 }
 
 const maxMediaEntries = 48
+const telegramServiceAccount = "user:777000"
 const isAllowedMediaMime = Schema.is(MediaMimeWire)
 
 /** Cache key identifying one Telegram message's media in memory. */
@@ -179,15 +197,20 @@ export function isInlineImageMedia(media: TelegramMessageMedia): boolean {
 }
 
 function messageMediaIdOf(shown: TelegramShown, chat: string, message: number): string | undefined {
-  if (shown.conversation.state.chat !== chat) return undefined
-  return shown.conversation.messages.find((one) => one.id === message)?.media?.id
+  if (shown.conversation.state.chat !== chat || chat === telegramServiceAccount) return undefined
+  const found = shown.conversation.messages.find((one) => one.id === message)
+  if (found === undefined || found.from === telegramServiceAccount) return undefined
+  return found.media?.id ?? found.webPage?.photo?.id
 }
 
 function wantedInlineMedia(shown: TelegramShown): ReadonlyArray<readonly [string, number, string]> {
   const chat = shown.conversation.state.chat
-  if (chat === "") return []
-  return shown.conversation.messages.slice(0, 24).flatMap((message): Array<[string, number, string]> =>
-    message.media !== undefined && isInlineImageMedia(message.media) ? [[chat, message.id, message.media.id]] : [])
+  if (chat === "" || chat === telegramServiceAccount) return []
+  return shown.conversation.messages.slice(0, 24).flatMap((message): Array<[string, number, string]> => {
+    if (message.from === telegramServiceAccount) return []
+    const candidate = message.media ?? message.webPage?.photo
+    return candidate !== undefined && isInlineImageMedia(candidate) ? [[chat, message.id, candidate.id]] : []
+  })
 }
 
 /** What Ask Alpha may be told of Telegram as it shows now: nothing secret, and only that it is sensitive while signing in. */
@@ -318,6 +341,53 @@ function makeStage2DeskActions(deps: {
   }
 }
 
+function makeBotDeskActions(deps: {
+  readonly client: TelegramAccountClient
+  readonly shown: Shelf<TelegramShown>
+  readonly getPhotoGeneration: () => number
+  readonly bumpBotCommandTicket: () => number
+  readonly currentBotCommandTicket: () => number
+  readonly show: (patch: Partial<TelegramShown>) => void!!
+}): Pick<TelegramDesk.Shape, "loadBotCommands" | "botCallback" | "requestWebApp"> {
+  const { client, shown, getPhotoGeneration, bumpBotCommandTicket, currentBotCommandTicket, show } = deps
+  return {
+    effect loadBotCommands(chat) {
+      const mine = bumpBotCommandTicket()
+      const generation = getPhotoGeneration()
+      if (chat === "" || chat === telegramServiceAccount) {
+        try show({ botCommands: [] })
+        return
+      }
+      const loaded = client.botCommands(chat) catch () => undefined
+      if (mine !== currentBotCommandTicket() || generation !== getPhotoGeneration()) return
+      if (shown.get().conversation.state.chat !== chat) return
+      try show({ botCommands: loaded?.commands ?? [] })
+    },
+    effect botCallback(input) {
+      if (input.chat === telegramServiceAccount) return { ok: false, message: "Bot actions are not available in this chat." }
+      const answer = client.botCallback(input) catch (failure) => ({
+        failed: failure instanceof TelegramAccountRefused && failure.message !== "" ? failure.message : "Couldn't run that bot action.",
+      })
+      if ("failed" in answer) return { ok: false, message: answer.failed }
+      return { ok: true, answer }
+    },
+    effect requestWebApp(input) {
+      if (input.chat === telegramServiceAccount || input.bot === telegramServiceAccount) {
+        return { ok: false, message: "Mini Apps are not available in this chat." }
+      }
+      if (input.url !== undefined && !isHttpsUrl(input.url)) {
+        return { ok: false, message: "Mini Apps can only open verified HTTPS links." }
+      }
+      const launched = client.requestWebApp(input) catch (failure) => ({
+        failed: failure instanceof TelegramAccountRefused && failure.message !== "" ? failure.message : "Couldn't open that Mini App.",
+      })
+      if ("failed" in launched) return { ok: false, message: launched.failed }
+      if (!isHttpsUrl(launched.url)) return { ok: false, message: "Mini Apps can only open verified HTTPS links." }
+      return { ok: true, url: launched.url }
+    },
+  }
+}
+
 const mediaRetryDelaysMs = [250, 500] as const
 
 function isRetryableMediaFailure(failure: unknown): boolean {
@@ -357,6 +427,7 @@ function makeMediaReaders(deps: {
   return {
     // spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
     effect readMedia(chat, message, id) {
+      if (chat === telegramServiceAccount) return
       const photoSession = getPhotoSession()
       if (photoSession === "" || photoAccount(shown.get().status) !== photoSession) return
       const generation = getPhotoGeneration()
@@ -419,8 +490,8 @@ const made = effect {
   const lists: ChatListScreen = try chatListScreen(client)
   const chats: ConversationScreen = try conversationScreen(client)
   const shown = createShelf<TelegramShown>({
-    status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
-    profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined,
+    status: undefined, absent: false, unreachable: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
+    profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [],
   })
   const photos = createShelf<TelegramPhotos>(new Map())
   const media = createShelf<TelegramMedia>(new Map())
@@ -430,6 +501,7 @@ const made = effect {
   let typed = 0
   let chatSearchTicket = 0
   let profileTicket = 0
+  let botCommandTicket = 0
   let uploadCounter = 0
   const uploadSession = (try Random.nextIntBetween(0, 2 ** 31)).toString(36)
 
@@ -473,11 +545,13 @@ const made = effect {
     if (changedAccount) {
       chatSearchTicket += 1
       profileTicket += 1
+      botCommandTicket += 1
     }
     try show({
       status,
       absent: false,
-      ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined } : {}),
+      unreachable: false,
+      ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
       proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending,
     })
   }
@@ -499,9 +573,12 @@ const made = effect {
   effect function look(): void!! {
     const generation = photoGeneration
     const status = client.status() catch effect (failure) => {
-      if (generation === photoGeneration && failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
+      if (generation !== photoGeneration) return undefined
+      if (failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
         if (setPhotoAccount("")) typed += 1
-        try show({ status: undefined, absent: true, found: undefined, person: undefined, openedFrom: undefined })
+        try show({ status: undefined, absent: true, unreachable: false, found: undefined, person: undefined, openedFrom: undefined })
+      } else {
+        try show({ unreachable: true })
       }
       return undefined
     }
@@ -532,6 +609,17 @@ const made = effect {
     show,
     look,
   })
+  const botActions = makeBotDeskActions({
+    client,
+    shown,
+    getPhotoGeneration: () => photoGeneration,
+    bumpBotCommandTicket: () => {
+      botCommandTicket += 1
+      return botCommandTicket
+    },
+    currentBotCommandTicket: () => botCommandTicket,
+    show,
+  })
   const desk: TelegramDesk.Shape = {
     shown,
     photos,
@@ -546,10 +634,13 @@ const made = effect {
     },
     chatCan: (event) => ConversationMachine.enabled(shown.get().conversation.state, event),
     effect chat(event) {
-      if (event.type === "closeChat" || event.type === "openChat") chatSearchTicket += 1
+      if (event.type === "closeChat" || event.type === "openChat") {
+        chatSearchTicket += 1
+        botCommandTicket += 1
+      }
       const openedFrom = event.type === "openChat" ? listedChatOf(shown.get(), event.chat) : undefined
       try chats.send(event)
-      try show(event.type === "closeChat" ? { person: undefined, chatFound: undefined, chatSearching: false, openedFrom: undefined } : event.type === "openChat" ? { chatFound: undefined, chatSearching: false, openedFrom } : {})
+      try show(event.type === "closeChat" ? { person: undefined, chatFound: undefined, chatSearching: false, openedFrom: undefined, botCommands: [] } : event.type === "openChat" ? { chatFound: undefined, chatSearching: false, openedFrom, botCommands: [] } : {})
     },
     effect step(step) {
       if (shown.get().asking) return
@@ -624,6 +715,7 @@ const made = effect {
       try show({})
     },
     ...stage2Actions,
+    ...botActions,
     effect approve() {
       const pending = shown.get().proposal
       if (pending === undefined) return
@@ -719,6 +811,13 @@ const inlineMedia = visibleTelegram(
   "reading Telegram message media",
 )
 
+// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+const botCommands = visibleTelegram(
+  (shown) => shown.conversation.state.chat,
+  (desk, chat) => desk.loadBotCommands(chat),
+  "reading Telegram bot commands",
+)
+
 // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 /** Home's Telegram card and tile, and what Ask Alpha may be told, follow what the Telegram desk shows. */
 const telling = started(effect {
@@ -772,4 +871,4 @@ export const telegramBack = effect {
 }
 
 /** The Telegram desk, kept from launch: Home's card and badge read its counts, and the Telegram screen shows it. */
-export const telegramResident = together(desk, reading, watching, pictures, inlineMedia, telling, opening)
+export const telegramResident = together(desk, reading, watching, pictures, inlineMedia, botCommands, telling, opening)

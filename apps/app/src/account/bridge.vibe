@@ -50,6 +50,7 @@ import {
   writeModeChosen,
 } from "../platform/index.vibe"
 import { accountIdNumber, toMillis } from "./clock.vibe"
+import { canWriteSharedAccountPreferences } from "../surface.ts"
 
 module nativeBridge {
   /** Opens a URL in a browser window when running outside the native Android shell. @throws {never} */
@@ -323,6 +324,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
 
   /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */
   effect function keepEarlierChoice(chosenKey: string, modeKey: string): void!! {
+    if (!canWriteSharedAccountPreferences()) return
     if ((store.get(chosenKey) catch () => undefined) !== undefined) return
     const pickedEarlier = (store.get(modeKey) catch () => undefined) !== undefined
     provide KeyValueStore.KeyValueStore = store {
@@ -358,6 +360,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
 
   /** Moves a language model or voice the owner never chose from the phone to Alpha Cloud while `open`, writing nothing when neither moves. */
   effect function followAccount(open: boolean): void!! {
+    if (!canWriteSharedAccountPreferences()) return
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
       const llmChosen = try readModeChosen(LLM_MODE_CHOSEN_KEY)
       const voiceChosen = try readModeChosen(VOICE_MODE_CHOSEN_KEY)

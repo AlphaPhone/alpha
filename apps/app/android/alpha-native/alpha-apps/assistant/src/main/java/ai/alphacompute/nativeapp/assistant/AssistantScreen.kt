@@ -107,7 +107,7 @@ fun AssistantScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val activeTurns = uiState.activeThread.turns
+    val activeTurns = uiState.activeThread?.turns.orEmpty()
 
     LaunchedEffect(activeTurns.size, uiState.activeThreadId) {
         if (activeTurns.isNotEmpty()) {
@@ -164,30 +164,39 @@ fun AssistantScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
-                uiState.threads.forEach { thread ->
-                    NavigationDrawerItem(
-                        label = {
-                            Column {
-                                Text(
-                                    text = thread.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                Text(
-                                    text = thread.updatedLabel,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        },
-                        selected = thread.id == uiState.activeThreadId,
-                        onClick = {
-                            onSelectThread(thread.id)
-                            scope.launch { drawerState.close() }
-                        },
-                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                if (uiState.threads.isEmpty()) {
+                    Text(
+                        text = "No conversations yet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                     )
+                } else {
+                    uiState.threads.forEach { thread ->
+                        NavigationDrawerItem(
+                            label = {
+                                Column {
+                                    Text(
+                                        text = thread.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    Text(
+                                        text = thread.updatedLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            selected = thread.id == uiState.activeThreadId,
+                            onClick = {
+                                onSelectThread(thread.id)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                        )
+                    }
                 }
             }
         },
@@ -278,11 +287,21 @@ fun AssistantScreen(
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "Alpha",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Alpha",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                        Text(
+                            text = "Ask anything or share from any app.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        )
+                    }
                 }
             } else {
                 LazyColumn(
@@ -315,8 +334,9 @@ fun AssistantScreen(
             modelLabel = connectionState.modelLabel,
             onTranscriptChange = onVoiceTranscriptChange,
             onSend = { text ->
-                val toSend = text.ifBlank { "Check if I have any conflicts before 5 PM today." }
-                onSubmitVoiceTranscript(toSend)
+                if (text.isNotBlank()) {
+                    onSubmitVoiceTranscript(text)
+                }
             },
             onDismiss = onCloseVoice,
         )
@@ -661,6 +681,7 @@ private fun VoiceCaptureBottomSheet(
 
                 FilledTonalButton(
                     onClick = { onSend(transcript) },
+                    enabled = transcript.isNotBlank(),
                     modifier = Modifier.height(52.dp),
                 ) {
                     Icon(

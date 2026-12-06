@@ -72,6 +72,9 @@ public final class AlphaControlPolicy {
         blocked.add("ai.alphacompute.workflows");
         blocked.add("ai.alphacompute.wallet");
         blocked.add("ai.alphacompute.settings");
+        blocked.add("ai.alphacompute.native.assistant");
+        blocked.add("ai.alphacompute.os.overlay");
+        blocked.add("ai.alphacompute.os.settings");
         BLOCKED_PACKAGES = Collections.unmodifiableSet(blocked);
 
         Map<String, List<String>> activities = new HashMap<>();
