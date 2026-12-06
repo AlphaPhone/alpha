@@ -136,6 +136,15 @@ received all four controls. **Previous match** moved the search for
 confirmed the change. The subsequent **Next match** received a ready
 reply, then timed out before Core dispatched the action. This lab pairing
 uses the per-press WebView result from that Eliza revision.
+
+A later Android 35 run used the same signed Browser and the `e5a7f928f0`
+Core APK with a lab-signed resident backport that lets exact screen requests
+finish without waiting for unrelated Personal Assistant facts. The elected
+Assistant sent **Next match** and **Close find in page** in the same session.
+Both turns finished and the Browser confirmed both presses. The visible
+match moved from **1 of 2** to **2 of 2** for `domain`, then the Find bar
+closed and the same `example.com` page stayed open. This test pairing leaves
+the official Eliza pin unchanged.
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
 The launcher and its optional per-view Android tasks share the React
@@ -180,8 +189,10 @@ the per-view activity aliases present in the APK manifest. Its SHA-256 is
 `7f13dc4c64b8547a4f23ad54648f7a5708b614d3ec344ed59da8028fd650e5cc`.
 On the dedicated Android 35 lab device, the lab-signed copy ran as the
 elected Home. Tapping Clock on its Home grid opened `views.Clock` in a
-separate foreground Android task and showed World Clock. Returning Home
-restored the original Launcher task. Android 35 enforces the Launcher’s
+separate foreground Android task and showed World Clock. In that task's
+New timer view, Ask Alpha filled **Timer label** with a synthetic label,
+kept **Minutes** at 5 and started no timer. Returning Home restored the
+original Launcher task. Android 35 enforces the Launcher’s
 portrait activity declaration, so the quiet side-by-side Home editing
 journey is exercised separately in the browser.
 
