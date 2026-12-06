@@ -181,6 +181,10 @@ At `6778879aae`, all 18 companion debug APKs built again. Their downloaded
 package IDs, sizes, checksums and signing certificates matched the build
 manifest. The automated repository checks passed at that commit, including
 app and site browser exploration. The spec changes await owner review.
+At `6b35f16eab`, all 18 companion debug APKs built after the Telegram document
+preview change. An independent check of the downloaded APKs matched all
+18 package IDs, byte lengths, SHA-256 digests and signing certificates to
+the build records.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
