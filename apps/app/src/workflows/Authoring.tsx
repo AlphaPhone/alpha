@@ -608,6 +608,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
           <>
             <Button variant="secondary" disabled={!generate.can(discardSuggestion)}
               data-alpha-thin-control={thinGenerated ? offersDiscard ? describeLayer : "" : undefined}
+              data-consequence={offersDiscard ? "none" : undefined}
               data-screen-observe-only={offersDiscard ? undefined : ""} ref={offersDiscard ? bindDiscardGenerated : undefined}
               onClick={discardGenerated}>Discard</Button>
             <Button data-screen-withheld="" disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>

@@ -1322,7 +1322,7 @@ describe("Browser hit-test", () => {
     expect([world.workflows.changes, world.workflows.run]).toEqual([[], false]);
   }, 30_000);
 
-  it('Discards a generated suggestion in standalone Workflows (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
+  it('Discards a generated suggestion (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.workflows.catalogGeneration = 1;
@@ -1390,11 +1390,13 @@ describe("Browser hit-test", () => {
     await expect.element(discard).not.toBeInTheDocument();
     await expect.element(generate).toBeEnabled();
     expect(thinOffer()?.layer).toBe("workflows-describe-draft");
-    expect([sheet.element(), prompt.element()]).toEqual([retainedPortal, retainedPrompt]);
+    expect(sheet.element()).toBe(retainedPortal);
+    expect(prompt.element()).toBe(retainedPrompt);
     await expect.element(prompt).toHaveValue(submitted);
     await actThin("Cancel");
     await expect.element(sheet).not.toBeInTheDocument();
-    expect([name.element(), draftSteps.getByRole("listitem").element()]).toEqual([retainedName, retainedStep]);
+    expect(name.element()).toBe(retainedName);
+    expect(draftSteps.getByRole("listitem").element()).toBe(retainedStep);
     await expect.element(name).toHaveValue("Retained workflow fixture");
     await expect.element(draftSteps.getByRole("listitem")).toHaveTextContent("Supplied text");
     expect(requests).toEqual(["/api/workflow/phone/generate", "/api/workflow/phone/generate"]);
