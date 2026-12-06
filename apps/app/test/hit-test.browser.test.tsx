@@ -1383,12 +1383,12 @@ describe("Browser hit-test", () => {
     await expect.element(retryWorkflows).toBeEnabled();
     await expect.poll(() => thinBridge()?.status(failedRefresh), { timeout: 5_500 }).toBe("uncertain");
     expect(listReads.slice(failedReads).sort()).toEqual([...listEndpoints].sort());
-    const staleRetry = thinOffer()?.controls.find(({ label }) => label === "Retry workflows")?.id ?? "";
-    expect(staleRetry).not.toBe("");
+    const staleListRetry = thinOffer()?.controls.find(({ label }) => label === "Retry workflows")?.id ?? "";
+    expect(staleListRetry).not.toBe("");
     await page.getByRole("button", { name: "Filter workflows", exact: true }).click();
     await userEvent.keyboard("{Escape}");
     await expect.element(filters).not.toBeInTheDocument();
-    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+    expect(thinBridge()?.perform(staleListRetry)).toBe("refused");
     failListRead = false;
     const retryReads = listReads.length;
     await actThin("Retry workflows");
