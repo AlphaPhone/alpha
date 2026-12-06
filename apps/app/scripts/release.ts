@@ -1705,21 +1705,32 @@ function keyArchive(compressed: Buffer, remember?: (bytes: Buffer) => void, expe
   const bytes = gunzipSync(compressed, { maxOutputLength: 512 * 1024 });
   remember?.(bytes);
   const files = new Map<string, Buffer>();
+  const moduleArchive = expected !== KEY_ARCHIVE;
+  let ended = false;
   for (let at = 0; at + 512 <= bytes.length;) {
     const header = bytes.subarray(at, at + 512);
     if (header.every((byte) => byte === 0)) {
-      if (expected !== KEY_ARCHIVE && !bytes.subarray(at).every((byte) => byte === 0)) refuse("the module key archive has trailing entries");
+      ended = true;
+      if (moduleArchive && (bytes.length % 512 !== 0 || bytes.length - at < 1024 || !bytes.subarray(at).every((byte) => byte === 0))) {
+        refuse("the module key archive has an invalid terminator");
+      }
       break;
     }
     const field = (from: number, to: number) => header.subarray(from, to).toString("utf8").replace(/\0.*$/s, "").trim();
     const [name, size, type] = [field(0, 100), Number.parseInt(field(124, 136) || "0", 8), String.fromCharCode(header[156] ?? 0)];
     const body = bytes.subarray(at + 512, at + 512 + size);
     at += 512 + Math.ceil(size / 512) * 512;
-    if (expected === KEY_ARCHIVE && (type === "x" || type === "g")) continue;
-    if (expected !== KEY_ARCHIVE && (field(345, 500) !== "" || field(157, 257) !== "")) refuse("the module key archive must contain only flat regular files");
+    if (!moduleArchive && (type === "x" || type === "g")) continue;
+    if (moduleArchive) {
+      const checksum = header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte), 0);
+      if (checksum !== Number.parseInt(field(148, 156), 8) || name.includes("/") || field(345, 500) !== "" || field(157, 257) !== "") {
+        refuse("the module key archive must contain only valid flat regular files");
+      }
+    }
     if (!expected.has(name) || files.has(name) || (type !== "0" && type !== "\0") || size <= 0 || size > 32 * 1024 || body.length !== size) refuse(`the key archive holds an unexpected entry ${name}`);
     files.set(name, body);
   }
+  if (moduleArchive && !ended) refuse("the module key archive lacks its terminator");
   if (files.size !== expected.size) refuse("the key archive lacks an entry");
   return files;
 }
@@ -1739,6 +1750,12 @@ function modulePacket(secrets: CustodyInput["secrets"], enrolled: Enrolled) {
   const expected = new Set(names.map((name) => `${name}.pk8.enc`));
   const files = keyArchive(Buffer.concat([decoded(secrets[part1] ?? ""), decoded(secrets[part2] ?? "")]), undefined, expected);
   return { names, files, passphrase };
+}
+
+function modulePrivateKey(packet: ReturnType<typeof modulePacket>, name: string) {
+  const encrypted = packet.files.get(`${name}.pk8.enc`) ?? refuse(`the module key archive lacks ${name}`);
+  const pem = openssl(["pkcs8", "-inform", "DER", "-passin", "env:ALPHA_PROOF_PASSWORD"], encrypted, packet.passphrase);
+  try { return createPrivateKey(pem); } finally { pem.fill(0); }
 }
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
@@ -1896,7 +1913,7 @@ export function custodyProof({ secrets, enrolled, scratch }: CustodyInput) {
     const modules = modulePacket(secrets, enrolled);
     for (const name of modules.names) {
       const certificate = new X509Certificate(committed(`${name}.x509.pem`));
-      const privateKey = createPrivateKey({ key: modules.files.get(`${name}.pk8.enc`) ?? Buffer.alloc(0), format: "der", type: "pkcs8", passphrase: modules.passphrase });
+      const privateKey = modulePrivateKey(modules, name);
       const publicKey = certificate.publicKey.export({ format: "der", type: "spki" });
       keys.push({ name, publicKey, enrolled: certificate.checkPrivateKey(privateKey) && privateKey.asymmetricKeyType === "rsa"
         && privateKey.asymmetricKeyDetails?.modulusLength === enrolled.bits[name] && sha256(certificate.raw) === enrolled.certificates[name] });
@@ -1963,7 +1980,7 @@ export function withPixelSigningKeys<T>(input: CustodyInput, sign: (directory: s
     }
     const modules = modulePacket(input.secrets, input.enrolled);
     for (const name of modules.names) {
-      const privateKey = createPrivateKey({ key: modules.files.get(`${name}.pk8.enc`) ?? Buffer.alloc(0), format: "der", type: "pkcs8", passphrase: modules.passphrase });
+      const privateKey = modulePrivateKey(modules, name);
       const der = privateKey.export({ type: "pkcs8", format: "der" });
       try { keep(`${name}.pk8`, der); } finally { der.fill(0); }
       keep(`${name}.x509.pem`, readFileSync(join(input.enrolled.publicDirectory, `${name}.x509.pem`)));

@@ -1655,6 +1655,11 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     writeFileSync(join(modules, "unexpected.pk8.enc"), "unexpected member");
     expect(() => custodyProof({ secrets: { ...secrets, ...modulePacket() }, enrolled, scratch: directory })).toThrow("unexpected entry");
     rmSync(join(modules, "unexpected.pk8.enc"));
+    const protectedFile = join(modules, "module_1.pk8.enc");
+    const encrypted = readFileSync(protectedFile);
+    openssl("pkcs8", "-topk8", "-nocrypt", "-in", join(directory, "module_1.key"), "-outform", "DER", "-out", protectedFile);
+    expect(() => custodyProof({ secrets: { ...secrets, ...modulePacket() }, enrolled, scratch: directory })).toThrow();
+    writeFileSync(protectedFile, encrypted);
     const original = readFileSync(join(committed, "module_1.x509.pem"));
     copyFileSync(join(committed, "shared.x509.pem"), join(committed, "module_1.x509.pem"));
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 26, matching: 25, distinct: false, testKeys: false });
