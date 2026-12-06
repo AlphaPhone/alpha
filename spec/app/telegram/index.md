@@ -32,6 +32,12 @@ Telegram, Ask Alpha can see the fixed Profile title and press Close profile.
 Closing returns to the same chat and timeline and retires any pending profile
 read. Profile details and the provider actions in the sheet stay with the owner.
 
+When the owner opens an attachment in an ordinary direct chat in standalone
+Telegram, Ask Alpha can see File and press Close file when no copy is being
+saved. The same message, attachment, chat and timeline remain. The file's name,
+metadata and contents stay private, and the retry and save controls stay with
+the owner.
+
 ```quint
 pure def telegramShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawTelegramChatsNeedTheSignIn(stage: str): bool = telegramShowsChats(stage) implies stage == "Authenticated"

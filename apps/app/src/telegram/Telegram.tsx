@@ -895,34 +895,53 @@ function MessageMediaView({ media, entry, own, onRetry, onOpenPhoto, onOpenDocum
   );
 }
 
-function DocumentSheet({ runtime, target, entry, onRetry, onClose }: {
+type TelegramDocumentTarget = { readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia };
+type DocumentCopy = { readonly target: TelegramDocumentTarget; readonly pending: number; readonly result: "idle" | "saved" | "failed" };
+
+function DocumentSheet({ runtime, target, entry, onRetry, onClose, closeForAlpha }: {
   runtime: TelegramRuntime;
-  target: { readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined;
+  target: TelegramDocumentTarget | undefined;
   entry: TelegramMediaEntry | undefined;
   onRetry: () => void;
   onClose: () => void;
+  closeForAlpha?: RefCallback<HTMLButtonElement> | undefined;
 }) {
-  const [saved, setSaved] = useState<"idle" | "saved" | "failed">("idle");
+  const [copy, setCopy] = useState<DocumentCopy>();
+  const copying = copy?.target === target ? copy : undefined;
+  const saved = copying?.result ?? "idle";
+  const saving = (copying?.pending ?? 0) > 0;
+  const close = saving ? undefined : closeForAlpha;
   const media = target?.media;
   const label = media === undefined ? "File" : telegramMediaLabel(media);
   const current = media !== undefined && entry !== undefined && entry.id === media.id ? entry : undefined;
   const ready = current?.status === "ready" ? current : undefined;
   const previewText = useMemo(() => (ready !== undefined && isTextDocument(ready.mime) ? decodedTextOf(ready.base64) : undefined), [ready]);
   const saveFile = () => {
+    if (target === undefined) return;
     const bytes = ready === undefined ? undefined : decodeBase64(ready.base64);
-    if (ready === undefined || bytes === undefined) { setSaved("failed"); return; }
-    void runtime.runPromise(saveBrowserCopy(ready.name ?? label, blobOf([bytes], ready.mime))).then((ok) => setSaved(ok ? "saved" : "failed"));
+    if (ready === undefined || bytes === undefined) {
+      setCopy((current) => ({ target, pending: current?.target === target ? current.pending : 0, result: "failed" }));
+      return;
+    }
+    setCopy((current) => current?.target === target ? { ...current, pending: current.pending + 1 } : { target, pending: 1, result: "idle" });
+    const finish = (ok: boolean) => setCopy((current) => current?.target === target
+      ? { ...current, pending: current.pending - 1, result: ok ? "saved" : "failed" } : current);
+    void runtime.runPromise(saveBrowserCopy(ready.name ?? label, blobOf([bytes], ready.mime))).then(finish, () => finish(false));
   };
   return (
-    <Sheet open={target !== undefined} onOpenChange={(open) => { if (!open) { setSaved("idle"); onClose(); } }}>
+    <Sheet open={target !== undefined} onOpenChange={(open) => { if (!open) { setCopy(undefined); onClose(); } }}>
       <SheetContent
-        title={label}
+        title={<span data-screen-withheld="">{label}</span>}
+        aria-label="File"
         closeLabel="Close file"
+        data-screen-withheld={saving ? "" : undefined}
+        data-alpha-thin-layer={close === undefined ? undefined : "telegram-file"}
+        closeButtonProps={close === undefined ? undefined : { ref: close, "data-alpha-thin-control": "telegram-composer" }}
         className="bottom-0"
-        actions={ready === undefined ? undefined : <Button variant="primary" onClick={saveFile}>Save copy</Button>}
+        actions={ready === undefined ? undefined : <Button variant="primary" data-screen-withheld="" onClick={saveFile}>Save copy</Button>}
       >
         {media === undefined ? null : (
-          <div className="flex flex-col gap-3">
+          <div data-screen-withheld="" className="flex flex-col gap-3">
             <p className="text-xs text-muted-foreground">{[media.mime, media.size === undefined ? undefined : sized(media.size)].filter(Boolean).join(" / ")}</p>
             {saved === "saved" ? <Banner variant="info">Saved copy to downloads.</Banner> : null}
             {saved === "failed" ? <Banner variant="warn">Could not start file download on this device.</Banner> : null}
@@ -1380,6 +1399,7 @@ function ChatOverlays({
   toast,
   photoPreview,
   openedDocument,
+  closeDocumentForAlpha,
   onCloseProfile,
   closeProfileForAlpha,
   onOpenPeerDm,
@@ -1408,7 +1428,8 @@ function ChatOverlays({
   replying: TelegramMessage | undefined;
   toast: string | undefined;
   photoPreview: { readonly src: string; readonly name: string } | undefined;
-  openedDocument: { readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined;
+  openedDocument: TelegramDocumentTarget | undefined;
+  closeDocumentForAlpha?: RefCallback<HTMLButtonElement> | undefined;
   onCloseProfile: () => void;
   closeProfileForAlpha?: RefCallback<HTMLButtonElement> | undefined;
   onOpenPeerDm: (peer: string, peerHandle?: string) => void;
@@ -1471,6 +1492,7 @@ function ChatOverlays({
         runtime={runtime}
         target={openedDocument}
         entry={openedDocument === undefined ? undefined : media.get(mediaKey(openedDocument.chat, openedDocument.messageId))}
+        closeForAlpha={closeDocumentForAlpha}
         onRetry={() => {
           if (openedDocument !== undefined) run(runtime, (d) => d.readMedia(openedDocument.chat, openedDocument.messageId, openedDocument.media.id));
         }}
@@ -1581,7 +1603,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
   const [photoPreview, setPhotoPreview] = useState<{ readonly src: string; readonly name: string } | undefined>(undefined);
-  const [openedDocument, setOpenedDocument] = useState<{ readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined>(undefined);
+  const [openedDocument, setOpenedDocument] = useState<TelegramDocumentTarget>();
   const [profile, setProfile] = useState<TelegramProfileTarget | undefined>(undefined);
   const [forwarding, setForwarding] = useState<TelegramMessage | undefined>(undefined);
   const [attaching, setAttaching] = useState(false);
@@ -1675,15 +1697,16 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   }, [bindScroll, bindJumpScroller]);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
   const ordinaryChat = state.replyTo === 0 && editing === undefined && !attaching
-    && forwarding === undefined && photoPreview === undefined && openedDocument === undefined && shown.proposal === undefined
+    && forwarding === undefined && photoPreview === undefined && shown.proposal === undefined
     && state.op.outcome !== "Sent" && !state.deleteReview.showing;
-  const unobstructed = ordinaryChat && profile === undefined;
+  const unobstructed = ordinaryChat && profile === undefined && openedDocument === undefined;
   const canOfferDraft = shown.status?.auth.stage === "Authenticated" && composable && state.kind !== "BroadcastChannel" && unobstructed;
   const thinDraft = canOfferDraft && !searchingInChat;
   const searchVisit = standalone && unobstructed && draft === "" && !pinBusy ? telegramChatVisit(shown) : undefined;
   const chatLayer = canOfferDraft ? "telegram-composer" : "telegram-chat";
   const profileVisit = standalone && ordinaryChat && composable && state.kind === "DirectMessage" && !saved
-    && profile?.kind === "chat" && profile.peer === state.chat && draft === "" && !searchingInChat && !shown.chatSearching && !pinBusy
+    && openedDocument === undefined && profile?.kind === "chat" && profile.peer === state.chat
+    && draft === "" && !searchingInChat && !shown.chatSearching && !pinBusy
     ? telegramChatVisit(shown) : undefined;
   const bindProfileClose = (button: HTMLButtonElement | null) => {
     if (!button || profileVisit === undefined || profile === undefined) return undefined;
@@ -1700,6 +1723,29 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
           && latest.profile === undefined && !latest.profileLoading && latest.profileError === undefined;
       };
     }, profile);
+  };
+  const fileVisit = standalone && ordinaryChat && composable && state.kind === "DirectMessage" && profile === undefined
+    && openedDocument?.chat === state.chat && draft === "" && !searchingInChat && !shown.chatSearching && !pinBusy
+    ? telegramChatVisit(shown) : undefined;
+  const bindFileClose = (button: HTMLButtonElement | null) => {
+    if (!button || fileVisit === undefined || openedDocument === undefined) return undefined;
+    const file = openedDocument;
+    const sameFile = () => {
+      const latest = desk.shown.get();
+      return telegramChatVisit(latest) === fileVisit && latest.conversation.messages.some(({ id, media }) =>
+        id === file.messageId && media?.id === file.media.id && media.kind === file.media.kind
+        && media.name === file.media.name && media.mime === file.media.mime && media.size === file.media.size);
+    };
+    return thinScreenDestination(button, () => {
+      const sheet = button.closest("[data-alpha-thin-layer='telegram-file'][data-state='open']");
+      const chat = chatRef.current;
+      const timeline = chat?.querySelector("[data-alpha-chat-scroller]");
+      const row = timeline?.querySelector(`[data-message-id="${file.messageId}"]`);
+      const composer = chat?.querySelector<HTMLTextAreaElement>("textarea");
+      if (!sheet || !chat || !timeline || !row || !composer || composer.value !== "" || !sameFile()) return undefined;
+      return (shown) => shown === chat && chatRef.current === chat && chat.contains(timeline) && timeline.contains(row)
+        && !sheet.isConnected && chat.contains(composer) && composer.value === "" && sameFile();
+    }, JSON.stringify([fileVisit, file.messageId, file.media.id]));
   };
   type SearchStage = "chat" | "menu" | "search";
   const searchStage = (stage: SearchStage) => stage === "chat" ? chatRef.current : stage === "menu" ? menuRef.current : searchRef.current;
@@ -1923,6 +1969,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
         toast={toast}
         photoPreview={photoPreview}
         openedDocument={openedDocument}
+        closeDocumentForAlpha={fileVisit === undefined ? undefined : bindFileClose}
         onCloseProfile={closeProfile}
         closeProfileForAlpha={profileVisit === undefined ? undefined : bindProfileClose}
         onOpenPeerDm={openPeerDm}

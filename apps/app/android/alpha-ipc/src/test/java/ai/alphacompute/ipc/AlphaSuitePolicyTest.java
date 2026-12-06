@@ -365,6 +365,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
     }
 
+    @Test public void admitsOnlyTheSignedTelegramFileClose() {
+        var telegram = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(telegram.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-file","revision":12,"controls":[
+            {"role":"button","label":"Close file","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        var offer = ThinNotesObservation.offer(telegram, offered);
+        assertNotNull(offer);
+        assertEquals("File", offer.publicTitle());
+        assertEquals(List.of("Close file"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(telegram, offered.replace("telegram-file", "telegram-chat")));
+        assertNull(ThinNotesObservation.offer(telegram, offered.replace("Close file", "Save copy")));
+        assertNull(ThinNotesObservation.offer(telegram, offered.replace("Close file", "Retry")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

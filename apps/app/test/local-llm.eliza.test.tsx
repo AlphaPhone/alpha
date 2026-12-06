@@ -414,6 +414,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Close profile" },
       },
       {
+        text: "Press Close file", view: "telegram", layer: "telegram-file",
+        controls: [{ role: "button", label: "Close file" }],
+        operation: { type: "screen_press", label: "Close file" },
+      },
+      {
         text: "Press Close chat search", view: "telegram", layer: "telegram-chat-search",
         controls: [{ role: "field", label: "Search in chat" }, { role: "button", label: "Close chat search" }],
         operation: { type: "screen_press", label: "Close chat search" },
@@ -916,6 +921,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Profile is open in Telegram. I can see Close profile." },
         { view: "telegram", layer: "telegram-profile", title: "Fixture private contact", button: "Close profile",
           reply: "In Telegram, I can see Close profile." },
+        { view: "telegram", layer: "telegram-file", title: "File", button: "Close file",
+          reply: "File is open in Telegram. I can see Close file." },
+        { view: "telegram", layer: "telegram-file", title: "fixture-private-file.txt", button: "Close file",
+          reply: "In Telegram, I can see Close file." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",

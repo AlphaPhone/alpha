@@ -1,6 +1,6 @@
 import { NOT_DISPATCHED } from "@elizaos/agent";
 import { Effect, Stream } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Camera } from "../gen/app__camera.effect.vibe";
@@ -4768,7 +4768,17 @@ describe("Browser hit-test", () => {
       { chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 },
       { chat: telegramChannel, title: channelTitle, kind: "BroadcastChannel", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: false, readInboxMaxId: 0 },
     ];
-    tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
+    const fileName = "private-telegram-file.txt", fileText = "Fixture private Telegram file content";
+    const fileMedia = { kind: "document", id: "705010", mime: "text/plain", size: fileText.length, name: fileName } as const;
+    const filePayload = { mime: fileMedia.mime, base64: btoa(fileText), name: fileName };
+    const heldFile = Promise.withResolvers<typeof filePayload>();
+    tg.messages.set(chat, [
+      { id: 4, chat, date: 1_700_000_004, text: "", out: true, mentioned: false, reactions: [], media: fileMedia },
+      { id: 3, chat, date: 1_700_000_003, text: "", out: false, mentioned: false, reactions: [], fromName: title, media: fileMedia },
+      { id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title },
+    ]);
+    tg.media.set(`${chat}:3@${fileMedia.id}`, filePayload);
+    tg.media.set(`${chat}:4@${fileMedia.id}`, heldFile.promise);
     tg.messages.set(telegramChannel, [{ id: 2, chat: telegramChannel, date: 1_700_000_002, text: "Broadcast history stays private", out: false, mentioned: false, reactions: [], fromName: channelTitle }]);
     const profileTitle = "Fixture private Telegram profile", profileAbout = "Fixture private Telegram biography";
     tg.profiles.set(chat, { chat, kind: "DirectMessage", title: profileTitle, about: profileAbout, username: "private_fixture_handle", phone: "+1 415 555 0102" });
@@ -5014,6 +5024,44 @@ describe("Browser hit-test", () => {
     await later(telegramApp.alpha, 1);
     const afterProfile = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
     expect([afterProfile.conversation.state.chat, afterProfile.profile, afterProfile.profileLoading]).toEqual([chat, undefined, false]);
+    const fileButtons = page.getByRole("button", { name: /private-telegram-file\.txt/u });
+    const openFile = fileButtons.nth(0), openCopiedFile = fileButtons.nth(1);
+    await expect.element(openFile).toBeEnabled();
+    await openFile.click();
+    const attachmentSheet = page.getByRole("dialog", { name: fileName, exact: true });
+    const closeFile = attachmentSheet.getByRole("button", { name: "Close file", exact: true });
+    await expect.element(attachmentSheet.getByText(fileText, { exact: true })).toBeVisible();
+    await expect.element(attachmentSheet.getByRole("button", { name: "Save copy", exact: true })).toBeEnabled();
+    await expect.element(closeFile).toBeEnabled();
+    const fileOffer = thinOffer();
+    expect(fileOffer).toMatchObject({ layer: "telegram-file", controls: [
+      { role: "button", label: "Close file", id: expect.any(String) },
+    ] });
+    const earlierFileClose = fileOffer?.controls[0]?.id ?? "";
+    const describedFile = seeScreen(document);
+    expect([describedFile?.layer, describedFile?.controls.map(({ control }) => control.label)]).toEqual(["File", ["Close file"]]);
+    expect([JSON.stringify(fileOffer), describedFile?.text].join(" ")).not.toMatch(/private-telegram-file|Fixture private Telegram|text\/plain|705010|Save copy|Retry/u);
+    await closeFile.click();
+    await expect.element(attachmentSheet).not.toBeInTheDocument();
+    const download = vi.spyOn(URL, "createObjectURL");
+    try {
+      await openCopiedFile.click();
+      await expect.element(attachmentSheet.getByLabelText(`Loading ${fileName}`, { exact: true })).toBeVisible();
+      expect(thinBridge()?.perform(earlierFileClose)).toBe("refused");
+      await actThin("Close file");
+      await expect.element(attachmentSheet).not.toBeInTheDocument();
+      await expect.element(openFile).toBeVisible();
+      await expect.element(openCopiedFile).toBeVisible();
+      expect([document.querySelector("[data-alpha-telegram-conversation]") === retainedChat,
+        retainedChat?.querySelector("[data-alpha-chat-scroller]") === retainedTimeline]).toEqual([true, true]);
+      expect([tg.mediaReads, tg.forwarded, tg.sentMedia]).toEqual([[`${chat}:3@${fileMedia.id}`, `${chat}:4@${fileMedia.id}`], [], []]);
+      expect(download).not.toHaveBeenCalled();
+    } finally {
+      download.mockRestore();
+      heldFile.resolve(filePayload);
+    }
+    await expect.poll(() => telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.media.get().get(`${chat}:4`)?.status))).toBe("ready");
+    await expect.element(attachmentSheet).not.toBeInTheDocument();
     const searchField = page.getByRole("searchbox", { name: "Search in chat", exact: true });
     const closeSearch = page.getByRole("button", { name: "Close chat search", exact: true });
     const searchItem = page.getByRole("menuitem", { name: "Search in chat", exact: true });
@@ -5183,7 +5231,7 @@ describe("Browser hit-test", () => {
     await expect.element(searchField).not.toBeInTheDocument();
     await expect.element(page.getByText("Broadcast history stays private", { exact: true })).toBeVisible();
     expect(tg.sent).toEqual([]);
-    expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["Telegram history stays private"]);
+    expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["", "", "Telegram history stays private"]);
     await telegramApp.close();
 
     const slack = { ...scene(), phone: true };
