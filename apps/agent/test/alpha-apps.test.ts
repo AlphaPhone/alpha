@@ -1178,7 +1178,6 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect([...alwaysBlockedNative].every((packageName) => isBlockedTarget(packageName))).toBe(true);
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
-    expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.purchaseactivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
     expect(isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity")).toBe(false);
 

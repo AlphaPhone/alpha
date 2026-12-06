@@ -527,6 +527,7 @@
         "$TURBO_ROOT$/eliza.lock.json",
         "!android/**",
         "!aosp/**",
+        "aosp/signing/alpha-key-manifest.json",
         "!ios/**"
       ],
       "outputs": [
@@ -619,6 +620,7 @@
         "apps/**",
         "!apps/app/android/**",
         "!apps/app/aosp/**",
+        "apps/app/aosp/signing/alpha-key-manifest.json",
         "!apps/app/ios/**",
         "packages/**",
         "vibestack/**",
@@ -778,7 +780,7 @@
       "dependsOn": [
         "^build"
       ],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "$TURBO_ROOT$/apps/app/src/areas.ts", "$TURBO_ROOT$/apps/app/test/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "$TURBO_ROOT$/apps/app/aosp/signing/alpha-key-manifest.json", "$TURBO_ROOT$/apps/app/src/areas.ts", "$TURBO_ROOT$/apps/app/test/**"],
       "env": [
         "ANDROID_HOME",
         "ANDROID_SDK_ROOT"
