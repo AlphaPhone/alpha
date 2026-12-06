@@ -2050,7 +2050,7 @@ public final class AlphaSuitePolicyTest {
             {"role":"button","label":"Done","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","consequence":"destructive"}
             """.strip();
         String add = """
-            {"role":"button","label":"Add item","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","consequence":"destructive"}
+            {"role":"button","label":"Add item","consequence":"outward"}
             """.strip();
         String title = """
             {"role":"field","label":"Title","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","consequence":"outward"}
@@ -2069,7 +2069,9 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(format).replace("notes-checklist-draft", "notes-editor")));
         assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(format)));
         assertEquals("destructive", full.controls().getFirst().consequence());
-        assertEquals("destructive", full.controls().getLast().consequence());
+        assertEquals("outward", full.controls().getLast().consequence());
+        assertNull(full.controls().getLast().id());
+        assertNull(ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "button", "Add item"));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(back.replace(",\"consequence\":\"destructive\"", ""))));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(back.replace("button", "field"))));
         assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(back)));
@@ -2081,12 +2083,28 @@ public final class AlphaSuitePolicyTest {
         assertTrue(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Title", "a".repeat(240)));
         assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Title", "a".repeat(241)));
         assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Title", "One\nTwo"));
-        assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace(",\"consequence\":\"destructive\"", ""))));
-        assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace("destructive", "outward"))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace(",\"consequence\":\"outward\"", ""))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace("outward", "destructive"))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace("\"label\":\"Add item\"", "\"label\":\"Add item\",\"id\":\"" + id + "\""))));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace("button", "field"))));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(add).replace("notes-checklist-draft", "notes-editor")));
         assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(add)));
         assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "button", "Add item", "private item"));
+        String addReviewId = "c54c40df-7eb4-4cfe-ad11-6095294b63c5";
+        String review = """
+            {"layer":"notes-checklist-draft","revision":8,"controls":[{"label":"Add item","id":"%s"}]}
+            """.formatted(addReviewId);
+        assertEquals(Map.of("Add item", addReviewId), ThinNotesObservation.reviewOffer(notes, full, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(notes, full, review.replace("Add item", "Title")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(wrongCarrier, full, review));
+        String detail = "Checklist “" + "週".repeat(240) + "”. Item “" + "🍑".repeat(250) + "”.";
+        String preview = """
+            {"status":"prepared","reviewNonce":"%s","reviewTitle":"Add checklist item","reviewDetail":"%s"}
+            """.formatted(addReviewId, detail);
+        assertEquals(new ThinNotesObservation.PreparedReview(addReviewId, "Add checklist item", detail),
+            ThinNotesObservation.preparedReview(notes, full, preview));
+        assertNull(ThinNotesObservation.preparedReview(wrongCarrier, full, preview));
+        assertNull(ThinNotesObservation.preparedReview(notes, both, preview));
         assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(more + "," + entry)));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("button", "field") + "," + entry)));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("\"label\":\"More\"", "\"label\":\"More\",\"disabled\":true"))));

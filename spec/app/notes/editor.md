@@ -178,8 +178,9 @@ Ask Alpha can replace the saved checklist's Title after the owner approves
 that value. The same title field shows the replacement while the items and
 pending New item remain as they were. The normal writer keeps the edit.
 Ask Alpha can press Add item after the owner approves the exact pending text
-on that saved checklist. The same editor shows one new unticked row and an
-empty New item field. The ordinary writer saves the edit on its own schedule.
+on that saved checklist. Only the owner’s local review shows the checklist
+title and pending text. The same editor shows one new unticked row and an empty
+New item field. The ordinary writer saves the edit on its own schedule.
 The checklist's More button opens the same Note actions menu as a saved
 text note, with the pending item still in the field. Ask Alpha can describe
 the menu title. Its choices remain available to the owner.

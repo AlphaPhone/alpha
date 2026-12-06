@@ -13,7 +13,7 @@ type PrepareOutcome = Prepared | "pending" | "refused";
 type ReviewPlan = {
   readonly title: string;
   readonly detail: string;
-  readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending">>;
+  readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending"> | ((anchor: Element) => boolean)>;
 };
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
@@ -154,7 +154,7 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
   if (view === "notes" && (layer === "notes-editor" || layer === "notes-checklist-draft") && role === "button" && label === "Done") return "destructive";
   if (view === "notes" && layer === "notes-checklist-draft" && role === "button"
-    && (label === "Add item" || label === "Back to notes" || label === "Turn into text")) return "destructive";
+    && (label === "Back to notes" || label === "Turn into text")) return "destructive";
   if (view === "notes" && layer === "notes-checklist-draft" && role === "field" && label === "Title") return "outward";
   if (view === "notes" && layer === "notes-editor") {
     if (role === "field" && (label === "Title" || label === "Note")) return "outward";
@@ -419,7 +419,14 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const claimed: NonNullable<typeof settling> = { id: nonce, outcome: "pending" };
       settling = claimed;
       void pending.plan.perform(() => new Promise((resolve) => resolve(settling === claimed && pending.current(false)))).then(
-        (outcome) => { claimed.outcome = outcome; }, () => { claimed.outcome = "uncertain"; },
+        (outcome) => {
+          if (typeof outcome !== "function") {
+            claimed.outcome = outcome;
+          } else if (settling === claimed) {
+            settling = undefined;
+            confirmReadback(nonce, (latest) => outcome(latest.anchor), 4_000);
+          }
+        }, () => { claimed.outcome = "uncertain"; },
       );
       return "pending";
     },
