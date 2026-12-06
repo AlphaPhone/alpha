@@ -10,12 +10,15 @@ clearing all browsing data ([Browser](./index.md)) empties history too.
 
 In standalone Browser, Ask Alpha can press Menu on a committed, secure
 normal page and open Library, bookmarks and history from that menu. The
-library offers Bookmarks, History, and Back to page. Opening, switching
-sections and returning keep the same browser visit. The offer uses fixed
-controls and keeps record titles and addresses private. Besides Library,
-the menu offers Ask Alpha only Close menu ([Browser](./index.md)) and Find
-in page ([Address](./address.md)); its other actions and Clear history stay
-with the owner.
+library offers Bookmarks, History, and Back to page. When an ordinary
+library read fails, Ask Alpha can press the visible Retry button. The press
+is confirmed when its new read finishes and the same library section shows
+the result. Opening, switching sections, retrying and returning keep the
+same browser visit. The offer uses fixed controls and keeps record titles
+and addresses private. Besides Library, the menu offers Ask Alpha only
+Close menu ([Browser](./index.md)) and Find in page ([Address](./address.md));
+its other actions, Clear history and damaged bookmark recovery stay with
+the owner.
 
 ## Story: Keep bookmarks
 

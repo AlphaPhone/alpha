@@ -22,7 +22,7 @@ import { callerTitle, displayNumber, judge, shortWhen } from "./words.ts";
 import { CommsBar, type CommsServices } from "./CommsBar.tsx";
 import { CallAvatar } from "./CallAvatar.tsx";
 import { PhoneTabs } from "./PhoneTabs.tsx";
-import { VoicemailTab } from "./VoicemailTab.tsx";
+import { VoicemailTab, voicemailPlaybackReady } from "./VoicemailTab.tsx";
 import { CallIn, CallOut, EraseDigit } from "./icons.ts";
 
 export interface PhoneProps {
@@ -133,8 +133,9 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   const waiting = state.dial.status === "Loading";
   const sheet = shell.state?.sheet ?? false;
   const rows = state.rows > 0 ? dialer.rows : [];
+  const voicemailPlayback = standalone && voicemail !== undefined && voicemailPlaybackReady(state, voicemail);
   return (
-    <section aria-label="Phone" data-alpha-phone="" data-alpha-thin-layer={state.front ? thinKeypad ? "phone-keypad" : "phone-tabs" : undefined}
+    <section aria-label="Phone" data-alpha-phone="" data-alpha-thin-layer={state.front && !voicemailPlayback ? thinKeypad ? "phone-keypad" : "phone-tabs" : undefined}
       data-alpha-thin-ready={thinKeypad ? String(state.lookup.ticket) : undefined} className="flex min-h-0 flex-1 flex-col">
       <Tabs value={state.tab} onValueChange={select} className="min-h-0 flex-1 gap-0">
         <PhoneTabs title={state.tab} contacts={shell.state?.contacts ?? false} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0} thinNavigation={state.front}
@@ -231,8 +232,9 @@ export function Phone({ runtime, alpha }: PhoneProps) {
             </div>
           </div>
         </TabsContent>
-        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" data-screen-withheld="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", dockClearance)}>
-          <VoicemailTab runtime={runtime} now={now} />
+        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" data-screen-withheld={voicemailPlayback ? undefined : ""}
+          className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", dockClearance)}>
+          <VoicemailTab runtime={runtime} now={now} thinPlayback={voicemailPlayback} />
         </TabsContent>
       </Tabs>
       <CommsBar runtime={runtime} />

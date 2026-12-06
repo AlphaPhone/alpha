@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.ipc.NotePlaybackGate;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
@@ -32,6 +33,7 @@ public final class AlphaNotesPlugin extends Plugin {
       new RecordingStore.Limits(Long.MAX_VALUE, Long.MAX_VALUE, 150_000, 6L * 24 * 60 * 60 * 1000);
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService files = Executors.newSingleThreadExecutor();
+  private final NotePlaybackGate playRequests = new NotePlaybackGate();
   private volatile boolean front = true;
   private volatile boolean closed;
   private final AlphaNoteRecorder.Listener recorderListener = this::recordingChanged;
@@ -100,6 +102,7 @@ public final class AlphaNotesPlugin extends Plugin {
 
   @Override protected void handleOnPause() {
     front = false;
+    playRequests.retire();
     main.post(() -> endedPlayback(false));
     super.handleOnPause();
   }
@@ -206,6 +209,8 @@ public final class AlphaNotesPlugin extends Plugin {
   }
 
   @PluginMethod public void play(PluginCall call) {
+    long generation = playRequests.capture();
+    String requestId = call.getString("requestId");
     onDisk(call, () -> {
       String id = RecordingStore.id(call.getString("audioId"));
       RecordingStore store = recordings();
@@ -213,6 +218,7 @@ public final class AlphaNotesPlugin extends Plugin {
       if (!Objects.equals(note, store.describe(id).optString("noteId"))) { call.reject("The recording changed"); return; }
       File file = store.playable(id);
       onMain(call, () -> {
+        if (!playRequests.current(generation)) { call.resolve(new JSObject().put("ok", false)); return; }
         if (!front || locked() || inCall()) { call.reject("Playback is unavailable"); return; }
         endedPlayback(false);
         MediaPlayer next = new MediaPlayer();
@@ -222,11 +228,14 @@ public final class AlphaNotesPlugin extends Plugin {
         try {
           next.setDataSource(file.getAbsolutePath());
           next.setOnPreparedListener(ready -> {
-            if (player != ready) return;
+            if (player != ready || !playRequests.current(generation)) return;
             try {
               int from = Math.max(0, call.getInt("offsetMs", 0));
               if (from > 0) ready.seekTo(Math.min(ready.getDuration(), from));
               ready.start();
+              if (NotePlaybackGate.validRequestId(requestId) && playRequests.current(generation) && ready.isPlaying()) {
+                  notifyListeners("playbackStarted", new JSObject().put("requestId", requestId));
+              }
             } catch (RuntimeException unavailable) { endedPlayback(false); }
           });
           next.setOnCompletionListener(done -> { if (player == done) endedPlayback(true); });
@@ -255,6 +264,7 @@ public final class AlphaNotesPlugin extends Plugin {
   }
 
   @PluginMethod public void halt(PluginCall call) {
+    playRequests.retire();
     onMain(call, () -> { endedPlayback(true); call.resolve(new JSObject().put("ok", true)); });
   }
 
@@ -348,6 +358,7 @@ public final class AlphaNotesPlugin extends Plugin {
 
   @Override protected void handleOnDestroy() {
     closed = true;
+    playRequests.retire();
     try { recorder().clearListener(recorderListener); } catch (RuntimeException unavailable) { lastRecordingState = ""; }
     main.post(() -> endedPlayback(false));
     files.shutdownNow();

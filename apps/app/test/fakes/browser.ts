@@ -72,6 +72,7 @@ export interface BrowserScene {
   readdressFromPage?: (id: string, url: string) => void;
   /** A load commits only once this settles: while it waits, the page is loading. */
   hold?: Promise<unknown>;
+  holdBookmarks?: Promise<unknown>;
   /** Methods the tab host rejects outright. */
   refusing?: string[];
   /** Hosts whose pages fail: `unreachable` as the network fails, `insecure` as a site with no HTTPS connection. */
@@ -461,7 +462,14 @@ export function alphaBrowser(world: BrowserScene): Faked {
         emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), cleared: true });
         return Promise.resolve(stateOf(tab));
       },
-      bookmarks: () => refuses("bookmarks:damaged") ? Promise.reject(rejection("Bookmark list damaged")) : refuses("bookmarks") ? Promise.reject(rejection("Could not read bookmarks")) : Promise.resolve(listed()),
+      bookmarks: () => {
+        world.calls.push("bookmarks");
+        return Promise.resolve(world.holdBookmarks).then(() => {
+          if (refuses("bookmarks:damaged")) throw rejection("Bookmark list damaged");
+          if (refuses("bookmarks")) throw rejection("Could not read bookmarks");
+          return listed();
+        });
+      },
       setBookmark: ({ url, saved, title }) => {
         if (refuses("setBookmark")) return Promise.reject(rejection("Could not save bookmarks"));
         world.bookmarks = saved ? [{ url, ...(title === undefined ? {} : { title }) }, ...world.bookmarks.filter((one) => one.url !== url)] : world.bookmarks.filter((one) => one.url !== url);

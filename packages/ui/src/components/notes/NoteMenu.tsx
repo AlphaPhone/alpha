@@ -22,20 +22,23 @@ export interface NoteMenuProps {
   size?: "sm" | "md";
   /** Returns focus to More after a destination panel closes. */
   triggerRef?: Ref<HTMLButtonElement>;
+  /** Offers the mounted More control and the fixed menu description. */
+  thinLayer?: string | undefined;
 }
 
 /** The actions of an open note, behind its More button: Share, Pin or Unpin, and Delete. */
-export function NoteMenu({ pinned = false, onShare, onPin, onDelete, size = "md", triggerRef }: NoteMenuProps) {
+export function NoteMenu({ pinned = false, onShare, onPin, onDelete, size = "md", triggerRef, thinLayer }: NoteMenuProps) {
   const [open, setOpen] = useState(false);
   return (
     <Menu open={open} onOpenChange={setOpen}>
-      <MenuTrigger ref={triggerRef} aria-label="More"
+      <MenuTrigger ref={triggerRef} aria-label="More" data-alpha-thin-control={thinLayer}
         onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey) event.preventDefault(); }}
         onClick={(event) => { if (event.button === 0 && !event.ctrlKey) setOpen((shown) => !shown); }}
         className={cn(focusRing, "flex shrink-0 items-center justify-center rounded-full active:bg-accent", size === "sm" ? "size-11" : "size-13")}>
         <Ellipsis aria-hidden className="size-5.5" />
       </MenuTrigger>
       <MenuContent aria-label="Note actions" aria-labelledby={undefined} sideOffset={size === "sm" ? 6 : 2} alignOffset={size === "sm" ? -58 : 2}
+        data-alpha-thin-layer={thinLayer} data-alpha-thin-describe={thinLayer === undefined ? undefined : ""}
         className={noteMenuPanel}>
         <MenuItem disabled={!onShare} onSelect={onShare} className={noteMenuItem}><Share2 aria-hidden className="size-4.5" />Share</MenuItem>
         <MenuItem disabled={!onPin} onSelect={onPin} className={noteMenuItem}><Pin aria-hidden className="size-4.5" />{pinned ? "Unpin" : "Pin"}</MenuItem>

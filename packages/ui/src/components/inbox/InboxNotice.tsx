@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import type { RefCallback } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Banner, type BannerProps } from "../Banner.tsx";
 import { Button } from "../Button.tsx";
@@ -55,6 +56,8 @@ export type InboxNoticeProps = {
   onDismiss?: () => void;
   /** Drawn as the list's quiet status line, its action a chip under it, as develop's list tells what it knows. */
   plain?: boolean;
+  /** Binds Try again on an actual failed list notice. */
+  thinRetry?: RefCallback<HTMLButtonElement> | undefined;
 };
 
 /**
@@ -63,13 +66,14 @@ export type InboxNoticeProps = {
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxNotice({ kind, onAction, onDismiss, plain = false }: InboxNoticeProps) {
+export function InboxNotice({ kind, onAction, onDismiss, plain = false, thinRetry }: InboxNoticeProps) {
   const { variant, text, ...rest } = notices[kind] as Notice;
   if (plain) {
     return (
-      <div className="flex flex-col items-start gap-2 px-1 pb-2">
+      <div data-inbox-list-error={thinRetry === undefined ? undefined : ""} className="flex flex-col items-start gap-2 px-1 pb-2">
         <p role="status" className="text-xs text-muted-foreground">{text}</p>
-        {onAction && rest.action ? <button type="button" onClick={onAction} className={cn(focusRing, "min-h-9 rounded-action bg-secondary px-3 text-caption whitespace-nowrap text-secondary-foreground")}>{rest.action}</button> : null}
+        {onAction && rest.action ? <button type="button" ref={thinRetry} data-alpha-thin-control={thinRetry === undefined ? undefined : "inbox-list"}
+          onClick={onAction} className={cn(focusRing, "min-h-9 rounded-action bg-secondary px-3 text-caption whitespace-nowrap text-secondary-foreground")}>{rest.action}</button> : null}
       </div>
     );
   }

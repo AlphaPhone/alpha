@@ -102,6 +102,7 @@ export interface CalendarScene {
   readOnly: boolean;
   /** Each read of the phone's events, by any call: `list`, or `readWorkflowRange` and `readAvailability` with the calendars they read. */
   readonly eventReads: string[];
+  dayReadFails?: boolean;
   /** The phone names its own calendar by the provider's row id, as `CalendarReadAccess.java` does, in place of "local". */
   rowIds?: boolean;
   /** The phone cuts each read of its events short, as Android does past its limit; and its creation receipts cannot be read. */
@@ -493,6 +494,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
     list({ begin, end }): Promise<AndroidCalendarList> {
       scene.eventReads.push("list");
       if (!scene.granted) return Promise.resolve({ status: "permission-required" });
+      if (scene.dayReadFails === true) return Promise.reject(rejection("Calendar day could not be read"));
       return Promise.resolve({ status: "ready", calendars: scene.calendars.map((one) => ({ ...one, id: idOf(one.id) })), events: scene.phoneEvents.filter((event) => event.begin < end && event.end > begin).map((event) => ({ ...event, calendarId: idOf(event.calendarId) })), truncated: scene.truncated ?? false });
     },
     open: () => Promise.resolve({ status: "opened" }),

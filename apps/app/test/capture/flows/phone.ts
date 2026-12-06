@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { voicemailTone } from "../../fakes/phone.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
 import { accountPerUser, awayAndBack, keepSecrets } from "../steps.ts";
 
@@ -182,30 +183,7 @@ async function emit(capture: Capture, name: string) {
 /** The answer a flow's `respond` held back, given now. */
 const release = (page: Page) => page.evaluate(() => { (globalThis as unknown as { alphaRelease: () => void }).alphaRelease(); });
 
-/** A six-second 440 Hz tone as a WAV, answered for any voicemail's audio, so the page has something to play. */
-const tone: Answer = (options) => {
-  const rate = 8000;
-  const length = rate * 6;
-  const bytes = new Uint8Array(44 + length);
-  const view = new DataView(bytes.buffer);
-  const word = (at: number, text: string) => { for (let index = 0; index < text.length; index += 1) bytes[at + index] = text.charCodeAt(index); };
-  word(0, "RIFF");
-  view.setUint32(4, 36 + length, true);
-  word(8, "WAVEfmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate, true);
-  view.setUint16(32, 1, true);
-  view.setUint16(34, 8, true);
-  word(36, "data");
-  view.setUint32(40, length, true);
-  for (let at = 0; at < length; at += 1) bytes[44 + at] = 128 + Math.round(40 * Math.sin((2 * Math.PI * 440 * at) / rate));
-  let binary = "";
-  for (const one of bytes) binary += String.fromCharCode(one);
-  return Promise.resolve({ id: options.id, mimeType: "audio/wav", size: bytes.length, data: btoa(binary) });
-};
+const tone: Answer = voicemailTone;
 
 /** The phone's lines as Android reports them in `phoneInfo`, with whether Alpha may read phone state and the device's identifiers. */
 type Lines = { phoneState: "granted" | "prompt" | "denied"; identifiers: boolean; lines: Record<string, Json>[] };

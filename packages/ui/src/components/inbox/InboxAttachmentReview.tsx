@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight, CircleAlert, CircleCheck, TriangleAlert } from "lucide-react";
+import type { RefCallback } from "react";
 import { Button } from "../Button.tsx";
 import { Sheet, SheetClose, SheetContent } from "../Sheet.tsx";
 
@@ -40,6 +41,10 @@ export type InboxAttachmentReviewProps = {
   saveOutcome?: "working" | "done" | "refused" | "cancelled" | "unknown";
   /** Called when the sheet is dismissed or closed. */
   onClose: () => void;
+  /** Observe the confirmed ordinary preview's actual Close only. */
+  thinClose?: RefCallback<HTMLButtonElement> | undefined;
+  /** Keep attachment contents and actions private from a standalone screen description. */
+  screenPrivate?: boolean;
 };
 
 const verbs = { open: { ask: "Open", done: "Opened", refused: "Could not open it" }, save: { ask: "Save", done: "Saved to Files", refused: "Could not save it" } } as const;
@@ -66,12 +71,17 @@ function PdfPreview({ page, pages, drawing, onPrevious, onNext }: Extract<InboxA
  *
  * @model spec/app/inbox/message.md
  */
-export function InboxAttachmentReview({ open, name, size, handling, outcome = "review", preview, browserDownload = false, picker = false, onConfirm, onSave, saveOutcome, onClose }: InboxAttachmentReviewProps) {
+export function InboxAttachmentReview({ open, name, size, handling, outcome = "review", preview, browserDownload = false, picker = false, onConfirm, onSave, saveOutcome, onClose, thinClose, screenPrivate = false }: InboxAttachmentReviewProps) {
   const save = picker ? { ...verbs.save, ask: pickerSave.ask, done: pickerSave.done } : verbs.save;
   const words = handling === "open" ? verbs.open : save;
   const ended = outcome !== "review" && outcome !== "working";
   const offeredAgain = handling === "save" && outcome === "cancelled";
   const opened = outcome === "done" && handling === "open" ? preview : undefined;
+  const close = opened === undefined ? undefined : thinClose;
+  const privatePreview = opened !== undefined && screenPrivate;
+  const withheld = privatePreview ? "" : undefined;
+  const title = opened === undefined ? `${verbs[handling].ask} this file?`
+    : privatePreview ? <span data-screen-withheld="">{name}</span> : name;
   const saveUnknown = browserDownload ? "Save not confirmed. Check your downloads." : picker ? pickerSave.unknown : "Not sure it was saved. Look in Files.";
   const unknown = handling === "open" ? "Not sure it opened." : saveUnknown;
   const saving = handling === "open" && (onSave !== undefined || saveOutcome !== undefined);
@@ -79,16 +89,20 @@ export function InboxAttachmentReview({ open, name, size, handling, outcome = "r
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
         data-screen-withheld={opened ? undefined : ""}
-        title={opened ? name : `${verbs[handling].ask} this file?`}
+        data-alpha-thin-layer={close === undefined ? undefined : "inbox-attachment"}
+        aria-label={privatePreview ? "Attachment" : undefined}
+        title={title}
         actions={
           <>
-            <SheetClose asChild><Button variant="secondary">{ended ? "Close" : "Cancel"}</Button></SheetClose>
-            {saving ? <Button variant={ended ? "primary" : "secondary"} loading={saveOutcome === "working"} disabled={!onSave} onClick={onSave}>{save.ask}</Button> : null}
+            <SheetClose asChild><Button variant="secondary" ref={close}
+              data-alpha-thin-control={close === undefined ? undefined : "inbox-message"}>{ended ? "Close" : "Cancel"}</Button></SheetClose>
+            {saving ? <Button variant={ended ? "primary" : "secondary"} data-screen-withheld={withheld}
+              loading={saveOutcome === "working"} disabled={!onSave} onClick={onSave}>{save.ask}</Button> : null}
             {!ended || offeredAgain ? <Button loading={outcome === "working"} disabled={!onConfirm} onClick={onConfirm}>{words.ask}</Button> : null}
           </>
         }
       >
-        {handling === "open" && saveOutcome === "working" ? <p role="status" className="mb-3 text-sm text-muted-foreground">Saving…</p> : null}
+        <div className="contents" data-screen-withheld={withheld}>{handling === "open" && saveOutcome === "working" ? <p role="status" className="mb-3 text-sm text-muted-foreground">Saving…</p> : null}
         {handling === "open" && saveOutcome === "done" ? <p role="status" className="mb-3 flex items-center gap-2 text-sm"><CircleCheck aria-hidden className="size-5 text-ok" />{save.done}</p> : null}
         {handling === "open" && saveOutcome === "cancelled" ? <p role="status" className="mb-3 text-sm">{pickerSave.cancelled}</p> : null}
         {handling === "open" && saveOutcome === "refused" ? <p role="alert" className="mb-3 flex items-center gap-2 text-sm"><CircleAlert aria-hidden className="size-5 text-destructive" />{save.refused}</p> : null}
@@ -111,6 +125,7 @@ export function InboxAttachmentReview({ open, name, size, handling, outcome = "r
         {outcome === "unknown" ? (
           <p role="alert" className="mt-4 flex items-center gap-2 text-sm"><TriangleAlert aria-hidden className="size-5 shrink-0 text-warn" />{unknown}</p>
         ) : null}
+        </div>
       </SheetContent>
     </Sheet>
   );

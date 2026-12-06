@@ -28,6 +28,22 @@ title, dates, times, location or notes, toggle All day and return to the
 calendar. The app keeps draft values on the phone and the owner saves in
 Calendar.
 
+For a new event on this phone's calendar, Ask Alpha can press a visible
+Repeat choice. Calendar confirms the choice only when the same draft shows
+and keeps it. The choice changes the draft, which the owner can leave and
+resume without scheduling an event or opening Android Calendar.
+
+Ask Alpha can choose This phone's calendar from an ordinary new event
+draft while the phone calendar is already available and allowed. Calendar
+keeps that destination in the same draft without asking for access or
+saving an event.
+
+In an ordinary kept draft for this phone's calendar, Ask Alpha can press
+the visible Alert choices None, At start, 10 min or 1 hour. Calendar
+confirms the choice when it is shown and kept in the same draft. The draft's
+other fields stay as they were. The choice does not schedule an event or
+open Android Calendar.
+
 The owner can open an existing event and use Ask Alpha to enter its
 ordinary local editor. Fields the form can change carry their fixed
 labels. Back returns to the same event and keeps any draft as Calendar
@@ -373,6 +389,10 @@ calendar is chosen. The form never moves an event to another calendar on
 its own: while the agent's calendar is chosen, these rows offer only what
 that calendar holds (once, no alert, no video link), so Save stays in
 reach. Choosing the agent's calendar sets them back to that.
+
+In the standalone new-event editor, Ask Alpha can press Video link when
+This phone's calendar is selected. The switch confirms the checked state
+of the same draft. The owner chooses whether to finish in Android Calendar.
 
 ### People, a video call or alerts make the form one for Android Calendar
 

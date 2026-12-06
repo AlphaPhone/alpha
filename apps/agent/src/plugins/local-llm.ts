@@ -665,22 +665,62 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["browser-switcher", "Tabs"],
     ["browser-menu", "Browser menu"],
     ["browser-find", "Find in page"],
+    ["browser-library", "Browser library"],
   ])],
-  ["clock", new Map([["clock-alarm-edit", "Edit alarm"]])],
+  ["calendar", new Map([["calendar-new-event", "New event"]])],
+  ["clock", new Map([["clock-alarm-edit", "Edit alarm"], ["clock-alarm-draft", "New alarm"], ["clock-add-city", "Add city"]])],
+  ["phone", new Map([["phone-voicemail-playback", "Voicemail playback"]])],
+  ["contacts", new Map([
+    ["contacts-detail", "Contact details"],
+    ["contacts-new", "New contact"],
+    ["contacts-edit", "Edit contact"],
+  ])],
   ["files", new Map([
     ["files-preview-details", "File details"],
     ["files-filter", "Filter files"],
+    ["files-trash", "Trash"],
+    ["files-selection", "File selection"],
+    ["files-selection-empty", "File selection"],
+    ["files-selection-single", "File selection"],
+    ["files-selection-details", "File details"],
+    ["files-copy-to", "Copy to"],
+    ["files-move-to", "Move to"],
   ])],
-  ["inbox", new Map([["inbox-list", "Message list"], ["inbox-message", "Message details"]])],
+  ["inbox", new Map([["inbox-list", "Message list"], ["inbox-list-unreachable", "Gmail connection error"], ["inbox-message", "Message details"], ["inbox-search", "Search mail"], ["inbox-attachment", "Attachment"], ["inbox-options", "Mail options"]])],
+  ["messages", new Map([["messages-new", "New message"], ["messages-conversation", "Conversation"]])],
   ["maps", new Map([
+    ["maps-search", "Map search"],
+    ["maps-credits", "Map credits"],
     ["maps-place", "Place details"],
     ["maps-place-name", "Rename place"],
     ["maps-directions", "Directions"],
   ])],
+  ["notes", new Map([
+    ["notes-options", "Notes options"],
+    ["notes-editor-actions", "Note actions"],
+    ["notes-detail-actions", "Note actions"],
+    ["notes-checklist-draft", "Checklist"],
+    ["notes-share", "Share"],
+    ["notes-voice-playback", "Voice note"],
+    ["notes-selection-empty", "Select notes"],
+    ["notes-selection", "Select notes"],
+    ["notes-folder-rename", "Rename folder"],
+    ["notes-previous-list", "Previous notes"],
+    ["notes-previous-note", "Previous note"],
+    ["notes-trash", "Recently deleted"],
+  ])],
   ["photos", new Map([
     ["photos-crop", "Crop photo"],
+    ["photos-clip-viewer", "Video"],
+    ["photos-clip-editor", "Edit video"],
     ["photos-albums-tools", "Photos tools"],
+    ["photos-album-tools", "Photos tools"],
+    ["photos-selection-tools", "Photos tools"],
+    ["photos-selection", "Select items"],
+    ["photos-selected-items", "Select items"],
+    ["photos-add-to-album", "Add to album"],
     ["photos-new-album", "New album"],
+    ["photos-rename-album", "Rename album"],
     ["photos-photo-info", "Photo info"],
     ["photos-video-info", "Video info"],
   ])],
@@ -688,12 +728,30 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-sound", "Sound"],
     ["settings-battery", "Battery"],
     ["settings-notifications", "Notifications"],
+    ["settings-display", "Display"],
+    ["settings-network", "Network"],
+    ["settings-privacy-notifications", "Notifications"],
+    ["settings-privacy", "Privacy"],
+    ["settings-privacy-calendar", "Calendar"],
+    ["settings-privacy-inbox", "Inbox"],
     ["settings-activity", "Agent activity"],
     ["settings-app-permissions", "App permissions"],
   ])],
+  ["slack", new Map([["slack-thread", "Thread"]])],
+  ["telegram", new Map([
+    ["telegram-chat", "Chat"],
+    ["telegram-chat-options", "Chat options"],
+    ["telegram-chat-search", "Search in chat"],
+    ["telegram-new-chat", "New chat"],
+    ["telegram-profile", "Profile"],
+    ["telegram-file", "File"],
+  ])],
   ["workflows", new Map([
+    ["workflows-digests", "Scheduled digests"],
+    ["workflows-digest-draft", "Schedule digest"],
     ["workflows-run-details", "Run details"],
     ["workflows-run-history", "Run history"],
+    ["workflows-clock-alarms", "Clock alarms"],
   ])],
 ]);
 
@@ -703,7 +761,8 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const panel = title === screen.text ? title : undefined;
   const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) {
-    const menu = panel === "Browser menu" || panel === "Photos tools" ? panel : fileMenu;
+    const menu = panel === "Browser menu" || panel === "Photos tools" || panel === "Chat options"
+      || panel === "Notes options" || panel === "Note actions" ? panel : fileMenu;
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
@@ -798,7 +857,7 @@ async function exactScreenTool(
   if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label) return undefined;
-  const id = `${EXACT_SCREEN_CALL}${randomUUID()}`;
+  const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   calls.set(turn, { id, operation });
   return {
     text: "", finishReason: "tool_calls",

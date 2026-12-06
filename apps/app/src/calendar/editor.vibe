@@ -148,12 +148,12 @@ effect function owner(): number!!Editor.Machine {
 
 // spec/app/calendar/editor.md, "Each edit is counted and kept on the phone at once, unless the phone failed to keep the draft"
 /** The owner typed into the form: keep it on the phone, then count the edit; a store that refuses says so. */
-export effect function typed(fields: Fields, edit: Event) {
+export effect function typed(fields: Fields, edit: Event, current?: (state: Editor.Editor) => boolean) {
   const editor = try Editor.Machine
   const state = try editor.get()
-  if (!Editor.enabled(state, edit)) return
-  if (!state.unreadable && !(try keep(fields, try owner()))) try contained(editor.send({ type: "keepFailed" }), "saying the draft was not kept")
-  try contained(editor.send(edit), "counting an edit of the event")
+  if (!Editor.enabled(state, edit) || (current !== undefined && !current(state))) return
+  if (!state.unreadable && !(try keep(fields, state.owner))) try contained(editor.send({ type: "keepFailed" }), "saying the draft was not kept")
+  try contained(editor.send(edit, current), "counting an edit of the event")
 }
 
 // spec/app/calendar/editor.md, "When the event moved on, the owner keeps their changes or takes the saved ones"

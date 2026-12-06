@@ -322,6 +322,10 @@ pure def stepADrawnMapStaysDrawn(before: Connection, via: str, after: Connection
 
 ### Retry draws a broken map again on a new surface
 
+In ordinary standalone Browse, Ask Alpha can press the owner’s Retry map
+control. A receipt waits until the new current surface actually draws in
+that same map.
+
 ```quint
 pure def canRetryMap(c: Connection): bool = c.surface == Broken
 
