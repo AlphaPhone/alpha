@@ -132,6 +132,9 @@ public final class ThinNotesObservation {
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
+            boolean messages = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean newMessage = "messages-new".equals(layer);
+            if (newMessage && (!messages || controls.length() > 2)) return null;
             boolean slackThread = "slack-thread".equals(layer);
             boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
@@ -215,6 +218,7 @@ public final class ThinNotesObservation {
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
                 case "inbox-search" -> "Search mail";
+                case "messages-new" -> "New message";
                 case "slack-thread" -> "Thread";
                 case "workflows-run-history" -> "Run history";
                 case "workflows-run-details" -> "Run details";
@@ -269,6 +273,9 @@ public final class ThinNotesObservation {
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
                         || "field".equals(role) && "Search mail".equals(label))))
+                    || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
+                        || "field".equals(role) && "To".equals(label))))
+                    || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
@@ -340,12 +347,14 @@ public final class ThinNotesObservation {
         boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && photosAlbumNameLayer(layer)
             && "field".equals(role) && "Album name".equals(label);
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
-        boolean lines = "field".equals(role) && !albumName && !startingPoint && !"inbox-search".equals(layer) && (!editor
+        boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
+        boolean lines = "field".equals(role) && !albumName && !startingPoint && !recipientQuery && !"inbox-search".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
         int limit = albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
-            : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
-        return value.length() <= limit
+            : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
+        return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
             && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
                 || code == 0x2028 || code == 0x2029);
     }

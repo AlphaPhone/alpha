@@ -243,6 +243,21 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Pause video" },
       },
       {
+        text: "Press New message", view: "messages", layer: "messages-list",
+        controls: [{ role: "button", label: "Search messages" }, { role: "button", label: "New message" }],
+        operation: { type: "screen_press", label: "New message" },
+      },
+      {
+        text: `Fill To with ${phone}`, view: "messages", layer: "messages-new",
+        controls: [{ role: "button", label: "Back" }, { role: "field", label: "To" }],
+        operation: { type: "screen_fill", label: "To", value: phone },
+      },
+      {
+        text: "Press Back", view: "messages", layer: "messages-new",
+        controls: [{ role: "button", label: "Back" }, { role: "field", label: "To" }],
+        operation: { type: "screen_press", label: "Back" },
+      },
+      {
         text: "Press Preview trim", view: "photos", layer: "photos-clip-editor",
         controls: [{ role: "button", label: "Preview trim" }],
         operation: { type: "screen_press", label: "Preview trim" },
@@ -488,6 +503,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Search mail is open in Inbox. I can see Back to inbox and Search mail." },
         { view: "inbox", layer: "inbox-search", title: "Fixture private mail query", field: "Search mail",
           reply: "In Inbox, I can see Search mail." },
+        { view: "messages", layer: "messages-new", title: "New message", button: "Back", field: "To",
+          reply: "New message is open in Messages. I can see Back and To." },
+        { view: "messages", layer: "messages-new", title: "Private recipient title", field: "To",
+          reply: "In Messages, I can see To." },
         { view: "slack", layer: "slack-thread", title: "Thread", button: "Back to channel",
           reply: "Thread is open in Slack. I can see Back to channel." },
         { view: "slack", layer: "slack-thread", title: "Fixture private channel", button: "Back to channel",

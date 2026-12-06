@@ -4,11 +4,11 @@ import type { MessageRow, ThreadRow } from "@elizaos/os-bridges";
 import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, RecipientField, SearchField, Sheet, SheetContent, Spinner, Textarea, cn, dateFormat, focusRing, watchMessageMenu } from "@repo/ui";
 import { Effect, type Layer, type ManagedRuntime } from "effect";
 import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, Image as PictureIcon, MessageSquare, Mic, Pencil, Phone as Call, RefreshCw, Search, Square, UserPlus, X } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
+import { memo, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent, type RefCallback } from "react";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { type Shell, enabled } from "../../gen/app__shell.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
+import { type Messages as MessagesState, addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { Machine as MessagesMachine, canSearch, canSearchAsked } from "../../gen/app__messages.effect.vibe";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
@@ -31,6 +31,9 @@ import { DeleteMessageDialog } from "./DeleteMessageDialog.tsx";
 import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx";
 import { NewMessageDock } from "./NewMessageDock.tsx";
 import { useNewRecipientTitle } from "./new-recipient.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { StandaloneView } from "../surface.ts";
 
 export interface MessagesProps {
   /** Provides Messages' and the composer's machines, both resident, Phone's, for whether a call may be an emergency call, and what they count. */
@@ -96,6 +99,12 @@ const routeOf = (shell: Shell | undefined) => shell?.route;
 const contactsOf = (shell: Shell | undefined) => shell !== undefined
   && (enabled(shell, { type: "openView", view: "Contacts" }) || enabled(shell, { type: "openCommsView", view: "Contacts" }));
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
+const messagesDraftLayer = "messages-new";
+const messagesListLayer = "messages-list";
+const toField = "input[aria-label='To'][data-alpha-thin-control]";
+const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
+const currentMessages = (runtime: MessagesProps["runtime"]) => runtime.runSync(Effect.flatMap(MessagesMachine, (machine) => machine.get()));
+
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
 const wholeComposer = (composer: ComposerState | undefined) => composer;
@@ -163,6 +172,7 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
 
 function Threads({ runtime, messages: { state, can, send }, onBack, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
   const launcher = useCanvas(runtime, launcherOf).state;
+  const standalone = use(StandaloneView) === "Messages";
   const [draftOpening, setDraftOpening] = useState<"Opening" | "Failed">();
   const texts = useTexts(runtime);
   const threads = useStore(texts, threadsOf);
@@ -230,6 +240,24 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const newMessage = { type: "newMessage" } as const;
   const handoffOpening = handoff?.phase === "Opening";
   const handoffFailed = handoff?.phase === "OpenFailed";
+  const listVisit = standalone && readyThreads(state) ? `${state.newDraft.visit}:${state.list.ticket}` : undefined;
+  const thinNew = listVisit !== undefined && handoff === undefined && draftOpening !== "Opening";
+  const bindNew: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinNew) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const before = currentMessages(runtime);
+      if (!root || !readyThreads(before) || before.newDraft.visit !== state.newDraft.visit
+        || before.list.ticket !== state.list.ticket) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        return !button.isConnected && anchor.closest("[data-alpha-messages]") === root
+          && after.front && after.pane === "New" && after.newDraft.visit === before.newDraft.visit + 1
+          && anchor.getAttribute("data-alpha-messages-draft-visit") === String(after.newDraft.visit)
+          && anchor.querySelector(toField) !== null;
+      };
+    }, listVisit);
+  };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
     if (handoff?.phase === "OpenFailed") {
@@ -250,10 +278,13 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           </div>
         </header>
       ) : (
-        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header="" data-alpha-thin-layer={thinSearch ? "messages-list" : undefined}
+        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header="" data-alpha-thin-layer={thinSearch ? messagesListLayer : undefined}
+          data-alpha-messages-list-visit={listVisit}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
           {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control="messages-search" onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
-          {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
+          {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new
+            ref={thinNew ? bindNew : undefined} data-alpha-thin-control={thinNew ? messagesDraftLayer : undefined}
+            disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
         </AppHeader>
       )}
       {(draftOpening === "Opening" || handoffOpening) && <div className="flex items-center gap-2 px-4 py-1 text-caption text-muted-foreground"><Spinner size="sm" label="Opening draft" /><span>Opening draft</span></div>}
@@ -900,7 +931,9 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
  */
 function NewMessage({ runtime, messages: { state, can, send }, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
   const composer = useComposer(runtime);
-  const [query, setQuery] = useState("");
+  const standalone = use(StandaloneView) === "Messages";
+  const [{ text: query, revision: queryRevision }, changeQuery] = useState({ text: "", revision: 0 });
+  const setQuery = (text: string) => changeQuery((old) => old.text === text ? old : { text, revision: old.revision + 1 });
   const [selected, setSelected] = useState<string>();
   const [saves] = useState(() => externalStore<NewTextSave | undefined>(undefined));
   const textSave = useStore(saves);
@@ -998,6 +1031,37 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     if (/[,;]/u.test(text)) commit(text);
     else search(text, true);
   };
+  const thinDraft = standalone && state.front && !smsNeeded(state) && editable && handoff === undefined && textSave === undefined;
+  const draftWitness = thinDraft ? `${fresh.visit}:${fresh.revision}:${fresh.picking}:${queryRevision}` : undefined;
+  const sameDraft = (page: MessagesState) => page.front && page.pane === "New"
+    && page.newDraft.visit === fresh.visit && page.newDraft.revision === fresh.revision;
+  const bindTo: RefCallback<HTMLInputElement> = (input) => {
+    inputRef.current = input;
+    if (!input || !thinDraft) return;
+    const live = () => input.isConnected && inputRef.current === input && sameDraft(currentMessages(runtime)) && saves.snapshot() === undefined;
+    const detach = bindScreenFill(input, (value) => /[,;]/u.test(value) || value.length > input.maxLength || !live() ? undefined : {
+      apply: () => typing(value),
+      confirmed: () => live() && input.value === value,
+    });
+    return () => { detach(); if (inputRef.current === input) inputRef.current = null; };
+  };
+  const bindBack: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || draftWitness === undefined) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const source = button.closest("[data-alpha-messages-draft-visit]");
+      const before = currentMessages(runtime);
+      if (!root || !source || !sameDraft(before) || before.newDraft.picking !== fresh.picking || saves.snapshot() !== undefined) return undefined;
+      return (anchor) => {
+        if (anchor.closest("[data-alpha-messages]") !== root) return false;
+        const after = currentMessages(runtime);
+        return fresh.picking
+          ? anchor === source && sameDraft(after) && !after.newDraft.picking
+          : !source.isConnected && readyThreads(after) && after.newDraft.visit === fresh.visit && after.list.ticket === before.list.ticket + 1
+            && anchor.getAttribute("data-alpha-messages-list-visit") === `${fresh.visit}:${after.list.ticket}`;
+      };
+    }, draftWitness);
+  };
   // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
   const pressed = (key: "Backspace" | "Other") => {
     const change = tagChangeAfter(tags.length, selected !== undefined, query !== "", key === "Backspace" ? "Backspace" : "OtherKey");
@@ -1015,9 +1079,14 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
     <>
-      <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
-        {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"} onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
-        <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable} inputRef={inputRef}
+      <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}
+        data-alpha-thin-layer={thinDraft ? messagesDraftLayer : undefined} data-alpha-draft-revision={draftWitness}
+        data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}>
+        {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"}
+          ref={thinDraft ? bindBack : undefined} data-alpha-thin-control={thinDraft ? fresh.picking ? messagesDraftLayer : messagesListLayer : undefined}
+          onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
+        <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable}
+          inputRef={thinDraft ? bindTo : inputRef} screenControl={thinDraft}
           onQuery={typing}
           onSelect={(key) => { setSelected(key); inputRef.current?.focus(); }}
           onRemove={remove} onKey={pressed} onCommit={commit}

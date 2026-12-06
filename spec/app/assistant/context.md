@@ -662,7 +662,14 @@ to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
 opened from App permissions goes back to Privacy.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
-search draft. Camera can switch between Photo and Video when it has a live
+search draft. The ordinary Messages list after its read can offer New message.
+The new draft offers the labeled To field and Back, without sharing names,
+numbers, contact matches, the draft body or Send. A To fill changes the
+uncommitted search text through the normal typing handler. It cannot include
+recipient separators or select, commit or save a recipient. The first Back
+closes recipient picking while staying on the same draft. The next confirms
+the returned Messages list. Changing the query or leaving the draft retires
+the offer. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's
 light write. Browser can fill a blank tab's address and open a new tab

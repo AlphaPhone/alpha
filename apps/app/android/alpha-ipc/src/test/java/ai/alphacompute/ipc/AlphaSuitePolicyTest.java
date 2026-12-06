@@ -16,6 +16,35 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    @Test public void admitsOnlyUncommittedToAndBackOnTheSignedNewMessageDraft() {
+        var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
+        var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-new","revision":8,"controls":[
+              {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"field","label":"To","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]}
+            """;
+        var draft = ThinNotesObservation.offer(messages, offered);
+        assertNotNull(draft);
+        assertEquals("New message", draft.publicTitle());
+        assertEquals(List.of("Back", "To"), draft.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String opener = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-list","revision":8,"controls":[
+              {"role":"button","label":"New message","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        assertNotNull(ThinNotesObservation.offer(messages, opener));
+        assertNull(ThinNotesObservation.offer(messages, opener.replace("messages-list", "messages-search")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("Back", "Send")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("To", "Message")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("\"label\":\"To\"", "\"label\":\"To\",\"value\":\"private recipient\"")));
+        assertTrue(ThinNotesObservation.acceptsInput(messages, "messages-new", "field", "To", "415-555-0139"));
+        for (String input : List.of("4155550139,4155550140", "4155550139;", "4155550139\n", "x".repeat(231))) {
+            assertFalse(ThinNotesObservation.acceptsInput(messages, "messages-new", "field", "To", input));
+        }
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

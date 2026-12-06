@@ -2050,7 +2050,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
-  it('Navigates thin Phone and searches Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
+  it('Navigates thin Phone, searches Messages and visits a New message draft (spec/app/messages/index.md, "Story: See my conversations"); (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true };
     phone.telephony.callStateKnown = false;
@@ -2133,6 +2133,39 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toContain("unmatched private query");
     await actThin("Back to messages");
     await expect.element(query).not.toBeInTheDocument();
+    const opening = page.getByRole("button", { name: "New message", exact: true });
+    await expect.element(opening).toBeEnabled();
+    const threads = () => [...document.querySelectorAll("[data-alpha-messages-threads] ul button")].map((row) => row.getAttribute("aria-label"));
+    await vi.waitFor(() => expect(threads().length).toBeGreaterThan(0));
+    const original = threads();
+    await actThin("New message");
+    const to = page.getByRole("textbox", { name: "To", exact: true });
+    await expect.element(to).toHaveValue("");
+    const rejected = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
+    expect(rejected).not.toBe("");
+    expect(thinBridge()?.perform(rejected, "4155550139,4155550140")).toBe("refused");
+    await expect.element(to).toHaveValue("");
+    const typed = "4155550139";
+    await actThin("To", typed);
+    await expect.element(to).toHaveValue(typed);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "To"]);
+    expect(JSON.stringify(thinOffer())).not.toContain(typed);
+    expect(to.element().parentElement?.querySelectorAll("button")).toHaveLength(0);
+
+    const stale = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
+    expect(stale).not.toBe("");
+    await to.fill("4155550118");
+    expect(thinBridge()?.perform(stale, typed)).toBe("refused");
+    await expect.element(to).toHaveValue("4155550118");
+    await actThin("Back");
+    await expect.element(to).toHaveValue("4155550118");
+    expect(thinOffer()?.layer).toBe("messages-new");
+    await actThin("Back");
+    await expect.element(to).not.toBeInTheDocument();
+    expect(threads()).toEqual(original);
+    await actThin("New message");
+    await expect.element(to).toHaveValue("");
+    expect(thinBridge()?.perform(stale, typed)).toBe("refused");
     expect(messages.telephony.sent).toEqual([]);
   }, 30_000);
 
