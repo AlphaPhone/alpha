@@ -1611,6 +1611,7 @@ public final class AlphaSuitePolicyTest {
         var screens = List.of(
             new ContactScreen("contacts-list", "Contacts", "button", "Clear filter"),
             new ContactScreen("contacts-list", "Contacts", "button", "Retry"),
+            new ContactScreen("contacts-list", "Contacts", "button", "More contacts"),
             new ContactScreen("contacts-detail", "Contact details", "button", "Back to contacts"),
             new ContactScreen("contacts-new", "New contact", "button", "Add phone"),
             new ContactScreen("contacts-edit", "Edit contact", "field", "Notes"));
@@ -1628,8 +1629,8 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(files, encoded.replace("\"view\":\"contacts\"", "\"view\":\"files\"")));
             assertNull(ThinNotesObservation.offer(contacts, encoded.replace("\"revision\":5", "\"revision\":5,\"title\":\"Private contact\"")));
             assertNull(ThinNotesObservation.offer(contacts, encoded.replace("\"id\":", "\"value\":\"Private value\",\"id\":")));
-            if ("Retry".equals(screen.control())) {
-                assertTrue(ThinNotesObservation.retriesContactsList(contacts, accepted.layer(), screen.role(), screen.control()));
+            if ("Retry".equals(screen.control()) || "More contacts".equals(screen.control())) {
+                assertTrue(ThinNotesObservation.readsContactsList(contacts, accepted.layer(), screen.role(), screen.control()));
                 assertNull(ThinNotesObservation.offer(contacts, encoded.replace("contacts-list", "contacts-detail")));
                 assertNull(ThinNotesObservation.offer(contacts, encoded.replace("\"button\"", "\"field\"")));
                 assertNull(ThinNotesObservation.offer(contacts, encoded.replace(",\"id\":\"" + handle + "\"", "")));

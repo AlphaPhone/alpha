@@ -295,6 +295,7 @@
     {"id":"contacts.standalone-detail-back","area":"contacts","kind":"button","what":"Return from the current standalone contact to its filtered list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"contacts.standalone-clear-filter","area":"contacts","kind":"button","what":"Clear the current filter in standalone Contacts and restore the full list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"contacts.standalone-retry-list","area":"contacts","kind":"button","what":"Retry a failed authorized read of the ordinary standalone Contacts list","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"contacts.standalone-more-contacts","area":"contacts","kind":"button","what":"Read and show the next page in the same authorized standalone Contacts list","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"contacts.create-draft","area":"contacts","kind":"crud-create","resource":"contact","what":"Open a new contact draft by name, number, or both","cases":["phone.create-contact-name","phone.create-contact-name-number","phone.create-contact-number"],"journeys":["contacts.test.tsx"]},
     {"id":"contacts.press-new","area":"contacts","kind":"button","what":"Press New contact","cases":["screen.press-new-contact"],"journeys":["contacts.test.tsx"]},
     {"id":"contacts.fill-first-name","area":"contacts","kind":"field","what":"Type the first name","cases":["screen.fill-contact-first-name"],"journeys":["contacts.test.tsx"]},

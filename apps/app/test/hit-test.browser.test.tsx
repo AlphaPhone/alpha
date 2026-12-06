@@ -3542,6 +3542,81 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
+  it('Pages the standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    world.telephony.contactPageLimit = 1;
+    const first = world.telephony.people.at(0);
+    if (first === undefined) throw new Error("Expected the owner's first contact");
+    world.telephony.people.push({ ...first, id: "9", displayName: "Ada Fixture", givenName: "Ada", familyName: "Fixture" });
+    const originalPeople = structuredClone(world.telephony.people);
+    const pageReply = Promise.withResolvers<void>();
+    const requests: { query: string; cursor: string | undefined }[] = [];
+    let heldRead: number | undefined;
+    world.telephony.readContacts = async (query, cursor) => {
+      requests.push({ query, cursor });
+      if (requests.length === heldRead) await pageReply.promise;
+    };
+    await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    const more = page.getByRole("button", { name: "More contacts", exact: true });
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    const ben = page.getByRole("button", { name: "Ben Ortiz", exact: true });
+    const ada = page.getByRole("button", { name: "Ada Fixture", exact: true });
+    await expect.element(maya).toBeVisible();
+    await expect.element(more).toBeEnabled();
+    const list = more.element().closest("[data-alpha-thin-layer='contacts-list']");
+    const mayaRow = maya.element();
+    expect(list).not.toBeNull();
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ view: "contacts", layer: "contacts-list" });
+    const stale = offer?.controls.find(({ label }) => label === "More contacts");
+    expect(stale)
+      .toMatchObject({ role: "button", label: "More contacts", id: expect.any(String) });
+    expect(JSON.stringify(offer)).not.toContain("Maya Chen");
+    const started = requests.length;
+
+    await more.click();
+    await expect.element(ben).toBeVisible();
+    await expect.element(more).toBeEnabled();
+    const benRow = ben.element();
+    expect(maya.element()).toBe(mayaRow);
+    expect(thinBridge()?.perform(stale?.id ?? "")).toBe("refused");
+    expect(requests).toHaveLength(started + 1);
+
+    const moreId = () => thinOffer()?.controls.find(({ label }) => label === "More contacts")?.id;
+    await expect.poll(moreId).toBeDefined();
+    const id = moreId() ?? "";
+    heldRead = started + 2;
+    try {
+      expect(thinBridge()?.perform(id)).toBe("pending");
+      await expect.poll(() => requests.length).toBe(heldRead);
+      expect(thinBridge()?.status(id)).toBe("pending");
+      await expect.element(ada).not.toBeInTheDocument();
+    } finally {
+      pageReply.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+    await expect.element(ada).toBeVisible();
+    expect(ada.element().closest("[data-alpha-thin-layer='contacts-list']")).toBe(list);
+    expect(maya.element()).toBe(mayaRow);
+    expect(ben.element()).toBe(benRow);
+    await expect.element(more).not.toBeInTheDocument();
+    expect(moreId()).toBeUndefined();
+    expect(requests.slice(started)).toEqual([{ query: "", cursor: expect.any(String) }, { query: "", cursor: expect.any(String) }]);
+    expect(requests.at(-1)?.cursor).not.toBe(requests.at(-2)?.cursor);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Maya Chen|Ben Ortiz|Ada Fixture|v1\./);
+    expect({
+      people: world.telephony.people,
+      permissionRequests: world.telephony.contactPermissionRequests,
+      placed: world.telephony.placed,
+      dialed: world.telephony.dialed,
+      sent: world.telephony.sent,
+      editors: world.telephony.editors,
+      staged: world.telephony.staged,
+    }).toEqual({ people: originalPeople, permissionRequests: 0, placed: [], dialed: [], sent: [], editors: [], staged: [] });
+  }, 30_000);
+
   it('Works thin search and contact drafts (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {
       const field = page.getByRole(role, { name: label, exact: true });

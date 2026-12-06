@@ -196,6 +196,11 @@ pure def clearFilter(s: Contacts): Moved =
 
 The next page is appended to the contacts already on screen.
 
+In the ordinary unfiltered standalone Contacts list with access already
+granted, Ask Alpha can press More contacts on a settled page. The same list
+must keep its previous contacts and show at least one more before the press
+is confirmed. The screen offer carries no contacts or paging cursor.
+
 ```quint
 pure def canLoadMore(s: Contacts): bool = readable(s) and s.more and s.list.status == R::Loaded
 

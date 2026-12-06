@@ -40,6 +40,7 @@ public final class ThinNotesObservation {
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
+    private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
@@ -139,9 +140,9 @@ public final class ThinNotesObservation {
             && "calendar-day".equals(layer) && "button".equals(role) && "Retry".equals(label);
     }
 
-    public static boolean retriesContactsList(Profile profile, String layer, String role, String label) {
+    public static boolean readsContactsList(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "contacts".equals(profile.app().id())
-            && "contacts-list".equals(layer) && "button".equals(role) && "Retry".equals(label);
+            && "contacts-list".equals(layer) && "button".equals(role) && label != null && CONTACTS_LIST_READS.contains(label);
     }
 
     public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
@@ -460,8 +461,8 @@ public final class ThinNotesObservation {
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || ("calendar".equals(profile.app().id()) && "Retry".equals(label)
                         && (id == null || disabled || consequence != null || !retriesCalendarDay(profile, layer, role, label)))
-                    || ("contacts".equals(profile.app().id()) && "Retry".equals(label)
-                        && (id == null || disabled || consequence != null || !retriesContactsList(profile, layer, role, label)))
+                    || ("contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label)
+                        && (id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
                     || (mapsSearch && "Clear search".equals(label) && id == null)
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
                     || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)
