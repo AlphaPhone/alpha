@@ -70,5 +70,10 @@
             </intent-filter>
         </activity-alias>
 
+        <provider
+            android:name=".AlphaThemeProvider"
+            android:authorities="ai.alphacompute.os.settings.theme"
+            android:exported="true" />
+
     </application>
 </manifest>
