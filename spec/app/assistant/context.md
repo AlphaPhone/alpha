@@ -811,8 +811,13 @@ previews of conversations, email and calls on those cards withheld as
 everywhere (a part kept
 from input only while Ask Alpha stands over it is marked
 `data-screen-shown`). A sensitive screen sends no
-description, and neither do Wallet, Passwords or Approvals, whatever they
-show. When there is more than fits, the controls on the visible part of the
+description. Passwords and Approvals withhold the view. On the unobstructed
+Wallet page, the only description is **Wallet sections**, the visible
+**Crypto** and **Passes & Cards** tabs and their selection. Ask Alpha can
+press the other tab using the page's own selection and confirms after that
+tab is drawn selected. Wallet balances, addresses, pass details and
+transaction controls stay outside the description. An open Wallet sheet
+withholds the entire offer. When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
 cut; a very large page is read only up to a bound, and the description
 says so too.
@@ -830,7 +835,7 @@ address of Alpha's own. A control a view itself marks
 row, named by the title the owner wrote, only opens or selects that note.
 
 ```quint
-type ScreenView = OrdinaryView | HomeView | WithheldView
+type ScreenView = OrdinaryView | HomeView | WalletSections | WithheldView
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -913,7 +918,7 @@ when it runs the step, and the model does not check it.
 
 ```quint
 pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool, explicitHomePress: bool): bool =
-  not(sensitive) and stillAsked and (shown == OrdinaryView or (shown == HomeView and explicitHomePress))
+  not(sensitive) and stillAsked and (shown == OrdinaryView or shown == WalletSections or (shown == HomeView and explicitHomePress))
 
 pure def lawOnlyTheOwnersNamedPressWorksOnHome(peer: Peer, explicitHomePress: bool): bool =
   (describesScreen(true, false, HomeView, peer) iff peer.takes)

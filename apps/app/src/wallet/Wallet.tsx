@@ -1,6 +1,7 @@
 // spec/app/wallet/index.md, "Story: Make my wallet"; spec/app/wallet/index.md, "Story: See what I hold"; spec/app/wallet/index.md, "Story: Decide what my agent asked"; spec/app/wallet/index.md, "Story: See what happened"; spec/app/wallet/index.md, "Story: Switch the wallet off and on"; spec/app/wallet/passes.md, "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links"
 import { Alert, Banner, Button, EmptyState, ListGroup, ListRow, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger, WalletAmount, cn, dockClearance } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
+import { useRef } from "react";
 import { ArrowDownLeft, ArrowUpRight, Bot, PowerOff, Wallet as WalletIcon, X } from "lucide-react";
 import type { Machine } from "../../gen/app__wallet.effect.vibe";
 import { type Account, type Fate, type Past, type Request, agents, own, readingOf } from "../../gen/app__wallet.ts";
@@ -11,6 +12,7 @@ import type { Machine as Sending, Said } from "../../gen/app__wallet__transfer.e
 import { useMachine as useTransfer } from "../../gen/app__wallet__transfer.react.ts";
 import { type Alpha, useTimed } from "../runtime/ui.tsx";
 import { accountRuntime } from "../account/index.tsx";
+import { reportScreenPress, seeScreen, walletSectionsLayer } from "../assistant/screen-dom.ts";
 import { SignInView } from "../account/SignInView.tsx";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import type { Time } from "../runtime/index.vibe";
@@ -175,6 +177,7 @@ function WalletSignIn({ alpha }: { alpha: Alpha }) {
  * @model spec/app/wallet/index.md
  */
 export function Wallet({ runtime, alpha }: WalletProps) {
+  const sectionTabs = useRef<HTMLDivElement>(null);
   const ledger = useMachine(runtime);
   const sending = useTimed(runtime, useTransfer);
   const deck = usePasses(runtime);
@@ -191,20 +194,32 @@ export function Wallet({ runtime, alpha }: WalletProps) {
   const refused = state.changing.outcome === "Refused";
   const making = state.change === "Making" && state.changing.outcome === "Sent";
   const activeTab = passing.state.tab === "PassesTab" ? "passes" : "crypto";
+  const publicTabs = state.custody !== "SignInRequired" && !state.receiving && under.state.stage === "Closed" &&
+    !passing.state.adding && passing.state.selected === "";
   return (
-    <section aria-label="Wallet" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-y-auto px-4 pt-2", dockClearance)}>
+    <section data-alpha-wallet-root="" aria-label="Wallet" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-y-auto px-4 pt-2", dockClearance)}>
       <Tabs
         value={activeTab}
         onValueChange={(value) => {
           const tab = value === "passes" ? "PassesTab" : "CryptoTab";
-          if (passing.can({ type: "switchTab", tab })) void passing.send({ type: "switchTab", tab });
+          const next = { type: "switchTab", tab } as const;
+          if (!passing.can(next)) return;
+          const shown = sectionTabs.current;
+          const button = publicTabs ? shown?.querySelector<HTMLButtonElement>(`[data-alpha-wallet-tab="${tab}"]`) : undefined;
+          const accepted = passing.send(next);
+          if (button == null || shown == null) { void accepted; return; }
+          reportScreenPress(button, accepted.then(() => () => {
+            const screen = seeScreen(shown.ownerDocument);
+            return screen?.root === shown && screen.controls.some(({ element, control }) => element === button && control.value === "selected");
+          }));
         }}
       >
-        <TabsList aria-label="Wallet sections">
-          <TabsTrigger value="crypto">Crypto</TabsTrigger>
-          <TabsTrigger value="passes">Passes &amp; Cards</TabsTrigger>
+        <TabsList ref={sectionTabs} aria-label="Wallet sections" data-alpha-wallet-sections=""
+          data-state={publicTabs ? "open" : "closed"} data-alpha-thin-layer={publicTabs ? walletSectionsLayer : undefined}>
+          <TabsTrigger value="crypto" data-alpha-wallet-tab="CryptoTab" data-alpha-thin-control="" data-screen-press-receipt="">Crypto</TabsTrigger>
+          <TabsTrigger value="passes" data-alpha-wallet-tab="PassesTab" data-alpha-thin-control="" data-screen-press-receipt="">Passes &amp; Cards</TabsTrigger>
         </TabsList>
-        <TabsContent value="crypto" className="flex flex-col gap-4">
+        <TabsContent value="crypto" data-screen-withheld="" className="flex flex-col gap-4">
           {state.standing.status === "Failed" && (
             <Banner variant="warn" action={can(refresh) && <Button size="sm" variant="secondary" onClick={() => void send(refresh)}>Try again</Button>}>
               Wallet unreachable
@@ -226,7 +241,7 @@ export function Wallet({ runtime, alpha }: WalletProps) {
           )}
           {(state.custody === "Ready" || state.custody === "Unavailable") && <Serving ledger={held} sending={under} />}
         </TabsContent>
-        <TabsContent value="passes" className="flex flex-col gap-4">
+        <TabsContent value="passes" data-screen-withheld="" className="flex flex-col gap-4">
           <Passes passing={passing} runtime={runtime} />
         </TabsContent>
       </Tabs>

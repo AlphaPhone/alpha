@@ -82,9 +82,9 @@ const initialObservation = {
   Contacts: { role: "button", label: "New contact" },
   Files: { role: "button", label: "All files" },
   Workflows: { role: "button", label: "Filter workflows" },
-  Wallet: "withheld",
+  Wallet: { role: "tab", label: "Crypto" },
   Settings: { role: "button", label: "Privacy" },
-} as const satisfies Record<View | "Home", { readonly role: "button" | "field" | "tab"; readonly label: string } | "sensitive" | "withheld">;
+} as const satisfies Record<View | "Home", { readonly role: "button" | "field" | "tab"; readonly label: string } | "sensitive">;
 
 it('Sends the initial launcher screens as observations (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   layOutNativePage(new DOMRect(0, 64, 412, 700));
@@ -166,13 +166,14 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     expect.soft(request, view).toMatchObject({ text: prompt });
     expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: false });
     expect.soft(observation?.revision, view).toBeTypeOf("number");
-    if (expected === "withheld") {
-      expect.soft(metadata, view).not.toHaveProperty("screen");
-    } else {
-      expect.soft(screen, view).toMatchObject({ view: view.toLowerCase(), revision: observation?.revision });
-      expect.soft(screen?.controls.map(({ role, label }) => ({ role, label })), view).toContainEqual(expected);
-      expect.soft(screen?.controls.map(({ label }) => label), view).not.toContain("Message Alpha");
-    }
+    expect.soft(screen, view).toMatchObject({ view: view.toLowerCase(), revision: observation?.revision });
+    expect.soft(screen?.controls.map(({ role, label }) => ({ role, label })), view).toContainEqual(expected);
+    expect.soft(screen?.controls.map(({ label }) => label), view).not.toContain("Message Alpha");
+    if (view === "Wallet") expect.soft(screen, view).toMatchObject({
+      layer: "wallet-sections",
+      text: "Wallet sections",
+      controls: [{ role: "tab", label: "Crypto", value: "selected" }, { role: "tab", label: "Passes & Cards" }],
+    });
     await finishTurn(alpha, chat, before);
   }
 }, 300_000);

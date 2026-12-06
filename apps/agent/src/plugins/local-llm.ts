@@ -750,6 +750,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["telegram-profile", "Profile"],
     ["telegram-file", "File"],
   ])],
+  ["wallet", new Map([["wallet-sections", "Wallet sections"]])],
   ["workflows", new Map([
     ["workflows-digests", "Scheduled digests"],
     ["workflows-digest-draft", "Schedule digest"],
@@ -779,8 +780,8 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const notifications = panel === "Notifications" && screen.layer === "settings-os-notifications";
   const labels = screen.controls.map(({ label, role, value, disabled }) => {
     const state = (notifications || phoneUse) && role === "toggle" && (value === "on" || value === "off") ? value
-      : (panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
-        ? value === "selected" ? "selected" : "not selected" : undefined;
+      : ((panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
+        || panel === "Wallet sections" && role === "tab") ? value === "selected" ? "selected" : "not selected" : undefined;
     if (!disabled) return state === undefined ? label : `${label} (${state})`;
     if (sandboxedPlay && (label === "Installing…" || label === "Installed in /data/app")) return label;
     if (phoneUse || sandboxedPlay) return `${label} (${state === undefined ? "" : `${state}, `}owner control)`;

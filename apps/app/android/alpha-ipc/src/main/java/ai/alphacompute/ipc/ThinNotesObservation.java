@@ -39,6 +39,8 @@ public final class ThinNotesObservation {
     public static final long MEDIA_START_READBACK_LIMIT_MS = 10_000L;
     public static final String VIEW = "notes";
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
+    private static final String WALLET_SECTIONS = "wallet-sections";
+    private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
@@ -63,7 +65,11 @@ public final class ThinNotesObservation {
         "contacts-list", "Contacts", "contacts-detail", "Contact details",
         "contacts-new", "New contact", "contacts-edit", "Edit contact");
 
-    public record Control(String id, String role, String label, String consequence, boolean disabled) {}
+    public record Control(String id, String role, String label, String consequence, boolean disabled, String value) {
+        Control(String id, String role, String label, String consequence, boolean disabled) {
+            this(id, role, label, consequence, disabled, null);
+        }
+    }
     public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
     public record PreparedReview(String nonce, String title, String detail) {}
     public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
@@ -207,8 +213,10 @@ public final class ThinNotesObservation {
     }
 
     public static Offer offer(Profile profile, String encoded) {
-        if (profile == null || WITHHELD.contains(profile.app().id()) || encoded == null || encoded.length() > MAX_OFFER_BYTES
+        if (profile == null || encoded == null || encoded.length() > MAX_OFFER_BYTES
             || encoded.getBytes(StandardCharsets.UTF_8).length > MAX_OFFER_BYTES) return null;
+        boolean wallet = "wallet".equals(profile.app().id());
+        if (!wallet && WITHHELD.contains(profile.app().id())) return null;
         try {
             JSONObject json = new JSONObject(encoded);
             if (json.length() != 5 || !PROTOCOL.equals(json.opt("protocol")) || !profile.app().id().equals(json.opt("view"))
@@ -218,6 +226,10 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
+            if (wallet || WALLET_SECTIONS.equals(layer)) {
+                return wallet && APP_ACTION.equals(profile.carrier()) && WALLET_SECTIONS.equals(layer)
+                    ? walletSections(revision.longValue(), controls) : null;
+            }
             boolean notesOptions = "notes-options".equals(layer);
             boolean notesActionsMenu = "notes-editor-actions".equals(layer) || "notes-detail-actions".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
@@ -886,6 +898,24 @@ public final class ThinNotesObservation {
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {
         return "phone".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "phone-voicemail-playback".equals(layer);
+    }
+
+    private static Offer walletSections(long revision, JSONArray controls) {
+        if (controls.length() != WALLET_TABS.size()) return null;
+        List<Control> tabs = new ArrayList<>(WALLET_TABS.size());
+        int selectedCount = 0;
+        for (int index = 0; index < WALLET_TABS.size(); index++) {
+            var tab = controls.optJSONObject(index);
+            var label = WALLET_TABS.get(index);
+            if (tab == null || tab.length() != 3 || !"tab".equals(tab.opt("role")) || !label.equals(tab.opt("label"))) return null;
+            if ("selected".equals(tab.opt("value"))) {
+                tabs.add(new Control(null, "tab", label, null, false, "selected"));
+                selectedCount++;
+            } else if (tab.opt(ID) instanceof String id && id.length() == 36 && UUID.fromString(id).toString().equals(id)) {
+                tabs.add(new Control(id, "tab", label, null, false));
+            } else return null;
+        }
+        return selectedCount == 1 ? new Offer(revision, WALLET_SECTIONS, List.copyOf(tabs), "Wallet sections") : null;
     }
 
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {

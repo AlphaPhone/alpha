@@ -2,9 +2,9 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenObserveOnly, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
-type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence"> & { readonly id?: string };
+type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
 type ReviewOffer = Pick<Offer, "layer" | "revision"> & { readonly controls: readonly { readonly id: string; readonly label: string }[] };
 type Outcome = "applied" | "refused" | "uncertain" | "pending";
@@ -90,7 +90,7 @@ export interface ThinWebScreenBridge {
 function shown(node: HTMLElement, view: string): Displayed | undefined {
   const seen = seeScreen(node.ownerDocument);
   const root = seen?.root;
-  if (!seen || !root || !node.contains(root)) return undefined;
+  if (!seen || !root || !node.contains(root) || (view === "wallet" && seen.layer !== walletSectionsLayer)) return undefined;
   const anchor = root.hasAttribute(layerMarker) ? root : seen.layer === undefined ? Array.from(root.querySelectorAll(`[${layerMarker}]`))
     .filter((entry) => entry.closest("[hidden],[inert],[aria-hidden='true'],[data-state='closed']") === null
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;
@@ -218,7 +218,7 @@ function notesNeighborsChanged(shelf: Element, button: Element, record: Mutation
 export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
   const wireView = view.toLowerCase();
-  if (!host || screenWithheld(wireView)) return undefined;
+  if (!host || (wireView !== "wallet" && screenWithheld(wireView))) return undefined;
   const surface: Window & { alphaThinScreen?: ThinWebScreenBridge } = host;
   const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node, wireView) : undefined;
   let revision = 0;
@@ -263,7 +263,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     return status(id);
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
+    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "aria-selected", "data-alpha-draft", "data-alpha-draft-revision",
       "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker, "data-screen-observe-only",
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
@@ -292,6 +292,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           ? reviews.get(seen.element) : undefined;
         if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
         return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
+          ...(wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected" ? { value: "selected" } : {}),
           ...(id === undefined ? {} : { id }) };
       });
       const candidate: Offer = { protocol: "ai.alphacompute.screen.v1", view: wireView, layer: displayed.layer, revision: ++revision, controls };

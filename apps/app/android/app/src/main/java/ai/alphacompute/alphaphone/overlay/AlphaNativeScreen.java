@@ -188,7 +188,7 @@ final class AlphaNativeScreen {
                 String reviewId = "button".equals(control.role()) ? review.get(control.label()) : null;
                 byControl.put(new Control(control.role(), control.label()), new OfferedAction(
                     control.id() == null && reviewId == null ? null : action,
-                    control.id(), reviewId, control.consequence(), control.disabled(), null));
+                    control.id(), reviewId, control.consequence(), control.disabled(), control.value()));
             }
             return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle() == null ? text : offer.publicTitle());
         }
