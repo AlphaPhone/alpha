@@ -504,6 +504,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "settings", layer: "settings-notifications", title: "Notifications", button: "Back to General",
           reply: "Notifications is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-privacy-notifications", title: "Notifications", button: "Back to Privacy",
+          reply: "Notifications is open in Settings. I can see Back to Privacy." },
+        { view: "settings", layer: "settings-privacy-notifications", title: "Fixture private channel", button: "Back to Privacy",
           reply: "In Settings, I can see Back to Privacy." },
         { view: "settings", layer: "settings-notifications", title: "Fixture private channel", button: "Back to General",
           reply: "In Settings, I can see Back to General." },
