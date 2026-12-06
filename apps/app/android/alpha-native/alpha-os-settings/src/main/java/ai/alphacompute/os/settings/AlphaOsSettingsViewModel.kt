@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
+import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.NotificationSummaryMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
@@ -24,13 +25,14 @@ import kotlinx.coroutines.launch
 /** Navigation routes inside the Alpha OS native Settings app. */
 object AlphaSettingsRoute {
     const val HUB = "hub"
+    const val LOCAL_AI = "local-ai"
     const val PHONE_USE = "phone-use"
     const val NOTIFICATIONS = "notifications"
     const val SANDBOXED_PLAY = "sandboxed-play"
     const val THEMES = "themes"
     const val LINUX_TERMINAL = "linux-terminal"
 
-    private val allRoutes = setOf(HUB, PHONE_USE, NOTIFICATIONS, SANDBOXED_PLAY, THEMES, LINUX_TERMINAL)
+    private val allRoutes = setOf(HUB, LOCAL_AI, PHONE_USE, NOTIFICATIONS, SANDBOXED_PLAY, THEMES, LINUX_TERMINAL)
 
     fun normalize(raw: String?): String {
         val candidate = raw?.trim()?.lowercase()
@@ -103,6 +105,25 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun selectThemeMode(mode: AlphaThemeMode) = client.selectThemeMode(mode)
 
     fun selectNavPolicyMode(mode: NavPolicyMode) = client.selectNavPolicyMode(mode)
+
+    fun refreshLocalAiStatus() = client.refreshLocalAiStatus()
+
+    fun setLocalAiMode(mode: LocalAiMode, modelId: String? = null) = client.setLocalAiMode(mode, modelId)
+
+    fun downloadLocalAiModel(modelId: String, allowMetered: Boolean = false) =
+        client.downloadLocalAiModel(modelId, allowMetered)
+
+    fun dismissMeteredDownloadPrompt() = client.dismissMeteredDownloadPrompt()
+
+    fun cancelLocalAiDownload(modelId: String) = client.cancelLocalAiDownload(modelId)
+
+    fun activateLocalAiModel(modelId: String) = client.activateLocalAiModel(modelId)
+
+    fun deleteLocalAiModel(modelId: String) = client.deleteLocalAiModel(modelId)
+
+    fun unloadLocalAiModels() = client.unloadLocalAiModels()
+
+    fun adoptPreStagedLocalAiModels() = client.adoptPreStagedLocalAiModels()
 
     fun refreshAvfTerminal() = client.refreshAvfTerminal()
 

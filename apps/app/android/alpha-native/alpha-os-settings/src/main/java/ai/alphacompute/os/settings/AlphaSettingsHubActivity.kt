@@ -6,6 +6,7 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
 import ai.alphacompute.os.settings.screens.HubScreen
 import ai.alphacompute.os.settings.screens.LinuxTerminalScreen
+import ai.alphacompute.os.settings.screens.LocalAiScreen
 import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
@@ -186,6 +187,29 @@ private fun AlphaSettingsNavApp(
             )
             SideEffect {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+            }
+        }
+
+        composable(AlphaSettingsRoute.LOCAL_AI) { entry ->
+            LaunchedEffect(state.localAi.brokerConnected) {
+                if (state.localAi.brokerConnected && !state.localAi.loaded) {
+                    viewModel.refreshLocalAiStatus()
+                }
+            }
+            SettingsDetail(SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered) { back ->
+                LocalAiScreen(
+                    state = state.localAi,
+                    onBack = back,
+                    onRefresh = viewModel::refreshLocalAiStatus,
+                    onSelectMode = { mode -> viewModel.setLocalAiMode(mode) },
+                    onDownloadModel = viewModel::downloadLocalAiModel,
+                    onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
+                    onCancelDownload = viewModel::cancelLocalAiDownload,
+                    onActivateModel = viewModel::activateLocalAiModel,
+                    onDeleteModel = viewModel::deleteLocalAiModel,
+                    onUnload = viewModel::unloadLocalAiModels,
+                    onAdoptPreStaged = viewModel::adoptPreStagedLocalAiModels,
+                )
             }
         }
 

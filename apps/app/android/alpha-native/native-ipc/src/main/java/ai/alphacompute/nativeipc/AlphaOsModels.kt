@@ -340,6 +340,127 @@ class LinuxCliSetupResult(
         "LinuxCliSetupResult(ok=$ok, hasCommand=${!command.isNullOrBlank()}, errorMessage=$errorMessage)"
 }
 
+/** Persisted AI execution mode matching AlphaLocalModelManager.VALID_MODES. */
+enum class LocalAiMode(
+    val id: String,
+    val title: String,
+    val summary: String,
+) {
+    LOCAL(
+        id = "local",
+        title = "This phone (Local)",
+        summary = "Runs downloaded GGUF models on-device with zero cloud inference calls.",
+    ),
+    CLOUD(
+        id = "cloud",
+        title = "Alpha Cloud",
+        summary = "Routes assistant inference to Alpha Cloud and releases resident local weights.",
+    ),
+    OWN_KEY(
+        id = "own-key",
+        title = "Your own API key",
+        summary = "Uses your configured provider key and keeps local model memory released.",
+    ),
+    ;
+
+    companion object {
+        fun fromId(rawId: String?): LocalAiMode? {
+            val normalized = rawId?.trim()?.lowercase() ?: return null
+            return entries.firstOrNull { it.id == normalized }
+        }
+    }
+}
+
+/** Hardware RAM and disk compatibility verdict reported by Alpha Core for a local model. */
+data class LocalAiModelFit(
+    val fits: Boolean = false,
+    val fitsRam: Boolean = false,
+    val fitsDisk: Boolean = false,
+    val ramTier: String = "",
+    val reason: String = "",
+    val recommendedContextTokens: Int = 0,
+)
+
+/** Curated local GGUF model entry reported live by Alpha Core's AlphaLocalModelManager. */
+data class LocalAiModelItem(
+    val id: String,
+    val displayName: String,
+    val family: String,
+    val role: String,
+    val sizeBytes: Long,
+    val minRamMb: Long,
+    val contextLength: Int,
+    val recommended: Boolean,
+    val description: String,
+    val installPhase: String,
+    val installed: Boolean,
+    val active: Boolean,
+    val downloadedBytes: Long,
+    val percent: Int,
+    val installedOptionalArtifacts: List<String> = emptyList(),
+    val lastError: String? = null,
+    val fit: LocalAiModelFit = LocalAiModelFit(),
+) {
+    val isDownloading: Boolean
+        get() = installPhase == "downloading" || installPhase == "verifying"
+
+    val isPartial: Boolean
+        get() = !installed && (installPhase == "partial" || installPhase == "cancelled") && downloadedBytes > 0L
+
+    val isChatModel: Boolean
+        get() = role == "chat"
+}
+
+/** On-device Local AI management state backed strictly by Alpha Core's AlphaPlatformBrokerService. */
+data class LocalAiState(
+    val brokerConnected: Boolean = false,
+    val loaded: Boolean = false,
+    val busy: Boolean = false,
+    val busyModelId: String? = null,
+    val mode: LocalAiMode? = null,
+    val activeModelId: String? = null,
+    val activeStatus: String = "idle",
+    val engineAvailable: Boolean = false,
+    val metered: Boolean = false,
+    val deviceRamMb: Long = 0L,
+    val availableRamMb: Long = -1L,
+    val lowMemory: Boolean = false,
+    val constrainedRamDevice: Boolean = false,
+    val freeDiskMb: Long = 0L,
+    val ramTier: String = "",
+    val lastEvictionReason: String? = null,
+    val lastEvictionAtMs: Long = 0L,
+    val models: List<LocalAiModelItem> = emptyList(),
+    val meteredPromptModelId: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+) {
+    val activeModel: LocalAiModelItem?
+        get() = models.firstOrNull { it.active } ?: models.firstOrNull { it.id == activeModelId }
+
+    val installedCount: Int
+        get() = models.count { it.installed }
+
+    val downloadingCount: Int
+        get() = models.count { it.isDownloading }
+
+    val summaryLine: String
+        get() = when {
+            !brokerConnected -> "Alpha Core disconnected - tap to retry"
+            !loaded && busy -> "Connecting to Alpha Core..."
+            !loaded -> errorMessage ?: "Local AI status unavailable"
+            else -> {
+                val modeTitle = mode?.title ?: "Unknown mode"
+                val modelName = activeModel?.displayName
+                if (!modelName.isNullOrBlank() && mode == LocalAiMode.LOCAL) {
+                    "$modeTitle - $modelName ($activeStatus)"
+                } else {
+                    "$modeTitle - $installedCount installed"
+                }
+            }
+        }
+}
+
 /** Top-level immutable state snapshot exposed by [AlphaOsClient]. */
 data class AlphaOsUiState(
     val agent: AgentRuntimeStatus = AgentRuntimeStatus(),
@@ -349,4 +470,5 @@ data class AlphaOsUiState(
     val themes: ThemesAndNavState = ThemesAndNavState(),
     val avfTerminal: AvfTerminalState = AvfTerminalState(),
     val linuxBridge: LinuxCliBridgeState = LinuxCliBridgeState(),
+    val localAi: LocalAiState = LocalAiState(),
 )

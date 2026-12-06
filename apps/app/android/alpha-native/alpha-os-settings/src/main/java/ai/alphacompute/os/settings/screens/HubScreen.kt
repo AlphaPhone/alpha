@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.nativeipc.AlphaOsUiState
+import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -64,6 +65,22 @@ internal fun HubScreen(
 
     val themesSummary = "${state.themes.activeThemeMode.displayName} · ${state.themes.activeNavMode.title}"
 
+    val localAiTone = when {
+        !state.localAi.brokerConnected -> StatusTone.Warn
+        state.localAi.loaded && state.localAi.mode == LocalAiMode.LOCAL && state.localAi.activeStatus == "ready" -> StatusTone.Ok
+        state.localAi.loaded -> StatusTone.Active
+        else -> StatusTone.Neutral
+    }
+    val localAiPill = when {
+        !state.localAi.brokerConnected -> "Offline"
+        !state.localAi.loaded && state.localAi.busy -> "Loading"
+        !state.localAi.loaded -> "Retry"
+        state.localAi.mode == LocalAiMode.LOCAL -> "Local"
+        state.localAi.mode == LocalAiMode.CLOUD -> "Cloud"
+        state.localAi.mode == LocalAiMode.OWN_KEY -> "Your key"
+        else -> "Standby"
+    }
+
     AndroidSettingsScaffold(title = "Alpha OS") {
         item(key = "agent_card") {
             SettingsCardGroup {
@@ -75,6 +92,8 @@ internal fun HubScreen(
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
                         trailingContent = {
                             StatusPill(
                                 label = state.agent.runtimeStatusLabel,
@@ -92,6 +111,25 @@ internal fun HubScreen(
 
         item(key = "subsystems_group") {
             SettingsCardGroup {
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubSection.LOCAL_AI.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.LOCAL_AI, it) },
+                        summary = state.localAi.summaryLine,
+                        leadingIcon = Icons.Rounded.Memory,
+                        useTonalIconBadge = true,
+                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
+                        trailingContent = {
+                            StatusPill(
+                                label = localAiPill,
+                                tone = localAiTone,
+                            )
+                        },
+                    )
+                }
                 item {
                     SettingsActionRow(
                         title = SettingsHubSection.PHONE_USE.label,
