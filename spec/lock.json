@@ -12054,9 +12054,9 @@
         "124278d9d911",
         "add88ffe3a7d"
       ],
-      "Story: Sign a release / The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same": [
-        "4a4d6e9a6d6d",
-        "bc3bd54cc594"
+      "Story: Sign a release / The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same": [
+        "66a1ebdf7b65",
+        "7f85dc90c87b"
       ],
       "Story: Sign a release / A plan can name a stale attempt after a rerun": [
         "e3b0c44298fc",
@@ -12208,8 +12208,8 @@
       ],
       "Story: Read back a phone that updated itself / What the simulator tries": [
         "e3b0c44298fc",
-        "20ca988f5757",
-        "a6bcfaf0b02d"
+        "8249a2048d1a",
+        "408de9ae712f"
       ]
     },
     "spec/app/image/index.md": {
@@ -12307,7 +12307,7 @@
         "e49e2947bf1f"
       ],
       "## Story: Sign Alpha's releases with one key": [
-        "3e3247d14d2a"
+        "97c552fe63c5"
       ],
       "Story: Sign Alpha's releases with one key / Alpha signs with one release key and never rotates it: a signer record that still carries a rotation is refused": [
         "33cd8065e0b4",
