@@ -4,7 +4,7 @@ import type { ActionJournalPlugin } from "@elizaos/os-bridges";
 import type { AddressBookNativePlugin } from "@elizaos/os-bridges";
 import type { MessagesNativePlugin } from "@elizaos/os-bridges";
 import type { PhoneNativePlugin, TelephonySubscription } from "@elizaos/os-bridges";
-import { type Faked, plugin, rejection } from "./phone.ts";
+import { type Faked, plugin, rejection, voicemailTone } from "./phone.ts";
 import type { Route } from "./routes.ts";
 import { type TextReviewScene, textReviewEnrollment } from "./text-review.ts";
 
@@ -47,6 +47,8 @@ export interface TelephonyScene {
   callStateKnown: boolean;
   readonly emergencyNumbers: Set<string>;
   voicemails: HeldVoicemail[];
+  playableVoicemail?: boolean;
+  readonly voicemailHeardWrites: string[];
   /** True while this fake phone's voicemail deletion is still in Android's Undo window. */
   holdVoicemailDeletion: boolean;
   readonly voicemailObservations: boolean[];
@@ -146,6 +148,7 @@ export function telephonyScene(): TelephonyScene {
     callStateKnown: true,
     emergencyNumbers: new Set(["911", "112"]),
     voicemails: [{ id: 11, number: "+14155550100", date: 1_700_000_100_000, heard: false, deleted: false }],
+    voicemailHeardWrites: [],
     holdVoicemailDeletion: false,
     voicemailObservations: [],
     voicemailRetirementRefused: false,
@@ -322,9 +325,14 @@ function telephony(world: TelephonyScene): Faked {
         })),
       }),
       fetchVoicemailAudio: () => Promise.resolve({ status: "ready" }),
-      voicemailAudio: ({ id }) => (voicemail(id) === undefined ? Promise.reject(rejection("Voicemail not found", "not-found")) : Promise.resolve({ id, mimeType: "audio/amr", size: 3, data: "AAAA" })),
+      voicemailAudio: ({ id }) => {
+        if (voicemail(id) === undefined) return Promise.reject(rejection("Voicemail not found", "not-found"));
+        if (world.playableVoicemail) return voicemailTone({ id }).then((audio) => ({ ...audio, id }));
+        return Promise.resolve({ id, mimeType: "audio/amr", size: 3, data: "AAAA" });
+      },
       voicemailPcm: () => Promise.reject(rejection("No recognizer here", "unavailable")),
       markVoicemailHeard: ({ id }) => {
+        world.voicemailHeardWrites.push(id);
         const one = voicemail(id);
         if (one === undefined) return Promise.resolve({ status: "not-found" });
         one.heard = true;

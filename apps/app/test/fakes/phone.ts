@@ -43,6 +43,33 @@ export const answered = <T>(work: () => T) => new Promise<T>((resolve) => resolv
 
 const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fromCharCode(one)).join(""));
 
+/** A six-second tone, packed as the phone's voicemail audio reply. */
+export function voicemailTone(options: Readonly<Record<string, unknown>>) {
+  const rate = 8_000;
+  const length = rate * 6;
+  const bytes = new Uint8Array(44 + length);
+  const view = new DataView(bytes.buffer);
+  const word = (at: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) bytes[at + index] = text.charCodeAt(index);
+  };
+  word(0, "RIFF");
+  view.setUint32(4, 36 + length, true);
+  word(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  word(36, "data");
+  view.setUint32(40, length, true);
+  for (let at = 0; at < length; at += 1) bytes[44 + at] = 128 + Math.round(40 * Math.sin((2 * Math.PI * 440 * at) / rate));
+  let binary = "";
+  for (const one of bytes) binary += String.fromCharCode(one);
+  return Promise.resolve({ id: options.id, mimeType: "audio/wav", size: bytes.length, data: btoa(binary) });
+}
+
 /**
  * `AgentPlugin.java`, the `ElizaAgent` plugin: `request` answers `{ status, data }`, where data is the JSON of the
  * agent's body, null for none, or its text; `requestStream` answers `{ id }`, then emits a head and each chunk as

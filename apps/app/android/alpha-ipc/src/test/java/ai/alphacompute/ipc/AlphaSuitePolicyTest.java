@@ -1054,6 +1054,27 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("\"label\":\"Search Maps\"", "\"label\":\"Search Maps\",\"value\":\"private query\"")));
     }
 
+    @Test public void admitsOnlyTheExactSignedVoicemailPlaybackButton() {
+        var policy = AlphaSuitePolicy.defaults();
+        var phone = new ThinNotesObservation.Profile(policy.ruleForView("Phone"), ThinNotesObservation.APP_ACTION);
+        var legacy = new ThinNotesObservation.Profile(phone.app(), ThinNotesObservation.ACTION);
+        String displayed = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"phone","layer":"phone-voicemail-playback","revision":2,
+             "controls":[{"role":"button","label":"Play","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var playback = ThinNotesObservation.offer(phone, displayed);
+        assertNotNull(playback);
+        assertEquals("Voicemail playback", playback.publicTitle());
+        assertEquals(List.of("Play"), playback.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(phone, displayed.replace("Play", "Pause")));
+        assertTrue(ThinNotesObservation.needsActionFocus(phone, playback.layer(), "button", "Play"));
+        assertFalse(ThinNotesObservation.needsActionFocus(phone, playback.layer(), "button", "Pause"));
+        assertNull(ThinNotesObservation.offer(legacy, displayed));
+        assertNull(ThinNotesObservation.offer(phone, displayed.replace("phone-voicemail-playback", "phone-tabs")));
+        assertNull(ThinNotesObservation.offer(phone, displayed.replace("Play", "Call back")));
+        assertNull(ThinNotesObservation.offer(phone, displayed.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

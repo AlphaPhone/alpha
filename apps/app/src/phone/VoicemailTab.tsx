@@ -4,19 +4,68 @@ import { Banner, Button, EmptyState, Slider, Spinner, cn, focusRing } from "@rep
 import { Effect, Exit } from "effect";
 import { Phone as Handset, Play, Trash2, Voicemail } from "lucide-react";
 import { memo, useCallback, useMemo, useSyncExternalStore } from "react";
+import { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { clear } from "../../gen/app__phone.ts";
+import { clear, type Phone as PhoneState } from "../../gen/app__phone.ts";
+import { Machine as VoicemailMachine } from "../../gen/app__phone__voicemail.effect.vibe";
+import { type Event, type Voicemail as VoicemailState } from "../../gen/app__phone__voicemail.ts";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell } from "../../gen/app__shell.ts";
 import type { PhoneProps } from "./Phone.tsx";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { CallAvatar } from "./CallAvatar.tsx";
 import { type Heard, Player, Voicemails, askVoicemailDeletion } from "./voicemail.vibe";
 import { useStore } from "../runtime/ui.tsx";
 import { callerTitle, clockLength, shortWhen } from "./words.ts";
 import { Bubble, Close, PauseGlyph, RetryGlyph } from "./icons.ts";
 
-type Props = Pick<PhoneProps, "runtime"> & { now: number };
+type Props = Pick<PhoneProps, "runtime"> & { now: number; thinPlayback: boolean };
+type PlaybackEvent = Extract<Event, { type: "play" | "pause" }>;
+type PlaybackSource = (state: VoicemailState) => boolean;
+const playbackLayer = "phone-voicemail-playback";
+
+export function voicemailPlaybackReady(phone: PhoneState, voice: VoicemailState): boolean {
+  return phone.front && phone.tab === "Voicemail" && phone.voicemail && phone.telecom === "NoCall"
+    && !phone.dialled && phone.dial.status !== "Loading"
+    && voice.front && voice.open && voice.heard && voice.audio.status === "Loaded" && voice.list.status === "Loaded"
+    && !voice.confirming && voice.removal.outcome !== "Sent";
+}
+
+function bindVoicemailPlayback(button: HTMLButtonElement | null, runtime: Props["runtime"], row: ListedVoicemail,
+  voice: VoicemailState, event: PlaybackEvent, prepare: (source: PlaybackSource) => void) {
+  if (button === null) return undefined;
+  return thinScreenDestination(button, () => {
+    const pane = button.closest(`[data-alpha-thin-layer='${playbackLayer}']`);
+    if (pane === null) return undefined;
+    const audio = runtime.runSync(Effect.flatMap(Player, (player) => player.element()));
+    const currentVoice = () => runtime.runSync(Effect.flatMap(VoicemailMachine, (machine) => machine.get()));
+    const stored = () => runtime.runSync(Effect.flatMap(Voicemails, (store) => store.get()));
+    const clip = stored().audio;
+    const playing = event.type === "play";
+    const label = playing ? "Play" : "Pause";
+    const sameClip = (latest: VoicemailState) => {
+      const phone = runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get()));
+      const held = stored();
+      return voicemailPlaybackReady(phone, latest) && latest.list.ticket === voice.list.ticket
+        && latest.audio.ticket === voice.audio.ticket && held.open === row.id && held.audio === clip
+        && held.rows.some((entry) => entry.id === row.id && entry.heard)
+        && pane.contains(button) && audio.getAttribute("src") === clip && !audio.ended;
+    };
+    const source = (latest: VoicemailState) => sameClip(latest) && latest.playback === voice.playback
+      && button.getAttribute("aria-label") === label && audio.paused === playing;
+    if (clip === "" || !source(currentVoice())) return undefined;
+    const position = audio.currentTime;
+    prepare(source);
+    return (anchor) => {
+      const latest = currentVoice();
+      if (anchor !== pane || !sameClip(latest) || button.getAttribute("aria-label") !== (playing ? "Pause" : "Play")) return false;
+      return playing
+        ? latest.playback === "Playing" && !audio.paused && audio.currentTime > position
+        : latest.playback === "Paused" && audio.paused && audio.currentTime >= position;
+    };
+  }, JSON.stringify([row.id, voice.list.ticket, voice.audio.ticket, voice.playback]));
+}
 
 const playbackPlaceholder = "size-11 shrink-0 rounded-full bg-accent motion-safe:animate-pulse";
 const action = "flex-1 bg-background hover:bg-accent";
@@ -40,7 +89,7 @@ function Position({ runtime, length, enabled }: Pick<Props, "runtime"> & { lengt
   );
 }
 
-function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtime"> & {
+function OpenVoicemail({ runtime, thinPlayback, row, label, title, date }: Pick<Props, "runtime" | "thinPlayback"> & {
   row: ListedVoicemail;
   label: string;
   title: string;
@@ -55,20 +104,30 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
   const live = phone.state.telecom === "OrdinaryCall" || phone.state.telecom === "MaybeEmergencyCall";
   const play = { type: "play", live } as const;
   const pause = { type: "pause" } as const;
+  const playback = can(pause) ? pause : play;
+  const playbackVisit = thinPlayback && row.heard ? String(state.audio.ticket) : undefined;
+  let pendingPlayback: PlaybackSource | undefined;
+  const togglePlayback = () => {
+    const source = pendingPlayback;
+    pendingPlayback = undefined;
+    void runtime.runPromiseExit(Effect.flatMap(VoicemailMachine, (machine) => machine.send(playback, source)));
+  };
   const message = { type: "reach", how: "Message" } as const;
   const call = { type: "reach", how: "CallBack" } as const;
   const isClear = clear(phone.state);
   const canCall = phone.can({ type: "dialVoicemail", number: row.number });
   return (
-    <section aria-label="Open voicemail" data-alpha-phone-voicemail-open="" className="mx-4 my-2 flex flex-col gap-3.5 rounded-panel bg-secondary p-3.5">
+    <section aria-label="Open voicemail" data-alpha-phone-voicemail-open=""
+      data-alpha-thin-layer={playbackVisit === undefined ? undefined : playbackLayer} data-alpha-thin-ready={playbackVisit}
+      data-screen-withheld={playbackVisit === undefined ? "" : undefined} className="mx-4 my-2 flex flex-col gap-3.5 rounded-panel bg-secondary p-3.5">
       <button type="button" aria-label={label} aria-expanded="true" className={cn(focusRing, "flex min-h-11 items-center gap-3 text-left")}
-        disabled={!can({ type: "close" }) || busy} onClick={() => void send({ type: "close" })}>
+        data-screen-withheld="" disabled={!can({ type: "close" }) || busy} onClick={() => void send({ type: "close" })}>
         <CallAvatar name={title} raised />
         <span className="min-w-0 flex-1 truncate text-md font-bold">{title}</span>
         <span className="shrink-0 text-sm text-muted-foreground">{date}</span>
       </button>
-      {state.carrierText && row.carrierTranscript !== null && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="">{row.carrierTranscript}</p>}
-      {state.transcript.status === "Loaded" && transcript !== "" && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="">{transcript}</p>}
+      {state.carrierText && row.carrierTranscript !== null && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="" data-screen-withheld="">{row.carrierTranscript}</p>}
+      {state.transcript.status === "Loaded" && transcript !== "" && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="" data-screen-withheld="">{transcript}</p>}
       {state.transcript.status === "Loading" && <div role="status" aria-label="Transcribing" className="h-4 w-3/5 rounded-full bg-accent motion-safe:animate-pulse" />}
       {state.transcript.status === "Failed" && <p className="text-sm text-muted-foreground">No words detected</p>}
       {state.noRecognizer && <p className="text-sm text-muted-foreground">Transcript unavailable</p>}
@@ -78,11 +137,15 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
         {state.audio.status === "Loaded" && (
           <Button size="icon" className={cn("bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80", state.confirming && "disabled:opacity-100")} data-alpha-phone-play=""
             aria-label={state.playback === "Playing" ? "Pause" : "Play"} disabled={!can(pause) && !can(play)}
-            onClick={() => void send(can(pause) ? pause : play)}>
+            data-alpha-thin-control={playbackVisit === undefined ? undefined : playbackLayer} data-alpha-thin-ready={playbackVisit}
+            ref={playbackVisit === undefined ? undefined : (button) => bindVoicemailPlayback(button, runtime, row, state, playback, (source) => { pendingPlayback = source; })}
+            onClick={togglePlayback}>
             {state.playback === "Playing" ? <PauseGlyph className="size-4.5" /> : <Play className="size-4.5" />}
           </Button>
         )}
-        <Position runtime={runtime} length={row.durationSeconds} enabled={state.audio.status === "Loaded" && !state.confirming && !busy} />
+        <div data-screen-withheld="" className="contents">
+          <Position runtime={runtime} length={row.durationSeconds} enabled={state.audio.status === "Loaded" && !state.confirming && !busy} />
+        </div>
       </div>
       {live && <p role="status" className="text-sm text-muted-foreground">Paused during call</p>}
       {state.confirming ? (
@@ -93,7 +156,7 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
             data-alpha-phone-voicemail-confirm="" onClick={() => void send({ type: "confirmDelete", clear: isClear })}>Delete</Button>
         </div>
       ) : (
-        <div className="flex gap-2">
+        <div data-screen-withheld="" className="flex gap-2">
           {row.number !== "" && can(call) && <Button variant="ghost" size="icon" className={cn(action, "w-auto")} aria-label="Call back" disabled={!canCall} onClick={() => void send(call)}><Handset className="size-5" /></Button>}
           {row.number !== "" && can(message) && <Button variant="ghost" size="icon" className={cn(action, "w-auto")} aria-label="Message" onClick={() => {
             if (route === undefined) return;
@@ -109,7 +172,7 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
 }
 
 /** The carrier's list and its one expanded voicemail, with a player and inline delete confirmation. @model spec/app/phone/voicemail.md */
-export function VoicemailTab({ runtime, now }: Props) {
+export function VoicemailTab({ runtime, now, thinPlayback }: Props) {
   const { state, can, send } = useVoicemail(runtime);
   const open = useCallback(async (row: ListedVoicemail) => {
     const opening = { type: "open", carrierText: row.carrierTranscript !== null } as const;
@@ -141,7 +204,7 @@ export function VoicemailTab({ runtime, now }: Props) {
         const current = row.id === held.open && state.open;
         const unread = !row.heard && !(current && state.heard);
         const label = `Voicemail from ${title}, ${date}${unread ? ", new" : ""}`;
-        if (current) return <OpenVoicemail key={row.id} runtime={runtime} row={row} label={label} title={title} date={date} />;
+        if (current) return <OpenVoicemail key={row.id} runtime={runtime} thinPlayback={thinPlayback} row={row} label={label} title={title} date={date} />;
         return <VoicemailRow key={row.id} row={row} label={label} title={title} date={date} unread={unread} enabled={can({ type: "open", carrierText: row.carrierTranscript !== null })} open={open} />;
       })}
     </div>
@@ -151,7 +214,7 @@ export function VoicemailTab({ runtime, now }: Props) {
 /** One closed voicemail in the list, drawn again only when what it shows changes. */
 const VoicemailRow = memo(function VoicemailRow({ row, label, title, date, unread, enabled, open }: { row: ListedVoicemail; label: string; title: string; date: string; unread: boolean; enabled: boolean; open: (row: ListedVoicemail) => Promise<void> }) {
   return (
-    <button type="button" aria-label={label} aria-expanded="false" onClick={() => void open(row)} disabled={!enabled}
+    <button type="button" aria-label={label} aria-expanded="false" data-screen-withheld="" onClick={() => void open(row)} disabled={!enabled}
       className={cn(focusRing, "flex min-h-16 w-full items-start gap-3 px-5 py-2.5 text-left [contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-visible:-outline-offset-focus")}>
       <CallAvatar name={title} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">

@@ -137,6 +137,7 @@ public final class ThinNotesObservation {
             boolean browserLibrary = "browser-library".equals(layer);
             boolean calendarNewEvent = "calendar-new-event".equals(layer);
             boolean remindersOverview = "reminders-lists".equals(layer);
+            boolean voicemailPlayback = "phone-voicemail-playback".equals(layer);
             boolean photosApp = "photos".equals(profile.app().id());
             boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
             boolean photoClip = "photos-clip-editor".equals(layer) || "photos-clip-viewer".equals(layer);
@@ -199,6 +200,7 @@ public final class ThinNotesObservation {
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
             if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
             if (photoSections && (!photos || controls.length() > 3)) return null;
             if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
@@ -249,6 +251,7 @@ public final class ThinNotesObservation {
                 case "calendar-new-event" -> "New event";
                 case "clock-alarm-edit" -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
+                case "phone-voicemail-playback" -> "Voicemail playback";
                 case "maps-search" -> "Map search";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
@@ -304,6 +307,7 @@ public final class ThinNotesObservation {
                 }) return null;
                 if (remindersOverview && (("Search reminders".equals(label) && !"field".equals(role))
                     || ("Clear".equals(label) && !"button".equals(role)))) return null;
+                if (!voicemailPlayback && "phone".equals(profile.app().id()) && ("Play".equals(label) || "Pause".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
@@ -351,6 +355,7 @@ public final class ThinNotesObservation {
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || (mapsSearch && "Clear search".equals(label) && id == null)
+                    || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
@@ -454,6 +459,7 @@ public final class ThinNotesObservation {
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null) return false;
+        if (phoneVoicemailPlayback(profile, layer)) return "button".equals(role) && "Play".equals(label);
         if ("telegram".equals(profile.app().id())) {
             return APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (telegramChatTools(layer, label)
                 || ("telegram-chat-options".equals(layer) && "Search in chat".equals(label)));
@@ -473,6 +479,10 @@ public final class ThinNotesObservation {
                     || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
                     || ("photos-still-editor".equals(layer) && "Rotate".equals(label))))
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
+    }
+
+    private static boolean phoneVoicemailPlayback(Profile profile, String layer) {
+        return "phone".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "phone-voicemail-playback".equals(layer);
     }
 
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
