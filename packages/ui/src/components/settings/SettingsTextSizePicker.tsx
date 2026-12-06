@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { ListGroup } from "../ListGroup.tsx";
 import { Spinner } from "../Spinner.tsx";
@@ -11,6 +12,8 @@ export type SettingsTextSizePickerProps = {
   busy?: boolean;
   /** Called with the size the owner chose; the phone applies it and Alpha shows what the phone confirmed. */
   onChoose?: (percent: Percent) => void;
+  /** Optional reference to an existing text-size choice. */
+  choiceRef?: (percent: Percent) => Ref<HTMLButtonElement>;
 };
 
 const sizes: { percent: Percent; sample: string }[] = [
@@ -26,7 +29,7 @@ const sizes: { percent: Percent; sample: string }[] = [
  * when the phone has reported none, none is marked.
  * @model spec/app/settings/preferences.md
  */
-export function SettingsTextSizePicker({ size, busy = false, onChoose }: SettingsTextSizePickerProps) {
+export function SettingsTextSizePicker({ size, busy = false, onChoose, choiceRef }: SettingsTextSizePickerProps) {
   return (
     <ListGroup heading="Text size" className="[&>h2]:leading-plain">
       <div role="group" aria-label="Text size" aria-busy={busy || undefined} className="flex flex-col gap-1 px-2.5 py-2">
@@ -37,6 +40,8 @@ export function SettingsTextSizePicker({ size, busy = false, onChoose }: Setting
               type="button"
               aria-label={`${percent} percent`}
               aria-pressed={size === percent}
+              ref={choiceRef?.(percent)}
+              data-alpha-thin-control={choiceRef ? "" : undefined}
               disabled={busy || !onChoose}
               className={cn(
                 focusRing,

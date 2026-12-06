@@ -281,7 +281,7 @@ it(`Delete the reviewed phone drafts (spec/app/inbox/drafts.md, "The owner can r
 }, 90_000);
 
 describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
-  it("See my mail (spec/app/inbox/index.md, \"Story: See my mail\"; spec/app/inbox/message.md, \"Story: Ask Alpha about a message\")", async () => {
+  it('See my mail (spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/message.md, "Story: Ask Alpha about a message"; spec/app/inbox/index.md, "Story: See my last list when offline"; spec/app/inbox/message.md, "Story: Read a saved message offline")', async () => {
     const world = { ...scene(), phone };
     if (phone) world.slots.add("inbox-saved-bodies");
     const attachmentText = '<strong data-attachment-fixture>Review agenda</strong>';

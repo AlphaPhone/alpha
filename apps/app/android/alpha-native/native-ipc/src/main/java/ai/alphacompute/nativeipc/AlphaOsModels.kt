@@ -302,6 +302,44 @@ data class ThemesAndNavState(
     val rroTargets: List<RroTargetStatus> = emptyList(),
 )
 
+/** AVF Linux Terminal (`com.android.virtualization.terminal` + `pvmfw`) and 8 GB RAM guard state. */
+data class AvfTerminalState(
+    val availability: String = "unsupported",
+    val statusLabel: String = "Unsupported",
+    val summaryLine: String = "Requires Android Virtualization Framework",
+    val protectedVmSupported: Boolean = false,
+    val nonProtectedVmSupported: Boolean = false,
+    val terminalInstalled: Boolean = false,
+    val terminalEnabled: Boolean = false,
+    val requiresLocalLlmEviction: Boolean = true,
+    val lastEvictedBeforeLaunch: Boolean = false,
+    val lastLaunchMessage: String? = null,
+)
+
+/** Opt-in AVF Linux loopback bridge (`alpha` CLI) operational state without storing raw bearer secrets. */
+data class LinuxCliBridgeState(
+    val brokerConnected: Boolean = false,
+    val running: Boolean = false,
+    val port: Int = 0,
+    val baseUrl: String? = null,
+    val cliAsset: String = "alpha-cli.sh",
+    val cliAvailable: Boolean = false,
+    val hasSessionToken: Boolean = false,
+    val busy: Boolean = false,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+)
+
+/** Result of preparing a one-shot Debian setup command; [toString] redacts the command body. */
+class LinuxCliSetupResult(
+    val ok: Boolean,
+    val command: String? = null,
+    val errorMessage: String? = null,
+) {
+    override fun toString(): String =
+        "LinuxCliSetupResult(ok=$ok, hasCommand=${!command.isNullOrBlank()}, errorMessage=$errorMessage)"
+}
+
 /** Top-level immutable state snapshot exposed by [AlphaOsClient]. */
 data class AlphaOsUiState(
     val agent: AgentRuntimeStatus = AgentRuntimeStatus(),
@@ -309,4 +347,6 @@ data class AlphaOsUiState(
     val notifications: NotificationSummaryState = NotificationSummaryState(),
     val sandboxedPlay: SandboxedPlayState = SandboxedPlayState(),
     val themes: ThemesAndNavState = ThemesAndNavState(),
+    val avfTerminal: AvfTerminalState = AvfTerminalState(),
+    val linuxBridge: LinuxCliBridgeState = LinuxCliBridgeState(),
 )

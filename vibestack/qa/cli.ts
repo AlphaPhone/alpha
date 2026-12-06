@@ -161,13 +161,17 @@ function toPosix(rel: string): string {
   return rel.split(path.sep).join("/");
 }
 
-const VITEST_CONFIG_NAMES = [
+const SUBDIR_VITEST_CONFIG_NAMES = [
   "vitest.config.ts",
   "vitest.config.mts",
   "vitest.config.cts",
   "vitest.config.js",
   "vitest.config.mjs",
   "vitest.config.cjs",
+];
+
+const VITEST_CONFIG_NAMES = [
+  ...SUBDIR_VITEST_CONFIG_NAMES,
   "vitest.workspace.ts",
   "vitest.workspace.js",
   "vite.config.ts",
@@ -180,6 +184,23 @@ function findVitestConfig(dir: string): string | undefined {
   for (const name of VITEST_CONFIG_NAMES) {
     const candidate = path.join(dir, name);
     if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function findSubdirVitestConfig(absFile: string, ownerDir: string): string | undefined {
+  const resolvedOwner = path.resolve(ownerDir);
+  let dir = path.dirname(path.resolve(absFile));
+  while (dir !== resolvedOwner) {
+    const rel = path.relative(resolvedOwner, dir);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+    for (const name of SUBDIR_VITEST_CONFIG_NAMES) {
+      const candidate = path.join(dir, name);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
   }
   return undefined;
 }
@@ -400,6 +421,7 @@ function detectMissingPrebuildRemediation(messages: readonly string[]): string |
 }
 
 interface VitestBatchOptions {
+  configPath?: string;
   project?: string;
   testNamePattern?: string;
 }
@@ -421,6 +443,7 @@ async function runVitestBatch(
 
   const args = [
     "run",
+    ...(options.configPath ? ["-c", options.configPath] : []),
     ...(options.project ? ["--project", options.project] : []),
     ...(options.testNamePattern ? ["-t", options.testNamePattern] : []),
     "--reporter=json",
@@ -654,6 +677,7 @@ async function executeQaRun(
     key: string;
     prefix: string;
     pkgDir: string;
+    configPath?: string;
     browser: boolean;
     files: string[];
     testNamePattern?: string;
@@ -665,23 +689,25 @@ async function executeQaRun(
   for (const file of testFiles) {
     const prefix = batchPrefixFor(file);
     const pkgDir = prefix ? path.join(plan.root, prefix) : plan.root;
+    const configPath = findSubdirVitestConfig(path.join(plan.root, file), pkgDir);
     const browser = isBrowserTestFile(file);
     const surgical = surgicalFilters.get(file);
     if (surgical) {
       singleFileBatches.push({
-        key: `single:${prefix}:${browser ? "browser" : "node"}:${file}`,
+        key: `single:${prefix}:${configPath ?? ""}:${browser ? "browser" : "node"}:${file}`,
         prefix,
         pkgDir,
+        ...(configPath ? { configPath } : {}),
         browser,
         files: [file],
         testNamePattern: surgical.pattern,
       });
       continue;
     }
-    const key = `${prefix}\0${browser ? "browser" : "node"}`;
+    const key = `${prefix}\0${configPath ?? ""}\0${browser ? "browser" : "node"}`;
     const existing = groupedBatches.get(key);
     if (existing) existing.files.push(file);
-    else groupedBatches.set(key, { key, prefix, pkgDir, browser, files: [file] });
+    else groupedBatches.set(key, { key, prefix, pkgDir, ...(configPath ? { configPath } : {}), browser, files: [file] });
   }
 
   const plannedBatches = [
@@ -694,8 +720,10 @@ async function executeQaRun(
 
   for (const batch of plannedBatches) {
     const pkgRelFiles = batch.files.map((file) => batch.prefix ? file.slice(batch.prefix.length) : file);
-    const project = batch.browser && hasBrowserProjectConfig(batch.pkgDir) ? "browser" : undefined;
+    const vitestConfigDir = batch.configPath ? path.dirname(batch.configPath) : batch.pkgDir;
+    const project = batch.browser && hasBrowserProjectConfig(vitestConfigDir) ? "browser" : undefined;
     const outcome = await runVitestBatch(plan.root, batch.pkgDir, pkgRelFiles, {
+      ...(batch.configPath ? { configPath: batch.configPath } : {}),
       ...(project ? { project } : {}),
       ...(batch.testNamePattern ? { testNamePattern: batch.testNamePattern } : {}),
     });

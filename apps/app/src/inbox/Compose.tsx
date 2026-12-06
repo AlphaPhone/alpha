@@ -34,7 +34,10 @@ import { From } from "../runtime/index.vibe";
 export interface ComposeProps {
   runtime: ManagedRuntime.ManagedRuntime<Writing | Changes | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Mail | Time | Shell | Telephony | MailSignIn, unknown>;
   list: Mailbox;
+  backLayer?: "inbox-list";
 }
+
+export const inboxComposeLayer = "inbox-compose";
 
 const titles = { Fresh: "new", Reply: "reply", ReplyAll: "replyAll", Forward: "forward", Saved: "saved" } as const;
 const emptyAddressFields = { to: "", cc: "", bcc: "" } as const;
@@ -95,7 +98,7 @@ function useLettersStore(runtime: ComposeProps["runtime"]) {
  * Each control is offered exactly when its machine takes its event.
  * @model spec/app/inbox/drafts.md
  */
-export function Compose({ runtime, list }: ComposeProps) {
+export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const { state, can, send } = useTimed(runtime, useDrafts);
   const ops = useTimed(runtime, useChanges);
   const adding = useAdding(runtime);
@@ -211,6 +214,10 @@ export function Compose({ runtime, list }: ComposeProps) {
   const reviewing = ops.state.review.showing && ops.state.draft === draft && reviewed;
   const confirming = ops.state.draft === draft && (ops.state.attempt.outcome === "Recorded" || ops.state.attempt.outcome === "Sent");
   const outcomeKind = outcomeOf(ops.state, state);
+  const thinDraft = letter.kind === "Fresh" && letter.gmail === 0 && !letter.unsure && !clash && letter.draft.sync !== "Saving"
+    && letter.sending === 0 && letter.sent === 0 && letter.doubt.revision === 0 && outcomeKind === undefined
+    && words.files.length === 0 && !contactsOpen && contactState.picker.status !== "Loading" && contactState.thing === 0
+    && !ops.state.review.showing && !confirming && !state.leaving && state.lookup.status !== "Loading" && can(write, "Owner");
   const checkingSent = state.checking === draft && state.check.status === "Loading";
   const outcomeProps: InboxSendOutcomeProps | undefined = outcomeKind === undefined ? undefined : {
     outcome: outcomeKind,
@@ -246,10 +253,12 @@ export function Compose({ runtime, list }: ComposeProps) {
       ? () => void ops.send(sendingAgain, From.owner)
       : undefined;
   return (
-    <div data-alpha-subview="inbox-composing" data-alpha-draft={`${state.session}/${letter.account}/${draft}`}
+    <div data-alpha-subview="inbox-composing" data-alpha-thin-layer={thinDraft ? inboxComposeLayer : undefined}
+      data-alpha-draft={`${state.session}/${letter.account}/${draft}`}
       data-alpha-draft-revision={letter.revision} className="min-h-0 min-w-0 flex-1">
       <InboxComposer
         kind={titles[letter.kind]}
+        thin={thinDraft ? { backLayer } : undefined}
         accounts={accounts}
         from={String(letter.account)}
         onFromChange={accounts.length > 1 ? (id) => {

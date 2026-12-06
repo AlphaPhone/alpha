@@ -198,6 +198,10 @@ When the owner has opened the last capture from Camera, Back returns along
 the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
 
+For an ordinary photo or video the owner opened in standalone Photos,
+Ask Alpha can press Back from photo when its Library or album grid is still
+mounted. The press is confirmed when that exact grid is showing again.
+
 ```quint
 pure def cameraBack(s: Viewer): bool =
   s.visible and s.open != 0 and s.origin == CameraCapture and not(s.cropping or s.editing or s.info)
@@ -341,6 +345,13 @@ For a video with a known duration it also shows the length. The phone's
 folder and the names of personal albums that contain that exact item
 appear when those facts are available. The locked viewer does not offer
 Info. Recently deleted keeps recovery and deletion in its viewer.
+Ask Alpha stays in the info sheet and can press Close photo info or
+Close video info, which return focus to the viewer's Info control.
+
+In standalone Photos, Ask Alpha can open Info for the ordinary photo or
+video the owner opened from the Library or an album, and close it back to
+the same item. Its screen description names the panel and its close button.
+The sheet's metadata remains visible to the owner.
 
 ```quint
 pure def canToggleInfo(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure)
@@ -514,6 +525,24 @@ pure def sometimesMovedOn(s: Viewer): bool = s.open == 2 and s.read.ticket >= 2 
 > a video and play the part I kept, see the result, and save it as a copy or
 > in place of the photo, knowing that what is saved is what I saw.
 
+Ask Alpha stays available while a video is open for editing. It can fill
+Start seconds and End seconds to tenths of a second within the range shown
+by the trim handles. Saving the video copy requires the owner's review of
+the current edit.
+
+In standalone Photos, the elected assistant can press Edit video on the
+open clip. The phone gives Photos focus for the existing editor opening.
+The press is confirmed when the same clip's new editor has a decoded video
+and the phone confirms its preview. In that editor the assistant can rotate
+the clip and use the two trim controls. The owner saves a standalone edit
+directly.
+
+On an ordinary still the owner opened in standalone Photos, Ask Alpha can
+press Edit photo, choose a displayed filter other than the active one, and
+press Cancel edit to return to that photo. The opening or filter press is
+confirmed when the matching preview is loaded. The owner saves or replaces
+the photo.
+
 ### The editor opens over an item read, untouched, never from the lock screen, while no earlier save is unresolved
 
 ```quint
@@ -597,6 +626,12 @@ is no crop. Cancelling leaves the previous crop in place. The chosen
 rectangle is measured in ten-thousandths of the rotated photo, and
 turning the photo keeps the same area. The crop frame itself cannot be
 saved as an edit. Apply first and review the newly rendered preview.
+In the standalone still editor, Ask Alpha can press Crop after the
+current preview is drawn. It can see Crop photo and press Cancel crop
+after the full frame is drawn. It can choose a named aspect or press
+Reset crop when no pointer gesture is active. These presses settle on
+the drawn rectangle and selected aspect in that frame. Cancel settles
+when the same prior edit is drawn again.
 
 ```quint
 pure def canBeginCrop(s: Viewer, by: Actor): bool =

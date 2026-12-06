@@ -1,6 +1,8 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
 import android.app.KeyguardManager;
@@ -22,100 +24,269 @@ import android.service.voice.VoiceInteractionSession.ActivityId;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** One-use DirectAction offers from the live, single foreground Notes list. */
+/** One-use DirectAction offers from the live, single foreground Alpha activity. */
 final class AlphaNativeScreen {
-    private static final ComponentName NOTES = new ComponentName(
-        "ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
-    private static final String VIEW = "notes";
-    private static final String LAYER = "notes-list";
     private static final long CALL_TIMEOUT_MS = 5_000;
     private static final long LEASE_DURATION_MS = 120_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
-    private static final int MAX_SEARCH_LENGTH = 4_000;
+    private static final int MAX_FIELD_LENGTH = 4_000;
+    private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
+    private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
+
+    private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
+        String view() { return name.toLowerCase(Locale.ROOT); }
+    }
+
+    private static final Control PHONE_RECENTS = new Control("button", "Recents");
+    private static final Control PHONE_CONTACTS = new Control("button", "Contacts");
+    private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
+    private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
+    private static final List<App> APPS = List.of(
+        new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
+            "Notes", Map.of(
+                "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
+                    new Control("button", "Single column view"), new Control("button", "Grid view")),
+                "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
+                    new Control("button", "Back"), new Control("button", "More options"),
+                    new Control("button", "Pin note"), new Control("button", "Unpin note"),
+                    new Control("button", "Add checklist"), new Control("button", "List item")))),
+        new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
+            "Phone", Map.of(
+                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH),
+                "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "New contact")),
+                "phone-keypad", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
+                    new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
+                    new Control("button", "3"), new Control("button", "4"), new Control("button", "5"),
+                    new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
+                    new Control("button", "9"), new Control("button", "*"), new Control("button", "#")),
+                "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"),
+                    new Control("field", "Label (optional)"), new Control("button", "Cancel")))),
+        new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
+            "Messages", Map.of(
+                "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
+                "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
+                    new Control("button", "Cancel")),
+                "messages-thread", Set.of(new Control("button", "Back"), new Control("field", "Text message"),
+                    new Control("field", "RCS message")))),
+        new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
+            "Settings", Map.of(
+                "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
+                    new Control("button", "Sandboxed Google Play"), new Control("button", "Themes & navigation")),
+                "settings-os-phone-use", Set.of(new Control("button", "Back")),
+                "settings-os-notifications", Set.of(new Control("button", "Back")),
+                "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
+                "settings-os-themes", Set.of(new Control("button", "Back")))));
+
+    private record Target(ActivityId activity, App app) {}
 
     private record Control(String role, String label) {
         static Control parse(Object role, Object label) {
             if (!(role instanceof String kind) || !(label instanceof String name)) return null;
-            if (("field".equals(kind) && "Search your notes".equals(name))
-                || ("button".equals(kind) && Set.of("Single column view", "Grid view").contains(name))) {
-                return new Control(kind, name);
-            }
-            return null;
+            return ("field".equals(kind) || "button".equals(kind)) && !name.isBlank() && name.length() <= 120
+                ? new Control(kind, name) : null;
         }
     }
 
-    private record Offer(long revision, Map<Control, DirectAction> actions) {
+    private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled) {
+        Bundle arguments(String value, boolean reviewed) {
+            Bundle result = new Bundle();
+            if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
+            if (value != null) result.putString(ThinNotesObservation.VALUE, value);
+            if (reviewed) result.putBoolean(ThinNotesObservation.REVIEWED, true);
+            return result;
+        }
+    }
+
+    private record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
         @SuppressWarnings("deprecation")
-        static Offer parse(List<DirectAction> actions) {
-            if (actions == null || actions.isEmpty() || actions.size() > 2) return null;
-            Map<Control, DirectAction> byControl = new LinkedHashMap<>();
-            Set<String> roles = new HashSet<>();
+        static Offer parse(Target target, List<DirectAction> actions, long generation) {
+            if (actions == null || actions.isEmpty() || actions.size() > 16) return null;
+            App app = target.app();
+            ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
+            if (thin != null) return thinWeb(app, thin, actions, generation);
+            Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
             long revision = -1;
+            String layer = null;
             for (DirectAction action : actions) {
-                if (action == null || action.getId() == null || action.getId().isBlank() || !ids.add(action.getId())) return null;
+                if (action == null || !usableId(action.getId()) || !ids.add(action.getId())) return null;
                 Bundle extras = action.getExtras();
                 if (extras == null || !PROTOCOL.equals(extras.get("protocol"))
-                    || !VIEW.equals(extras.get("view")) || !LAYER.equals(extras.get("layer"))
+                    || !app.view().equals(extras.get("view")) || !(extras.get("layer") instanceof String place)
+                    || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
-                if (control == null || !roles.add(control.role())) return null;
-                byControl.put(control, action);
+                if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
+                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false));
                 revision = version;
+                layer = place;
             }
-            return new Offer(revision, byControl);
+            return new Offer(app.view(), layer, revision, byControl, "");
+        }
+
+        private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
+            DirectAction action = actions.get(0);
+            if (actions.size() != 1 || action == null || !profile.carrier().equals(action.getId())) return null;
+            Bundle extras = action.getExtras();
+            if (extras == null) return null;
+            List<String> labels = ThinNotesObservation.ACTION.equals(profile.carrier())
+                ? ThinNotesObservation.labels(extras.getString(ThinNotesObservation.LABELS)) : null;
+            String text = labels == null ? "" : String.join("\n", labels);
+            if (!extras.containsKey(ThinNotesObservation.OFFER)) {
+                return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), text);
+            }
+            ThinNotesObservation.Offer offer = ThinNotesObservation.offer(profile, extras.getString(ThinNotesObservation.OFFER));
+            if (offer == null) return null;
+            Map<String, String> review = ThinNotesObservation.reviewOffer(profile, offer, extras.getString(ThinNotesObservation.REVIEW_OFFER));
+            Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
+            for (ThinNotesObservation.Control control : offer.controls()) {
+                String reviewId = "button".equals(control.role()) ? review.get(control.label()) : null;
+                byControl.put(new Control(control.role(), control.label()), new OfferedAction(
+                    control.id() == null && reviewId == null ? null : action,
+                    control.id(), reviewId, control.consequence(), control.disabled()));
+            }
+            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle() == null ? text : offer.publicTitle());
+        }
+
+        private static boolean admitted(App app, String layer, Control control) {
+            return control != null && (app.layers().getOrDefault(layer, Set.of()).contains(control)
+                || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
+                    && "field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches()));
+        }
+
+        private static String consequence(App app, String layer, Control control) {
+            String owner = app.activity().getPackageName();
+            if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer)) return "destructive";
+            if (!NATIVE_NOTES.equals(owner)) return null;
+            if ("notes-editor".equals(layer)) {
+                if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
+                if (!"More options".equals(control.label())) return "outward";
+            }
+            return "notes-list".equals(layer) && "New note".equals(control.label()) ? "outward" : null;
+        }
+
+        private static boolean usableId(String id) {
+            return id != null && !id.isBlank() && id.length() <= 128;
         }
     }
 
-    private record Lease(ActivityId activity, String id, long expires, Offer offer) {
+    private record Lease(Target target, String id, long expires, Offer offer) {
         JSONObject reply() {
             try {
-                return new JSONObject().put("screen", described(offer).put("lease", id));
+                JSONArray actionable = new JSONArray();
+                JSONArray reviewable = new JSONArray();
+                JSONArray requiresOwnerReview = new JSONArray();
+                var profile = ThinNotesObservation.profileFor(target.app().activity());
+                int index = 0;
+                for (var entry : offer.actions().entrySet()) {
+                    var target = entry.getKey();
+                    var control = entry.getValue();
+                    if (control.reviewId() != null) reviewable.put(index);
+                    else if (control.action() != null) {
+                        actionable.put(index);
+                        if (ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
+                            requiresOwnerReview.put(index);
+                        }
+                    }
+                    index++;
+                }
+                JSONObject screen = described(offer).put("lease", id)
+                    .put("actionable", actionable).put("reviewable", reviewable).put("text", offer.text());
+                if (requiresOwnerReview.length() != 0) screen.put("requiresOwnerReview", requiresOwnerReview);
+                return new JSONObject().put("screen", screen);
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
         }
     }
 
+    record ReviewPreview(String nonce, String title, String detail) {
+        static ReviewPreview parse(Bundle result) {
+            if (result == null || !"prepared".equals(result.getString(ThinNotesObservation.STATUS))) return null;
+            String nonce = result.getString(ThinNotesObservation.REVIEW_NONCE);
+            String title = result.getString(ThinNotesObservation.REVIEW_TITLE);
+            String detail = result.getString(ThinNotesObservation.REVIEW_DETAIL);
+            if (nonce == null || nonce.length() != 36 || !UUID.fromString(nonce).toString().equals(nonce)
+                || title == null || title.isBlank() || title.length() > 160
+                || detail == null || detail.isBlank() || detail.length() > 4_200) return null;
+            return new ReviewPreview(nonce, title, detail);
+        }
+
+        JSONObject reply() throws JSONException {
+            return new JSONObject().put("nonce", nonce).put("title", title).put("detail", detail);
+        }
+    }
+
+    private record Prepared(Lease lease, DirectAction action, String nonce) {}
+
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
     record Description(JSONObject metadata, BooleanSupplier current) {}
 
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
-        for (Control control : offer.actions().keySet()) {
-            controls.put(new JSONObject().put("role", control.role()).put("label", control.label()));
+        for (Map.Entry<Control, OfferedAction> entry : offer.actions().entrySet()) {
+            Control control = entry.getKey();
+            OfferedAction action = entry.getValue();
+            JSONObject description = new JSONObject().put("role", control.role()).put("label", control.label())
+                .put("consequence", action.consequence());
+            if (action.disabled()) description.put("disabled", true);
+            controls.put(description);
         }
-        return new JSONObject().put("view", VIEW).put("layer", LAYER)
+        return new JSONObject().put("view", offer.view()).put("layer", offer.layer())
             .put("revision", offer.revision()).put("controls", controls);
     }
 
     private static JSONObject metadata(Offer offer) throws JSONException {
-        JSONObject observation = new JSONObject().put("view", VIEW).put("revision", offer.revision()).put("sensitive", false);
+        JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
         return new JSONObject().put("observation", observation)
-            .put("screen", described(offer).put("text", "").put("truncated", false));
+            .put("screen", described(offer).put("text", offer.text()).put("truncated", offer.actions().isEmpty() && "notes".equals(offer.view())));
     }
 
-    private record Operation(String lease, Control control, String value) {
+    record Operation(String lease, Control control, String value) {
+        boolean names(Control candidate) {
+            return control.label().equals(candidate.label())
+                && ("field".equals(control.role()) == "field".equals(candidate.role()));
+        }
+
         static Operation parse(JSONObject input) {
+            if (input == null) return null;
             Control control = Control.parse(input.opt("role"), input.opt("label"));
             if (control == null || !(input.opt("lease") instanceof String id) || id.length() != 36) return null;
             if ("button".equals(control.role())) {
                 return input.has("value") ? null : new Operation(id, control, null);
             }
-            if (!(input.opt("value") instanceof String value) || value.length() > MAX_SEARCH_LENGTH
-                || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)) return null;
+            if (!(input.opt("value") instanceof String value) || value.length() > MAX_FIELD_LENGTH
+                || value.codePoints().anyMatch(code -> (Character.isISOControl(code) && code != '\t' && code != '\n')
+                    || code == 0x2028 || code == 0x2029)) return null;
             return new Operation(id, control, value);
+        }
+
+        String draftReviewTitle() {
+            return (value == null ? "Press" : "Fill") + " “" + control.label() + "”";
+        }
+
+        String draftReviewDetail(String app) {
+            if (value == null) return "Notes\n\nGoing back can save changes to the note.";
+            String text = value.isEmpty() ? "Clear the field." : value;
+            if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
+            if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";
+            String label = "slack".equals(app) ? "Slack" : "Telegram";
+            return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
         }
     }
 
@@ -130,9 +301,11 @@ final class AlphaNativeScreen {
     };
 
     private Visibility visibility;
-    private ActivityId foregroundNotes;
+    private Target foreground;
     private volatile long foregroundGeneration;
     private Lease lease;
+    private Lease prefetched;
+    private Prepared prepared;
     private Runnable cancelRead;
     private Runnable cancelAction;
 
@@ -142,23 +315,35 @@ final class AlphaNativeScreen {
         this.handler = handler;
     }
 
-    static boolean isNotesPackage(ComponentName component) {
-        return component != null && isNotesPackage(component.getPackageName());
+    static boolean isOwnedScreenPackage(String packageName) {
+        return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
+            || (packageName != null && AlphaSuitePolicy.defaults().ruleForThinActivity(packageName, AlphaSuitePolicy.THIN_ACTIVITY) != null);
     }
 
-    static boolean isNotesPackage(String packageName) {
-        return NOTES.getPackageName().equals(packageName);
+    private static App appAt(ComponentName component) {
+        App nativeApp = APPS.stream().filter(app -> app.activity().equals(component)).findFirst().orElse(null);
+        if (nativeApp != null) return nativeApp;
+        ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(component);
+        return thin == null ? null : new App(component, thin.app().view(), Map.of());
+    }
+
+    boolean isSignedOwnedActivity(ComponentName component) {
+        return component != null && appAt(component) != null && hasOwnerSignature(component);
     }
 
     void show(int showFlags) {
         close();
         if (Build.VERSION.SDK_INT < 33 || (showFlags & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0) return;
-        context.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
-        visibility = new Visibility();
+        Visibility active = new Visibility();
+        boolean watchingPower = false;
         try {
-            session.registerVisibleActivityCallback(context.getMainExecutor(), visibility);
+            context.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
+            watchingPower = true;
+            visibility = active;
+            session.registerVisibleActivityCallback(context.getMainExecutor(), active);
         } catch (RuntimeException unavailable) {
-            close();
+            visibility = null;
+            if (watchingPower) context.unregisterReceiver(screenOff);
         }
     }
 
@@ -173,73 +358,94 @@ final class AlphaNativeScreen {
         forgetForeground();
     }
 
-    boolean seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
-        if (activity == null || visibleCount != 1 || !NOTES.equals(component) || !allowed()
+    String seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
+        App app = appAt(component);
+        if (activity == null || visibleCount != 1 || app == null || !allowed(app)
             || visibleActivities.stream().anyMatch(visible -> !visible.equals(activity))) {
             forgetForeground();
-            return false;
+            return null;
         }
-        if (!activity.equals(foregroundNotes)) forgetForeground();
-        foregroundNotes = activity;
-        return true;
+        Target target = new Target(activity, app);
+        if (!target.equals(foreground)) forgetForeground();
+        foreground = target;
+        return app.name();
     }
 
     void forgetForeground() {
-        foregroundNotes = null;
+        foreground = null;
         invalidateOffer();
         if (cancelAction != null) runNow(cancelAction);
     }
 
     void invalidate(ActivityId activity) {
-        if (foregroundNotes != null && foregroundNotes.equals(activity)) invalidateOffer();
+        if (foreground != null && foreground.activity().equals(activity)) invalidateOffer();
     }
 
     boolean foregroundAvailable() {
-        return current(foregroundNotes);
+        return current(foreground);
+    }
+
+    boolean hasLease(String id) {
+        Lease offered = lease;
+        return offered != null && offered.id().equals(id) && SystemClock.elapsedRealtime() < offered.expires()
+            && current(offered.target());
     }
 
     void read(Consumer<JSONObject> reply) {
-        ActivityId activity = foregroundNotes;
-        if (!current(activity) || cancelRead != null || cancelAction != null) {
+        Target target = foreground;
+        if (!current(target) || cancelRead != null || cancelAction != null) {
             reply.accept(new JSONObject());
             return;
         }
-        if (lease != null && SystemClock.elapsedRealtime() < lease.expires()) {
-            reply.accept(lease.reply());
+        Lease captured = prefetched;
+        prefetched = null;
+        if (captured != null && lease == captured && hasLease(captured.id())) {
+            reply.accept(captured.reply());
             return;
         }
-        lease = null;
-        requestOffer(activity, offer -> {
-            if (offer != null) {
-                lease = new Lease(activity, UUID.randomUUID().toString(), SystemClock.elapsedRealtime() + LEASE_DURATION_MS, offer);
+        clearLease();
+        requestOffer(target, offer -> {
+            if (offer != null && !offer.actions().isEmpty()) {
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + LEASE_DURATION_MS);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
     }
 
-    /** Captures the current Notes list fresh for one typed or dictated turn. */
+    /** Captures the current app-owned screen fresh for one typed or dictated turn. */
     void describe(Consumer<Description> reply) {
-        ActivityId activity = foregroundNotes;
-        long generation = foregroundGeneration;
-        if (!current(activity) || PasswordSurfaces.visible() || cancelRead != null || cancelAction != null) {
+        Target target = foreground;
+        if (!current(target) || cancelRead != null || cancelAction != null) {
             reply.accept(null);
             return;
         }
-        requestOffer(activity, offer -> {
+        invalidateOffer();
+        long generation = foregroundGeneration;
+        requestOffer(target, offer -> {
             if (offer == null || generation != foregroundGeneration) {
                 reply.accept(null);
                 return;
             }
             try {
+                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : LEASE_DURATION_MS);
+                if (!offer.actions().isEmpty()) {
+                    lease = newLease(target, offer, expires);
+                    prefetched = lease;
+                }
                 reply.accept(new Description(metadata(offer), () -> generation == foregroundGeneration
-                    && unlockedOwner() && !PasswordSurfaces.visible()));
+                    && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
+                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
         });
     }
 
-    private void requestOffer(ActivityId activity, Consumer<Offer> reply) {
+    private static Lease newLease(Target target, Offer offer, long expires) {
+        return new Lease(target, UUID.randomUUID().toString(), expires, offer);
+    }
+
+    private void requestOffer(Target target, Consumer<Offer> reply) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelRead = null;
@@ -249,14 +455,14 @@ final class AlphaNativeScreen {
         cancelRead = timeout;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
         try {
-            session.requestDirectActions(activity, signal, context.getMainExecutor(), actions -> {
+            session.requestDirectActions(target.activity(), signal, context.getMainExecutor(), actions -> {
                 if (cancelRead != timeout) return;
                 handler.removeCallbacks(timeout);
                 cancelRead = null;
                 Offer offer = null;
-                if (current(activity)) {
+                if (current(target)) {
                     try {
-                        offer = Offer.parse(actions);
+                        offer = Offer.parse(target, actions, foregroundGeneration);
                     } catch (RuntimeException malformed) {
                         reply.accept(null);
                         return;
@@ -269,22 +475,133 @@ final class AlphaNativeScreen {
         }
     }
 
-    void perform(JSONObject input, Consumer<Boolean> reply, Runnable unconfirmed) {
+    void prepare(String leaseId, String label, Supplier<Runnable> yieldFocus, Consumer<ReviewPreview> reply) {
         Lease offered = lease;
-        Operation operation = Operation.parse(input);
-        if (offered == null || operation == null || !offered.id().equals(operation.lease())
-            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.activity())) {
+        if (!hasLease(leaseId) || cancelAction != null || offered == null) {
+            reply.accept(null);
+            return;
+        }
+        prepared = null;
+        OfferedAction action = offered.offer().actions().get(new Control("button", label));
+        if (action == null || action.reviewId() == null || action.action() == null) {
+            reply.accept(null);
+            return;
+        }
+        Runnable restoreFocus = yieldFocus.get();
+        if (restoreFocus == null) {
+            reply.accept(null);
+            return;
+        }
+        Bundle arguments = new Bundle();
+        arguments.putString(ThinNotesObservation.PREPARE, action.reviewId());
+        dispatch(action.action(), arguments, result -> {
+            restoreFocus.run();
+            try {
+                ReviewPreview preview = hasLease(leaseId) && lease == offered ? ReviewPreview.parse(result) : null;
+                if (preview != null) prepared = new Prepared(offered, action.action(), preview.nonce());
+                reply.accept(preview);
+            } catch (RuntimeException malformed) {
+                reply.accept(null);
+            }
+        }, () -> {
+            restoreFocus.run();
+            reply.accept(null);
+        });
+    }
+
+    void commit(String leaseId, String nonce, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+        Prepared pending = prepared;
+        if (pending == null || !pending.nonce().equals(nonce) || pending.lease() != lease
+            || !hasLease(leaseId) || cancelAction != null) {
             reply.accept(false);
             return;
         }
-        lease = null;
-        DirectAction action = offered.offer().actions().get(operation.control());
-        if (action == null) {
+        clearLease();
+        Runnable restoreFocus = yieldFocus.get();
+        if (restoreFocus == null) {
             reply.accept(false);
             return;
         }
         Bundle arguments = new Bundle();
-        if (operation.value() != null) arguments.putString("value", operation.value());
+        arguments.putString(ThinNotesObservation.COMMIT, nonce);
+        dispatch(pending.action(), arguments, result -> {
+            restoreFocus.run();
+            completeAction(result, reply, unconfirmed);
+        }, () -> {
+            restoreFocus.run();
+            unconfirmed.run();
+        });
+    }
+
+    String reviewedDraftApp(Operation operation) {
+        Lease offered = lease;
+        if (operation == null || offered == null || !hasLease(operation.lease())) return null;
+        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        Control control = operation.control();
+        if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
+            return null;
+        }
+        OfferedAction action = offered.offer().actions().get(control);
+        return action != null && action.controlId() != null && !action.disabled()
+            && (operation.value() == null || ThinNotesObservation.acceptsInput(
+                profile, offered.offer().layer(), control.role(), control.label(), operation.value()))
+            ? offered.offer().view() : null;
+    }
+
+    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview,
+        Consumer<Boolean> reply, Runnable unconfirmed) {
+        Lease offered = lease;
+        Operation operation = Operation.parse(input);
+        if (offered == null || operation == null || !offered.id().equals(operation.lease())
+            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.target()) || cancelAction != null) {
+            reply.accept(false);
+            return;
+        }
+        clearLease();
+        var selected = offered.offer().actions().entrySet().stream()
+            .filter(entry -> operation.names(entry.getKey())).findFirst().orElse(null);
+        if (selected == null || selected.getValue().action() == null || selected.getValue().reviewId() != null || selected.getValue().disabled()) {
+            reply.accept(false);
+            return;
+        }
+        Control control = selected.getKey();
+        OfferedAction action = selected.getValue();
+        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        boolean needsReview = ThinNotesObservation.ownerReviewConsequence(
+            profile, offered.offer().layer(), control.role(), control.label()) != null;
+        if (needsReview && !consumeReview.test(operation)) {
+            reply.accept(false);
+            return;
+        }
+        boolean needsFocus = ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
+        Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
+        if (restoreFocus == null) {
+            reply.accept(false);
+            return;
+        }
+        dispatch(action.action(), action.arguments(operation.value(), needsReview), result -> {
+            restoreFocus.run();
+            completeAction(result, reply, unconfirmed);
+        }, () -> {
+            restoreFocus.run();
+            unconfirmed.run();
+        });
+    }
+
+    private static void completeAction(Bundle result, Consumer<Boolean> reply, Runnable unconfirmed) {
+        String status;
+        try {
+            status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
+        } catch (RuntimeException malformed) {
+            unconfirmed.run();
+            return;
+        }
+        if ("applied".equals(status)) reply.accept(true);
+        else if ("refused".equals(status)) reply.accept(false);
+        else unconfirmed.run();
+    }
+
+    private void dispatch(DirectAction action, Bundle arguments, Consumer<Bundle> reply, Runnable unconfirmed) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelAction = null;
@@ -298,25 +615,20 @@ final class AlphaNativeScreen {
                 if (cancelAction != timeout) return;
                 handler.removeCallbacks(timeout);
                 cancelAction = null;
-                String status;
-                try {
-                    status = result == null ? null : result.getString("status");
-                } catch (RuntimeException malformed) {
-                    unconfirmed.run();
-                    return;
-                }
-                if ("applied".equals(status)) reply.accept(true);
-                else if ("refused".equals(status)) reply.accept(false);
-                else unconfirmed.run();
+                reply.accept(result);
             });
         } catch (RuntimeException unavailable) {
             if (cancelAction == timeout) runNow(timeout);
         }
     }
 
-    private boolean allowed() {
+    private boolean allowed(App app) {
         if (visibility == null || (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) return false;
-        return unlockedOwner() && AlphaIpcContract.hasCoreSignature(context, NOTES.getPackageName());
+        return unlockedOwner() && !PasswordSurfaces.visible() && hasOwnerSignature(app.activity());
+    }
+
+    private boolean hasOwnerSignature(ComponentName component) {
+        return AlphaIpcContract.hasCoreSignature(context, component.getPackageName());
     }
 
     private boolean unlockedOwner() {
@@ -327,15 +639,21 @@ final class AlphaNativeScreen {
             && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked();
     }
 
-    private boolean current(ActivityId activity) {
-        return activity != null && activity.equals(foregroundNotes)
-            && visibleActivities.size() == 1 && visibleActivities.contains(activity) && allowed();
+    private boolean current(Target target) {
+        return target != null && target.equals(foreground)
+            && visibleActivities.size() == 1 && visibleActivities.contains(target.activity()) && allowed(target.app());
     }
 
     private void invalidateOffer() {
         foregroundGeneration += 1;
-        lease = null;
+        clearLease();
         if (cancelRead != null) runNow(cancelRead);
+    }
+
+    private void clearLease() {
+        lease = null;
+        prefetched = null;
+        prepared = null;
     }
 
     private void runNow(Runnable completion) {
@@ -348,13 +666,13 @@ final class AlphaNativeScreen {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
             visibleActivities.add(visible);
-            if (foregroundNotes != null && !foregroundNotes.equals(visible)) forgetForeground();
+            if (foreground != null && !foreground.activity().equals(visible)) forgetForeground();
         }
 
         @Override public void onInvisible(ActivityId invisible) {
             if (visibility != this) return;
             visibleActivities.remove(invisible);
-            if (invisible.equals(foregroundNotes)) forgetForeground();
+            if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
         }
     }
 }

@@ -35,10 +35,10 @@ export function Filters({ listing, can, send, refresh, restoreFocus }: FiltersPr
   const availableStatuses = entries(statuses).filter(([status]) => status !== "Removed" || listing.owner > 0);
   return (
     <Sheet open={listing.sheet} onOpenChange={(open) => { if (!open && can(dismiss)) send(dismiss); }}>
-      <SheetContent title="Filter workflows" closeLabel="Close filters" withAskAlpha overlayClassName="bg-foreground/28 dark:bg-background/28"
+      <SheetContent title="Filter workflows" closeLabel="Close filters" withAskAlpha data-alpha-thin-layer="workflows-filters" overlayClassName="bg-foreground/28 dark:bg-background/28"
         className="inset-x-3 bottom-3 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2rem)] before:hidden max-w-100 rounded-panel bg-background px-6 pt-5 pb-6 text-foreground shadow-none [&>div:first-child]:min-h-11 [&>div:first-child]:items-center [&>div:last-child]:mt-1 [&>div:first-child>h2]:pt-0 [&>div:first-child>h2]:font-sans [&>div:first-child>h2]:text-xl [&>div:first-child>h2]:leading-row [&>div:first-child>h2]:font-semibold"
         onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}
-        actions={<Button className="h-12! rounded-full bg-foreground text-base! font-semibold text-background hover:bg-foreground/90"
+        actions={<Button data-alpha-thin-control="workflows-list" className="h-12! rounded-full bg-foreground text-base! font-semibold text-background hover:bg-foreground/90"
           onClick={() => send({ type: "applyFilters" })} disabled={!can({ type: "applyFilters" })}>Done</Button>}>
         <fieldset className="flex flex-col pt-2">
           <legend className="float-left mb-2 w-full text-label leading-chat font-semibold text-muted-foreground">Type</legend>
@@ -50,7 +50,7 @@ export function Filters({ listing, can, send, refresh, restoreFocus }: FiltersPr
             }
           }}>
             {entries(kinds).map(([wanted, label]) => (
-              <RadioGroupItem key={wanted} value={wanted} className="h-12 w-full justify-between rounded-lg px-0 text-sm font-normal">
+              <RadioGroupItem key={wanted} value={wanted} data-alpha-thin-control="" className="h-12 w-full justify-between rounded-lg px-0 text-sm font-normal">
                 {label}{listing.pickedKind === wanted && <Check aria-hidden className="size-4.5" />}
               </RadioGroupItem>
             ))}
@@ -66,7 +66,7 @@ export function Filters({ listing, can, send, refresh, restoreFocus }: FiltersPr
             }
           }} className="flex-row gap-0.5 rounded-option bg-secondary p-0.75">
             {availableStatuses.map(([standing, label]) => (
-              <RadioGroupItem key={standing} value={standing}
+              <RadioGroupItem key={standing} value={standing} data-alpha-thin-control=""
                 className="h-11 w-auto min-w-0 flex-1 rounded-tab-count px-1 text-meta font-normal data-[state=checked]:bg-background data-[state=checked]:font-semibold">{label}</RadioGroupItem>
             ))}
           </RadioGroup>

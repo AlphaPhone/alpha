@@ -2,6 +2,7 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -29,8 +30,10 @@ import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
+import android.os.UserManager;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -181,10 +184,29 @@ public final class AlphaAgentService extends AgentService {
     };
   }
 
+  /**
+   * True when this process belongs to the active foreground Android user. Secondary background
+   * users must not keep a duplicate resident Node and speech runtime pinned in RAM on 8 GB devices.
+   */
+  public static boolean isForegroundUser(Context context) {
+    if (context == null) return false;
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+    try {
+      UserManager users = context.getSystemService(UserManager.class);
+      return users == null || users.isUserForeground();
+    } catch (RuntimeException unavailable) {
+      return true;
+    }
+  }
+
   /** Starts the resident agent in zero-cloud local mode or Cloud mode as configured. */
   public static void startAgent(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
+    if (!isForegroundUser(appContext)) {
+      stopAgent(appContext);
+      return;
+    }
     if (shouldUseLocalRunner(appContext)) {
       launchLocalRunner(appContext, false);
       AgentService.stop(appContext);
@@ -207,6 +229,10 @@ public final class AlphaAgentService extends AgentService {
   public static void restartAgent(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
+    if (!isForegroundUser(appContext)) {
+      stopAgent(appContext);
+      return;
+    }
     if (shouldUseLocalRunner(appContext)) {
       launchLocalRunner(appContext, true);
       AgentService.stop(appContext);
@@ -250,6 +276,10 @@ public final class AlphaAgentService extends AgentService {
       AlphaLocalAgentRunner.shared(this).stop();
       return super.onStartCommand(intent, flags, startId);
     }
+    if (!isForegroundUser(this)) {
+      teardownLocalRuntime(this);
+      return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
+    }
     if (shouldUseLocalRunner(this)) {
       launchLocalRunner(this, ACTION_RESTART.equals(action));
       return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
@@ -259,6 +289,9 @@ public final class AlphaAgentService extends AgentService {
   }
 
   @Override protected void configureLaunch(Map<String, String> variables) throws LaunchRefused {
+    if (!isForegroundUser(this)) {
+      throw new LaunchRefused("Resident agent runs only for the foreground user");
+    }
     if (shouldUseLocalRunner(this)) {
       throw new LaunchRefused("Local AI mode uses AlphaLocalAgentRunner");
     }
@@ -367,6 +400,11 @@ public final class AlphaAgentService extends AgentService {
         } catch (Exception ignored) {
         }
       }
+      if (!isForegroundUser(appContext)) {
+        cancelPendingStartModeSyncLocked();
+        stopAgent(appContext);
+        return;
+      }
       manager.fetchSelectedWhenLocal();
       if ("local".equals(resolvedMode)) {
         try {
@@ -467,9 +505,34 @@ public final class AlphaAgentService extends AgentService {
     });
   }
 
-  @Override public void onTrimMemory(int level) {
-    super.onTrimMemory(level);
-    AlphaLocalInferenceHost.shared(this).onTrimMemory(level);
+  /**
+   * Releases local LLM and resident speech weights before a heavy external workload such as AVF
+   * Linux Terminal, on the caller's thread, answering whether local LLM weights were resident.
+   */
+  public static boolean evictLocalMemory(Context context, String reason) {
+    if (context == null) return false;
+    Context appContext = context.getApplicationContext();
+    String label = (reason == null || reason.isBlank()) ? "external_workload" : reason.trim();
+    boolean evicted = AlphaLocalModelManager.shared(appContext).evictForWorkload(label);
+    SpeechHost active = residentSpeech();
+    if (active != null) active.host().release(label);
+    return evicted;
+  }
+
+  /** Releases resident speech contexts off the calling thread after the local model was trimmed. */
+  static void releaseSpeechForMemoryPressure(String reason) {
+    SpeechHost active = residentSpeech();
+    if (active != null) {
+      Thread worker = new Thread(() -> active.host().release(reason), "AlphaResidentSpeechTrim");
+      worker.setDaemon(true);
+      worker.start();
+    }
+  }
+
+  private static SpeechHost residentSpeech() {
+    synchronized (SHARED_SPEECH_LOCK) {
+      return sharedSpeech;
+    }
   }
 
   static boolean localSpeechHostReady() {
@@ -480,6 +543,7 @@ public final class AlphaAgentService extends AgentService {
 
   private static void teardownLocalRuntime(Context context) {
     Context appContext = context.getApplicationContext();
+    AlphaLinuxLoopbackBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();
     AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;

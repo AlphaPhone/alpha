@@ -165,6 +165,11 @@ describe("the shell", () => {
     await swiped({ x: 5, y: 300 }, { x: 40, y: 300 });
     await swiped({ x: 200, y: 300 }, { x: 300, y: 300 });
     expect((await alpha.runtime.runPromise(Shell.use((s) => s.get()))).trail).toEqual(["Notes"]);
+    // spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back": a finger between pixels, as at 2.625 pixels a point, still goes Back.
+    await swiped({ x: 4.62, y: 300.38 }, { x: 80.43, y: 292.05 });
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+    await press("Notes");
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Notes");
     await drawn(() => {
       const pointer = { bubbles: true, pointerType: "touch", pointerId: 7, isPrimary: true };
       const touch = { target: page, identifier: 3, clientX: 5, clientY: 300 };

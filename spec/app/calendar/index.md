@@ -239,6 +239,13 @@ pure def sometimesAReadFailed(s: Calendar): bool = s.phone.status == R::Failed a
 > dialog, come back with Today, and see the agenda always start today, even
 > when the screen stays on past midnight.
 
+Ask Alpha is available inside the open month dialog. It can fill Calendar
+month or Calendar year and press a named day. In the standalone app it can
+also press Previous month or Next month. The press confirms the exact month
+drawn in the same chooser and keeps the selected day. The days and their
+controls behind the dialog stay outside that turn. Closing and reopening
+the dialog retires a turn's earlier choice of control.
+
 ### The agenda always starts today
 
 ```quint
@@ -277,6 +284,9 @@ pure def alwaysNoOverlayUnderAFormOrAReview(s: Calendar): bool = s.overlay != No
 
 Several days side by side are offered only on a wide screen, and no
 layout is chosen while a form or a delete review is open.
+In the wide standalone month dialog, Ask Alpha can choose the available Day
+or Schedule layout. The press confirms the same Calendar has drawn the chosen
+layout and date. Schedule starts on today.
 
 ```quint
 pure def canChooseLayout(s: Calendar, layout: Layout): bool =
@@ -290,6 +300,9 @@ pure def chooseLayout(s: Calendar, layout: Layout): Viewed =
 ### Picking a day in the week strip or the month dialog shows that day's timeline
 
 The month dialog closes; from the agenda, the timeline shows the day picked.
+On the standalone day view, Ask Alpha can press an enabled week-strip button
+by its full date, including the year. It confirms the selected date in the same
+week strip. The event titles and busy indicators stay out of that turn.
 
 ```quint
 pure def canPickDay(s: Calendar, day: int): bool = s.open == 0 and s.reminder == 0 and s.overlay != LayoutMenu and uncovered(s) and day != s.anchor
@@ -299,6 +312,10 @@ pure def pickDay(s: Calendar, day: int): Viewed =
 ```
 
 ### Today comes back to today
+
+On the standalone Calendar's day view, Ask Alpha can press Today when the
+button is available. The press confirms that the same Calendar shows today's
+selected day. Event titles and controls are kept on the phone during this turn.
 
 ```quint
 pure def canGoToday(s: Calendar): bool = s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and uncovered(s) and s.anchor != s.today
@@ -538,6 +555,9 @@ pure def sometimesRemindersAmongEvents(s: Calendar): bool = s.reminders > 0 and 
 The screen offers the Reminders area's actual dated rows. Selecting one
 shows its own detail without opening a calendar event or giving that day's
 events to Ask Alpha. Back and leaving Calendar retire the selection.
+On an open standalone reminder, Ask Alpha can press Back to calendar and
+confirms the return to the same day. Reminder details and changes stay out of
+the offer, and a review withholds the Back action until it closes.
 
 ```quint
 pure def canOpenReminder(s: Calendar, id: int): bool =
@@ -567,6 +587,11 @@ its page only where that is a plain HTTPS address without credentials. The
 event shows its people other than the owner, whose own answer it offers
 instead, the organizer named as such and each other's reply in Alpha's
 words.
+
+After the owner opens an event in packaged Calendar, Ask Alpha can use
+Back and open Event actions where the event offers an ordinary local edit.
+The fixed labels name the navigation. The event's title and contents
+stay with Calendar.
 
 ```quint
 pure def canOpenEvent(s: Calendar, id: int, local: bool, web: bool): bool =

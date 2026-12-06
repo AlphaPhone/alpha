@@ -1,6 +1,8 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
+import { ScreenDescription } from "@elizaos/agent"
 import type { View } from "../../gen/app__shell.ts"
 import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
+import { parseView } from "../surface.ts"
 import { registered } from "./device.vibe"
 
 /** Bounded foreground context snapshot published by a standalone Alpha app to `AlphaCore`. */
@@ -127,7 +129,7 @@ module bridge {
   }
 
   interface AlphaDeviceBridgePlugin {
-    finishTask?(): Promise<void>
+    finishTask?(): Promise<void | { readonly finished: boolean }>
     openAlphaOverlay?(options: {
       readonly entrySource: string
       readonly initialQuery?: string
@@ -437,21 +439,22 @@ import {
   parseOverlayShowDetail,
 } from bridge
 export { MAX_CONTEXT_SNAPSHOT_BYTES, attachOverlayEvents, parseActiveForegroundContext, parseOverlayShowDetail }
-export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, AlphaIntentResult, AssistContextEvent, OverlayShowDetail, TouchableRect }
+export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, AlphaIntentResult, AssistContextEvent, NativeScreenAction, OverlayShowDetail, TouchableRect }
 
 const contextName = "AlphaContext"
 const overlayName = "AlphaOverlayHost"
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 const NativeScreen = Schema.Struct({
-  view: Schema.Literal("notes"),
-  layer: Schema.Literal("notes-list"),
+  view: Schema.String,
+  layer: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,79}$/u)),
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
-  controls: Schema.Array(Schema.Struct({
-    role: Schema.Literals(["field", "button"]),
-    label: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} ]{0,119}$/u)),
-  })),
+  controls: ScreenDescription.fields.controls,
+  text: Schema.optionalKey(ScreenDescription.fields.text),
+  actionable: Schema.optionalKey(Schema.Array(Schema.Int)),
+  reviewable: Schema.optionalKey(Schema.Array(Schema.Int)),
+  requiresOwnerReview: Schema.optionalKey(Schema.Array(Schema.Int)),
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
@@ -465,7 +468,11 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
-  return screen.revision > 0 && screen.controls.length > 0 && screen.controls.length <= 16 ? screen : undefined
+  return screen.revision > 0 && parseView(screen.view)?.toLowerCase() === screen.view
+    && screen.layer.startsWith(`${screen.view}-`) && screen.controls.length > 0
+    && [...screen.actionable ?? [], ...screen.reviewable ?? [], ...screen.requiresOwnerReview ?? []]
+      .every((index) => index >= 0 && index < screen.controls.length)
+    ? screen : undefined
 }
 
 /** Asks the Android Assistant to run one control, leaving an unconfirmed result unknown. */
@@ -733,9 +740,10 @@ export function watchAppSurface(
   }
 }
 
-/** Background a standalone Alpha app's task, or an app's own task of the launcher, when its page leaves it. */
-export function finishAppTask(): void {
-  if (!registered(deviceName)) return
+/** Ask Android to close the standalone task while its root view is still current. */
+export async function finishAppTask(): Promise<boolean> {
+  if (!registered(deviceName)) return false
   const task = deviceBridgePlugin().finishTask
-  if (typeof task === "function") void task().catch(() => undefined)
+  if (typeof task !== "function") return false
+  return task().then((result) => result?.finished !== false, () => false)
 }

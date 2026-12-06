@@ -41,7 +41,7 @@ function Legal({ label, text }: { label: string; text: string }) {
 export function SettingsLicenceDetail({ name, licence, version, flags = [], obligations = [], source, text, onBack }: SettingsLicenceDetailProps) {
   const duties = flags.length ? [{ label: "Flagged", text: flags.join(" · ") }, ...obligations.map((note) => ({ label: "Obligation", text: note }))] : [];
   return (
-    <SettingsPage title="License details" onBack={onBack} backLabel="Back to Licenses">
+    <SettingsPage title="License details" onBack={onBack} backLabel="Back to Licenses" backLayer="settings-licences" thinLayer="settings-licence-detail">
       <ListGroup>
         <SettingsFactRow title={name} reading={{ word: "reported", value: version ? `${version} · ${licence}` : licence }} />
       </ListGroup>

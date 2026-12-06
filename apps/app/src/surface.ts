@@ -1,4 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"
+import { createContext } from "react";
 import type { Shell, View } from "../gen/app__shell.ts";
 import { viewOrder } from "./shell/order.ts";
 
@@ -11,6 +12,9 @@ export type AlphaSurface =
   | { readonly mode: "launcher" }
   | { readonly mode: "overlay" }
   | { readonly mode: "app"; readonly view: View };
+
+/** The view mounted in a standalone app surface. */
+export const StandaloneView = createContext<View | undefined>(undefined);
 
 /** Every built-in view name in canonical casing. */
 export const SURFACE_VIEWS: readonly View[] = viewOrder;
@@ -72,6 +76,16 @@ export function builtSurface(): AlphaSurface {
 /** Resolve the active surface for the current page from Vite env and `location.search`. @throws {never} */
 export function currentSurface(): AlphaSurface {
   return observedSurface(typeof location !== "undefined" ? location.search : undefined);
+}
+
+/** Whether `surface` is a standalone single-view app (`surface=app`). @throws {never} */
+export function isStandaloneAppSurface(surface: AlphaSurface = currentSurface()): boolean {
+  return surface.mode === "app";
+}
+
+/** Whether `surface` may write shared account and AI preferences (`AlphaSuitePolicy` privileged writers: Core and standalone Settings). @throws {never} */
+export function canWriteSharedAccountPreferences(surface: AlphaSurface = currentSurface()): boolean {
+  return surface.mode !== "app" || surface.view === "Settings";
 }
 
 /** Lock key scoped to `surface` so multi-surface tabs do not contend with one another. @throws {never} */

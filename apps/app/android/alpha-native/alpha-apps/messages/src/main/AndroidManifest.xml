@@ -38,6 +38,21 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="ai.alphacompute.permission.AGENT_IPC"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.AGENT_OPEN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="alpha" android:host="messages" />
+                <data android:scheme="alpha" android:host="native_messages" />
+            </intent-filter>
+        </activity>
+
         <!-- ROLE_SMS: SMS_DELIVER receiver (passive receive only; never auto-sends) -->
         <receiver
             android:name=".SmsDeliverReceiver"

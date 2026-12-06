@@ -250,7 +250,7 @@ export const clock: AreaFlows = {
         await tap(page, "Resume 5m timer");
         await tap(page, "Custom timer");
         const sheet = page.getByRole("dialog");
-        await sheet.getByLabel("Timer minutes").fill("25");
+        await sheet.getByLabel("Minutes", { exact: true }).fill("25");
         await sheet.getByLabel("Timer label").fill("Focus sprint");
         await shot("a custom timer sheet");
         await sheet.getByRole("button", { name: "Start timer" }).click();

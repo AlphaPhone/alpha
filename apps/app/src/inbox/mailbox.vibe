@@ -360,8 +360,8 @@ const home = started(effect {
   const sending = try Sending.Machine
   const time = try Time
   let previous = ""
-  try Stream.runForEach(Stream.zipLatest(list.changes, sending.changes), effect ([state, changing]) => {
-    try ledger.accept(state)
+  const acceptedLists = Stream.tap(list.changes, (state) => ledger.accept(state))
+  try Stream.runForEach(Stream.zipLatest(acceptedLists, sending.changes), effect ([state, changing]) => {
     const unread = Inbox.attention(ledger.ownerConfirmed() ? state : Inbox.initial)
     waiting.tell("Inbox", waitingOf(unread))
     const connected = Inbox.readable(state) && (unread.standing === "Ready" || unread.standing === "Stale")

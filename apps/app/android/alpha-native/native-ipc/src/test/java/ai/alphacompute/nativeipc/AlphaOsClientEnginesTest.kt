@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeipc
 
+import ai.alphacompute.control.AvfTerminalBridge
 import ai.alphacompute.control.ReversibleProfileController.SettingKey
 import ai.alphacompute.control.ReversibleProfileController.SettingStore
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -7,6 +8,8 @@ import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.playbridge.AlphaPlayBridge
 import ai.alphacompute.playbridge.SandboxedPlayPolicy
 import android.content.pm.ApplicationInfo
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -207,15 +210,28 @@ class AlphaOsClientEnginesTest {
     @Test
     fun ramGuardrailCalculationAndInstalledAppsPrivacyShieldClassification() {
         assertEquals(3.0, NotificationPolicyEngine.bytesToRamGb(3L * 1024L * 1024L * 1024L), 0.01)
+        assertEquals(7.2, NotificationPolicyEngine.bytesToRamGb(7_682_899_968L), 0.01)
         assertEquals(8.0, NotificationPolicyEngine.bytesToRamGb(8L * 1024L * 1024L * 1024L), 0.01)
         assertEquals(12.0, NotificationPolicyEngine.bytesToRamGb(12L * 1024L * 1024L * 1024L), 0.01)
         assertFalse(NotificationPolicyEngine.meetsLocalModelRamGuardrail(3.0))
+        assertFalse(NotificationPolicyEngine.meetsLocalModelRamGuardrail(6.0))
+        assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(7.0))
+        assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(7.2))
         assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(8.0))
         assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(12.0))
+
+        val ram6Gb = NotificationPolicyEngine(deviceRamGb = 6.0, prefs = InMemorySettingsPreferenceStore())
+        assertFalse(ram6Gb.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.CLOUD_ONLY, ram6Gb.currentState().mode)
+
+        val ram72Gb = NotificationPolicyEngine(deviceRamGb = 7.2, prefs = InMemorySettingsPreferenceStore())
+        assertTrue(ram72Gb.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.HYBRID, ram72Gb.currentState().mode)
 
         val prefs = InMemorySettingsPreferenceStore()
         val engine = NotificationPolicyEngine(deviceRamGb = 3.0, prefs = prefs)
         assertFalse(engine.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.CLOUD_ONLY, engine.currentState().mode)
         assertEquals(3.0, engine.currentState().deviceRamGb, 0.01)
 
         // Discover real installed packages from PackageManager including a banking app and normal apps.
@@ -379,5 +395,347 @@ class AlphaOsClientEnginesTest {
         } finally {
             client2.close()
         }
+    }
+
+    @Test
+    fun alphaOsClientProbesAvfTerminalAndEvictsLocalLlmBeforeLaunchOnEightGb() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val order = mutableListOf<String>()
+        val env = object : AvfTerminalBridge.Environment {
+            override fun sdkInt(): Int = 36
+            override fun hasVirtualizationFeature(): Boolean = true
+            override fun vmCapabilities(): Int =
+                AvfTerminalBridge.CAPABILITY_PROTECTED_VM or AvfTerminalBridge.CAPABILITY_NON_PROTECTED_VM
+            override fun hasKvmDevice(): Boolean = true
+            override fun systemProperty(key: String): String = ""
+            override fun probePackage(packageName: String): AvfTerminalBridge.PackageProbe =
+                AvfTerminalBridge.PackageProbe(true, true, true)
+            override fun memorySnapshot(): AvfTerminalBridge.MemorySnapshot =
+                AvfTerminalBridge.MemorySnapshot(8_192L, 2_414L, false, 512L)
+            override fun startTerminalActivity(): Boolean {
+                order.add("start_terminal")
+                return true
+            }
+            override fun openDeveloperOptions(): Boolean {
+                order.add("open_dev_options")
+                return true
+            }
+        }
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            avfBridge = AvfTerminalBridge(env),
+            onEvictLocalLlm = {
+                order.add("evict_local_llm")
+                true
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            detectedRamGbOverride = 8.0,
+        )
+        try {
+            assertEquals("ready", client.state.value.avfTerminal.availability)
+            assertTrue(client.state.value.avfTerminal.protectedVmSupported)
+            assertTrue(client.state.value.avfTerminal.requiresLocalLlmEviction)
+
+            client.launchLinuxTerminal()
+            advanceUntilIdle()
+            assertEquals(listOf("evict_local_llm", "start_terminal"), order)
+            assertTrue(client.state.value.avfTerminal.lastEvictedBeforeLaunch)
+            assertEquals(
+                "Released local model weights and launched Linux Terminal",
+                client.state.value.avfTerminal.lastLaunchMessage,
+            )
+        } finally {
+            client.close()
+        }
+
+        order.clear()
+        val unboundClient = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            avfBridge = AvfTerminalBridge(env),
+            onEvictLocalLlm = null,
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            detectedRamGbOverride = 8.0,
+        )
+        try {
+            unboundClient.launchLinuxTerminal()
+            advanceUntilIdle()
+            assertEquals(listOf("start_terminal"), order)
+            assertFalse(unboundClient.state.value.avfTerminal.lastEvictedBeforeLaunch)
+            assertEquals(
+                "Launched Linux Terminal (could not confirm local model eviction)",
+                unboundClient.state.value.avfTerminal.lastLaunchMessage,
+            )
+        } finally {
+            unboundClient.close()
+        }
+
+        order.clear()
+        val failedEvictClient = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            avfBridge = AvfTerminalBridge(env),
+            onEvictLocalLlm = {
+                order.add("evict_failed")
+                false
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            detectedRamGbOverride = 8.0,
+        )
+        try {
+            failedEvictClient.launchLinuxTerminal()
+            advanceUntilIdle()
+            assertEquals(listOf("evict_failed", "start_terminal"), order)
+            assertFalse(failedEvictClient.state.value.avfTerminal.lastEvictedBeforeLaunch)
+            assertEquals(
+                "Launched Linux Terminal (could not confirm local model eviction)",
+                failedEvictClient.state.value.avfTerminal.lastLaunchMessage,
+            )
+        } finally {
+            failedEvictClient.close()
+        }
+    }
+
+    @Test
+    fun alphaOsClientManagesLinuxBridgeLifecycleAndRedactsSecrets() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val commands = mutableListOf<String>()
+        val scriptBody = "#!/bin/sh\nset -eu\nprintf '%s\\n' '{\"ok\":true}'\n"
+        val tokenInitial = "tok_initial_1234567890abcdef"
+        val tokenRotated = "tok_rotated_fedcba0987654321"
+        var running = false
+        var currentToken = tokenInitial
+
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = { command ->
+                commands.add(command)
+                when (command) {
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STATUS -> if (running) {
+                        """{"ok":true,"running":true,"port":41234,"baseUrl":"http://127.0.0.1:41234","cliAsset":"alpha-cli.sh","cliAvailable":true}"""
+                    } else {
+                        """{"ok":true,"running":false,"port":0,"baseUrl":null,"cliAsset":"alpha-cli.sh","cliAvailable":true}"""
+                    }
+                    AlphaOsClient.CMD_LINUX_BRIDGE_START -> {
+                        running = true
+                        currentToken = tokenInitial
+                        """{"ok":true,"running":true,"port":41234,"baseUrl":"http://127.0.0.1:41234","bearerToken":"$currentToken"}"""
+                    }
+                    AlphaOsClient.CMD_LINUX_BRIDGE_ROTATE_TOKEN -> {
+                        currentToken = tokenRotated
+                        """{"ok":true,"running":true,"port":41234,"baseUrl":"http://127.0.0.1:41234","bearerToken":"$currentToken"}"""
+                    }
+                    AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT -> {
+                        val escaped = scriptBody.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+                        """{"ok":true,"asset":"alpha-cli.sh","script":"$escaped"}"""
+                    }
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STOP -> {
+                        running = false
+                        """{"ok":true,"running":false,"port":0,"baseUrl":null,"cliAsset":"alpha-cli.sh","cliAvailable":true}"""
+                    }
+                    else -> """{"ok":false,"code":"UNKNOWN"}"""
+                }
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            assertFalse(client.state.value.linuxBridge.running)
+            assertFalse(client.state.value.linuxBridge.hasSessionToken)
+
+            client.refreshLinuxBridgeStatus()
+            advanceUntilIdle()
+            assertTrue(client.state.value.linuxBridge.brokerConnected)
+            assertFalse(client.state.value.linuxBridge.running)
+            assertTrue(client.state.value.linuxBridge.cliAvailable)
+
+            client.startLinuxBridge()
+            advanceUntilIdle()
+            val started = client.state.value.linuxBridge
+            assertTrue(started.running)
+            assertEquals(41234, started.port)
+            assertEquals("http://127.0.0.1:41234", started.baseUrl)
+            assertTrue(started.hasSessionToken)
+            assertFalse(started.toString().contains(tokenInitial))
+
+            client.rotateLinuxBridgeToken()
+            advanceUntilIdle()
+            val rotated = client.state.value.linuxBridge
+            assertTrue(rotated.running)
+            assertTrue(rotated.hasSessionToken)
+            assertFalse(rotated.toString().contains(tokenRotated))
+
+            val setup = client.prepareLinuxBridgeSetupCommand()
+            assertTrue(setup.ok)
+            assertNotNull(setup.command)
+            val cmd = setup.command!!
+            assertTrue(cmd.contains("umask 077"))
+            assertTrue(cmd.contains("chmod 600"))
+            assertTrue(cmd.contains("http://127.0.0.1:41234"))
+            assertTrue(cmd.contains(tokenRotated))
+            assertFalse(cmd.contains(tokenInitial))
+            val expectedEncoded = Base64.getEncoder().encodeToString(scriptBody.toByteArray(StandardCharsets.UTF_8))
+            assertTrue(cmd.contains(expectedEncoded))
+            assertFalse(setup.toString().contains(tokenRotated))
+            assertFalse(setup.toString().contains(expectedEncoded))
+
+            client.stopLinuxBridge()
+            advanceUntilIdle()
+            val stopped = client.state.value.linuxBridge
+            assertFalse(stopped.running)
+            assertEquals(0, stopped.port)
+            assertNull(stopped.baseUrl)
+            assertFalse(stopped.hasSessionToken)
+            assertEquals(
+                listOf(
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STATUS,
+                    AlphaOsClient.CMD_LINUX_BRIDGE_START,
+                    AlphaOsClient.CMD_LINUX_BRIDGE_ROTATE_TOKEN,
+                    AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT,
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STOP,
+                ),
+                commands,
+            )
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun alphaOsClientLinuxBridgeFailsClosedWhenDisconnectedDeniedOrMalformed() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        val unbound = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            unbound.refreshLinuxBridgeStatus()
+            advanceUntilIdle()
+            assertFalse(unbound.state.value.linuxBridge.brokerConnected)
+            assertFalse(unbound.state.value.linuxBridge.running)
+            assertEquals("Resident agent service is disconnected.", unbound.state.value.linuxBridge.errorMessage)
+            val setup = unbound.prepareLinuxBridgeSetupCommand()
+            assertFalse(setup.ok)
+            assertNull(setup.command)
+        } finally {
+            unbound.close()
+        }
+
+        val denied = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = { throw SecurityException("caller uid not authorized") },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            denied.startLinuxBridge()
+            advanceUntilIdle()
+            assertFalse(denied.state.value.linuxBridge.running)
+            assertEquals("Alpha Core denied Linux bridge access.", denied.state.value.linuxBridge.errorMessage)
+        } finally {
+            denied.close()
+        }
+
+        val preRunning = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = { command ->
+                when (command) {
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STATUS ->
+                        """{"ok":true,"running":true,"port":45555,"baseUrl":"http://127.0.0.1:45555","cliAsset":"alpha-cli.sh","cliAvailable":true}"""
+                    AlphaOsClient.CMD_LINUX_BRIDGE_ROTATE_TOKEN ->
+                        """{"ok":false,"code":"NOT_RUNNING","error":"Linux loopback bridge is not running"}"""
+                    else -> null
+                }
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            preRunning.refreshLinuxBridgeStatus()
+            advanceUntilIdle()
+            assertTrue(preRunning.state.value.linuxBridge.running)
+            assertFalse(preRunning.state.value.linuxBridge.hasSessionToken)
+            val setupBeforeRotate = preRunning.prepareLinuxBridgeSetupCommand()
+            assertFalse(setupBeforeRotate.ok)
+            assertTrue(setupBeforeRotate.errorMessage!!.contains("Rotate token"))
+
+            preRunning.rotateLinuxBridgeToken()
+            advanceUntilIdle()
+            assertFalse(preRunning.state.value.linuxBridge.running)
+            assertFalse(preRunning.state.value.linuxBridge.hasSessionToken)
+            assertEquals("Linux loopback bridge is not running", preRunning.state.value.linuxBridge.errorMessage)
+        } finally {
+            preRunning.close()
+        }
+
+        val nonLoopback = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = { command ->
+                when (command) {
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STATUS ->
+                        """{"ok":true,"running":true,"port":8080,"baseUrl":"http://192.168.1.10:8080","cliAsset":"alpha-cli.sh","cliAvailable":true}"""
+                    AlphaOsClient.CMD_LINUX_BRIDGE_START ->
+                        """{"ok":true,"running":true,"port":8080,"baseUrl":"http://192.168.1.10:8080","bearerToken":"valid_tok_123"}"""
+                    else -> null
+                }
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            nonLoopback.refreshLinuxBridgeStatus()
+            advanceUntilIdle()
+            assertFalse(nonLoopback.state.value.linuxBridge.running)
+            assertNull(nonLoopback.state.value.linuxBridge.baseUrl)
+            assertEquals("Rejected non-loopback bridge endpoint.", nonLoopback.state.value.linuxBridge.errorMessage)
+
+            nonLoopback.startLinuxBridge()
+            advanceUntilIdle()
+            assertFalse(nonLoopback.state.value.linuxBridge.running)
+            assertFalse(nonLoopback.state.value.linuxBridge.hasSessionToken)
+            assertEquals("Received malformed loopback bridge session.", nonLoopback.state.value.linuxBridge.errorMessage)
+        } finally {
+            nonLoopback.close()
+        }
+    }
+
+    @Test
+    fun linuxBridgeSetupCommandRejectsUnsafeInputs() {
+        assertTrue(LinuxBridgeSetupCommand.isValidLoopbackUrl("http://127.0.0.1:41234"))
+        assertTrue(LinuxBridgeSetupCommand.isValidLoopbackUrl("http://localhost:8080"))
+        assertFalse(LinuxBridgeSetupCommand.isValidLoopbackUrl("http://10.0.0.1:8080"))
+        assertFalse(LinuxBridgeSetupCommand.isValidLoopbackUrl("https://127.0.0.1:8080"))
+        assertFalse(LinuxBridgeSetupCommand.isValidLoopbackUrl("http://127.0.0.1:0"))
+        assertFalse(LinuxBridgeSetupCommand.isValidLoopbackUrl("http://127.0.0.1:70000"))
+        assertFalse(LinuxBridgeSetupCommand.isValidLoopbackUrl("http://127.0.0.1:8080/path"))
+
+        assertTrue(LinuxBridgeSetupCommand.isValidBearerToken("abcXYZ_0123-456.789"))
+        assertFalse(LinuxBridgeSetupCommand.isValidBearerToken(""))
+        assertFalse(LinuxBridgeSetupCommand.isValidBearerToken("tok'injection"))
+        assertFalse(LinuxBridgeSetupCommand.isValidBearerToken("tok with space"))
+        assertFalse(LinuxBridgeSetupCommand.isValidBearerToken("tok;rm -rf /"))
+
+        val badUrl = LinuxBridgeSetupCommand.build("http://10.0.0.5:8080", "valid_tok", "#!/bin/sh\necho ok\n")
+        assertFalse(badUrl.ok)
+        assertNull(badUrl.command)
+
+        val badToken = LinuxBridgeSetupCommand.build("http://127.0.0.1:8080", "bad'token", "#!/bin/sh\necho ok\n")
+        assertFalse(badToken.ok)
+        assertNull(badToken.command)
+
+        val badScript = LinuxBridgeSetupCommand.build("http://127.0.0.1:8080", "valid_tok", "not a shell script")
+        assertFalse(badScript.ok)
+        assertNull(badScript.command)
     }
 }

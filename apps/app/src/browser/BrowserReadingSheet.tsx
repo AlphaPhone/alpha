@@ -1,4 +1,4 @@
-// spec/app/browser/reading.md, "Story: Review an excerpt to ask about"
+// spec/app/browser/reading.md, "Story: Review an excerpt to ask about"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 import { Button, cn } from "@repo/ui";
 import { Volume2 } from "lucide-react";
 import { useId, useSyncExternalStore } from "react";
@@ -51,6 +51,7 @@ export function BrowserReadingOverlayView({ overlay, onApprove, onCancel }: Brow
   return (
     <div
       data-host-chrome=""
+      data-screen-withheld-view=""
       className="fixed inset-0 z-dialog"
       onKeyDown={(event) => {
         if (event.key === "Escape") {

@@ -45,15 +45,15 @@ import { isIOS, native } from "./platform/device.vibe";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
 import { versions } from "./settings/build.ts";
-import { AppBack } from "./shell/AppBack.tsx";
+import { AppBack, SurfaceProvider } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
-import { exposeThinNotesScreen } from "./assistant/thin-notes-screen.ts";
+import { exposeThinWebScreen } from "./assistant/thin-web-screen.ts";
 import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
-import { home } from "./shell/shell.vibe";
+import { home, taking } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
-import { type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
+import { StandaloneView, type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
@@ -191,8 +191,8 @@ function useShellSwipe(alpha: Alpha, blocked: boolean, launcher: boolean, owner:
     if (from.owner !== owner || from.touch?.scrolled()) return;
     const box = element.getBoundingClientRect();
     if (element.offsetWidth !== from.width || element.offsetHeight !== from.height) return;
-    const dx = (clientX - box.left) * from.across - from.x;
-    const dy = (clientY - box.top) * from.down - from.y;
+    const dx = Math.round((clientX - box.left) * from.across) - from.x;
+    const dy = Math.round((clientY - box.top) * from.down) - from.y;
     const went = swipe(launcher, from.width, from.height, from.x, from.y, dx, dy);
     if (went === "SwipeBack") {
       suppressClickRef.current = true;
@@ -220,8 +220,8 @@ function useShellSwipe(alpha: Alpha, blocked: boolean, launcher: boolean, owner:
       if (box.width <= 0 || box.height <= 0 || width <= 0 || height <= 0) return;
       const across = width / box.width;
       const down = height / box.height;
-      const x = (event.clientX - box.left) * across;
-      const y = (event.clientY - box.top) * down;
+      const x = Math.round((event.clientX - box.left) * across);
+      const y = Math.round((event.clientY - box.top) * down);
       if (x >= edge && x <= width - edge && (!launcher || y <= height - barHeight)) return;
       const from: StartedSwipe = { id: event.pointerId, x, y, width, height, across, down, owner };
       if (event.pointerType === "touch" && target instanceof Element) {
@@ -514,7 +514,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const entered = send({ type: "openView", view });
-    const stopThinNotes = view === "Notes" ? exposeThinNotesScreen(node) : undefined;
+    const stopThinScreen = exposeThinWebScreen(node, view);
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
       await entered;
@@ -525,6 +525,11 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const shell = yield* ShellMachine;
       const pages = yield* Pages.Machine;
       const bridge = yield* MessagingBridge;
+      if (phone) yield* taking(`standalone:${view}`, () => {
+        const doc = node.ownerDocument;
+        return node.isConnected && doc.visibilityState === "visible" && doc.documentElement.dataset.alphaCanGoBack === "false"
+          ? finishAppTask() : Promise.resolve(false);
+      });
       const syncSibling = Stream.runForEach(shell.changes, (state) => Effect.gen(function* () {
         const active = state.trail.at(-1);
         if (active === undefined || active === view) return;
@@ -565,19 +570,13 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       );
       yield* Effect.all([syncSibling, syncContext], { concurrency: "unbounded" });
     }));
-    const win = node.ownerDocument.defaultView;
-    const onRootBack = () => {
-      if (node.ownerDocument.documentElement.dataset.alphaCanGoBack !== "true") finishAppTask();
-    };
-    win?.addEventListener("alpha-back", onRootBack);
     return () => {
-      win?.removeEventListener("alpha-back", onRootBack);
       appFiber.interruptUnsafe();
-      stopThinNotes?.();
+      stopThinScreen?.();
       stopApp();
       stopChrome();
     };
-  }, [alpha, send, view]);
+  }, [alpha, phone, send, view]);
   return (
     <ShellLayerHost alpha={alpha} portalContainer={portalNode}>
       <main
@@ -604,7 +603,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
             leading={hasStepBack && <AppBack alpha={alpha} />}
             className={launcherHeaderTop}
           />}
-          {alpha.slot(`view:${view}`)}
+          <StandaloneView value={view}>{alpha.slot(`view:${view}`)}</StandaloneView>
         </div>
         <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} canGoBack={canGoBack} />
       </main>
@@ -625,15 +624,20 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
  */
 export function App({ alpha, surface }: AppProps) {
   const resolved = surface ?? currentSurface();
+  let content: ReactNode;
   switch (resolved.mode) {
     case "overlay":
-      return <OverlaySurface alpha={alpha} />;
+      content = <OverlaySurface alpha={alpha} />;
+      break;
     case "app":
-      return <AppSurface alpha={alpha} view={resolved.view} />;
+      content = <AppSurface alpha={alpha} view={resolved.view} />;
+      break;
     case "monolith":
     case "launcher":
-      return <MonolithApp alpha={alpha} surface={resolved} />;
+      content = <MonolithApp alpha={alpha} surface={resolved} />;
+      break;
   }
+  return <SurfaceProvider surface={resolved}>{content}</SurfaceProvider>;
 }
 
 function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonly surface: AlphaSurface }) {
@@ -805,7 +809,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           hidden={assistantHidden}
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
           className={cn(
-            "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-photos-clip-editor]:invisible in-data-[alpha-covers-assistant]:invisible",
+            "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-covers-assistant]:invisible",
             comms && "shrink-0",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
             !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",

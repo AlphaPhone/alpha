@@ -194,6 +194,18 @@ pure val nextItemIdValues = Set(1, 2)
 
 ### Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid
 
+In standalone Reminders, Ask Alpha can open Today, Scheduled, All, Overdue
+or Completed from the overview and press Back to return. It confirms the
+requested view on the same mounted Reminders screen. The offer shares the
+fixed names of smart lists and omits their counts, custom list names and
+task details. In a custom list or All, Ask Alpha can open Sort and filter
+and pick a different sort by due date, priority, title or creation time, or
+press Show completed or Hide completed. It can also choose a different
+priority filter or return to All priorities. Each press confirms the changed
+sort or filter on the same list after the menu closes and preserves the other
+settings. These local view preferences keep the reminder records intact.
+Clear completed stays in the app.
+
 ```quint
 pure def canSelectSmartView(s: Reminders, view: SmartView): bool =
   s.view != Smart({ view: view })
@@ -303,6 +315,11 @@ pure def deleteList(s: Reminders, listId: int, mode: DeleteMode): Moved =
 > completion or deletion within five seconds.
 
 ### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
+
+On an ordinary open list in standalone Reminders, Ask Alpha can fill Quick
+add reminder and use its Today and Tomorrow controls. A fill confirms the
+same mounted list and local draft. Its entered title stays private. The
+owner creates the reminder with Add or Enter.
 
 ```quint
 pure def validTiming(hasDue: bool, hasDueTime: bool, dueMinute: int, repeat: Repeat): bool =
