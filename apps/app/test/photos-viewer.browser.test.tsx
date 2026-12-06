@@ -86,7 +86,8 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
 
 const backAndTitle = () => [box(button("Back from photo")), box(viewer()?.querySelector("header h1")).left];
 
-it("Clear a filter from the current Photos Library (spec/app/photos/index.md, \"Story: Browse the library\")", async () => {
+// spec/app/photos/index.md, "Story: Browse the library"
+it('Clear a filter from the current Photos Library (spec/app/photos/index.md, "Story: Browse the library")', async () => {
   await page.viewport(412, 915);
   const world = { ...scene(), phone: true };
   world.photos.access = { scope: "full", images: "full", videos: "full" };
