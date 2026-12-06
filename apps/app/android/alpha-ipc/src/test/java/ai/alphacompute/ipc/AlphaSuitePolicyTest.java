@@ -2144,10 +2144,20 @@ public final class AlphaSuitePolicyTest {
         String add = """
             {"role":"button","label":"Add item","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","consequence":"destructive"}
             """.strip();
-        var full = ThinNotesObservation.offer(notes, shape.formatted(String.join(",", more, done, entry, add)));
+        String title = """
+            {"role":"field","label":"Title","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","consequence":"outward"}
+            """.strip();
+        var full = ThinNotesObservation.offer(notes, shape.formatted(String.join(",", more, done, title, entry, add)));
         assertNotNull(full);
-        assertEquals(List.of("More", "Done", "New item", "Add item"), full.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(List.of("More", "Done", "Title", "New item", "Add item"), full.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertEquals("destructive", full.controls().getLast().consequence());
+        assertEquals("outward", ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "field", "Title"));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(title.replace(",\"consequence\":\"outward\"", ""))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(title.replace("field", "button"))));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(title)));
+        assertTrue(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Title", "a".repeat(240)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Title", "a".repeat(241)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Title", "One\nTwo"));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace(",\"consequence\":\"destructive\"", ""))));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace("destructive", "outward"))));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(add.replace("button", "field"))));
