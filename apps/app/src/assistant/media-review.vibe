@@ -323,7 +323,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
 }
 
 // spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"
-/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-event, volume, Photos filter and open, and field-fill operations. Opening a new contact form, changing appearance or text size and a plain navigation press run directly. */
+/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-event, volume, Photos filter and open, and field-fill operations. Opening a new contact form, changing appearance or text size, a plain navigation press and an explicit press answering a `data-screen-asks` question run directly. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean, visit: ScreenVisit | undefined): boolean {
   switch (operation?.type) {
     case "browser_navigate":
@@ -345,8 +345,10 @@ function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: bool
       return true
     case "sms_compose":
       return atOnce && composeOpensOnly(operation)
-    case "screen_press":
-      return screenRunNow(operation, false, visit) === "ControlRunsNow"
+    case "screen_press": {
+      const run = screenRunNow(operation, false, visit)
+      return run === "ControlRunsNow" || run === "ControlAnswers"
+    }
     case "screen_fill":
       return atOnce && screenRunNow(operation, false, visit) === "ControlRunsNow"
     default:
@@ -501,7 +503,10 @@ function spokenOperation(proposal: Proposal, opened: Session, message: string, r
   if (op === undefined || op.type === "sms_send" || !Number.isFinite(expires) || expires <= at) return undefined
   if (reply.spoken?.pagesOnly === true && op.type !== "browser_navigate") return undefined
   if (reply.spoken?.noFiles === true && op.type.startsWith("files_")) return undefined
-  if (isScreenOperation(op) && screenRunNow(op, false, reply.screenVisit) === "ControlNotRun") return undefined
+  if (isScreenOperation(op)) {
+    const run = screenRunNow(op, false, reply.screenVisit)
+    if (run === "ControlNotRun" || run === "ControlAnswers") return undefined
+  }
   if (needsMessage(op) && !filter.hasOpenMessage) return undefined
   const request = proposal.payload.requestMessageId
   if (request !== undefined && request !== message) return undefined
@@ -1440,8 +1445,9 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       const filesOperation = op.type.startsWith("files_")
       const request = proposal.payload.requestMessageId
       if (proposal.id === continued?.id || filter.directOpens.has(proposal.id)) return undefined
+      const screenRun = isScreenOperation(op) ? screenRunNow(op, false, reply.screenVisit) : undefined
       const spot = isScreenOperation(op) && reply.screenVisit?.revision === revision && (try reviewContext(revision, view))
-        && screenRunNow(op, false, reply.screenVisit) !== "ControlNotRun" ? screenSpotNow(op, reply.screenVisit) : undefined
+        && screenRun !== "ControlNotRun" && screenRun !== "ControlAnswers" ? screenSpotNow(op, reply.screenVisit) : undefined
       if (isScreenOperation(op) && spot === undefined) return undefined
       const inboxDraft = op.type === "screen_fill" ? reply.inboxDraft : undefined
       if (inboxDraft !== undefined && !sameInboxScreenDraft(inboxDraft, true)) return undefined

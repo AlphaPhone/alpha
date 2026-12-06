@@ -284,7 +284,7 @@ function consequenceOf(element: Element, role: Role, label: string): ScreenContr
   return address !== null && !(/^https?:$/.test(address.protocol) && address.origin === element.ownerDocument.location?.origin) ? "outward" : undefined;
 }
 
-function controlOf(element: Element, surface: VisibleSurface): SeenControl | undefined {
+function controlOf(element: Element, surface: VisibleSurface, asks: boolean): SeenControl | undefined {
   const role = roleOf(element);
   if (role === undefined || !(element instanceof HTMLElement) || !rendered(element)) return undefined;
   const label = labelOf(element, role, surface);
@@ -298,12 +298,14 @@ function controlOf(element: Element, surface: VisibleSurface): SeenControl | und
       ...(value === undefined ? {} : { value }),
       ...(disabledOf(element) ? { disabled: true as const } : {}),
       ...(consequence === undefined ? {} : { consequence }),
+      ...(asks && role === "button" && consequence !== undefined ? { answers: true as const } : {}),
     },
   };
 }
 
 interface Reading {
   readonly controls?: SeenControl[];
+  readonly asks?: boolean;
   readonly lines: string[];
   line: string;
   heading?: string;
@@ -344,7 +346,7 @@ function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: bool
   if ((element !== surface.root && surface.omitted(element)) || secret(element) || !boxed(element)) return;
   const block = blocks.has(element.tagName);
   if (block && !quiet) breakLine(reading);
-  const control = reading.controls === undefined ? undefined : controlOf(element, surface);
+  const control = reading.controls === undefined ? undefined : controlOf(element, surface, reading.asks === true);
   if (control !== undefined) reading.controls?.push(control);
   const silent = quiet || control !== undefined || !rendered(element);
   if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(surface.words(element)), labelUnits);
@@ -380,8 +382,9 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const root = front ?? page;
+  const asks = front !== undefined && front.hasAttribute("data-screen-asks");
   const rawControls: SeenControl[] = [];
-  const reading: Reading = { controls: rawControls, lines: [], line: "", left: elementsMost };
+  const reading: Reading = { controls: rawControls, asks, lines: [], line: "", left: elementsMost };
   const surface = visibleSurface(root);
   read(root, surface, reading, false);
   breakLine(reading);

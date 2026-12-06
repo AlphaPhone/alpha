@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
-import { NOT_DISPATCHED, chooseScreenControl, screenControlRun } from "@elizaos/agent";
+import { NOT_DISPATCHED, chooseScreenControl, readTurnContext, screenControlRun } from "@elizaos/agent";
 import type { ReminderListRecord } from "@repo/launcher-records";
 import { BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -15,8 +15,8 @@ import * as Shell from "../gen/app__shell.effect.vibe";
 import type { Event as ShellEvent } from "../gen/app__shell.ts";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
-import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
-import { screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
+import { screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -232,36 +232,135 @@ describe("screen-dom and screen-control security hardening", () => {
       const screen = seeScreen(document);
       return { layer: screen?.layer, controls: screen?.controls.map(({ control }) => control), leaks: withheldWords.test(screen?.text ?? "") };
     };
-    const button = (label: string, consequence?: "outward" | "destructive") => ({ role: "button", label, ...(consequence === undefined ? {} : { consequence }) });
+    const button = (label: string, consequence?: "outward" | "destructive", answers?: true) => ({
+      role: "button", label,
+      ...(consequence === undefined ? {} : { consequence }),
+      ...(answers === true ? { answers: true as const } : {}),
+    });
     const list: ReminderListRecord = { id: "list-pantry", name: "QA Pantry", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: 0, updatedAtMs: 0 };
     const draft = { from: "owner@example.com", to: [{ address: "lena@example.com", valid: true }], subject: "Draft subject", text: "Bring limes at 7.", attachments: ["itinerary.pdf"], onCancel: nothing, onConfirm: nothing };
 
     expect(seen(<InboxDiscardDialog open onDiscard={nothing} onKeep={nothing} />)).toEqual({
-      layer: "Discard this draft?", controls: [button("Keep"), button("Discard", "destructive")], leaks: false,
+      layer: "Discard this draft?", controls: [button("Keep"), button("Discard", "destructive", true)], leaks: false,
     });
     expect(seen(<InboxDiscardDialog open drafts={[{ id: 1, subject: "Rent for March" }]} onDiscard={nothing} onKeep={nothing} />)).toEqual({
-      layer: "Delete 1 local draft?", controls: [button("Cancel"), button("Delete", "destructive")], leaks: false,
+      layer: "Delete 1 local draft?", controls: [button("Cancel"), button("Delete", "destructive", true)], leaks: false,
     });
     expect(seen(<InboxChangeReview open operation="archive" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
-      layer: "Archive 1 email?", controls: [button("No"), button("Yes", "outward")], leaks: false,
+      layer: "Archive 1 email?", controls: [button("No"), button("Yes", "outward", true)], leaks: false,
     });
     expect(seen(<InboxChangeReview open operation="trash" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }, { id: "m2", sender: "Ana Torres", subject: "" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
-      layer: "Move to Trash 2 emails?", controls: [button("No"), button("Yes", "destructive")], leaks: false,
+      layer: "Move to Trash 2 emails?", controls: [button("No"), button("Yes", "destructive", true)], leaks: false,
     });
     expect(seen(<InboxDraftReview open operation="send" {...draft} />)).toEqual({
       layer: "Send this email?", controls: [button("Cancel")], leaks: false,
     });
     expect(seen(<InboxDraftReview open operation="save" {...draft} />)).toEqual({
-      layer: "Save to Gmail Drafts?", controls: [button("Cancel"), button("Save", "outward")], leaks: false,
+      layer: "Save to Gmail Drafts?", controls: [button("Cancel"), button("Save", "outward", true)], leaks: false,
     });
     expect(seen(<DeleteListDialog list={list} itemCount={2} onClose={nothing} onDelete={nothing} />)).toEqual({
-      layer: "Delete “QA Pantry”?", controls: [button("Move reminders to Reminders", "destructive"), button("Delete list and reminders", "destructive"), button("Cancel"), button("Cancel delete list")], leaks: false,
+      layer: "Delete \u201cQA Pantry\u201d?", controls: [button("Move reminders to Reminders", "destructive", true), button("Delete list and reminders", "destructive", true), button("Cancel"), button("Cancel delete list")], leaks: false,
     });
     expect(seen(<ConfirmDialog open title="Open private page?" confirmLabel="Open in browser" onConfirm={nothing} onCancel={nothing} />)).toEqual({
       layer: "Open private page?", controls: [button("Cancel"), button("Open in browser", "outward")], leaks: false,
     });
     expect(seen(<ConfirmDialog open screen="withheld" title="Share this email with Alpha?" confirmLabel="Add to chat" onConfirm={nothing} onCancel={nothing} />)).toEqual({ layer: undefined, controls: [], leaks: false });
     act(() => { root.unmount(); });
+  });
+
+  it('distinguishes ConfirmDialog screen="asks" from screen="reviewed" with identical visible text in describeScreen, turn context, and screenAction (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+    mountPage("<main><h1>Inbox</h1></main>");
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const runtime = ManagedRuntime.make(Layer.merge(Conversation.machine({
+      ...Conversation.initial,
+      context: { ...Conversation.initial.context, showing: { tag: "App", view: "Inbox" }, revision: 5, sensitive: false },
+    }), Shell.machine()));
+    const owner = () => Promise.resolve(true);
+    const pressDiscard = { type: "screen_press", label: "Discard" } as const;
+    const nothing = () => undefined;
+    try {
+      let asksClicks = 0;
+      act(() => {
+        root.render(
+          <ConfirmDialog open screen="asks" title="Discard this draft?" cancelLabel="Keep" confirmLabel="Discard" destructive onConfirm={() => { asksClicks += 1; }} onCancel={nothing}>
+            This removes the local draft.
+          </ConfirmDialog>,
+        );
+      });
+      const asksSeen = seeScreen(document);
+      if (asksSeen === undefined) throw new Error("expected asks ConfirmDialog");
+      const asksWire = describeScreen(asksSeen, "inbox", 5);
+      expect(asksWire).toEqual({
+        view: "inbox",
+        revision: 5,
+        layer: "Discard this draft?",
+        controls: [
+          { role: "button", label: "Keep" },
+          { role: "button", label: "Discard", consequence: "destructive", answers: true },
+        ],
+        text: "Discard this draft?\nThis removes the local draft.",
+        truncated: false,
+      });
+      expect(readTurnContext({ content: { metadata: { observation: { view: "inbox", revision: 5, sensitive: false }, screen: asksWire } } }).screen).toEqual(asksWire);
+      const asksVisit = screenVisit(screenShown("inbox", 5, false, true), "Yes, discard it");
+      const asksSpot = screenSpotNow(pressDiscard, asksVisit);
+      expect(asksSpot).toContain("Discard this draft?");
+      expect(screenRunNow(pressDiscard, false, asksVisit)).toBe("ControlAnswers");
+      expect(await runtime.runPromise(screenAction(pressDiscard, owner, asksSpot, asksVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(asksClicks).toBe(0);
+      expect(await runtime.runPromise(screenAction(pressDiscard, owner, false, asksVisit))).toEqual({ kind: "applied" });
+      expect(asksClicks).toBe(1);
+
+      let reviewedClicks = 0;
+      act(() => {
+        root.render(
+          <ConfirmDialog open screen="reviewed" title="Discard this draft?" cancelLabel="Keep" confirmLabel="Discard" destructive onConfirm={() => { reviewedClicks += 1; }} onCancel={nothing}>
+            This removes the local draft.
+          </ConfirmDialog>,
+        );
+      });
+      const reviewedSeen = seeScreen(document);
+      if (reviewedSeen === undefined) throw new Error("expected reviewed ConfirmDialog");
+      const reviewedWire = describeScreen(reviewedSeen, "inbox", 5);
+      expect(reviewedWire).toEqual({
+        view: "inbox",
+        revision: 5,
+        layer: "Discard this draft?",
+        controls: [
+          { role: "button", label: "Keep" },
+          { role: "button", label: "Discard", consequence: "destructive" },
+        ],
+        text: "Discard this draft?\nThis removes the local draft.",
+        truncated: false,
+      });
+      expect(readTurnContext({ content: { metadata: { observation: { view: "inbox", revision: 5, sensitive: false }, screen: reviewedWire } } }).screen).toEqual(reviewedWire);
+      const reviewedVisit = screenVisit(screenShown("inbox", 5, false, true), "Press Discard");
+      const reviewedSpot = screenSpotNow(pressDiscard, reviewedVisit);
+      expect(reviewedSpot).toBe(asksSpot);
+      expect(screenRunNow(pressDiscard, false, reviewedVisit)).toBe("ControlNeedsReview");
+      expect(await runtime.runPromise(screenAction(pressDiscard, owner, false, reviewedVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(reviewedClicks).toBe(0);
+      const dialogNode = document.querySelector("[role='alertdialog']");
+      if (dialogNode === null) throw new Error("expected alertdialog element");
+      dialogNode.setAttribute("data-screen-asks", "");
+      expect(await runtime.runPromise(screenAction(pressDiscard, owner, false, reviewedVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(reviewedClicks).toBe(0);
+      dialogNode.removeAttribute("data-screen-asks");
+      expect(await runtime.runPromise(screenAction(pressDiscard, owner, reviewedSpot, reviewedVisit))).toEqual({ kind: "applied" });
+      expect(reviewedClicks).toBe(1);
+
+      act(() => {
+        root.render(<ConfirmDialog open screen="asks" title="Delete photos forever" cancelLabel="OK" destructive onCancel={nothing} />);
+      });
+      const okOnlySeen = seeScreen(document);
+      if (okOnlySeen === undefined) throw new Error("expected OK-only asks ConfirmDialog");
+      expect(describeScreen(okOnlySeen, "photos", 5).controls).toEqual([{ role: "button", label: "OK" }]);
+    } finally {
+      act(() => { root.unmount(); });
+      await runtime.dispose();
+    }
   });
 
   it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
