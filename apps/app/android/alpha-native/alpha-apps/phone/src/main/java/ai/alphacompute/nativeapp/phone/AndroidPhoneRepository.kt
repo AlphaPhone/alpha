@@ -17,6 +17,7 @@ import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
 import android.telecom.TelecomManager
+import android.telecom.VideoProfile
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -480,44 +481,109 @@ object TelecomCallBridge {
     private var currentCall: Call? = null
 
     @Volatile
+    private var currentCallback: Call.Callback? = null
+
+    @Volatile
     private var serviceRef: AlphaInCallService? = null
+
+    internal fun isRingingCallState(state: Int): Boolean = state == Call.STATE_RINGING
 
     internal fun attachService(service: AlphaInCallService?) {
         serviceRef = service
     }
 
     internal fun onCallAdded(call: Call) {
+        unregisterCurrentCallback()
         currentCall = call
         val handle = call.details?.handle?.schemeSpecificPart.orEmpty()
         val display = call.details?.callerDisplayName?.takeIf { it.isNotBlank() }
             ?: T9DialMatcher.formatDialNumber(handle).ifBlank { "Active call" }
+        val ringing = isRingingCallState(readCallState(call))
         _liveCall.value = ActiveCallState(
             displayName = display,
             phoneNumber = T9DialMatcher.formatDialNumber(handle),
+            isIncomingRinging = ringing,
         )
+        val callback = object : Call.Callback() {
+            override fun onStateChanged(updatedCall: Call, state: Int) {
+                if (currentCall !== updatedCall) return
+                if (state == Call.STATE_DISCONNECTED) {
+                    _liveCall.value = null
+                    return
+                }
+                _liveCall.value = _liveCall.value?.copy(
+                    isIncomingRinging = isRingingCallState(state),
+                )
+            }
+        }
+        currentCallback = callback
+        runCatching { call.registerCallback(callback) }
     }
 
     internal fun onCallRemoved(call: Call) {
         if (currentCall == call) {
+            unregisterCurrentCallback()
             currentCall = null
             _liveCall.value = null
         }
     }
 
-    fun disconnectActiveCall(): Boolean {
+    private fun unregisterCurrentCallback() {
+        val call = currentCall
+        val cb = currentCallback
+        currentCallback = null
+        if (call != null && cb != null) {
+            runCatching { call.unregisterCallback(cb) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readCallState(call: Call): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            call.details?.state ?: Call.STATE_NEW
+        } else {
+            call.state
+        }
+    }
+
+    fun answerActiveCall(): Boolean {
         val call = currentCall ?: return false
         return runCatching {
-            call.disconnect()
+            call.answer(VideoProfile.STATE_AUDIO_ONLY)
+            _liveCall.value = _liveCall.value?.copy(isIncomingRinging = false)
             true
         }.getOrDefault(false)
     }
 
+    fun endOrRejectActiveCall(): Boolean {
+        val call = currentCall ?: return false
+        val ringing = isRingingCallState(readCallState(call))
+        return runCatching {
+            if (ringing) {
+                call.reject(false, null)
+            } else {
+                call.disconnect()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun disconnectActiveCall(): Boolean = endOrRejectActiveCall()
+
     fun setMuted(muted: Boolean) {
+        _liveCall.value = _liveCall.value?.copy(isMuted = muted)
         runCatching { serviceRef?.setMuted(muted) }
+    }
+
+    fun toggleMuted(): Boolean {
+        val current = _liveCall.value ?: return false
+        setMuted(!current.isMuted)
+        return true
     }
 
     @Suppress("DEPRECATION")
     fun setSpeaker(enabled: Boolean) {
+        _liveCall.value = _liveCall.value?.copy(isSpeakerOn = enabled)
         val service = serviceRef ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -525,6 +591,12 @@ object TelecomCallBridge {
                 service.setAudioRoute(route)
             }
         }
+    }
+
+    fun toggleSpeaker(): Boolean {
+        val current = _liveCall.value ?: return false
+        setSpeaker(!current.isSpeakerOn)
+        return true
     }
 }
 
@@ -545,6 +617,10 @@ class AlphaInCallService : InCallService() {
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
         TelecomCallBridge.onCallAdded(call)
+        val launchIntent = Intent(this, PhoneActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        runCatching { startActivity(launchIntent) }
     }
 
     override fun onCallRemoved(call: Call) {

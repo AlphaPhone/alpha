@@ -91,7 +91,8 @@ object SmsIntentParser {
     ): ParsedSmsIntent? {
         if (action != "android.intent.action.SENDTO" &&
             action != "android.intent.action.VIEW" &&
-            action != "android.intent.action.SEND"
+            action != "android.intent.action.SEND" &&
+            action != "android.intent.action.RESPOND_VIA_MESSAGE"
         ) {
             return null
         }

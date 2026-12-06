@@ -478,4 +478,34 @@ class PhoneLogicTest {
         assertEquals("Maya Lin", store.uiState.value.activeCall!!.displayName)
         assertEquals("Maya Lin", store.uiState.value.recents.first().displayName)
     }
+
+    @Test
+    fun incomingRingingCallStateChecksAndAnswerEndTransitionsWorkCleanly() {
+        assertTrue(TelecomCallBridge.isRingingCallState(android.telecom.Call.STATE_RINGING))
+        assertFalse(TelecomCallBridge.isRingingCallState(android.telecom.Call.STATE_ACTIVE))
+        assertFalse(TelecomCallBridge.isRingingCallState(android.telecom.Call.STATE_DISCONNECTED))
+
+        val ringingState = PhoneUiState(
+            activeCall = ActiveCallState(
+                displayName = "(415) 555-9999",
+                phoneNumber = "(415) 555-9999",
+                isIncomingRinging = true,
+            ),
+        )
+        val snapshot = PhoneContextBuilder.fromState(ringingState)
+        assertTrue(snapshot.sensitive)
+        assertEquals("Active call", snapshot.summary)
+        assertFalse(snapshot.toBoundedSnapshotJson().contains("9999"))
+
+        val store = createStore(initialContacts = fixtureContacts())
+        store.startCall("4155550142", null)
+        store.answerCall()
+        assertFalse(store.uiState.value.activeCall!!.isIncomingRinging)
+        store.toggleMute()
+        assertTrue(store.uiState.value.activeCall!!.isMuted)
+        store.toggleSpeaker()
+        assertTrue(store.uiState.value.activeCall!!.isSpeakerOn)
+        store.endCall()
+        assertNull(store.uiState.value.activeCall)
+    }
 }
