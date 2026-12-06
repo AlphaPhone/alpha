@@ -651,6 +651,10 @@ description. When the phone saves appearance locally, Ask Alpha can press
 one fully visible theme through its selector. The same mounted row must
 show the chosen theme before Alpha confirms the change. The owner handles
 system overlay and navigation policy changes and checks system overlay status.
+The native Notifications page describes the fully visible shade switches
+and summarization modes with their drawn state. Ask Alpha can press Smart
+bundles and confirms after the same switch shows the new setting. The
+owner controls summarization, model routing and per-app notification access.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and

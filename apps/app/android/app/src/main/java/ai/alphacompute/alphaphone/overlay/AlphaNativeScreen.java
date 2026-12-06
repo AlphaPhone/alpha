@@ -2,7 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
-import ai.alphacompute.ipc.NativeThemeScreen;
+import ai.alphacompute.ipc.NativeSettingsScreen;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
@@ -86,8 +86,8 @@ final class AlphaNativeScreen {
                     new Control("field", "RCS message")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
-                "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
-                    new Control("button", "Sandboxed Google Play"), new Control("button", NativeThemeScreen.TITLE)),
+                "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
+                    new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title)),
                 "settings-os-phone-use", Set.of(new Control("button", "Back")),
                 "settings-os-notifications", Set.of(new Control("button", "Back")),
                 "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
@@ -124,7 +124,7 @@ final class AlphaNativeScreen {
             Set<String> ids = new HashSet<>();
             long revision = -1;
             String layer = null;
-            List<NativeThemeScreen.Choice> choices = null;
+            List<NativeSettingsScreen.Choice> choices = null;
             for (DirectAction action : actions) {
                 if (action == null || !usableId(action.getId()) || !ids.add(action.getId())) return null;
                 Bundle extras = action.getExtras();
@@ -135,26 +135,30 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
-                if ("settings-os-themes".equals(place) && extras.containsKey(NativeThemeScreen.CHOICES)) {
-                    choices = NativeThemeScreen.decode(extras.get(NativeThemeScreen.CHOICES));
-                    if (choices == null) return null;
+                var panel = NativeSettingsScreen.Panel.at(place);
+                if (panel != null && extras.containsKey(NativeSettingsScreen.CHOICES)) {
+                    var decoded = NativeSettingsScreen.decode(panel, extras.get(NativeSettingsScreen.CHOICES));
+                    if (decoded == null || (choices != null && !choices.equals(decoded))) return null;
+                    choices = decoded;
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
                 revision = version;
                 layer = place;
             }
-            if ("settings-os-themes".equals(layer)) {
-                if (choices == null) choices = List.of();
+            var panel = NativeSettingsScreen.Panel.at(layer);
+            if (panel != null) {
                 Map<Control, OfferedAction> visible = new LinkedHashMap<>();
-                for (NativeThemeScreen.Choice choice : choices) {
+                for (var choice : choices == null ? List.<NativeSettingsScreen.Choice>of() : choices) {
                     var button = byControl.remove(new Control("button", choice.label()));
-                    visible.put(new Control("option", choice.label()), new OfferedAction(button == null ? null : button.action(),
-                        null, null, null, false, choice.selected() ? "selected" : null));
+                    String role = panel.role(choice.label());
+                    String value = "toggle".equals(role) ? (choice.selected() ? "on" : "off") : choice.selected() ? "selected" : null;
+                    visible.put(new Control(role, choice.label()), new OfferedAction(button == null ? null : button.action(),
+                        null, null, null, false, value));
                 }
                 if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
                 byControl.putAll(visible);
             }
-            return new Offer(app.view(), layer, revision, byControl, choices == null ? "" : NativeThemeScreen.TITLE);
+            return new Offer(app.view(), layer, revision, byControl, panel == null ? "" : panel.title);
         }
 
         private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
@@ -182,9 +186,10 @@ final class AlphaNativeScreen {
         }
 
         private static boolean admitted(App app, String layer, Control control) {
+            var panel = NativeSettingsScreen.Panel.at(layer);
             return control != null && (app.layers().getOrDefault(layer, Set.of()).contains(control)
-                || ("settings-os-themes".equals(layer) && app.layers().containsKey(layer)
-                    && "button".equals(control.role()) && NativeThemeScreen.isLocalTheme(control.label()))
+                || (panel != null && app.layers().containsKey(layer)
+                    && "button".equals(control.role()) && panel.admitsPress(control.label()))
                 || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
                     && "field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches()));
         }

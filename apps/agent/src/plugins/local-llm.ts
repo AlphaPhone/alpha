@@ -737,6 +737,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-activity", "Agent activity"],
     ["settings-app-permissions", "App permissions"],
     ["settings-os-themes", "Themes & navigation"],
+    ["settings-os-notifications", "Notifications"],
   ])],
   ["slack", new Map([["slack-thread", "Thread"]])],
   ["telegram", new Map([
@@ -770,9 +771,11 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
+  const notifications = panel === "Notifications" && screen.layer === "settings-os-notifications";
   const labels = screen.controls.map(({ label, role, value, disabled }) => {
     if (disabled) return `${label} (disabled)`;
-    return panel === "Themes & navigation" && role === "option"
+    if (notifications && role === "toggle" && (value === "on" || value === "off")) return `${label} (${value})`;
+    return (panel === "Themes & navigation" || notifications) && role === "option"
       ? `${label} (${value === "selected" ? "selected" : "not selected"})` : label;
   });
   const scene = album ? "A photo album is open in Photos."
