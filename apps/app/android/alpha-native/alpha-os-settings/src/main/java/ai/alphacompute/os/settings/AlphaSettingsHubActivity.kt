@@ -192,7 +192,12 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PHONE_USE) { entry ->
-            SettingsDetail(SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered, covered = state.phoneUse.previewingProfile != null) { back ->
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            SettingsDetail(
+                SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
+                covered = state.phoneUse.previewingProfile != null, readChoices = choices::read,
+            ) { back ->
                 PhoneUseScreen(
                     state = state.phoneUse,
                     onBack = back,
@@ -203,6 +208,7 @@ private fun AlphaSettingsNavApp(
                     onApplyProfile = viewModel::applyProfile,
                     onSimulateManualEdit = viewModel::simulateManualProfileEdit,
                     onRestoreProfile = viewModel::restoreActiveProfile,
+                    choices = choices,
                 )
             }
         }
@@ -224,12 +230,15 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.SANDBOXED_PLAY) { entry ->
-            SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered) { back ->
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 SandboxedPlayScreen(
                     state = state.sandboxedPlay,
                     onBack = back,
                     onInstall = viewModel::startSandboxedPlayInstall,
                     onUninstall = viewModel::uninstallSandboxedPlay,
+                    choices = choices,
                 )
             }
         }

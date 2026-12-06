@@ -120,9 +120,9 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
 export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
   if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
   const controls = offer.controls.map(({ value, ...control }) => {
-    const notifications = offer.layer === "settings-os-notifications"
-    const selected = (offer.layer === "settings-os-themes" || notifications) && control.role === "option" && value === "selected"
-    const checked = notifications && control.role === "toggle" && (value === "on" || value === "off")
+    const switches = offer.layer === "settings-os-notifications" || offer.layer === "settings-os-phone-use"
+    const selected = (offer.layer === "settings-os-themes" || switches) && control.role === "option" && value === "selected"
+    const checked = switches && control.role === "toggle" && (value === "on" || value === "off")
     return selected || checked ? { ...control, value } : control
   })
   return {

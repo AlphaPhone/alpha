@@ -660,6 +660,12 @@ The native Notifications page describes the fully visible shade switches
 and summarization modes with their drawn state. Ask Alpha can press Smart
 bundles and confirms after the same switch shows the new setting. The
 owner controls summarization, model routing and per-app notification access.
+Phone Use reports its visible accessibility switch and execution display
+choices with their drawn state. Sandboxed Play reports its visible install
+or removal controls and the state shown on the install button. These
+controls stay with the owner. Ask Alpha can use Back from both pages.
+Private setting values, package audit details and installation errors stay
+in native Settings.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and

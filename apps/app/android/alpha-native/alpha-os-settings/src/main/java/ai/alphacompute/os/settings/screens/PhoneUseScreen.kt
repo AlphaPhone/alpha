@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.control.ReversibleProfileController
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
@@ -40,8 +41,11 @@ import androidx.compose.ui.unit.dp
  * interactive Reversible OS Profiles (Preview / Apply / Manual edit preservation / Restore),
  * discovered Android 17 AppFunctions, and mandatory human-takeover guards.
  */
+private const val CONTROL_TIER = "tier_group"
+private const val EXECUTION_DISPLAY = "surface_group"
+
 @Composable
-fun PhoneUseScreen(
+internal fun PhoneUseScreen(
     state: PhoneUseState,
     onBack: () -> Unit,
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
@@ -51,6 +55,7 @@ fun PhoneUseScreen(
     onApplyProfile: (String) -> Unit,
     onSimulateManualEdit: () -> Unit,
     onRestoreProfile: () -> Unit,
+    choices: VisibleSettingsChoices,
 ) {
     val dndLive = ReversibleProfileManager.formatValue(
         ReversibleProfileController.SettingKey.DO_NOT_DISTURB,
@@ -69,14 +74,15 @@ fun PhoneUseScreen(
     }
 
     AndroidSettingsScaffold(
-        title = "Phone Use",
+        title = NativeSettingsScreen.Panel.PHONE_USE.title,
         onNavigateBack = onBack,
+        listState = choices.listState,
     ) {
         item(key = "tier_header") {
             SettingsSectionHeader(title = "Control tier")
         }
 
-        item(key = "tier_group") {
+        item(key = CONTROL_TIER) {
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
@@ -93,11 +99,12 @@ fun PhoneUseScreen(
                 }
                 item {
                     SettingsSwitchRow(
-                        title = "Accessibility fallback",
+                        title = NativeSettingsScreen.ACCESSIBILITY_FALLBACK,
                         summary = "Inspect app view hierarchy when AppFunctions are unavailable",
                         leadingIcon = Icons.Rounded.AccessibilityNew,
                         checked = state.accessibilityActive,
                         onCheckedChange = onAccessibilityToggle,
+                        titleModifier = choices.track(CONTROL_TIER, NativeSettingsScreen.ACCESSIBILITY_FALLBACK, state.accessibilityActive),
                     )
                 }
             }
@@ -107,7 +114,7 @@ fun PhoneUseScreen(
             SettingsSectionHeader(title = "Execution display")
         }
 
-        item(key = "surface_group") {
+        item(key = EXECUTION_DISPLAY) {
             SettingsCardGroup {
                 PhoneUseExecutionMode.entries.forEach { mode ->
                     item {
@@ -116,6 +123,7 @@ fun PhoneUseScreen(
                             summary = mode.summary,
                             selected = state.executionMode == mode,
                             onClick = { onExecutionModeChange(mode) },
+                            titleModifier = choices.track(EXECUTION_DISPLAY, mode.label, state.executionMode == mode),
                         )
                     }
                 }
