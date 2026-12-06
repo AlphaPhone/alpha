@@ -59,14 +59,15 @@ function writeOfflineLaunchDocument(stateDir: string, environment: Record<string
   return launchFile;
 }
 
-function startOfflineLocalAgent(stateDir: string, launchFile: string): RunningLocalAgent {
+function startOfflineLocalAgent(stateDir: string, launchFile: string, preload?: string): RunningLocalAgent {
   const agentHome = path.join(stateDir, "agent-state");
   fs.mkdirSync(agentHome, { recursive: true, mode: 0o700 });
   const socket = path.join(stateDir, "agent.sock");
   const token = randomBytes(32).toString("base64url");
   const child: ChildProcess = spawn(
     process.execPath,
-    [path.join(agentPackDir, "bundle/agent.mjs"), "serve", "--launch", launchFile, "--state", agentHome, "--socket", socket],
+    [...(preload === undefined ? [] : ["--import", preload]), path.join(agentPackDir, "bundle/agent.mjs"),
+      "serve", "--launch", launchFile, "--state", agentHome, "--socket", socket],
     {
       env: {
         PATH: process.env.PATH,
@@ -212,6 +213,22 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it('boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
+    const preload = path.join(stateDir, "phone-shaped-uuid.mjs");
+    fs.writeFileSync(preload, String.raw`
+      import crypto from "node:crypto";
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const originalRandomUUID = crypto.randomUUID;
+      let supplied = false;
+      crypto.randomUUID = (...args) => {
+        const caller = new Error().stack?.split("\n")[2];
+        if (supplied || !caller?.includes("at exactScreenTool (")) return originalRandomUUID(...args);
+        supplied = true;
+        fs.writeFileSync(new URL("./phone-shaped-uuid-used", import.meta.url), "true");
+        return "abcdefab-cdef-4abc-a415-5550102ab456";
+      };
+      syncBuiltinESMExports();
+    `);
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
     const phone = "+1 415 555 0102";
@@ -429,7 +446,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       ALPHA_LOCAL_LLM_SOCKET: localLlmSocket,
       ELIZA_SECRET_SWAP_ENABLED: "true",
     });
-    const agent = startOfflineLocalAgent(stateDir, launchFile);
+    const agent = startOfflineLocalAgent(stateDir, launchFile, preload);
 
     try {
       await waitForReady(agent);
@@ -767,6 +784,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         }]);
         requestMessageIds.push(reply.userMessageId);
       }
+      expect(fs.existsSync(path.join(stateDir, "phone-shaped-uuid-used"))).toBe(true);
       expect(inferredExactRequests).toEqual([]);
       const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
       expect(listed.status).toBe(200);
