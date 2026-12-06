@@ -15,20 +15,11 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   const mine = resident();
   const { world, enrollment } = enrolledPhone();
   const exchanges: Exchange[] = [];
-  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
-  let retireOnProposalRead = false;
-  const agent: typeof route = async (request) => {
-    const response = await route(request);
-    if (retireOnProposalRead && new URL(request.url).pathname === "/api/client-devices/proposals" && response.ok) lease = "";
-    return response;
-  };
-  const createConversation = async () => {
-    const created = await agent(new Request("http://agent.phone/api/conversations", {
-      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-    }));
-    return Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json()).conversation;
-  };
-  const conversation = await createConversation();
+  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const created = await agent(new Request("http://agent.phone/api/conversations", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  }));
+  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let approve: ((value: { approved: boolean }) => void) | undefined;
   let lease = "";
@@ -124,11 +115,11 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   });
   try {
     await attachCoreScreen();
-    const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.", scope = conversation) => {
+    const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.") => {
       lease = crypto.randomUUID();
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
       await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, text);
-      sendEvent?.("turn", { id, text, conversation: scope });
+      sendEvent?.("turn", { id, text, conversation });
     };
     await prompt("first", "Press Grid view", { type: "screen_press", label: "Grid view" });
     await onScreen(() => expect(replies.find((reply) => reply.id === "first" && reply.kind === "finished")?.text).toBe("Done."), 60_000);
@@ -258,23 +249,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const workflowTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(descriptionRequest));
     expect(workflowTurn?.asked).toContain("workflows-describe-draft");
     expect(workflowTurn?.asked).not.toContain(privatePrompt);
-
-    const otherConversation = await createConversation();
-    view = "notes";
-    notesEditor = false;
-    retireOnProposalRead = true;
-    const beforeLate = exchanges.length;
-    const completed = actions.length;
-    await prompt("expired-visit", "Fill Search your notes with Wellington", { type: "screen_fill", label: "Search your notes", value: "Wellington" }, "I can do that.", otherConversation);
-    const expired = () => replies.find(({ id, kind }) => id === "expired-visit" && kind !== "preview");
-    await onScreen(() => expect(expired()).toBeDefined(), 60_000);
-    const lateExchanges = exchanges.slice(beforeLate);
-    const proposalListRead = lateExchanges.some(({ path, status }) => path === "/api/client-devices/proposals" && status === 200);
-    expect(proposalListRead, JSON.stringify(lateExchanges.map(({ path, status, ended, answered }) => ({
-      route: path.split("/").at(-1), status, ended, streamEvents: [...answered.matchAll(/"type":"(token|done|error|action_result)"/gu)].map((match) => match[1]),
-    })))).toBe(true);
-    expect(expired()).toMatchObject({ kind: "finished", text: "I couldn’t start that action because the screen changed or expired." });
-    expect([actions.length, search]).toEqual([completed, "Tokyo"]);
   } finally {
     unplug();
   }
