@@ -463,6 +463,9 @@ In a New message the first Back closes its recipient picker. The next
 returns to the list, keeping the owner's unsent New draft. In a
 conversation that lists its people, the first Back closes the list.
 
+In the standalone Messages app, the owner's draft field stays visible in a
+conversation and in New message while the native Ask Alpha bar is visible.
+
 ```quint
 pure def canBack(s: Messages): bool = s.front and s.pane != Threads and not(s.confirming)
 

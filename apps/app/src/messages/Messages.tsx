@@ -8,14 +8,15 @@ import { memo, use, useCallback, useMemo, useRef, useState, useSyncExternalStore
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { type Shell, enabled } from "../../gen/app__shell.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { type Messages as MessagesState, addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
+import { type Messages as MessagesState, addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, removing, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { Machine as MessagesMachine, canSearch, canSearchAsked } from "../../gen/app__messages.effect.vibe";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
-import { type Composer as ComposerState, offersSend } from "../../gen/app__messages__composer.ts";
+import { Machine as ComposerMachine } from "../../gen/app__messages__composer.effect.vibe";
+import { type Composer as ComposerState, bound as heldReply, offersSend } from "../../gen/app__messages__composer.ts";
 import { Time } from "../runtime/index.vibe";
 import { addressees, callerInitials, displayNumber, sameDay, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
@@ -101,6 +102,19 @@ const contactsOf = (shell: Shell | undefined) => shell !== undefined
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 const messagesDraftLayer = "messages-new";
 const messagesListLayer = "messages-list";
+const messagesConversationLayer = "messages-conversation";
+const replyField = "[data-alpha-messages-composer] textarea";
+const codeDigits = /\b\d{4,8}\b/u;
+const codeWords = /\b(?:otp|verification|verify|passcode|two-factor|2fa|security code|login code|sign.in code|authentication code|one.time code)\b/iu;
+const privatePhoneMessage = (row: MessageRow) => "incomplete" in row
+  || (row.direction === "incoming" && codeDigits.test(row.body) && codeWords.test(row.body));
+const settledEmptyReply = (reply: ComposerState, thread: number) =>
+  reply.thread === thread && reply.slot.author === "Nobody" && reply.slot.draft.sync === "Kept" && !reply.saveFailed
+    && reply.pictures === 0 && reply.savedPictures === 0 && reply.pendingClear.id === 0 && !heldReply(reply);
+const conversationIsReady = (page: MessagesState, thread: number, ticket: number) =>
+  page.front && page.pane === "Conversation" && page.thread === thread && page.page.ticket === ticket
+    && page.page.status === "Loaded" && !page.people && !page.confirming && !removing(page) && page.returning === 0;
+
 const toField = "input[aria-label='To'][data-alpha-thin-control]";
 const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
 const currentMessages = (runtime: MessagesProps["runtime"]) => runtime.runSync(Effect.flatMap(MessagesMachine, (machine) => machine.get()));
@@ -482,6 +496,8 @@ const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenL
 /** One conversation: provider rows, their actions, and the draft belonging to this exact thread. */
 function Conversation({ runtime, messages: { state, can, send }, onOpenLink, view }: MessagesProps & { messages: MessagesUI; view: HTMLElement | null }) {
   const phone = usePhone(runtime, phoneLook, shallow).state;
+  const standalone = use(StandaloneView) === "Messages";
+  const reply = useComposer(runtime).state;
   const contactsOffered = useShell(runtime, contactsOf).state;
   const [selected, setSelected] = useState("");
   const cancelFocusRef = useRef<{ id: string; element: HTMLElement } | undefined>(undefined);
@@ -557,6 +573,33 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const people = { type: "openPeople", count: addresses.length } as const;
   const unnamed = addresses.length === 1 && naming && nameFor(addresses[0] ?? "", names) === undefined;
   const openTitle = contactsOffered && (several ? can(people) && (() => void send(people)) : can(person(0)) && (() => void send(person(0))));
+  const showsOrdinary = standalone && conversationId !== "" && addresses.length === 1
+    && messageRecipients(addresses[0] ?? "").length === 1 && !shortCode(addresses[0] ?? "")
+    && conversationIsReady(state, state.thread, state.page.ticket) && messagesThread === state.thread
+    && rows.length > 0 && !rows.some(privatePhoneMessage) && selected === "";
+  const witnessedReply = (candidate: ComposerState) => reply !== undefined && settledEmptyReply(candidate, state.thread)
+    && candidate.slot.draft.base === reply.slot.draft.base && candidate.slot.draft.edits === reply.slot.draft.edits;
+  const thinBack = showsOrdinary && reply !== undefined && witnessedReply(reply) && can({ type: "back" });
+  const bindBack: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinBack || !reply) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const field = root?.querySelector<HTMLTextAreaElement>(replyField);
+      const live = currentMessages(runtime);
+      const draft = runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+      const inbox = runtime.runSync(Effect.flatMap(Inbox, (owner) => owner.get()));
+      if (!root || !field || field.value !== "" || root.querySelector("[data-alpha-bar-recorder]") !== null
+        || !witnessedReply(draft) || !conversationIsReady(live, state.thread, state.page.ticket)
+        || inbox.messagesThread !== state.thread || inbox.messages.length === 0 || inbox.messages.some(privatePhoneMessage)
+        || inbox.chosen !== "" || inbox.copyRequest !== undefined || inbox.deleteTarget !== undefined) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        return !button.isConnected && !field.isConnected && anchor.closest("[data-alpha-messages]") === root
+          && readyThreads(after) && after.list.ticket === live.list.ticket + 1
+          && anchor.getAttribute("data-alpha-messages-list-visit") === `${live.newDraft.visit}:${after.list.ticket}`;
+      };
+    }, `${state.thread}:${state.page.ticket}:${reply.slot.draft.base}:${reply.slot.draft.edits}`);
+  };
   const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);
   const confirm = { type: "confirmDelete", clear: phone.clear } as const;
@@ -594,8 +637,11 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   } : undefined;
   return (
     <>
-      <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
-        {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back" onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
+      <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header
+        data-alpha-thin-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-thin-describe={showsOrdinary ? "" : undefined}>
+        {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back"
+          ref={thinBack ? bindBack : undefined} data-alpha-thin-control={thinBack ? messagesListLayer : undefined}
+          onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
         <h1 className="flex min-w-0 flex-1 text-lg font-bold">
           <button type="button" disabled={!openTitle} onClick={openTitle || undefined}
             aria-description={!openTitle ? undefined : several ? "Shows the people in it" : unnamed ? "Adds the number to contacts" : "Opens the contact"}
@@ -840,7 +886,7 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
         })}
         {can(handoff) && <button type="button" className={textLink} onClick={() => void send(handoff)}>{pictures.length > 0 ? "Review text in messaging app" : "Review in messaging app"}</button>}
       </div>
-      <CommsBar runtime={runtime} person={person} closed={messageForm} />
+      <CommsBar runtime={runtime} person={person} messageDraft closed={messageForm} />
     </>
   );
 }

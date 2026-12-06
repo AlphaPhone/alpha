@@ -158,6 +158,8 @@ public final class ThinNotesObservation {
             boolean messages = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean newMessage = "messages-new".equals(layer);
             if (newMessage && (!messages || controls.length() > 2)) return null;
+            boolean messageConversation = "messages-conversation".equals(layer);
+            if (messageConversation && (!messages || controls.length() > 1)) return null;
             boolean telegramApp = "telegram".equals(profile.app().id());
             boolean telegram = telegramApp && APP_ACTION.equals(profile.carrier());
             boolean telegramChat = "telegram-chat".equals(layer);
@@ -220,7 +222,7 @@ public final class ThinNotesObservation {
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
-            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails
+            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
                 && !digestList && !digestDraft && !appPermissions && !notesFolderRename && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
@@ -264,6 +266,7 @@ public final class ThinNotesObservation {
                 case "inbox-message" -> "Message details";
                 case "inbox-search" -> "Search mail";
                 case "messages-new" -> "New message";
+                case "messages-conversation" -> "Conversation";
                 case "slack-thread" -> "Thread";
                 case "telegram-chat" -> "Chat";
                 case "telegram-chat-options" -> "Chat options";
@@ -338,6 +341,7 @@ public final class ThinNotesObservation {
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
                         || "field".equals(role) && "To".equals(label))))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
+                    || (messageConversation && (id == null || !"button".equals(role) || !"Back".equals(label)))
                     || (telegramChat && !chatTools)
                     || (telegramMenu && (id == null || !"button".equals(role) || !"Search in chat".equals(label)))
                     || (telegramSearch && (id == null || !("button".equals(role) && "Close chat search".equals(label)

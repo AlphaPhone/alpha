@@ -2198,6 +2198,36 @@ describe("Browser hit-test", () => {
     await actThin("New message");
     await expect.element(to).toHaveValue("");
     expect(thinBridge()?.perform(stale, typed)).toBe("refused");
+    await actThin("Back");
+
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    await maya.click();
+    const reply = page.getByRole("textbox", { name: "Text Maya", exact: true });
+    await expect.element(reply).toHaveValue("");
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    expect(thinOffer()?.layer).toBe("messages-conversation");
+    const fromEmpty = thinOffer()?.controls[0]?.id ?? "";
+    expect(fromEmpty).not.toBe("");
+    for (const privateWord of ["Maya", "See you at five", "Text Maya", "Send"]) {
+      expect(JSON.stringify(thinOffer())).not.toContain(privateWord);
+    }
+    await reply.fill("Synthetic reply draft");
+    await expect.element(reply).toHaveValue("Synthetic reply draft");
+    expect(thinBridge()?.perform(fromEmpty)).toBe("refused");
+    await expect.poll(() => thinOffer()?.controls).toEqual([]);
+    await reply.fill("");
+    await expect.element(reply).toHaveValue("");
+    await actThin("Back");
+    expect(threads()).toEqual(original);
+
+    const verification = "Your verification code is 481920";
+    const sourceText = messages.telephony.texts.find(({ address }) => address === "+14155550100");
+    if (!sourceText) throw new Error("Expected the Messages fixture's conversation");
+    messages.telephony.texts.push({ ...sourceText, id: 8310, date: messages.now, body: verification, box: "inbox" });
+    messages.telephony.changed();
+    await maya.click();
+    await expect.element(page.getByText(verification, { exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
     expect(messages.telephony.sent).toEqual([]);
   }, 30_000);
 

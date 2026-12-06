@@ -44,6 +44,31 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, chooser.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"", "")));
     }
 
+    @Test public void admitsOnlyBackOnTheSignedMessagesConversation() {
+        var policy = AlphaSuitePolicy.defaults();
+        var rule = policy.ruleForView("Messages");
+        var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        String control = """
+            {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}
+            """.strip();
+        String layout = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-conversation","revision":8,"controls":[%s]}
+            """;
+        var offered = ThinNotesObservation.offer(messages, layout.formatted(control));
+        assertNotNull(offered);
+        assertEquals("Conversation", offered.publicTitle());
+        assertEquals(List.of("Back"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        var observation = ThinNotesObservation.offer(messages, layout.formatted(""));
+        assertNotNull(observation);
+        assertTrue(observation.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, layout.formatted(control)));
+        assertNull(ThinNotesObservation.offer(slack, layout.formatted(control).replace("\"messages\"", "\"slack\"")));
+        assertNull(ThinNotesObservation.offer(messages, layout.formatted(control.replace("Back", "Send"))));
+        assertNull(ThinNotesObservation.offer(messages, layout.formatted(control.replace("button", "field"))));
+    }
+
     @Test public void admitsOnlyUncommittedToAndBackOnTheSignedNewMessageDraft() {
         var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
         var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);

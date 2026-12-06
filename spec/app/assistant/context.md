@@ -669,7 +669,13 @@ uncommitted search text through the normal typing handler. It cannot include
 recipient separators or select, commit or save a recipient. The first Back
 closes recipient picking while staying on the same draft. The next confirms
 the returned Messages list. Changing the query or leaving the draft retires
-the offer. Camera can switch between Photo and Video when it has a live
+the offer. In a loaded standalone conversation with an ordinary single
+phone recipient, the app can report the fixed Conversation title. Back can
+return to the same conversation list while the mounted reply is empty and
+settled. Displayed address, name, messages, and composer contents stay on
+the phone. An incomplete or verification-code conversation withholds its
+offer. A reply, attachment, send in progress or open message menu retires
+the Back offer. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's
 light write. Browser can fill a blank tab's address and open a new tab
