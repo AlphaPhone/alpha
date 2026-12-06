@@ -140,6 +140,11 @@ pure def openDraft(c: Composer, thread: int, recipients: int, revision: int, aut
 
 ### Closing the conversation's composer waits until its draft is saved
 
+In an ordinary standalone conversation, Ask Alpha can press the mounted Back
+button once the owner's text-only reply is kept. The existing composer closes
+and the conversation list returns with that draft still saved for the same
+conversation. A changed draft or conversation retires the earlier button offer.
+
 ```quint
 pure def canCloseDraft(c: Composer): bool = c.thread > 0 and settledDraft(c)
 

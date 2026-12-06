@@ -109,9 +109,10 @@ const codeDigits = /\b\d{4,8}\b/u;
 const codeWords = /\b(?:otp|verification|verify|passcode|two-factor|2fa|security code|login code|sign.in code|authentication code|one.time code)\b/iu;
 const privatePhoneMessage = (row: MessageRow) => "incomplete" in row
   || (row.direction === "incoming" && codeDigits.test(row.body) && codeWords.test(row.body));
-const settledEmptyReply = (reply: ComposerState, thread: number) =>
-  reply.thread === thread && reply.slot.author === "Nobody" && reply.slot.draft.sync === "Kept" && !reply.saveFailed
+const settledTextReply = (reply: ComposerState, thread: number) =>
+  reply.thread === thread && reply.slot.draft.sync === "Kept" && !reply.saveFailed
     && reply.pictures === 0 && reply.savedPictures === 0 && reply.pendingClear.id === 0 && !heldReply(reply);
+const settledEmptyReply = (reply: ComposerState, thread: number) => reply.slot.author === "Nobody" && settledTextReply(reply, thread);
 const conversationIsReady = (page: MessagesState, thread: number, ticket: number) =>
   page.front && page.pane === "Conversation" && page.thread === thread && page.page.ticket === ticket
     && page.page.status === "Loaded" && !page.people && !page.confirming && !removing(page) && page.returning === 0;
@@ -581,7 +582,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     && messageRecipients(addresses[0] ?? "").length === 1 && !shortCode(addresses[0] ?? "")
     && conversationIsReady(state, state.thread, state.page.ticket) && messagesThread === state.thread
     && rows.length > 0 && !rows.some(privatePhoneMessage) && selected === "";
-  const witnessedReply = (candidate: ComposerState) => reply !== undefined && settledEmptyReply(candidate, state.thread)
+  const witnessedReply = (candidate: ComposerState) => reply !== undefined && settledTextReply(candidate, state.thread)
+    && (candidate.slot.author === "Nobody" || candidate.slot.author === "OwnerWrote") && candidate.slot.author === reply.slot.author
     && candidate.slot.draft.base === reply.slot.draft.base && candidate.slot.draft.edits === reply.slot.draft.edits;
   const thinBack = showsOrdinary && reply !== undefined && witnessedReply(reply) && can({ type: "back" });
   const currentConversation = () => {
@@ -595,18 +597,26 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     if (!button || !thinBack || !reply) return;
     return thinScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
-      const field = root?.querySelector<HTMLTextAreaElement>(replyField);
+      const field = button.closest("[data-alpha-messages-conversation]")?.querySelector<HTMLTextAreaElement>(replyField);
       const live = currentConversation();
-      const draft = runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
-      if (!root || !field || field.value !== "" || root.querySelector("[data-alpha-bar-recorder]") !== null
+      const currentDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+      const draft = currentDraft();
+      if (!root || !field || root.querySelector("[data-alpha-bar-recorder]") !== null
         || !witnessedReply(draft) || !live) return undefined;
+      const keepsText = draft.slot.author === "OwnerWrote";
+      const matchesReply = keepsText ? runtime.runSync(Effect.flatMap(Drafts, (drafts) => Effect.map(drafts.text(state.thread), (body) => {
+        const saved = drafts.conversations.reference(state.thread);
+        return body !== "" && body === field.value && saved?.source.kind === "thread" && saved.revision === draft.slot.draft.base;
+      }))) : field.value === "";
+      if (!matchesReply) return undefined;
       return (anchor) => {
         const after = currentMessages(runtime);
         return !button.isConnected && !field.isConnected && anchor.closest("[data-alpha-messages]") === root
+          && (!keepsText || currentDraft().thread === 0)
           && readyThreads(after) && after.list.ticket === live.list.ticket + 1
           && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after);
       };
-    }, `${state.thread}:${state.page.ticket}:${reply.slot.draft.base}:${reply.slot.draft.edits}`);
+    }, `${state.thread}:${state.page.ticket}:${reply.slot.author}:${reply.slot.draft.base}:${reply.slot.draft.edits}`);
   };
   const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);

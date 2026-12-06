@@ -2399,7 +2399,9 @@ describe("Browser hit-test", () => {
     await expect.element(reply).toHaveValue("Synthetic reply draft");
     expect(thinBridge()?.perform(ownerEditRetires, "Unexpected replacement", true)).toBe("refused");
     expect(thinBridge()?.perform(fromEmpty)).toBe("refused");
-    await expect.poll(() => thinOffer()?.controls).toEqual([]);
+    const conversationBack = () => thinOffer()?.controls.find(({ label, role }) => label === "Back" && role === "button")?.id ?? "";
+    await expect.poll(conversationBack).not.toBe("");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
     await reply.fill("");
     await expect.element(reply).toHaveValue("");
     await expect.poll(replyId).not.toBe("");
@@ -2443,15 +2445,36 @@ describe("Browser hit-test", () => {
     if (rawAfter === undefined) throw new Error("The reviewed reply was not saved");
     expect(JSON.parse(JSON.parse(rawAfter))).toMatchObject({ revision: before.revision + 1, body: written, author: "OwnerWrote", pictures: [],
       source: { kind: "thread", thread: `thread:${sourceText.thread}` } });
-    expect(thinOffer()?.controls).toEqual([]);
+    await expect.poll(conversationBack).not.toBe("");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
     expect(JSON.stringify(thinOffer())).not.toContain(written);
     expect(thinBridge()?.perform(reviewedReply, written, true)).toBe("refused");
+    const staleKeptBack = conversationBack();
     await ownerBack.click();
     await expect.element(maya).toBeVisible();
     await maya.click();
     await expect.element(reply).toHaveValue(written);
+    expect(thinBridge()?.perform(staleKeptBack)).toBe("refused");
+    let unexpectedWrites = 0;
+    messages.platform.secureExchange = (slot) => {
+      if (slot === replySlot) unexpectedWrites += 1;
+      return undefined;
+    };
+    try {
+      await actThin("Back");
+      await expect.element(reply).not.toBeInTheDocument();
+      expect(threads()).toEqual(original);
+      await maya.click();
+      await expect.element(reply).toHaveValue(written);
+      expect([messages.secrets.get(replySlot), unexpectedWrites]).toEqual([rawAfter, 0]);
+    } finally {
+      delete messages.platform.secureExchange;
+    }
+    await expect.poll(conversationBack).not.toBe("");
+    const beforeOwnerChange = conversationBack();
     await reply.fill("");
     await expect.element(reply).toHaveValue("");
+    expect(thinBridge()?.perform(beforeOwnerChange)).toBe("refused");
     await actThin("Back");
     expect(threads()).toEqual(original);
 
