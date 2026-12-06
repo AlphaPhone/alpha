@@ -205,6 +205,13 @@ uses the shared Ask Alpha composer inside the sheet. A pending Files
 request from the previous visit expires. A fresh request restores Files
 to Home and confirms the saved order after the sheet closes.
 
+The signed `f316f914f3` Launcher also ran this action on the portrait Android
+35 lab phone. **Press Files** removed Files from the same open Add to Home
+visit, left Wallet available there, and appended Files after the 13 visible
+Home tiles. The new order was in Home storage and remained after restarting
+the Launcher. The verified debug APK's SHA-256 is
+`f07a367973eb8a1be68fb1190b5e141e1ff19e12da95935bd5758f910cfbe9b9`.
+
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
 returned without starting the timer, edited an existing Calendar draft, and
