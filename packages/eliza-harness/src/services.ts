@@ -606,7 +606,7 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
   persist: boolean, browserNotesSpeech?: string, timeZone?: string, network?: string,
 ): Promise<Agent> {
-  const pack = builtPack();
+  const pack = await builtPack();
   const { home, launch, storageKey } = persist ? keptAgentState(state, key) : {
     home: owned(path.join(state, "agent")), launch: path.join(state, "launch.json"), storageKey: base64url(randomBytes(32)),
   };
@@ -665,7 +665,7 @@ const owner = { email: "owner@alpha.test", credits: 50_000_000 };
  * clock), so "6 PM" is the owner's 6 PM; the journeys' agents keep UTC.
  */
 export async function startEliza(keep?: string, real?: RealModel, speech?: SpeechConfig) {
-  const { character } = builtPack();
+  const { character } = await builtPack();
   const state = keep === undefined ? scratch() : owned(path.join(keep, "harness"));
   let cloud: Cloud | undefined;
   try {

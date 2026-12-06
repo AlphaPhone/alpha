@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Schema } from "effect";
+import { pathToFileURL } from "node:url";
+import { Effect, Schema } from "effect";
 import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run } from "./checkout.ts";
 
 /**
@@ -266,14 +267,25 @@ export function workflowWorkers(dist: string, sourceCommit: string) {
   };
 }
 
-export const { publish: publishWorkflowWorker, read: packagedWorkflowWorker } = workflowWorkers(packDist, checkout().commit);
+export const { publish: publishWorkflowWorker } = workflowWorkers(packDist, checkout().commit);
+
+/** The current source's SDK verifies the full selected worker before a Node launch or Android staging. */
+export async function packagedWorkflowWorker(dist = packDist) {
+  const at = checkout();
+  const worker = workflowWorkers(dist, at.commit).read();
+  const sdk = await import(pathToFileURL(path.join(at.root, workerBuilderEntry)).href) as {
+    verifyWorkerArtifact: (directory: string, expected: ReturnType<typeof workerSourceIdentity>) => Effect.Effect<unknown, unknown>;
+  };
+  await Effect.runPromise(sdk.verifyWorkerArtifact(worker.runtimeDir, workerSourceIdentity(at)));
+  return worker;
+}
 
 /**
  * What a launch of the built pack names: the bundle, the phone's character, the policy's allowed actions and plugins (load list and product), the workflow
  * worker artifact the phone stages beside the bundle, and the host context revision and views the phone's launch carries.
  * @throws {Error} where the pack is not built
  */
-export function builtPack() {
+export async function builtPack() {
   const read = (file: string) => {
     try {
       return JSON.parse(fs.readFileSync(path.join(packDist, file), "utf8")) as unknown;
@@ -287,7 +299,7 @@ export function builtPack() {
   if (typeof manifest.workflowWorkerSha256 !== "string" || manifest.workflowWorkerSha256 === "") {
     throw new Error("the agent pack pins no workflow worker");
   }
-  const workflowWorker = packagedWorkflowWorker();
+  const workflowWorker = await packagedWorkflowWorker();
   if (workflowWorker.sha256 !== manifest.workflowWorkerSha256) {
     throw new Error(`workflow worker digest mismatch: expected ${manifest.workflowWorkerSha256}, got ${workflowWorker.sha256}`);
   }

@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { DateTime, Effect } from "effect";
 import type { RuntimeJsonBridge, RuntimeStatus, RuntimeStreamFrame } from "@elizaos/agent";
@@ -57,6 +58,23 @@ export function pinnedWorker() {
   return packagedWorkflowWorker();
 }
 
+/** Read a separate restored pack, then read it again with an undeclared dependency in the selected worker. */
+export async function readWorkerWithExtra(runtimeDir: string) {
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-worker-extra-"));
+  try {
+    const relative = path.relative(path.join(import.meta.dirname, "../dist"), runtimeDir);
+    const generation = path.join(copy, relative);
+    fs.mkdirSync(path.dirname(generation), { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(runtimeDir), "manifest.json"), path.join(path.dirname(generation), "manifest.json"));
+    fs.cpSync(runtimeDir, generation, { recursive: true });
+    const verified = await packagedWorkflowWorker(copy);
+    fs.writeFileSync(path.join(verified.runtimeDir, "unlisted-dependency.js"), "export default 0");
+    return await packagedWorkflowWorker(copy);
+  } finally {
+    fs.rmSync(copy, { force: true, recursive: true });
+  }
+}
+
 /**
  * The launch document eliza's agent service writes from the pack's host files for a signed-in owner
  * (`spec/os/agentService/config.md`, "The launch carries the active key's account"), against the run's own cloud: its
@@ -72,7 +90,7 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
   fs.writeFileSync(file, JSON.stringify({
     schema: 1, character: read("character.json"), policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins }, model,
     account: { userId: key.accountId, organizationId: key.organizationId }, embeddings: host.embeddings, persistMemory: host.persistMemory,
-    callerRole: host.callerRole, views: host.views, privacy: host.privacy, google: host.google, ...(extra ?? { workflowWorker: pinnedWorker() }),
+    callerRole: host.callerRole, views: host.views, privacy: host.privacy, google: host.google, ...(extra ?? { workflowWorker: await pinnedWorker() }),
   }), { mode: 0o600 });
   return file;
 }
