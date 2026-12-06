@@ -122,6 +122,30 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void admitsOnlyPublicControlsAndTheOlderReadOnTheSignedMessagesList() {
+        var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
+        var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-list","revision":8,"controls":[
+              {"role":"button","label":"Search messages","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+              {"role":"button","label":"New message","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"button","label":"Older conversations","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var list = ThinNotesObservation.offer(messages, offered);
+        assertNotNull(list);
+        assertEquals("Messages", list.publicTitle());
+        assertEquals(List.of("Search messages", "New message", "Older conversations"), list.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("messages-list", "messages-search").replace("New message", "Back to messages")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("Older conversations", "Private conversation")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("\"label\":\"Older conversations\"", "\"label\":\"Older conversations\",\"value\":\"private cursor\"")));
+        assertTrue(ThinNotesObservation.loadsOlderConversations(messages, list.layer(), "button", "Older conversations"));
+        assertFalse(ThinNotesObservation.needsActionFocus(messages, list.layer(), "button", "Older conversations"));
+        assertFalse(ThinNotesObservation.loadsOlderConversations(wrongCarrier, list.layer(), "button", "Older conversations"));
+        assertFalse(ThinNotesObservation.loadsOlderConversations(messages, list.layer(), "field", "Older conversations"));
+    }
+
     @Test public void admitsOnlyTheFixedTelegramChatSearchControls() {
         var policy = AlphaSuitePolicy.defaults();
         var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);

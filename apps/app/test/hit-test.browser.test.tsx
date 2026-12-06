@@ -2261,6 +2261,68 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+  it('Pages thin Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.threadPageLimit = 1;
+    messages.telephony.texts.push(
+      { id: 20, thread: 20, address: "+14155550122", box: "inbox", date: 1_600_000_018_000, body: "Private older reply", read: false },
+      { id: 21, thread: 21, address: "+14155550123", box: "inbox", date: 1_600_000_008_000, body: "Another older reply", read: false },
+    );
+    const before = JSON.stringify(messages.telephony.texts);
+    const world = fakeWorld(messages);
+    const { close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    try {
+      const rows = () => [...document.querySelectorAll("[data-alpha-messages-threads] ul > li")];
+      const older = page.getByRole("button", { name: "Older conversations", exact: true });
+      const olderId = () => thinOffer()?.controls.find(({ label }) => label === "Older conversations")?.id ?? "";
+      const labels = () => thinOffer()?.controls.map(({ label }) => label);
+      await expect.element(older).toBeVisible();
+      await expect.poll(labels).toEqual(["Search messages", "New message", "Older conversations"]);
+      const stale = olderId();
+      expect(stale).not.toBe("");
+      await page.getByRole("button", { name: "Search messages", exact: true }).click();
+      await expect.element(page.getByRole("searchbox", { name: "Search conversations", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Back to messages", exact: true }).click();
+      await expect.element(older).toBeVisible();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const [initial] = rows();
+      expect(rows()).toHaveLength(1);
+      const requested = Promise.withResolvers<void>();
+      const pageReady = Promise.withResolvers<void>();
+      messages.telephony.beforeThreadPage = (cursor) => {
+        if (cursor === undefined) return undefined;
+        requested.resolve();
+        return pageReady.promise;
+      };
+      const read = olderId();
+      try {
+        expect(thinBridge()?.perform(read)).toBe("pending");
+        await requested.promise;
+        expect(thinBridge()?.status(read)).toBe("pending");
+        expect(rows()).toEqual([initial]);
+      } finally {
+        delete messages.telephony.beforeThreadPage;
+        pageReady.resolve();
+      }
+      await expect.poll(() => thinBridge()?.status(read)).toBe("applied");
+      expect(rows()).toHaveLength(2);
+      expect(rows()[0]).toBe(initial);
+      expect(thinBridge()?.perform(read)).toBe("refused");
+      const prefix = rows();
+      await actThin("Older conversations");
+      expect(rows()).toHaveLength(3);
+      expect(rows().slice(0, prefix.length)).toEqual(prefix);
+      await expect.element(older).not.toBeInTheDocument();
+      expect(labels()).toEqual(["Search messages", "New message"]);
+      for (const privateWord of ["Maya", "Private older reply", "Another older reply", "+14155550123"]) {
+        expect(JSON.stringify(thinOffer())).not.toContain(privateWord);
+      }
+      expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([before, []]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
   // spec/app/messages/composer.md, "Story: Keep my draft"
   it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     await page.viewport(390, 844);

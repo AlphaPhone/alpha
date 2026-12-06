@@ -103,6 +103,11 @@ public final class ThinNotesObservation {
             && "messages-list".equals(layer) && "button".equals(role) && "New message".equals(label);
     }
 
+    public static boolean loadsOlderConversations(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-list".equals(layer) && "button".equals(role) && "Older conversations".equals(label);
+    }
+
     private static boolean photosAlbumNameLayer(String layer) {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }
@@ -164,6 +169,8 @@ public final class ThinNotesObservation {
             boolean inboxMessage = "inbox-message".equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
             boolean messages = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean messagesList = "messages-list".equals(layer);
+            if (messagesList && (!messages || controls.length() > 3)) return null;
             boolean newMessage = "messages-new".equals(layer);
             if (newMessage && (!messages || controls.length() > 2)) return null;
             boolean messageConversation = "messages-conversation".equals(layer);
@@ -280,6 +287,7 @@ public final class ThinNotesObservation {
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
                 case "inbox-search" -> "Search mail";
+                case "messages-list" -> "Messages";
                 case "messages-new" -> "New message";
                 case "messages-conversation" -> "Conversation";
                 case "slack-thread" -> "Thread";
@@ -359,6 +367,9 @@ public final class ThinNotesObservation {
                         || "field".equals(role) && "Search mail".equals(label))))
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
                         || "field".equals(role) && "To".equals(label))))
+                    || (messagesList && (disabled || consequence != null || id == null || !"button".equals(role)
+                        || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label))))
+                    || ("Older conversations".equals(label) && !loadsOlderConversations(profile, layer, role, label))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
                     || (messageConversation && (id == null || !("button".equals(role) && "Back".equals(label)
                         || messageReplyField(profile, layer, role, label))))

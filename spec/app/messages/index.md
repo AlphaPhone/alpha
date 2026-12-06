@@ -254,6 +254,12 @@ pure def alwaysTheSearchIsOpenOnlyInFront(s: Messages): bool = s.searching impli
 
 ### "Older conversations" reads further only when the phone said there are more
 
+Ask Alpha can press the visible Older conversations button in the current
+standalone unfiltered list. A successful read keeps the same mounted list
+and its original rows in order as the next page appears. A changed search or
+list visit retires the earlier offer. Conversation rows and search text stay
+private to Messages.
+
 ```quint
 pure def canOlderThreads(s: Messages): bool = showingPane(s, Threads) and s.moreThreads and s.list.status == R::Loaded
 

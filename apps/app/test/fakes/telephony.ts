@@ -57,6 +57,7 @@ export interface TelephonyScene {
   texts: Text[];
   /** How many conversations Android lists on one page, when fewer than Alpha asks for. */
   threadPageLimit?: number;
+  beforeThreadPage?: (cursor: string | undefined) => Promise<void> | undefined;
   /** How many messages Android lists on one page, when fewer than Alpha asks for. */
   messagePageLimit?: number;
   /** Leaves the staged SMS deletion open so the owner can Undo. */
@@ -378,15 +379,17 @@ function telephony(world: TelephonyScene): Faked {
         }
         return Promise.resolve({ status: "handed-off", target: "sms", handler: "ai.alphacompute.alphaphone", message: "Text is ready in your messaging app. Nothing has been sent." });
       },
-      listThreads: ({ limit, cursor }) => {
+      listThreads: async ({ limit, cursor }) => {
         smsGranted();
+        const waiting = world.beforeThreadPage?.(cursor);
+        if (waiting !== undefined) await waiting;
         const [date, , number] = (cursor ?? "").split(":").map(Number);
         const listed = [...new Set(world.texts.map((one) => one.thread))].map((n) => ({ n, row: thread(n) }))
           .sort((x, y) => y.row.date - x.row.date || y.n - x.n)
           .filter(({ n, row }) => cursor === undefined || row.date < date || (row.date === date && n < number));
         const page = listed.slice(0, Math.min(limit, world.threadPageLimit ?? limit));
         const last = page.at(-1);
-        return Promise.resolve({ threads: page.map(({ row }) => row), next: last !== undefined && listed.length > page.length ? `${last.row.date}:thread:${last.n}` : null });
+        return { threads: page.map(({ row }) => row), next: last !== undefined && listed.length > page.length ? `${last.row.date}:thread:${last.n}` : null };
       },
       listMessages: ({ threadId, limit, cursor }) => {
         smsGranted();

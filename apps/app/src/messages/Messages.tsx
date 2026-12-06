@@ -103,6 +103,7 @@ const contactsOf = (shell: Shell | undefined) => shell !== undefined
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 const messagesDraftLayer = "messages-new";
 const messagesListLayer = "messages-list";
+const loadedThreads = "loaded-threads";
 const messagesConversationLayer = "messages-conversation";
 const replyField = "[data-alpha-messages-composer] textarea";
 const codeDigits = /\b\d{4,8}\b/u;
@@ -119,6 +120,7 @@ const conversationIsReady = (page: MessagesState, thread: number, ticket: number
 
 const toField = "input[aria-label='To'][data-alpha-thin-control]";
 const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
+const ordinaryThreads = (state: MessagesState) => readyThreads(state) && state.chip === "AllThreads" && !state.sought;
 const messagesListVisit = (state: MessagesState) => readyThreads(state) || (
   state.front && state.pane === "Threads" && !state.searching && smsNeeded(state) && state.list.status === "Failed")
   ? `${state.newDraft.visit}:${state.list.ticket}:${state.sms.grant}:${state.sms.asked}`
@@ -169,6 +171,7 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   const messages = useMessages(runtime);
   const route = useShell(runtime, routeOf).state;
   const dock = useCommsDock(runtime);
+  const standalone = use(StandaloneView) === "Messages";
   const [view, setView] = useState<HTMLElement | null>(null);
   const { handoffs, touch } = runtime.runSync(Effect.map(Drafts, (drafts) => ({ handoffs: drafts.messageHandoff, touch: drafts.messageTouches.touch })));
   const pending = useSyncExternalStore(handoffs.subscribe, handoffs.get, handoffs.get);
@@ -177,8 +180,11 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   if (messages.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Messages</Alert>;
   const { state } = messages;
   if (!state) return null;
+  const listAnchor = standalone && ordinaryThreads(state) ? messagesListVisit(state) : undefined;
   return (
     <section ref={setView} data-alpha-messages data-sheet={dock.open ? "open" : "closed"} aria-label="Messages"
+      data-alpha-thin-layer={listAnchor === undefined ? undefined : messagesListLayer}
+      data-alpha-thin-ready={listAnchor === undefined ? undefined : loadedThreads} data-alpha-messages-list-visit={listAnchor}
       onPointerDownCapture={touch} onKeyDownCapture={touch} onFocusCapture={touch}
       onClickCapture={touch} onInputCapture={touch} onWheelCapture={touch}
       className="group/messages relative flex h-full min-h-0 flex-col overflow-hidden data-[sheet=closed]:pt-2">
@@ -258,10 +264,13 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const openable = can({ type: "openThread", thread: 1 });
   const all = { type: "pickChip", chip: "AllThreads" } as const;
   const newMessage = { type: "newMessage" } as const;
+  const olderThreads = { type: "olderThreads" } as const;
   const handoffOpening = handoff?.phase === "Opening";
   const handoffFailed = handoff?.phase === "OpenFailed";
   const listVisit = standalone ? messagesListVisit(state) : undefined;
+  const listAtRoot = standalone && ordinaryThreads(state);
   const thinNew = listVisit !== undefined && handoff === undefined && draftOpening !== "Opening";
+  const thinOlder = listAtRoot && can(olderThreads) && threads.length > 0 && handoff === undefined && draftOpening === undefined;
   const bindNew: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinNew) return;
     return thinScreenDestination(button, () => {
@@ -276,6 +285,34 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           && anchor.querySelector(toField) !== null;
       };
     }, listVisit, "local-draft");
+  };
+  const bindOlder: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinOlder) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const header = root?.querySelector("[data-alpha-messages-header]");
+      const viewport = button.closest("[data-alpha-messages-threads]");
+      const list = viewport?.querySelector("ul");
+      const before = currentMessages(runtime);
+      const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+      const held = readInbox();
+      if (!root || !header || !list || !ordinaryThreads(before) || !before.moreThreads || held.sought !== ""
+        || messagesListVisit(before) !== listVisit || held.threads !== threads || held.threadsNext === undefined
+        || before.threads !== list.children.length || before.threads !== threads.length) return undefined;
+      const prefix = Array.from(list.children);
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        const arrived = readInbox();
+        return anchor === root && root.contains(header) && root.contains(list) && ordinaryThreads(after)
+          && after.list.ticket === before.list.ticket + 1 && after.newDraft.visit === before.newDraft.visit
+          && after.sms.grant === before.sms.grant && arrived.sought === ""
+          && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after)
+          && after.threads === list.children.length && after.threads === arrived.threads.length
+          && threads.every((row, index) => arrived.threads[index]?.id === row.id && list.children[index] === prefix[index])
+          && (after.moreThreads ? after.threads > prefix.length && arrived.threadsNext !== undefined && arrived.threadsNext !== held.threadsNext
+            : arrived.threadsNext === undefined);
+      };
+    }, listVisit);
   };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
@@ -297,8 +334,9 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           </div>
         </header>
       ) : (
-        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header="" data-alpha-thin-layer={thinSearch || thinNew ? messagesListLayer : undefined}
-          data-alpha-messages-list-visit={listVisit}
+        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header=""
+          data-alpha-thin-layer={!listAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
+          data-alpha-messages-list-visit={listAtRoot ? undefined : listVisit}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
           {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control="messages-search" onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
           {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new
@@ -324,11 +362,13 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
             {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can({ type: "retryThreads" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "retryThreads" })}>Retry</Button>}>Couldn’t load conversations</Banner>}
             {(noThreads(state) || noMatches(state)) && <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />}
             {state.threads > 0 && (
-              <ul aria-label="Conversations">
+              <ul aria-label="Conversations" data-screen-withheld={standalone ? "" : undefined}>
                 {threads.map((row) => <ThreadItem key={row.id} row={row} names={names} when={shortWhen(row.date, now)} openable={openable} open={open} />)}
               </ul>
             )}
-            {can({ type: "olderThreads" }) && <div className="grid place-items-center py-2"><Button size="icon" variant="secondary" aria-label="Older conversations" onClick={() => void send({ type: "olderThreads" })}><ChevronDown className="size-5" /></Button></div>}
+            {can(olderThreads) && <div className="grid place-items-center py-2"><Button size="icon" variant="secondary" aria-label="Older conversations"
+              ref={thinOlder ? bindOlder : undefined} data-alpha-thin-control={thinOlder ? messagesListLayer : undefined}
+              data-alpha-thin-ready={thinOlder ? loadedThreads : undefined} onClick={() => void send(olderThreads)}><ChevronDown className="size-5" /></Button></div>}
           </div>
         </>
       )}
