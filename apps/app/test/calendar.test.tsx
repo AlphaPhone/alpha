@@ -2545,7 +2545,7 @@ describe("the agent on a phone", () => {
       kind: "applied", result: { kind: "calendar-draft", status: "draft-open" },
     });
 
-    // spec/app/calendar/sharing.md, "The days the owner asked about are read from the phone's own calendar, with titles and times alone": the next event is read from the phone's own calendar, and nothing reaches the phone's review.
+    // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone": the next event is read from the phone's own calendar, and nothing reaches the phone's review.
     expect(await executeMedia(alpha, { type: "calendar_read_next" }, call("next-1"), approved)).toMatchObject({ kind: "applied", result: { kind: "calendar_read_next" } });
     expect(world.calendar.reviewed).toEqual([]);
 

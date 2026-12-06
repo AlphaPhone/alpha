@@ -4,7 +4,7 @@
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
 // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
-// spec/app/calendar/sharing.md, "The days the owner asked about are read from the phone's own calendar, with titles and times alone"
+// spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock, Effect } from "effect";
@@ -238,7 +238,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("test event");
   });
 
-  // spec/app/calendar/sharing.md, "The days the owner asked about are read from the phone's own calendar, with titles and times alone"
+  // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
   it("in Voice with Ask before Alpha acts off, reads the next event from the phone's own calendar with no card and no phone review, and speaks the read-completion answer", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     world.calendar.granted = true;
