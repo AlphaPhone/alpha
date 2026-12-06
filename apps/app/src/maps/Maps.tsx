@@ -52,6 +52,7 @@ const sheetCrowdsFloating = (now: ReturnType<typeof mode>, sheet: Sheet, numeric
 
 /** The open map drawn where no provider is working, and outside the provider's coverage. */
 const worldStyle = "https://tiles.openfreemap.org/styles/bright";
+const worldDarkStyle = "https://tiles.openfreemap.org/styles/dark";
 
 const notices: Record<SavedNotice, string> = {
   NoNotice: "",
@@ -126,7 +127,7 @@ function lineOf(way: Way): ReadonlyArray<ReturnType<typeof degreesOf>> {
   return line;
 }
 
-const worldMap: MapStyle = { kind: "vector", url: worldStyle };
+const worldMap: MapStyle = { kind: "vector", url: worldStyle, darkUrl: worldDarkStyle };
 
 /** develop's 24px stroke icon of each manoeuvre a provider names; a step with none goes straight on. */
 const manoeuvres: Record<string, string> = {
@@ -450,23 +451,30 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           Map unavailable
         </div>
       ) : (
-        <MapView
-          className="absolute inset-0 h-full rounded-none"
-          zoomControls={false}
-          followZoom={followZoom}
-          fitPadding={fitPadding}
-          opening={opening}
-          compassBottom={now === "Navigating" ? 198 : floatBottom + 60}
-          label={spot === undefined ? "Map" : `Map of ${placeName}`}
-          surface={state.link.plane}
-          style={style}
-          pins={pins}
-          here={here}
-          line={(now === "Directions" || now === "Navigating") && way !== undefined ? lineOf(way) : undefined}
-          camera={cameraOf(state, seen, store, following, recentered, floatBottom, launcher)}
-          compass={compass}
-          {...mapEvents}
-        />
+        <>
+          <MapView
+            className="absolute inset-0 h-full rounded-none"
+            zoomControls={false}
+            followZoom={followZoom}
+            fitPadding={fitPadding}
+            opening={opening}
+            compassBottom={now === "Navigating" ? 198 : floatBottom + 60}
+            label={spot === undefined ? "Map" : `Map of ${placeName}`}
+            surface={state.link.plane}
+            style={style}
+            pins={pins}
+            here={here}
+            line={(now === "Directions" || now === "Navigating") && way !== undefined ? lineOf(way) : undefined}
+            camera={cameraOf(state, seen, store, following, recentered, floatBottom, launcher)}
+            compass={compass}
+            {...mapEvents}
+          />
+          <div
+            aria-hidden
+            data-maps-status-scrim=""
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--alpha-safe-top)+--spacing(7))] bg-linear-to-b from-background/90 from-55% via-background/50 via-78% to-transparent"
+          />
+        </>
       )}
 
       {(now === "Browse" || now === "Search" || now === "Place") && (
