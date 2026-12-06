@@ -26,7 +26,7 @@ import { Talk } from "../src/assistant/talk.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
+import { Agent, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, typeInto, underAct, until } from "./alpha.tsx";
@@ -266,6 +266,54 @@ function webStorageContains(text: string) {
       .some((key) => key !== null && (key.includes(text) || store.getItem(key)?.includes(text))));
 }
 
+it('Waits for the resident owner before accepting the first phone draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
+  const world = { ...scene(), phone: true, signedIn: false };
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  world.notes.beforeOwnerCapabilities = () => {
+    requested.resolve();
+    return release.promise;
+  };
+  const { alpha } = await open(world, mounts);
+  const runtime = assistant.runtime(alpha);
+  const field = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+  let accepted: string | undefined;
+  try {
+    await requested.promise;
+    await until(alpha, alpha.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded");
+    await drawn(() => vi.waitFor(() => expect(field()).not.toBeNull()));
+    if (field()?.disabled === false) {
+      write("My first phone draft");
+      accepted = composerText();
+    }
+  } finally {
+    delete world.notes.beforeOwnerCapabilities;
+    await drawn(() => release.resolve());
+  }
+  await until(alpha, runtime, Conversation, (state) => state.ready);
+  await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
+  expect({ accepted, afterLookup: composerText(), signedIn: world.signedIn }).toEqual({ accepted: undefined, afterLookup: "", signedIn: false });
+  write("My verified local draft");
+  await until(alpha, runtime, Composer, (state) => state.editor.text && state.draft.sync === "Kept");
+  expect(JSON.parse(world.ask.drafts.get(draftKey(world.notes.ownerIdentity, world.notes.owner)) ?? "{}")).toMatchObject({ text: "My verified local draft", sending: false });
+});
+
+it('Keeps unverified scratch separate when the resident owner returns (spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand")', async () => {
+  const world = { ...scene(), phone: true, signedIn: false };
+  const { alpha, runtime } = await openAssistant(world);
+  await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
+  await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop()));
+  await until(alpha, runtime, Conversation, (state) => !state.ready);
+  await until(alpha, runtime, Composer, (state) => state.binding.owner === 0 && state.slot === "Open");
+  const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+  expect(field?.disabled).toBe(false);
+  write("Unverified scratch");
+  expect(composerText()).toBe("Unverified scratch");
+  await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
+  await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
+  expect([composerText(), [...world.ask.drafts.values()].some((draft) => draft.includes("Unverified scratch"))]).toEqual(["", false]);
+});
+
 it('Keeps my phone draft through restart and leaves it with my account (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
   const world = { ...scene(), phone: true };
   const firstOwner = world.notes.ownerIdentity;
@@ -284,8 +332,40 @@ it('Keeps my phone draft through restart and leaves it with my account (spec/app
   await selectConversation(first.alpha, firstRuntime);
   const original = "First owner's unsent phone draft";
   const firstKey = draftKey(firstOwner, world.notes.owner, "c1", "r1");
-  write(original);
-  await until(first.alpha, firstRuntime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
+  write("My pending appointment");
+  await until(first.alpha, firstRuntime, Composer, (state) => state.editor.text && state.draft.sync === "Kept");
+  const authRequested = Promise.withResolvers<void>();
+  const authResponse = Promise.withResolvers<void>();
+  const ownerRequested = Promise.withResolvers<void>();
+  const ownerResponse = Promise.withResolvers<void>();
+  world.notes.beforeOwnerAuth = () => {
+    authRequested.resolve();
+    return authResponse.promise;
+  };
+  world.notes.beforeOwnerCapabilities = () => {
+    ownerRequested.resolve();
+    return ownerResponse.promise;
+  };
+  try {
+    await seen(false);
+    await seen(true);
+    await authRequested.promise;
+    await later(first.alpha, 6000);
+    await drawn(() => authResponse.resolve());
+    await ownerRequested.promise;
+    await later(first.alpha, 6000);
+    const current = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+    expect([current?.disabled, composerText()]).toEqual([false, "My pending appointment"]);
+    write(original);
+  } finally {
+    delete world.notes.beforeOwnerAuth;
+    delete world.notes.beforeOwnerCapabilities;
+    await drawn(() => {
+      authResponse.resolve();
+      ownerResponse.resolve();
+    });
+  }
+  await until(first.alpha, firstRuntime, Composer, (state) => state.binding.owner > 0 && state.editor.text && state.draft.sync === "Kept");
   expect(JSON.parse(world.ask.drafts.get(firstKey) ?? "{}")).toMatchObject({ text: original, sending: false });
   expect(webStorageContains(original)).toBe(false);
   await first.close();
