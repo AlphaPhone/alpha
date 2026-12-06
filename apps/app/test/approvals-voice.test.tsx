@@ -48,6 +48,43 @@ const bootApp = (world: Scene, askFirst: boolean, sheet = true) => openAssistant
 const declineButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Decline");
 
 describe("Approvals mode, Legible text consequence, compound reviews, and Voice reads", () => {
+  it.each(["stay", "leave", "return"] as const)(`checks the original Calendar create approval after Android grants access (%s) (spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review")`, async (visit) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "calendar-create", {
+      type: "calendar_create", source: { sourceId: "local", sourceRevision: "1".repeat(64) },
+      fields: { title: "Dentist", description: "", location: "", start: "2026-12-07T12:00:00.000Z", end: "2026-12-07T13:00:00.000Z", timeZone: "UTC" },
+    });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, true);
+    world.ask.nextReplyChunks = ["Review the new event."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+      return [reviewProposal(review.proposal.id)];
+    };
+    await sendTyped(alpha, area, "Add Dentist to my phone calendar.");
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+    const grant = Promise.withResolvers<void>();
+    world.calendar.accessGate = grant.promise;
+    const asked = world.calendar.asked;
+    try {
+      await drawn(() => approveButtons()[0]?.click());
+      await vi.waitFor(() => expect(world.calendar.asked).toBe(asked + 1));
+      if (visit !== "stay") {
+        await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((shell) => shell.send({ type: "openView", view: "Notes" }))));
+        await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Notes");
+      }
+      if (visit === "return") {
+        await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((shell) => shell.send({ type: "goHome" }))));
+        await until(alpha, area, Conversation, (s) => s.context.showing.tag === "Home");
+      }
+    } finally {
+      grant.resolve();
+    }
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toHaveLength(1)));
+    expect(world.calendar.reviewed).toEqual(visit === "stay" ? ["calendar_create calendar-create"] : []);
+    expect(review.receipts[0]).toMatchObject({ operationId: "calendar-create", outcome: visit === "stay" ? "applied" : "failed" });
+  });
+
   // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
   it("withholds Legible text from Ask Alpha screen controls so screen_press never runs even with Ask before Alpha acts off", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
