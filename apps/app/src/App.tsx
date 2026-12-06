@@ -191,8 +191,8 @@ function useShellSwipe(alpha: Alpha, blocked: boolean, launcher: boolean, owner:
     if (from.owner !== owner || from.touch?.scrolled()) return;
     const box = element.getBoundingClientRect();
     if (element.offsetWidth !== from.width || element.offsetHeight !== from.height) return;
-    const dx = (clientX - box.left) * from.across - from.x;
-    const dy = (clientY - box.top) * from.down - from.y;
+    const dx = Math.round((clientX - box.left) * from.across) - from.x;
+    const dy = Math.round((clientY - box.top) * from.down) - from.y;
     const went = swipe(launcher, from.width, from.height, from.x, from.y, dx, dy);
     if (went === "SwipeBack") {
       suppressClickRef.current = true;
@@ -220,8 +220,8 @@ function useShellSwipe(alpha: Alpha, blocked: boolean, launcher: boolean, owner:
       if (box.width <= 0 || box.height <= 0 || width <= 0 || height <= 0) return;
       const across = width / box.width;
       const down = height / box.height;
-      const x = (event.clientX - box.left) * across;
-      const y = (event.clientY - box.top) * down;
+      const x = Math.round((event.clientX - box.left) * across);
+      const y = Math.round((event.clientY - box.top) * down);
       if (x >= edge && x <= width - edge && (!launcher || y <= height - barHeight)) return;
       const from: StartedSwipe = { id: event.pointerId, x, y, width, height, across, down, owner };
       if (event.pointerType === "touch" && target instanceof Element) {
