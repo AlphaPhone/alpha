@@ -3,5 +3,7 @@
     <uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.os.settings" />
+        <provider android:authorities="ai.alphacompute.os.settings.theme" />
     </queries>
 </manifest>

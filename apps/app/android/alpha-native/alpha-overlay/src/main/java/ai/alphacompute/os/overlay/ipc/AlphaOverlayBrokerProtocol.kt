@@ -60,6 +60,7 @@ object AlphaOverlayBrokerProtocol {
     private val HIDDEN_FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
     private val ASCII_CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val RAW_ERROR_TOKEN_REGEX = Regex("^[A-Z][A-Z0-9_]{2,}$")
     private const val MAX_DIGEST_SUMMARY_CHARS: Int = 220
 
     /** System host / shell / self packages that should never be surfaced as foreground reading targets. */
@@ -167,6 +168,40 @@ object AlphaOverlayBrokerProtocol {
             inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
             headersJson = defaultHeadersJson(),
         )
+    }
+
+    /** Converts internal `IAlphaAgentBroker` error codes/messages into clean user-facing copy. */
+    fun formatBrokerErrorMessage(
+        errorCode: String?,
+        errorMessage: String?,
+        fallback: String,
+    ): String {
+        val codeNorm = errorCode.orEmpty().trim().uppercase(Locale.ROOT)
+        val msgRaw = errorMessage.orEmpty().trim()
+        val msgNorm = msgRaw.uppercase(Locale.ROOT)
+        val token = when {
+            codeNorm.isNotEmpty() -> codeNorm
+            else -> msgNorm
+        }
+        return when {
+            token == "NOTREADY" || token == "NOT_READY" || msgNorm == "NOT_READY" || msgNorm == "NOTREADY" ->
+                "Resident agent is starting up."
+            token == "BUSY" || msgNorm == "BUSY" ->
+                "Resident agent is busy. Try again shortly."
+            token == "RESTARTED" || msgNorm == "RESTARTED" ->
+                "Resident agent restarted. Try again shortly."
+            token == "ROUTEREFUSED" || token == "ROUTE_REFUSED" || msgNorm == "ROUTE_REFUSED" || msgNorm == "ROUTEREFUSED" ->
+                "This action is not permitted by Alpha Core."
+            token == "UNAUTHORIZED" || msgNorm == "UNAUTHORIZED" ->
+                "Alpha overlay is not authorized to reach Alpha Core."
+            token == "TOOLARGE" || token == "TOO_LARGE" || msgNorm == "TOO_LARGE" || msgNorm == "TOOLARGE" ->
+                "Request payload was too large."
+            token == "BROKEN" || msgNorm == "BROKEN" ->
+                "Connection to Alpha Core was interrupted."
+            msgRaw.isNotEmpty() && !RAW_ERROR_TOKEN_REGEX.matches(msgRaw) ->
+                msgRaw
+            else -> fallback
+        }
     }
 
     /** Parses a live `/api/chat` JSON payload safely (returns null when empty or malformed). */

@@ -166,8 +166,11 @@ class AlphaOverlayAgentClient(
                 "Alpha Core did not acknowledge Stop before timing out.",
             )
         if (response.errorCode != null) {
-            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
-                ?: "Alpha Core rejected Stop (${response.errorCode})."
+            val detail = AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
+                errorCode = response.errorCode,
+                errorMessage = response.errorMessage,
+                fallback = "Alpha Core could not stop the session right now.",
+            )
             return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(response.status, detail)
         }
         if (response.status !in 200..299) {
@@ -200,8 +203,11 @@ class AlphaOverlayAgentClient(
                 "Alpha Core did not respond to Resume before timing out.",
             )
         if (response.errorCode != null) {
-            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
-                ?: "Alpha Core rejected Resume (${response.errorCode})."
+            val detail = AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
+                errorCode = response.errorCode,
+                errorMessage = response.errorMessage,
+                fallback = "Alpha Core could not resume the session right now.",
+            )
             return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(response.status, detail)
         }
         if (response.status !in 200..299) {
@@ -240,8 +246,11 @@ class AlphaOverlayAgentClient(
                 "Alpha Core did not respond before timing out.",
             )
         if (response.errorCode != null) {
-            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
-                ?: "Alpha Core rejected the request (${response.errorCode})."
+            val detail = AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
+                errorCode = response.errorCode,
+                errorMessage = response.errorMessage,
+                fallback = "Alpha Core could not complete the request.",
+            )
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, detail)
         }
         if (response.status !in 200..299) {
@@ -277,8 +286,11 @@ class AlphaOverlayAgentClient(
                 "Alpha Core did not respond before timing out.",
             )
         if (response.errorCode != null) {
-            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
-                ?: "Notification feed refused (${response.errorCode})."
+            val detail = AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
+                errorCode = response.errorCode,
+                errorMessage = response.errorMessage,
+                fallback = "Could not load notifications from Alpha Core.",
+            )
             return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(response.status, detail)
         }
         if (response.status == 503) {

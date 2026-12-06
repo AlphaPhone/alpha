@@ -1221,4 +1221,49 @@ class OverlayStateTest {
         val deduplicated = AssistSheetReducer.withForegroundContext(withContext, webContext)
         assertEquals(withContext.contexts.size, deduplicated.contexts.size)
     }
+
+    @Test
+    fun brokerErrorFormatting_replacesRawCodesWithCleanUserCopy() {
+        val fallback = "Could not load notifications from Alpha Core."
+        assertEquals(
+            "Resident agent is starting up.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("NotReady", "NOT_READY", fallback),
+        )
+        assertEquals(
+            "Resident agent is starting up.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(null, "NOT_READY", fallback),
+        )
+        assertEquals(
+            "Resident agent is busy. Try again shortly.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("Busy", "BUSY", fallback),
+        )
+        assertEquals(
+            "Resident agent restarted. Try again shortly.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("Restarted", "RESTARTED", fallback),
+        )
+        assertEquals(
+            "This action is not permitted by Alpha Core.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("RouteRefused", "ROUTE_REFUSED", fallback),
+        )
+        assertEquals(
+            "Alpha overlay is not authorized to reach Alpha Core.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("Unauthorized", "UNAUTHORIZED", fallback),
+        )
+        assertEquals(
+            "Request payload was too large.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("TooLarge", "TOO_LARGE", fallback),
+        )
+        assertEquals(
+            "Connection to Alpha Core was interrupted.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("Broken", "BROKEN", fallback),
+        )
+        assertEquals(
+            fallback,
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(null, "INTERNAL_SOCKET_ERR", fallback),
+        )
+        assertEquals(
+            "Notification inbox is starting up.",
+            AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(null, "Notification inbox is starting up.", fallback),
+        )
+    }
 }

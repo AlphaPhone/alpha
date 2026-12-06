@@ -1,5 +1,6 @@
 import com.android.build.api.dsl.ApplicationExtension
 import java.io.File
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application") version "8.13.0" apply false
@@ -45,8 +46,32 @@ subprojects {
     plugins.withId("com.android.application") {
         extensions.configure(ApplicationExtension::class.java) {
             val sharedDebugKeystore = resolveSharedDebugKeystore(rootProject.projectDir)
-            val releaseStorePath = System.getenv("ELIZAOS_KEYSTORE_PATH")?.trim()
-            val hasReleaseKeystore = !releaseStorePath.isNullOrEmpty() && File(releaseStorePath).isFile
+            val releaseStorePath = System.getenv("ELIZAOS_KEYSTORE_PATH")?.trim().orEmpty()
+            val releaseStorePassword = System.getenv("ELIZAOS_KEYSTORE_PASSWORD")?.trim().orEmpty()
+            val releaseKeyAlias = System.getenv("ELIZAOS_KEY_ALIAS")?.trim().orEmpty()
+            val releaseKeyPassword = System.getenv("ELIZAOS_KEY_PASSWORD")?.trim().orEmpty()
+            val anyReleaseSigningEnv = listOf(
+                releaseStorePath,
+                releaseStorePassword,
+                releaseKeyAlias,
+                releaseKeyPassword,
+            ).any { it.isNotEmpty() }
+            if (anyReleaseSigningEnv) {
+                val missing = mutableListOf<String>()
+                if (releaseStorePath.isEmpty()) missing += "ELIZAOS_KEYSTORE_PATH"
+                if (releaseStorePassword.isEmpty()) missing += "ELIZAOS_KEYSTORE_PASSWORD"
+                if (releaseKeyAlias.isEmpty()) missing += "ELIZAOS_KEY_ALIAS"
+                if (releaseKeyPassword.isEmpty()) missing += "ELIZAOS_KEY_PASSWORD"
+                if (missing.isNotEmpty()) {
+                    throw GradleException(
+                        "Incomplete release signing config; missing: ${missing.joinToString(", ")}",
+                    )
+                }
+                if (!File(releaseStorePath).isFile) {
+                    throw GradleException("ELIZAOS_KEYSTORE_PATH does not exist: $releaseStorePath")
+                }
+            }
+            val hasReleaseKeystore = anyReleaseSigningEnv
 
             signingConfigs {
                 if (sharedDebugKeystore != null) {
@@ -59,10 +84,10 @@ subprojects {
                 }
                 if (hasReleaseKeystore) {
                     create("release") {
-                        storeFile = File(releaseStorePath!!)
-                        storePassword = System.getenv("ELIZAOS_KEYSTORE_PASSWORD")
-                        keyAlias = System.getenv("ELIZAOS_KEY_ALIAS")
-                        keyPassword = System.getenv("ELIZAOS_KEY_PASSWORD")
+                        storeFile = File(releaseStorePath)
+                        storePassword = releaseStorePassword
+                        keyAlias = releaseKeyAlias
+                        keyPassword = releaseKeyPassword
                     }
                 }
             }

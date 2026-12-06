@@ -4,9 +4,10 @@
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
 // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+// spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
@@ -235,6 +236,36 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     expect(world.voice.spoken.slice(beforeEvent).map((said) => said.text)).toContain("Opening a new event for test event.");
     expect(document.body.textContent).not.toContain("Alpha couldn’t complete that read.");
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("test event");
+  });
+
+  // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
+  it("in Voice with Ask before Alpha acts off, reads the next event from the phone's own calendar with no card and no phone review, and speaks the read-completion answer", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.calendar.granted = true;
+    const review = textReview(world.notes.owner, "voice-next", { type: "calendar_read_next" });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, false, false);
+    await startVoice(alpha, area);
+    await later(alpha, 86_400_000);
+    const now = await alpha.runtime.runPromise(Clock.currentTimeMillis);
+    const soon = now + 3_600_000;
+    world.calendar.phoneEvents.push(
+      { id: "p-later", calendarId: "local", title: "Dinner", begin: soon + 7_200_000, end: soon + 10_800_000, allDay: false, recurring: false },
+      { id: "p-next", calendarId: "local", title: "Dentist", begin: soon, end: soon + 1_800_000, allDay: false, recurring: false },
+      { id: "p-started", calendarId: "local", title: "Standup", begin: now - 600_000, end: soon, allDay: false, recurring: false },
+    );
+
+    world.ask.nextReplyChunks = ["Checking your phone's calendar."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "What's next on my calendar?"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
+    expect(review.receipts).toEqual([expect.objectContaining({
+      outcome: "applied", operationId: "voice-next",
+      result: expect.objectContaining({ kind: "calendar_read_next", event: { title: "Dentist", start: new Date(soon).toISOString(), end: new Date(soon + 1_800_000).toISOString(), allDay: false, timing: "upcoming", timeZone: expect.any(String) } }),
+    })]);
+    expect(world.calendar.reviewed).toEqual([]);
+    expect(world.voice.spoken.some((said) => said.text.includes("The reviewed read answered the original request."))).toBe(true);
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"

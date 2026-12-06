@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.DigestBundle
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
@@ -95,7 +96,11 @@ fun NotificationDigestSection(
                     "Alpha Core is not connected" to
                         "Open Alpha Phone to load live notifications with on-device privacy filtering."
                 errorMessage != null ->
-                    "Notification feed unavailable" to errorMessage
+                    "Notification feed unavailable" to AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
+                        errorCode = null,
+                        errorMessage = errorMessage,
+                        fallback = "Could not load notifications from Alpha Core.",
+                    )
                 !digestLoaded ->
                     "Loading notifications" to
                         "Checking Alpha Core for unread notifications."

@@ -121,6 +121,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const { readDays } = await import("../calendar/day-read.vibe");
     return alpha.runtime.runPromise(readDays(operation, authority.current));
   }
+  if (operation.type === "calendar_read_next") {
+    const { readNext } = await import("../calendar/day-read.vibe");
+    return alpha.runtime.runPromise(readNext(operation, authority.current));
+  }
   if (operation.type === "read_calendar_range" || operation.type.startsWith("calendar_")) {
     const [{ default: calendar }, { calendarOperation, executeCalendar }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/device-actions.vibe")]);
     const exact = calendarOperation(operation);

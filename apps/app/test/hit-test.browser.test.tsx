@@ -7,6 +7,7 @@ import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
 import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
+import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { bindDirect, deviceReceipts, setAskFirst } from "./review-support.tsx";
@@ -49,6 +50,7 @@ describe("Browser hit-test", () => {
     await snooze.click();
     await expect.element(page.getByRole("option", { name: "10m", exact: true })).toHaveFocus();
     const choice = page.getByRole("dialog", { name: "Snooze duration", exact: true });
+    expect(countClockSheets({ document })).toBe(1);
     const dock = choice.getByRole("region", { name: "Ask Alpha", exact: true });
     await expect.element(dock.getByRole("button", { name: "Open conversation" }), { timeout: 2_000 }).toBeVisible();
 
@@ -91,6 +93,7 @@ describe("Browser hit-test", () => {
     expect(world.clock.alarms).toEqual([]);
     await alarm.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(alarm).not.toBeInTheDocument();
+    expect(countClockSheets({ document })).toBe(0);
     expect(world.clock.alarms).toEqual([]);
   });
 
@@ -123,6 +126,7 @@ describe("Browser hit-test", () => {
     await expect.element(composer).toHaveValue("Fill Search cities with Tokyo");
     await expect.element(search).toHaveValue("");
     await expect.element(sheet).toBeVisible();
+    expect(countClockSheets({ document })).toBe(1);
 
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Searching for Tokyo."];

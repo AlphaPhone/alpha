@@ -154,7 +154,8 @@ fun PhoneUseHudScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 18.dp),
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 8.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -201,7 +202,7 @@ fun PhoneUseHudScreen(
                             .fillMaxWidth()
                             .heightIn(max = 520.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(bottom = 16.dp),
+                            .padding(bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (state.activeTab) {
