@@ -1,6 +1,6 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
-import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetClose, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
-import { Effect } from "effect";
+import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
+import { Effect, Exit } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
 import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
 import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
@@ -13,7 +13,7 @@ import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vi
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
-import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { bindScreenFill, reportScreenPress } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
@@ -366,65 +366,54 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const thinSchedule = mayOfferPrompt && state.schedules;
   const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
   const readGeneration = () => runtime.runSync(Effect.flatMap(GenerateMachine, (machine) => machine.get()));
-  let cancelCurrent: ((current: Generate) => boolean) | undefined;
-  const changePrompt = (open: boolean) => {
-    const current = cancelCurrent;
-    cancelCurrent = undefined;
-    if (!open && generate.can(closePrompt)) void runtime.runPromiseExit(Effect.flatMap(GenerateMachine, (machine) => machine.send(closePrompt, current)));
+  type PromptAction = typeof closePrompt | typeof discardSuggestion;
+  const capturePromptPress = (button: HTMLButtonElement, action: PromptAction) => {
+    const discarding = action.type === "discardGenerated";
+    if (model === undefined || !(discarding ? offersDiscard : thinDrafting)) return undefined;
+    const editor = builderRef.current;
+    const sheet = promptRef.current;
+    const input = sheet?.querySelector("textarea");
+    const steps = sheet?.querySelector("[data-alpha-generated-steps]");
+    if (!editor || !sheet?.contains(button) || !input || (discarding && !steps)) return undefined;
+    const supplied = input.value;
+    const sameDraft = () => {
+      const current = readBuilder();
+      return editor.isConnected && builderRef.current === editor && draftWords.snapshot() === draft
+        && draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
+    };
+    const samePrompt = () => promptRef.current === sheet && sheet.contains(input) && input.value === supplied;
+    const sameRequest = (current: Generate) => current.generation.ticket === model.generation.ticket && current.baseline === model.baseline;
+    const current = (source: Generate) => source.describing && sameRequest(source) && sameDraft() && samePrompt() && sheet.contains(button)
+      && (discarding ? source.generation.status === "Loaded" && source.ending === "Drafted" && source.drafted.length === model.drafted.length
+        && steps?.isConnected === true : source.generation.status === "Loading");
+    if (!current(readGeneration())) return undefined;
+    const confirmed = () => {
+      const after = readGeneration();
+      return sameDraft() && sameRequest(after) && after.drafted.length === 0 && (discarding
+        ? after.describing && after.ending === "Discarded" && after.generation.status === "Loaded" && samePrompt() && steps?.isConnected === false
+        : !after.describing && after.ending === "Cancelled" && after.generation.status === "Failed" && !sheet.isConnected);
+    };
+    return { button, action, editor, sheet, current, confirmed };
   };
-  const bindCancelDrafting = (button: HTMLButtonElement | null) => {
-    if (!button || !thinDrafting) return;
-    const { ticket } = model.generation;
+  let pendingPromptPress: ReturnType<typeof capturePromptPress>;
+  const pressPrompt = (action: PromptAction, button?: HTMLButtonElement) => {
+    const offered = pendingPromptPress;
+    pendingPromptPress = undefined;
+    const requiresReceipt = button?.hasAttribute("data-screen-press-receipt") === true;
+    const press = offered?.button === button && offered?.action === action ? offered
+      : button && requiresReceipt ? capturePromptPress(button, action) : undefined;
+    if ((requiresReceipt && !press) || !generate.can(action)) return;
+    const answer = runtime.runPromiseExit(Effect.flatMap(GenerateMachine, (machine) => machine.send(action, press?.current)));
+    if (button && press) reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit) ? press.confirmed : false));
+  };
+  const bindPromptPress = (button: HTMLButtonElement | null, action: PromptAction) => {
+    if (!button || model === undefined) return;
     return thinScreenDestination(button, () => {
-      const editor = builderRef.current;
-      const sheet = promptRef.current;
-      if (!editor || !sheet?.contains(button)) return undefined;
-      const sameDraft = () => builderRef.current === editor && draftWords.snapshot() === draft && draftStamp(readBuilder()) === draftRevision;
-      const current = (source: Generate) => source.describing && source.generation.status === "Loading" && source.generation.ticket === ticket
-        && promptRef.current === sheet && sheet.contains(button) && sameDraft();
-      if (!current(readGeneration())) return undefined;
-      cancelCurrent = current;
-      return (anchor) => {
-        const after = readGeneration();
-        return !sheet.isConnected && anchor.contains(editor) && sameDraft() && !after.describing
-          && after.ending === "Cancelled" && after.generation.ticket === ticket && after.generation.status === "Failed";
-      };
-    }, `${draftRevision}/${ticket}`, "local-draft");
-  };
-  let discardCurrent: ((current: Generate) => boolean) | undefined;
-  const discardGenerated = () => {
-    const current = discardCurrent;
-    discardCurrent = undefined;
-    if (generate.can(discardSuggestion)) void runtime.runPromiseExit(Effect.flatMap(GenerateMachine, (machine) => machine.send(discardSuggestion, current)));
-  };
-  const bindDiscardGenerated = (button: HTMLButtonElement | null) => {
-    if (!button || !offersDiscard) return;
-    const visit = `${draftRevision}/${model.generation.ticket}/${model.baseline}`;
-    return thinScreenDestination(button, () => {
-      const editor = builderRef.current;
-      const sheet = promptRef.current;
-      const input = sheet?.querySelector("textarea");
-      const steps = sheet?.querySelector("[data-alpha-generated-steps]");
-      if (!editor || !sheet?.contains(button) || !input || !steps) return undefined;
-      const supplied = input.value;
-      const sameDraft = () => {
-        const current = readBuilder();
-        return builderRef.current === editor && draftWords.snapshot() === draft
-          && draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
-      };
-      const samePrompt = () => promptRef.current === sheet && sheet.contains(input) && input.value === supplied;
-      const sameVisit = (current: Generate) => current.describing && current.generation.ticket === model.generation.ticket
-        && current.baseline === model.baseline && current.generation.status === "Loaded";
-      const current = (source: Generate) => sameVisit(source) && source.ending === "Drafted" && source.drafted.length === model.drafted.length
-        && sameDraft() && samePrompt() && sheet.contains(button) && sheet.contains(steps);
-      if (!current(readGeneration())) return undefined;
-      discardCurrent = current;
-      return (anchor) => {
-        const after = readGeneration();
-        return anchor === sheet && sameDraft() && samePrompt() && !steps.isConnected
-          && sameVisit(after) && after.ending === "Discarded" && after.drafted.length === 0;
-      };
-    }, visit, "local-draft");
+      const press = capturePromptPress(button, action);
+      if (!press) return undefined;
+      pendingPromptPress = press;
+      return (anchor) => press.confirmed() && (action.type === "discardGenerated" ? anchor === press.sheet : anchor.contains(press.editor));
+    }, `${draftRevision}/${model.generation.ticket}/${model.baseline}`, "local-draft");
   };
   const keptForReview = (current: Builder) => current.open && draftStamp(current) === draftRevision
     && current.draft.sync === "Kept" && !current.save.offered && !current.save.live;
@@ -629,8 +618,8 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell(cancelReview)}>
         {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
       </ConfirmDialog>
-      <Sheet open={model?.describing ?? false} onOpenChange={changePrompt}>
-        <SheetContent ref={promptRef} title="Describe a workflow"
+      <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open) pressPrompt(closePrompt); }}>
+        <SheetContent ref={promptRef} title="Describe a workflow" withAskAlpha={mayOfferPrompt}
           data-alpha-thin-layer={thinGenerated ? generatedLayer : thinDrafting ? draftingLayer : thinPrompt ? describeLayer : undefined}
           data-alpha-thin-describe={thinGenerated || thinDrafting ? "" : undefined}
           data-screen-withheld={(suggestion && !thinGenerated) || (drafting && !thinDrafting) ? "" : undefined} actions={suggestion ? (
@@ -638,16 +627,19 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
             <Button variant="secondary" disabled={!generate.can(discardSuggestion)}
               data-alpha-thin-control={thinGenerated ? offersDiscard ? describeLayer : "" : undefined}
               data-consequence={offersDiscard ? "none" : undefined}
-              data-screen-observe-only={offersDiscard ? undefined : ""} ref={offersDiscard ? bindDiscardGenerated : undefined}
-              onClick={discardGenerated}>Discard</Button>
+              data-screen-observe-only={offersDiscard ? undefined : ""} data-screen-press-receipt={offersDiscard ? "" : undefined}
+              ref={offersDiscard ? (button) => bindPromptPress(button, discardSuggestion) : undefined}
+              onClick={(event) => pressPrompt(discardSuggestion, event.currentTarget)}>Discard</Button>
             <Button data-screen-withheld="" disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
           </>
         ) : (
           <>
-            {(thinPrompt || drafting) && <SheetClose asChild>
+            {(thinPrompt || drafting) && (
               <Button variant="secondary" data-alpha-thin-control={thinPrompt || thinDrafting ? builderLayer : undefined}
-                ref={drafting ? bindCancelDrafting : (element) => bindDestination(element, builderLayer)}>Cancel</Button>
-            </SheetClose>}
+                data-screen-press-receipt={thinDrafting ? "" : undefined}
+                ref={(button) => drafting ? bindPromptPress(button, closePrompt) : bindDestination(button, builderLayer)}
+                onClick={(event) => pressPrompt(closePrompt, event.currentTarget)}>Cancel</Button>
+            )}
             <Button data-screen-withheld={drafting ? "" : undefined} disabled={!canGenerateNow || prompt.trim() === "" || drafting}
               onClick={() => void runtime.runPromiseExit(describeDraft(prompt))}>Draft workflow</Button>
           </>
