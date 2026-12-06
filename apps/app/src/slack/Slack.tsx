@@ -1272,7 +1272,14 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   if (shown.signIn === "unknown" && shown.accounts.length === 0) {
     return (
       <Screen as="div" title="Slack" leading={backButton(onBack)} className={launcherTop}>
-        <div className="flex justify-center py-8"><Spinner label="Loading Slack" /></div>
+        {shown.unreachable ? (
+          <EmptyState title="Slack unreachable" icon={<Hash />}>
+            <p className="text-sm text-muted-foreground">Could not reach the Alpha agent. Start Alpha or try again.</p>
+            <Button variant="secondary" onClick={() => run(runtime, (d) => d.reload())}>Try again</Button>
+          </EmptyState>
+        ) : (
+          <div className="flex justify-center py-8"><Spinner label="Loading Slack" /></div>
+        )}
       </Screen>
     );
   }

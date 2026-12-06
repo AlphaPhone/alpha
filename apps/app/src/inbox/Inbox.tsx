@@ -35,6 +35,7 @@ import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
 import { shallow, useTimed } from "../runtime/ui.tsx";
+import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import type { Cloud } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { Time } from "../runtime/index.vibe";
@@ -514,8 +515,9 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const drafts = useDrafts(runtime, whole, besideTheLetter);
   const shell = useShell(runtime, shellOf, shallow).state;
   const canvas = useCanvas(runtime, canvasOf, shallow).state;
+  const standalone = useStandaloneAppSurface();
   // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": as v119 45f6bed30 prototype/model.js:6415 drew Inbox's Back only off the launcher.
-  const firstPageBack = shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
+  const firstPageBack = !standalone && shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
   const remote = useRemote(runtime);
   const [selection, setSelection] = useState<string>();
   const [unopenedDraft, setUnopenedDraft] = useState<number>();
