@@ -186,7 +186,10 @@ the sort menu. Core reported that it could not confirm the result. The
 owner restored **Newest first**, and the renderer showed the original order.
 With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
 image and **Cancel crop** returned to the same original preview. Core
-confirmed both actions.
+confirmed both actions. With the same Core and Clock from `1faa737179`,
+Ask Alpha opened **Add city**, filled **Search cities** with `Tokyo`,
+and pressed **Clear**. Core confirmed each step. Clearing restored the
+full catalog in the same picker.
 
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
