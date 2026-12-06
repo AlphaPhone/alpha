@@ -329,7 +329,9 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
     itemFieldRef={currentEditor ? bindItem : undefined} itemToggle={itemToggle} onNext={pending.set}
     nextInputProps={{ ref: currentEditor ? bindNext : undefined, "data-alpha-thin-control": currentEditor ? "" : undefined,
       "data-screen-value-withheld": "", "data-alpha-draft-revision": next.revision,
-    }} onAddItem={onAddItem} addButtonProps={offerAdd ? { ref: bindAdd, "data-alpha-thin-control": "", "data-consequence": "outward" } : undefined} />;
+    }} onAddItem={onAddItem} addButtonProps={{ ref: offerAdd ? bindAdd : undefined, "data-alpha-thin-control": offerAdd ? "" : undefined,
+      "data-screen-observe-only": "", "data-consequence": "outward",
+    }} />;
 });
 
 /**

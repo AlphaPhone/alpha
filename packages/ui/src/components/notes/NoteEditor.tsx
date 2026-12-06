@@ -61,7 +61,11 @@ export type NoteChecklistProps = {
   nextInputProps?: ComponentProps<"input"> & { readonly [name: `data-${string}`]: string | number | undefined };
   /** Adds what is typed as the next item. */
   onAddItem?: () => void;
-  addButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string; "data-consequence"?: "outward" };
+  addButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
+    "data-alpha-thin-control"?: string;
+    "data-screen-observe-only"?: string;
+    "data-consequence"?: "outward";
+  };
 };
 
 const iconButton = cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40");

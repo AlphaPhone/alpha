@@ -186,6 +186,9 @@ Ask Alpha can press Add item after the owner approves the exact pending text
 on that saved checklist. Only the owner’s local review shows the checklist
 title and pending text. The same editor shows one new unticked row and an empty
 New item field. The ordinary writer saves the edit on its own schedule.
+In an embedded Notes editor the generic screen bridge can describe Add item.
+The agent press uses the exact review in the Notes APK. The owner can tap Add
+item in the editor.
 The checklist's More button opens the same Note actions menu as a saved
 text note, with the pending item still in the field. Ask Alpha can describe
 the menu title and press Share note to open the same saved note’s preview.
