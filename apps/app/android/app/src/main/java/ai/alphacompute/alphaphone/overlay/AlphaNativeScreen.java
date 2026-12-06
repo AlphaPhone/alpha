@@ -115,6 +115,11 @@ final class AlphaNativeScreen {
     }
 
     private record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
+        Map.Entry<Control, OfferedAction> measured(Operation operation) {
+            var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
+            return matching.size() == 1 ? matching.getFirst() : null;
+        }
+
         @SuppressWarnings("deprecation")
         static Offer parse(Target target, List<DirectAction> actions, long generation) {
             if (actions == null || actions.isEmpty() || actions.size() > 16) return null;
@@ -312,6 +317,10 @@ final class AlphaNativeScreen {
             if (value == null) {
                 if ("notes".equals(app) && "notes-checklist-draft".equals(layer) && "Turn into text".equals(control.label())) {
                     return "Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.";
+                }
+                if ("notes".equals(app) && "notes-checklist-draft".equals(layer)
+                    && (control.label().startsWith("Check item ") || control.label().startsWith("Uncheck item "))) {
+                    return "Notes\n\nThis changes the item’s checkmark and can save the checklist automatically.";
                 }
                 return "notes".equals(app) && "Done".equals(control.label())
                     ? "Notes\n\nDone closes the editor and can save the current changes."
@@ -573,13 +582,15 @@ final class AlphaNativeScreen {
     String reviewedDraftDetail(Operation operation) {
         Lease offered = lease;
         if (operation == null || offered == null || !hasLease(operation.lease())) return null;
+        var selected = offered.offer().measured(operation);
+        if (selected == null) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
-        Control control = operation.control();
+        Control control = selected.getKey();
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
             return null;
         }
-        OfferedAction action = offered.offer().actions().get(control);
-        return action != null && action.controlId() != null && !action.disabled()
+        OfferedAction action = selected.getValue();
+        return action.controlId() != null && !action.disabled()
             && (operation.value() == null || ThinNotesObservation.acceptsInput(
                 profile, offered.offer().layer(), control.role(), control.label(), operation.value()))
             ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
@@ -595,8 +606,7 @@ final class AlphaNativeScreen {
             return;
         }
         clearLease();
-        var selected = offered.offer().actions().entrySet().stream()
-            .filter(entry -> operation.names(entry.getKey())).findFirst().orElse(null);
+        var selected = offered.offer().measured(operation);
         if (selected == null || selected.getValue().action() == null || selected.getValue().reviewId() != null || selected.getValue().disabled()) {
             reply.accept(false);
             return;

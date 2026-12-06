@@ -180,6 +180,8 @@ pending New item remain as they were. The normal writer keeps the edit.
 An existing checklist Item field can also be replaced with owner approval.
 The screen distinguishes repeated Item labels by their order without giving
 away their text. Filling one preserves its tick, every other row and the pending item.
+Check item and Uncheck item identify the row by its position. An approved toggle
+changes only that item’s tick and the normal writer keeps the change.
 Ask Alpha can press Add item after the owner approves the exact pending text
 on that saved checklist. Only the owner’s local review shows the checklist
 title and pending text. The same editor shows one new unticked row and an empty

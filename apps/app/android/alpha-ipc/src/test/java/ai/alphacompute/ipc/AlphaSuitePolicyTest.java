@@ -2185,6 +2185,21 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Back to notes", "Turn into text", "More", "Done", "Title", "New item", "Add item", "Item", "Item (2)"),
             withRows.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertEquals("outward", ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "field", "Item (2)"));
+        String tick = """
+            {"role":"toggle","label":"Check item 2","id":"c54c40df-7eb4-4cfe-ad11-6095294b63d2","consequence":"destructive"}
+            """.strip();
+        String untick = tick.replace("Check item 2", "Uncheck item 1").replace("b63d2", "b63d3");
+        var ticks = ThinNotesObservation.offer(notes, shape.formatted(String.join(",", tick, untick, item, secondItem)));
+        assertNotNull(ticks);
+        assertEquals(List.of("Check item 2", "Uncheck item 1", "Item", "Item (2)"), ticks.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "toggle", "Check item 2"));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "button", "Check item 2"));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(tick.replace("\"toggle\"", "\"button\""))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(tick + "," + untick.replace("Uncheck item 1", "Check item 2"))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(tick.replace("Check item 2", "Check Private item"))));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(tick)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(tick.replace(",\"consequence\":\"destructive\"", ""))));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "toggle", "Check item 2", "true"));
         assertTrue(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Item (61)", "a".repeat(500)));
         assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Item (2)", "a".repeat(501)));
         assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Item (2)", "One\nTwo"));
