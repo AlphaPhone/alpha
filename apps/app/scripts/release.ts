@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
 import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
@@ -18,6 +18,7 @@ import {
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
 import { Data, Effect, Schema } from "effect";
+import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import type { verify } from "./android.ts";
 import * as Channel from "../gen/release.ts";
 import {
@@ -1710,7 +1711,8 @@ const OS_CERTIFICATES = ["releasekey", "platform", "shared", "media", "networkst
 const AVB_KEYS = ["apex_payload", "avb"] as const;
 const KEY_ARCHIVE = new Set(["fingerprints.json", "avb_pkmd.bin", ...OS_CERTIFICATES.flatMap((name) => [`${name}.pk8.enc`, `${name}.x509.pem`]),
   ...AVB_KEYS.flatMap((name) => [`${name}.avbpubkey`, `${name}.pem.enc`, `${name}.pub.pem`])]);
-const CUSTODY_SECRETS = ["ALPHA_OS_RELEASE_KEYS_PART1_B64", "ALPHA_OS_RELEASE_KEYS_PART2_B64", "ALPHA_OS_RELEASE_KEYS_PASSPHRASE", "ALPHA_APP_RELEASE_KEYSTORE_B64", KEYSTORE_PASSWORD] as const;
+const MODULE_SECRETS = ["ALPHA_OS_MODULE_KEYS_PART1_B64", "ALPHA_OS_MODULE_KEYS_PART2_B64", "ALPHA_OS_MODULE_KEYS_PASSPHRASE"] as const;
+const CUSTODY_SECRETS = ["ALPHA_OS_RELEASE_KEYS_PART1_B64", "ALPHA_OS_RELEASE_KEYS_PART2_B64", "ALPHA_OS_RELEASE_KEYS_PASSPHRASE", "ALPHA_APP_RELEASE_KEYSTORE_B64", KEYSTORE_PASSWORD, ...MODULE_SECRETS] as const;
 const KEYSTORE_ALIAS = "alpha-release";
 
 /** The identities Alpha enrolled: the expected digests, the app signer, each key's size, and the directory of committed public identities. */
@@ -1726,11 +1728,20 @@ const enrolledKeys = (): Enrolled => {
   const expected = JSON.parse(readFileSync(join(app, "aosp/signing/os-custody-expected.json"), "utf8")) as {
     readonly schemaVersion?: number; readonly osCertificateSha256: Record<string, string>; readonly avbPublicKeySha256: string; readonly appSignerSha256: string;
   };
-  const manifest = JSON.parse(readFileSync(join(app, "aosp/signing/alpha-key-manifest.json"), "utf8")) as { readonly keys: readonly { readonly name: string; readonly bits: number }[] };
+  const sourceCertificates = new Set(keyManifest.keys.flatMap((key) => (key.apkSources ?? []).map((input) => input.certificateSha256)));
   if (expected.schemaVersion !== 1 || Object.keys(expected.osCertificateSha256).length !== OS_CERTIFICATES.length || expected.appSignerSha256 !== reviewedSigner())
     throw new ReleaseRefused({ message: "the custody record does not match Alpha's enrolled keys" });
-  return { certificates: expected.osCertificateSha256, avbSha256: expected.avbPublicKeySha256, appSigner: expected.appSignerSha256,
-    bits: Object.fromEntries(manifest.keys.map((key) => [key.name, key.bits])), publicDirectory: join(app, "aosp/signing/public") };
+  const certificates = { ...expected.osCertificateSha256 };
+  for (const key of keyManifest.keys) {
+    if (key.kind !== "x509-pk8" || key.name === "alphaphone_app" || OS_CERTIFICATES.some((name) => key.name === name)) continue;
+    if (!/^[a-z][a-z0-9_]*$/.test(key.name) || Object.hasOwn(certificates, key.name) || key.bits !== 4096 || !key.certificateSha256 || !HEX.test(key.certificateSha256) || sourceCertificates.has(key.certificateSha256)) {
+      return refuse("invalid module APK key enrollment");
+    }
+    certificates[key.name] = key.certificateSha256;
+  }
+  if (Object.keys(certificates).length + AVB_KEYS.length + 1 !== Channel.custodyKeys) return refuse("incomplete OS certificate enrollment");
+  return { certificates, avbSha256: expected.avbPublicKeySha256, appSigner: expected.appSignerSha256,
+    bits: Object.fromEntries(keyManifest.keys.map((key) => [key.name, key.bits])), publicDirectory: join(app, "aosp/signing/public") };
 };
 
 const refuse = (what: string): never => { throw new ReleaseRefused({ message: `release custody: ${what}` }); };
@@ -1742,22 +1753,37 @@ const openssl = (args: readonly string[], input?: Uint8Array, password?: string)
 });
 
 /** The key archive's files, each named once, regular and small; anything else refuses it. */
-function keyArchive(compressed: Buffer, remember?: (bytes: Buffer) => void) {
+function keyArchive(compressed: Buffer, remember?: (bytes: Buffer) => void, expected = KEY_ARCHIVE) {
   const bytes = gunzipSync(compressed, { maxOutputLength: 512 * 1024 });
   remember?.(bytes);
   const files = new Map<string, Buffer>();
+  const moduleArchive = expected !== KEY_ARCHIVE;
+  let ended = false;
   for (let at = 0; at + 512 <= bytes.length;) {
     const header = bytes.subarray(at, at + 512);
-    if (header.every((byte) => byte === 0)) break;
+    if (header.every((byte) => byte === 0)) {
+      ended = true;
+      if (moduleArchive && (bytes.length % 512 !== 0 || bytes.length - at < 1024 || !bytes.subarray(at).every((byte) => byte === 0))) {
+        refuse("the module key archive has an invalid terminator");
+      }
+      break;
+    }
     const field = (from: number, to: number) => header.subarray(from, to).toString("utf8").replace(/\0.*$/s, "").trim();
     const [name, size, type] = [field(0, 100), Number.parseInt(field(124, 136) || "0", 8), String.fromCharCode(header[156] ?? 0)];
     const body = bytes.subarray(at + 512, at + 512 + size);
     at += 512 + Math.ceil(size / 512) * 512;
-    if (type === "x" || type === "g") continue;
-    if (!KEY_ARCHIVE.has(name) || files.has(name) || (type !== "0" && type !== "\0") || size <= 0 || size > 32 * 1024 || body.length !== size) refuse(`the key archive holds an unexpected entry ${name}`);
+    if (!moduleArchive && (type === "x" || type === "g")) continue;
+    if (moduleArchive) {
+      const checksum = header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte), 0);
+      if (checksum !== Number.parseInt(field(148, 156), 8) || name.includes("/") || field(345, 500) !== "" || field(157, 257) !== "") {
+        refuse("the module key archive must contain only valid flat regular files");
+      }
+    }
+    if (!expected.has(name) || files.has(name) || (type !== "0" && type !== "\0") || size <= 0 || size > 32 * 1024 || body.length !== size) refuse(`the key archive holds an unexpected entry ${name}`);
     files.set(name, body);
   }
-  if (files.size !== KEY_ARCHIVE.size) refuse("the key archive lacks an entry");
+  if (moduleArchive && !ended) refuse("the module key archive lacks its terminator");
+  if (files.size !== expected.size) refuse("the key archive lacks an entry");
   return files;
 }
 
@@ -1766,6 +1792,23 @@ const decoded = (text: string) => {
   if (text.length === 0 || text.length > 48 * 1024 || bytes.toString("base64").replace(/=+$/, "") !== text.replace(/\s+/g, "").replace(/=+$/, "")) refuse("a secret is not base64");
   return bytes;
 };
+
+function modulePacket(secrets: CustodyInput["secrets"], enrolled: Enrolled) {
+  const names = Object.keys(enrolled.certificates).filter((name) => !OS_CERTIFICATES.some((base) => name === base));
+  if (names.length + OS_CERTIFICATES.length + AVB_KEYS.length + 1 !== Channel.custodyKeys) return refuse("incomplete module APK key enrollment");
+  const [part1, part2, password] = MODULE_SECRETS;
+  const passphrase = secrets[password];
+  if (!passphrase) return refuse("the module APK key password is missing");
+  const expected = new Set(names.map((name) => `${name}.pk8.enc`));
+  const files = keyArchive(Buffer.concat([decoded(secrets[part1] ?? ""), decoded(secrets[part2] ?? "")]), undefined, expected);
+  return { names, files, passphrase };
+}
+
+function modulePrivateKey(packet: ReturnType<typeof modulePacket>, name: string) {
+  const encrypted = packet.files.get(`${name}.pk8.enc`) ?? refuse(`the module key archive lacks ${name}`);
+  const pem = openssl(["pkcs8", "-inform", "DER", "-passin", "env:ALPHA_PROOF_PASSWORD"], encrypted, packet.passphrase);
+  try { return createPrivateKey(pem); } finally { pem.fill(0); }
+}
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 const resolutionFingerprint = (fingerprint: string) => OS_FINGERPRINT.test(fingerprint) && fingerprint.endsWith(":user/release-keys");
@@ -1919,6 +1962,14 @@ export function custodyProof({ secrets, enrolled, scratch }: CustodyInput) {
       keys.push({ name, publicKey: identity.publicKey, enrolled: paired && entry?.kind === "x509-pk8" && identity.sha256 === enrolled.certificates[name]
         && identity.sha256 === entry.certificateSha256 && identityOf(committed(`${name}.x509.pem`)).sha256 === identity.sha256 });
     }
+    const modules = modulePacket(secrets, enrolled);
+    for (const name of modules.names) {
+      const certificate = new X509Certificate(committed(`${name}.x509.pem`));
+      const privateKey = modulePrivateKey(modules, name);
+      const publicKey = certificate.publicKey.export({ format: "der", type: "spki" });
+      keys.push({ name, publicKey, enrolled: certificate.checkPrivateKey(privateKey) && privateKey.asymmetricKeyType === "rsa"
+        && privateKey.asymmetricKeyDetails?.modulusLength === enrolled.bits[name] && sha256(certificate.raw) === enrolled.certificates[name] });
+    }
     for (const name of AVB_KEYS) {
       const publicKey = openssl(["pkey", "-pubin", "-outform", "DER"], files.get(`${name}.pub.pem`));
       const metadata = avbMetadata(publicKey, enrolled.bits[name] ?? 0);
@@ -1977,6 +2028,13 @@ export function withPixelSigningKeys<T>(input: CustodyInput, sign: (directory: s
         finally { der.fill(0); }
       }
       finally { key.fill(0); }
+      keep(`${name}.x509.pem`, readFileSync(join(input.enrolled.publicDirectory, `${name}.x509.pem`)));
+    }
+    const modules = modulePacket(input.secrets, input.enrolled);
+    for (const name of modules.names) {
+      const privateKey = modulePrivateKey(modules, name);
+      const der = privateKey.export({ type: "pkcs8", format: "der" });
+      try { keep(`${name}.pk8`, der); } finally { der.fill(0); }
       keep(`${name}.x509.pem`, readFileSync(join(input.enrolled.publicDirectory, `${name}.x509.pem`)));
     }
     for (const name of AVB_KEYS) {
@@ -2090,7 +2148,7 @@ function requirePixelSigningHost(scratch: string) {
 export function pixelSigningRequest(file: string) {
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
-    || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest"].some((field) => Object.hasOwn(request, field))
+    || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
     || !("targetFiles" in request) || typeof request.targetFiles !== "string" || !("out" in request) || typeof request.out !== "string"
     || !("targetFilesSha256" in request) || typeof request.targetFilesSha256 !== "string" || !HEX.test(request.targetFilesSha256)) {
     throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
