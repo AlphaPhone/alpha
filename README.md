@@ -196,6 +196,10 @@ All 18 companion debug APKs built again at `c0f71464e4`. The downloaded
 packages matched the build manifest for version, byte length, SHA-256,
 package ID and signing certificate. This build includes Maps directions
 resizing, Workflows step input editing and Notes voice playback.
+All 18 matching lab-signed APKs reached their own foreground activity on
+Android 35 with their installed APK digests verified. Five cold launches
+outlasted Android's start command and were verified on a second launch.
+Notes required a lab-only downgrade from an earlier debug package.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
