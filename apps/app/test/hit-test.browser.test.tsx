@@ -2085,7 +2085,7 @@ describe("Browser hit-test", () => {
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
   it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     await page.viewport(390, 844);
-    const phone = { ...scene(), phone: true, image: true };
+    const phone = { ...scene(), phone: true, image: true, now: 1_700_000_400_000 };
     phone.telephony.callStateKnown = false;
     const caller = "Private voicemail caller";
     const transcript = "Private fixture transcript";
@@ -2156,7 +2156,8 @@ describe("Browser hit-test", () => {
     expect([phone.telephony.dialed, phone.telephony.placed]).toEqual([[], []]);
 
     // spec/app/phone/voicemail.md, "Story: Listen to a voicemail"
-    await page.getByRole("tab", { name: "Voicemail", exact: true }).click();
+    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.front && state.voicemail);
+    await page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u }).click();
     const voicemailRow = page.getByRole("button", { name: /^Voicemail from Private voicemail caller,/u });
     await voicemailRow.click();
     const voicemail = page.getByRole("region", { name: "Open voicemail", exact: true });
