@@ -187,6 +187,12 @@ the visible **Install Play services** owner control. **Press Back** in
 the same conversation returned to the Settings hub and Core showed
 **Done.**
 
+With signed Core and native Settings from `b9a90acb16`, Ask Alpha
+described the open **Preview: Focus Mode** and its visible **Cancel**
+control. **Press Cancel** in the same conversation returned **Done.**
+The preview closed in Phone Use and the Android Do Not Disturb and
+screen timeout values stayed at baseline.
+
 All 18 companion APKs built from `3d3f22a0b9` passed signature and manifest
 checks. In the isolated Android 35 lab, each installed APK matched its
 lab-signed copy and its activity rendered the expected app in the foreground.
