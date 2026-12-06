@@ -166,6 +166,12 @@ Night** changed the local palette and Core showed **Done.** The selected
 card appeared in the same view, and the Settings hub still showed **Tokyo
 Night** after restarting Settings.
 
+With signed Core from `cb5ab3a5c1` and native Settings from `354a9088e5`,
+Ask Alpha named both visible Notification switches and all three routing
+choices. **Press Smart bundles** returned **Done.** The switch changed
+from on to off and remained off after restarting Settings. Notification
+summaries stayed on.
+
 All 18 companion APKs built from `3d3f22a0b9` passed signature and manifest
 checks. In the isolated Android 35 lab, each installed APK matched its
 lab-signed copy and its activity rendered the expected app in the foreground.
@@ -208,6 +214,11 @@ All 18 matching lab-signed APKs reached their own foreground activity on
 Android 35 with their installed APK digests verified. Five cold launches
 outlasted Android's start command and were verified on a second launch.
 Notes required a lab-only downgrade from an earlier debug package.
+At `cb5ab3a5c1`, all 18 companion packages, Core and Launcher were
+rebuilt. Local verification matched the package IDs, versions, file
+sizes and digests to the build outputs and verified the debug
+signatures. Core and Launcher included the native Notifications screen
+support.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
