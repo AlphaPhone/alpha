@@ -192,6 +192,10 @@ All 18 lab-signed copies reached their own foreground activity on Android
 35 with verified installed digests. Notes required a lab-only version
 downgrade from the earlier debug package. Files reached the foreground on
 its second launch after the first timed out.
+All 18 companion debug APKs built again at `c0f71464e4`. The downloaded
+packages matched the build manifest for version, byte length, SHA-256,
+package ID and signing certificate. This build includes Maps directions
+resizing, Workflows step input editing and Notes voice playback.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
