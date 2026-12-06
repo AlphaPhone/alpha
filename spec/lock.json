@@ -6147,43 +6147,43 @@
     },
     "spec/app/calendar/actions.md": {
       "@document": [
-        "85f5b340e711"
+        "61ce2af06c63"
       ],
       "## Story: Let the agent change my phone's calendar only through my reviews": [
         "699f4357168d"
       ],
       "Story: Let the agent change my phone's calendar only through my reviews / One action at a time, with the screen it is bound to and what the phone's review answered": [
-        "2f4ce7bee6cd",
-        "d328892cf324"
+        "e7fabcbfd93c",
+        "ae710e47622c"
       ],
       "Story: Let the agent change my phone's calendar only through my reviews / The screen an action is bound to is set only between actions": [
         "d9dce8c32a17",
         "488397dec136",
-        "515ce5d997fb"
+        "c33eceb592a5"
       ],
       "Story: Let the agent change my phone's calendar only through my reviews / There is no direct path: the only way in is the owner's card on the bound screen": [
         "e3b0c44298fc",
         "de82de0f1de0",
-        "515ce5d997fb"
+        "c33eceb592a5"
       ],
       "Story: Let the agent change my phone's calendar only through my reviews / The next event the owner shared answers the message that asked for it": [
-        "bf1b338edb2c",
+        "aaccb3ac1857",
         "a57eeb5dd5e3"
       ],
-      "Story: Let the agent change my phone's calendar only through my reviews / Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review": [
+      "Story: Let the agent change my phone's calendar only through my reviews / Creating on the phone asks Android for access first; a refusal fails before the phone's review": [
         "d83a9c951189",
         "6576caa0a152",
-        "515ce5d997fb"
+        "c33eceb592a5"
       ],
       "Story: Let the agent change my phone's calendar only through my reviews / The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing": [
         "e3b0c44298fc",
         "66752bf96c1a",
-        "515ce5d997fb"
+        "c33eceb592a5"
       ],
       "Story: Let the agent change my phone's calendar only through my reviews / A deletion is only held, and what the agent is told is unknown while Undo can still win": [
         "e3b0c44298fc",
         "5e34dc0b5d47",
-        "515ce5d997fb"
+        "c33eceb592a5"
       ]
     },
     "spec/app/calendar/agent.md": {
@@ -7306,10 +7306,10 @@
         "e3fe528ea726"
       ],
       "## Story: Hear what is on my days, and change the event I pointed at, without a card": [
-        "74f678552bd0"
+        "eecbaba45374"
       ],
       "Story: Hear what is on my days, and change the event I pointed at, without a card / The days the owner asked about are read from the calendars Calendar shows, with titles and times alone": [
-        "deed4868747b",
+        "6b136c7a5879",
         "e3de6a8e2821"
       ],
       "Story: Hear what is on my days, and change the event I pointed at, without a card / A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not": [
