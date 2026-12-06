@@ -20,7 +20,7 @@ import org.json.JSONObject;
  *
  * <p>On 8 GB-tier devices (such as Pixel 10a) or when available memory is low, this bridge
  * invokes the caller's local LLM eviction hook before starting {@code VmTerminalApp} so
- * resident Gemma weights are released prior to crosvm guest RAM allocation.
+ * resident local model weights are released prior to crosvm guest RAM allocation.
  */
 public final class AvfTerminalBridge {
     public static final String TERMINAL_PACKAGE = "com.android.virtualization.terminal";
@@ -107,7 +107,7 @@ public final class AvfTerminalBridge {
                 : (nonProtectedVmSupported || kvmDevicePresent || avfFeatureSupported) ? "AVF" : "No AVF";
             return switch (availability) {
                 case READY -> requiresLocalLlmEviction
-                    ? hypervisor + " - Evicts local Gemma before VM start"
+                    ? hypervisor + " - Evicts local model before VM start"
                     : hypervisor + " - Debian terminal ready";
                 case NEEDS_ENABLE_IN_DEVELOPER_OPTIONS ->
                     hypervisor + " - Enable Linux development environment";

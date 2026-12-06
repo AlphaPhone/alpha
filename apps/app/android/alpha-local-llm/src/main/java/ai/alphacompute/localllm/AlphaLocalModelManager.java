@@ -44,9 +44,6 @@ public final class AlphaLocalModelManager {
     /** Rejection code returned when a large model download is attempted on a metered cellular link without opt-in. */
     public static final String ERROR_METERED_NETWORK = "METERED_NETWORK_REQUIRED";
     public static final long CONSTRAINED_RAM_CEILING_MB = 9_216L;
-    public static final long UI_HIDDEN_HEADROOM_FLOOR_MB = 2_560L;
-    public static final long RUNNING_MODERATE_HEADROOM_FLOOR_MB = 2_048L;
-    private static final int TRIM_LEVEL_RUNNING_MODERATE = 5;
     private static final int TRIM_LEVEL_RUNNING_LOW = 10;
     private static final int TRIM_LEVEL_RUNNING_CRITICAL = 15;
 
@@ -138,7 +135,7 @@ public final class AlphaLocalModelManager {
     private final Set<ProgressListener> progressListeners = new CopyOnWriteArraySet<>();
     private final Object stateLock = new Object();
 
-    private volatile Runnable memoryReleaseHook;
+    private volatile BooleanSupplier memoryReleaseHook;
     private volatile String lastEvictionReason;
     private volatile long lastEvictionAtMs;
     private String mode = "cloud";
@@ -186,8 +183,11 @@ public final class AlphaLocalModelManager {
         adoptPreStagedModels();
     }
 
-    /** Registers a callback invoked when memory pressure or model removal must release native state. */
-    public void setMemoryReleaseHook(Runnable hook) {
+    /**
+     * Registers a callback invoked when memory pressure or model removal must release native state;
+     * it answers whether any native model context was resident and has now been freed.
+     */
+    public void setMemoryReleaseHook(BooleanSupplier hook) {
         this.memoryReleaseHook = hook;
     }
 
@@ -698,12 +698,11 @@ public final class AlphaLocalModelManager {
 
     /**
      * Proactively evicts resident local model weights prior to launching a heavy external workload
-     * such as the AVF Debian Linux Terminal on an 8 GB device.
+     * such as the AVF Debian Linux Terminal on an 8 GB device, answering whether any were resident.
      */
     public boolean evictForWorkload(String reason) {
         String normalized = (reason == null || reason.isBlank()) ? "external_workload" : reason.trim();
-        evictWeights(normalized);
-        return true;
+        return evictWeights(normalized);
     }
 
     /** Handles Android {@code onTrimMemory(int)} callbacks by releasing native model weights under pressure. */
@@ -726,27 +725,11 @@ public final class AlphaLocalModelManager {
         if (level == TRIM_LEVEL_RUNNING_LOW) {
             return "trim_running_low";
         }
-        long totalRamMb = metricsProvider.totalRamMb();
-        long availableRamMb = metricsProvider.availableRamMb();
-        boolean lowMemory = metricsProvider.isLowMemory();
-        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            if (totalRamMb > 0L && totalRamMb <= CONSTRAINED_RAM_CEILING_MB) {
-                return "trim_ui_hidden_constrained_ram";
-            }
-            if (lowMemory || (availableRamMb >= 0L && availableRamMb < UI_HIDDEN_HEADROOM_FLOOR_MB)) {
-                return "trim_ui_hidden_low_headroom";
-            }
-            return null;
-        }
-        if (level == TRIM_LEVEL_RUNNING_MODERATE
-            && (lowMemory || (availableRamMb >= 0L && availableRamMb < RUNNING_MODERATE_HEADROOM_FLOOR_MB))) {
-            return "trim_running_moderate_low_ram";
-        }
         return null;
     }
 
-    private void evictWeights(String reason) {
-        triggerMemoryRelease();
+    private boolean evictWeights(String reason) {
+        boolean released = triggerMemoryRelease();
         lastEvictionReason = reason;
         lastEvictionAtMs = System.currentTimeMillis();
         synchronized (stateLock) {
@@ -754,6 +737,7 @@ public final class AlphaLocalModelManager {
                 activeStatus = "idle";
             }
         }
+        return released;
     }
 
     /** Builds a full status JSON payload for Settings and the resident agent. */
@@ -879,11 +863,9 @@ public final class AlphaLocalModelManager {
         }
     }
 
-    private void triggerMemoryRelease() {
-        Runnable hook = memoryReleaseHook;
-        if (hook != null) {
-            hook.run();
-        }
+    private boolean triggerMemoryRelease() {
+        BooleanSupplier hook = memoryReleaseHook;
+        return hook != null && hook.getAsBoolean();
     }
 
     private void loadState() {

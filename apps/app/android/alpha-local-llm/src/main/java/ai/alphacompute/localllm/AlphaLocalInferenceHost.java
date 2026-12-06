@@ -348,20 +348,24 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
-    /** Cancels in-flight generation and releases both native text and embedding model contexts. */
-    public void unload() {
+    /**
+     * Cancels in-flight generation and releases both native text and embedding model contexts,
+     * answering whether either was resident.
+     */
+    public boolean unload() {
         cancelIdleUnload();
         cancel();
+        boolean textResident;
         TextTurn unloadTurn = new TextTurn(false);
         acquireTextTurn(unloadTurn);
         try {
-            closeContextLocked();
+            textResident = closeContextLocked();
         } finally {
             releaseTextTurn(unloadTurn);
         }
         embeddingLock.lock();
         try {
-            closeEmbeddingContextLocked();
+            return closeEmbeddingContextLocked() || textResident;
         } finally {
             embeddingLock.unlock();
         }
@@ -1068,25 +1072,25 @@ public final class AlphaLocalInferenceHost {
         activeStreamMtp = false;
     }
 
-    private void closeContextLocked() {
+    private boolean closeContextLocked() {
         closeStreamLocked();
         long handle = textContextHandle;
         textContextHandle = 0L;
         loadedBundleDir = null;
         loadedModelId = null;
-        if (handle != 0L) {
-            engine.closeContext(handle);
-        }
+        if (handle == 0L) return false;
+        engine.closeContext(handle);
+        return true;
     }
 
-    private void closeEmbeddingContextLocked() {
+    private boolean closeEmbeddingContextLocked() {
         long handle = embeddingContextHandle;
         embeddingContextHandle = 0L;
         loadedEmbeddingBundleDir = null;
         loadedEmbeddingModelId = null;
-        if (handle != 0L) {
-            engine.closeContext(handle);
-        }
+        if (handle == 0L) return false;
+        engine.closeContext(handle);
+        return true;
     }
 
     private String resolveDrafterPath(AlphaLocalLlmCatalog.ModelEntry entry) {

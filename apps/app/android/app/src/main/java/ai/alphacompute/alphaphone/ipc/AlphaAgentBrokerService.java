@@ -92,7 +92,7 @@ public final class AlphaAgentBrokerService extends Service {
                         .put("reason", "avf_terminal_launch")
                         .toString();
                 } catch (JSONException impossible) {
-                    return "{\"ok\":true,\"evicted\":true}";
+                    return "{\"ok\":true,\"evicted\":" + evicted + "}";
                 }
             }
             if (!policy.isLifecycleCommandAllowed(callingPkg)) {

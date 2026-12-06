@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -11,12 +13,19 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: MessagesStore
+    private var isActivityResumed by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -29,13 +38,21 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
         store = MessagesStore(smsProvider = AndroidSmsSystemProvider(applicationContext))
         store.refreshFromSystemTelephony()
         handleIntent(intent)
 
         setContent {
             AlphaAppTheme {
-                val uiState = store.uiState.collectAsState().value
+                val uiState by store.uiState.collectAsState()
+                val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
 
                 BackHandler(enabled = uiState.activeThreadId != null) {
                     store.closeThread()
@@ -87,16 +104,30 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        contextPublisher.connect()
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         store.refreshFromSystemTelephony()
     }
 
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
+    }
+
     override fun onStop() {
+        contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        contextPublisher.close()
+        super.onDestroy()
     }
 
     override fun currentScreen() = store.uiState.value
@@ -105,6 +136,10 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            MessagesAgentOpenHandler.apply(store, verified)
+            return
+        }
         if (intent.action == Intent.ACTION_SENDTO || intent.action == Intent.ACTION_SEND) {
             val number = intent.data?.schemeSpecificPart?.trim().orEmpty()
             val draftBody = intent.getStringExtra("sms_body")

@@ -1,7 +1,13 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -438,5 +444,110 @@ class PhoneStore(
                 },
             )
         }
+    }
+}
+
+object PhoneContextBuilder {
+    private fun looksLikePhoneNumber(value: String): Boolean =
+        value.count { it.isDigit() } >= 7
+
+    fun fromState(state: PhoneUiState): ForegroundContextSnapshot {
+        val activeCall = state.activeCall
+        if (activeCall != null) {
+            val safeCallerLabel = activeCall.displayName
+                .trim()
+                .takeIf { it.isNotEmpty() && !looksLikePhoneNumber(it) && it != activeCall.phoneNumber.trim() }
+                ?: "Active call"
+            return ForegroundContextSnapshot(
+                view = "phone",
+                route = "/phone/call",
+                screen = "active_call",
+                summary = safeCallerLabel,
+                sensitive = true,
+                metadata = mapOf(
+                    "muted" to activeCall.isMuted.toString(),
+                    "speaker" to activeCall.isSpeakerOn.toString(),
+                ),
+            )
+        }
+        val selectedContact = state.selectedContact
+        if (selectedContact != null) {
+            val safeContactName = selectedContact.name
+                .trim()
+                .takeIf { it.isNotEmpty() && !looksLikePhoneNumber(it) }
+                ?: "Contact"
+            return ForegroundContextSnapshot(
+                view = "phone",
+                route = "/phone/contacts/${selectedContact.id}",
+                screen = "contact_detail",
+                focusedEntityId = selectedContact.id,
+                summary = safeContactName,
+                sensitive = false,
+                metadata = mapOf(
+                    "favorite" to selectedContact.isFavorite.toString(),
+                ),
+            )
+        }
+        val tabKey = state.selectedTab.name.lowercase(Locale.ROOT)
+        return ForegroundContextSnapshot(
+            view = "phone",
+            route = "/phone/$tabKey",
+            screen = tabKey,
+            summary = "Phone ${state.selectedTab.label}",
+            sensitive = false,
+            metadata = mapOf(
+                "tab" to tabKey,
+                "contactCount" to state.contacts.size.toString(),
+                "recentCount" to state.recents.size.toString(),
+            ),
+        )
+    }
+}
+
+object PhoneAgentOpenHandler {
+    fun apply(store: PhoneStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "phone")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
+        val tabCandidate = when (firstLower) {
+            "recents", "contacts", "keypad" -> firstLower
+            else -> target.queryOrPayload("tab")
+        }
+        if (!tabCandidate.isNullOrBlank()) {
+            store.selectTabByName(tabCandidate)
+        }
+        val dialNumber = when {
+            firstLower == "dial" -> target.secondSegment() ?: target.queryOrPayload("number", "phone", "phoneNumber")
+            else -> target.queryOrPayload("number", "phone", "phoneNumber")
+        }
+        if (!dialNumber.isNullOrBlank()) {
+            store.prefillDialFromIntent(dialNumber)
+            verified.reply(true, """{"view":"phone","action":"dial_prefill"}""", null)
+            return true
+        }
+        val contactId = when {
+            firstLower == "contact" || firstLower == "contacts" -> target.secondSegment()
+            else -> target.queryOrPayload("contactId")
+        }
+        if (!contactId.isNullOrBlank()) {
+            val contact = store.uiState.value.contacts.firstOrNull { it.id == contactId }
+            if (contact == null) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            store.selectTab(PhoneTab.CONTACTS)
+            store.openContactDetail(contact)
+            verified.reply(true, """{"view":"phone","contactId":"${BinderJsonCodec.escape(contactId)}"}""", null)
+            return true
+        }
+        val search = target.queryOrPayload("search", "q")
+        if (!search.isNullOrBlank()) {
+            store.updateSearch(search)
+        }
+        verified.reply(true, """{"view":"phone"}""", null)
+        return true
     }
 }

@@ -1,5 +1,11 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -358,5 +364,102 @@ class MessagesStore(
         if (userInitiatedSend && initialMessage.isNotBlank()) {
             sendMessage(explicitBody = initialMessage, userInitiatedTap = true)
         }
+    }
+}
+
+object MessagesContextBuilder {
+    private fun looksLikePhoneNumber(value: String): Boolean =
+        value.count { it.isDigit() } >= 7
+
+    fun fromState(state: MessagesUiState): ForegroundContextSnapshot {
+        val thread = state.activeThread
+        return if (thread != null) {
+            val isOtp = MessagesOrganizer.looksLikeSensitiveOtp(thread)
+            val safeSender = thread.senderName
+                .trim()
+                .takeIf { it.isNotEmpty() && !looksLikePhoneNumber(it) && it != thread.phoneNumber.trim() }
+                ?: "Conversation"
+            ForegroundContextSnapshot(
+                view = "messages",
+                route = if (isOtp) "/messages/thread/redacted" else "/messages/thread/${thread.id}",
+                screen = "thread",
+                focusedEntityId = if (isOtp) null else thread.id,
+                summary = if (isOtp) {
+                    "Verification thread (redacted)"
+                } else {
+                    safeSender
+                },
+                sensitive = isOtp,
+                metadata = mapOf(
+                    "transport" to thread.transport.label,
+                    "messageCount" to thread.messages.size.toString(),
+                    "redacted" to isOtp.toString(),
+                ),
+            )
+        } else {
+            val unread = MessagesOrganizer.totalUnreadCount(state.threads)
+            ForegroundContextSnapshot(
+                view = "messages",
+                route = "/messages",
+                screen = "inbox",
+                summary = "${state.threads.size} conversations, $unread unread",
+                sensitive = false,
+                metadata = mapOf(
+                    "threadCount" to state.threads.size.toString(),
+                    "unreadCount" to unread.toString(),
+                ),
+            )
+        }
+    }
+}
+
+object MessagesAgentOpenHandler {
+    fun apply(store: MessagesStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "messages")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
+        val explicitThreadId = when {
+            firstLower == "thread" -> target.secondSegment()
+            else -> target.queryOrPayload("threadId", "id")
+        }
+        if (!explicitThreadId.isNullOrBlank()) {
+            val exists = store.uiState.value.threads.any { it.id == explicitThreadId }
+            if (!exists) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            store.openThread(explicitThreadId)
+            val draftBody = target.queryOrPayload("body", "draft", "text")
+            if (!draftBody.isNullOrBlank()) {
+                store.updateComposer(draftBody)
+            }
+            verified.reply(true, """{"view":"messages","threadId":"${BinderJsonCodec.escape(explicitThreadId)}"}""", null)
+            return true
+        }
+        val recipientPhone = target.queryOrPayload("to", "phone", "phoneNumber")
+        if (!recipientPhone.isNullOrBlank()) {
+            val recipientName = target.queryOrPayload("name", "recipient") ?: recipientPhone
+            val draftBody = target.queryOrPayload("body", "draft", "text").orEmpty()
+            store.startOrOpenChat(
+                recipientName = recipientName,
+                phoneNumber = recipientPhone,
+                initialMessage = draftBody,
+                userInitiatedSend = false,
+            )
+            verified.reply(true, """{"view":"messages","action":"compose"}""", null)
+            return true
+        }
+        val search = target.queryOrPayload("search", "q")
+        if (!search.isNullOrBlank()) {
+            store.closeThread()
+            store.updateSearch(search)
+        } else if (firstLower == "inbox") {
+            store.closeThread()
+        }
+        verified.reply(true, """{"view":"messages"}""", null)
+        return true
     }
 }
