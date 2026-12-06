@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.os.overlay.model.ActiveAppContext
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.os.UserManager
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -29,20 +31,41 @@ interface OverlayChatTransport {
         activeContext: ActiveAppContext? = null,
         sharedAttachments: List<String> = emptyList(),
         nextSnapId: Int = 1,
-        timeoutMs: Long = AlphaOverlayAgentClient.CHAT_TIMEOUT_MS,
+        timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome
+}
+
+/** Transport seam for live Phone Use HUD control state and notification digest reads. */
+interface OverlayHudTransport {
+    suspend fun fetchControlState(
+        timeoutMs: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS,
+    ): AlphaOverlayBrokerProtocol.BrokerControlSnapshot?
+
+    suspend fun sendControlStop(
+        reason: String = AlphaOverlayBrokerProtocol.DEFAULT_STOP_REASON,
+        timeoutMs: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS,
+    ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome
+
+    suspend fun sendControlResume(
+        timeoutMs: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS,
+    ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome
+
+    suspend fun fetchNotificationsFeed(
+        limit: Int = AlphaOverlayBrokerProtocol.DEFAULT_NOTIFICATIONS_LIMIT,
+        timeoutMs: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS,
+    ): AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome
 }
 
 /**
  * Live Binder IPC client for `ai.alphacompute.ipc.ACTION_AGENT_BROKER` (`IAlphaAgentBroker`).
  *
  * Implements wire-exact `IAlphaAgentBroker.request(...)` + `IAlphaRequestCallback` Binder
- * transaction framing for `/api/chat`, `/api/alpha/control/{state,stop}`,
- * `/api/alpha-control/interrupt`, and `/api/alpha/notifications/status`.
+ * transaction framing for `/api/chat`, `/api/alpha/control/{state,lease,stop}`,
+ * and read-only `/api/notifications`.
  */
 class AlphaOverlayAgentClient(
     context: Context,
-) : OverlayChatTransport {
+) : OverlayChatTransport, OverlayHudTransport {
     private val appContext: Context = context.applicationContext
     private val bound = AtomicBoolean(false)
     @Volatile
@@ -115,42 +138,82 @@ class AlphaOverlayAgentClient(
     }
 
     /** Polls `GET /api/alpha/control/state` over Binder; returns null when broker is absent. */
-    suspend fun fetchControlState(
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    override suspend fun fetchControlState(
+        timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerControlSnapshot? {
         val frame = AlphaOverlayBrokerProtocol.buildControlStateRequest(nextCallId("state"))
         val response = executeRequest(frame, timeoutMs) ?: return null
-        if (response.status !in 200..299 || response.bodyUtf8.isBlank()) return null
+        if (response.errorCode != null || response.status !in 200..299 || response.bodyUtf8.isBlank()) return null
         return AlphaOverlayBrokerProtocol.parseControlStateResponse(response.bodyUtf8)
     }
 
     /**
-     * Dispatches instant kill-switch stop over Binder (`/api/alpha/control/stop` and
-     * `/api/alpha-control/interrupt`). Returns true when the resident broker acknowledged stop.
+     * Dispatches instant kill-switch stop over Binder (`POST /api/alpha/control/stop`).
+     * Returns an honest outcome with the updated control snapshot when accepted.
      */
-    suspend fun sendControlStop(
-        reason: String = AlphaOverlayBrokerProtocol.DEFAULT_STOP_REASON,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): Boolean {
+    override suspend fun sendControlStop(
+        reason: String,
+        timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome {
+        if (remoteBroker == null) {
+            return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
+                "Alpha Core is not connected.",
+            )
+        }
         val stopFrame = AlphaOverlayBrokerProtocol.buildControlStopRequest(nextCallId("stop"), reason)
-        val stopResult = executeRequest(stopFrame, timeoutMs)
-
-        val interruptFrame = AlphaOverlayBrokerProtocol.buildControlInterruptRequest(nextCallId("int"), reason)
-        val interruptResult = executeRequest(interruptFrame, timeoutMs)
-
-        return (stopResult?.status in 200..299) || (interruptResult?.status in 200..299)
+        val response = executeRequest(stopFrame, timeoutMs)
+            ?: return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
+                "Alpha Core did not acknowledge Stop before timing out.",
+            )
+        if (response.errorCode != null) {
+            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
+                ?: "Alpha Core rejected Stop (${response.errorCode})."
+            return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(response.status, detail)
+        }
+        if (response.status !in 200..299) {
+            return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(
+                response.status,
+                "Alpha Core returned HTTP ${response.status} for Stop.",
+            )
+        }
+        val snapshot = response.bodyUtf8
+            .takeIf { it.isNotBlank() }
+            ?.let { AlphaOverlayBrokerProtocol.parseControlStateResponse(it) }
+        return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(snapshot)
     }
 
     /**
      * Dispatches owner resume-after-takeover over Binder (`POST /api/alpha/control/lease` with
-     * `resumeTakeover=true`). Returns true only when the resident agent accepted resume.
+     * `{"resumeTakeover":true}`). Returns Accepted only when the resident agent accepted resume.
      */
-    suspend fun sendControlResume(
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): Boolean {
+    override suspend fun sendControlResume(
+        timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome {
+        if (remoteBroker == null) {
+            return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
+                "Alpha Core is not connected. Cannot resume session.",
+            )
+        }
         val frame = AlphaOverlayBrokerProtocol.buildControlResumeRequest(nextCallId("resume"))
-        val response = executeRequest(frame, timeoutMs) ?: return false
-        return response.status in 200..299
+        val response = executeRequest(frame, timeoutMs)
+            ?: return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
+                "Alpha Core did not respond to Resume before timing out.",
+            )
+        if (response.errorCode != null) {
+            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
+                ?: "Alpha Core rejected Resume (${response.errorCode})."
+            return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(response.status, detail)
+        }
+        if (response.status !in 200..299) {
+            return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(
+                response.status,
+                "Alpha Core could not resume yet (HTTP ${response.status}).",
+            )
+        }
+        val snapshot = response.bodyUtf8
+            .takeIf { it.isNotBlank() }
+            ?.let { AlphaOverlayBrokerProtocol.parseControlStateResponse(it) }
+        return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(snapshot)
     }
 
     /** Dispatches a live `POST /api/chat` request over `IAlphaAgentBroker`; never fakes replies. */
@@ -195,14 +258,51 @@ class AlphaOverlayAgentClient(
         return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(parsed)
     }
 
-    /** Polls `GET /api/alpha/notifications/status` over Binder; returns null when broker is absent. */
-    suspend fun fetchNotificationsStatus(
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): AlphaOverlayBrokerProtocol.BrokerNotificationsStatus? {
-        val frame = AlphaOverlayBrokerProtocol.buildNotificationsStatusRequest(nextCallId("notif"))
-        val response = executeRequest(frame, timeoutMs) ?: return null
-        if (response.status !in 200..299 || response.bodyUtf8.isBlank()) return null
-        return AlphaOverlayBrokerProtocol.parseNotificationsStatusResponse(response.bodyUtf8)
+    /**
+     * Fetches the live read-only notification feed (`GET /api/notifications?nativeTransport=true`)
+     * over Binder and filters every entry fail-closed through `NotificationPrivacyFilter`.
+     */
+    override suspend fun fetchNotificationsFeed(
+        limit: Int,
+        timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome {
+        if (remoteBroker == null) {
+            return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable(
+                "Alpha Core is not connected.",
+            )
+        }
+        val frame = AlphaOverlayBrokerProtocol.buildNotificationsFeedRequest(nextCallId("notif"), limit)
+        val response = executeRequest(frame, timeoutMs)
+            ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable(
+                "Alpha Core did not respond before timing out.",
+            )
+        if (response.errorCode != null) {
+            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
+                ?: "Notification feed refused (${response.errorCode})."
+            return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(response.status, detail)
+        }
+        if (response.status == 503) {
+            return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(
+                503,
+                "Notification inbox is starting up.",
+            )
+        }
+        if (response.status !in 200..299) {
+            return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(
+                response.status,
+                "Notification feed returned HTTP ${response.status}.",
+            )
+        }
+        val entries = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = response.bodyUtf8,
+            nowMs = System.currentTimeMillis(),
+            deviceLocked = isDeviceLocked(),
+            userUnlocked = isUserUnlocked(),
+        ) ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(
+            response.status,
+            "Notification feed returned an unexpected payload.",
+        )
+        return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(entries)
     }
 
     /** Resolves a human-readable app label from Android's real `PackageManager`. */
@@ -214,6 +314,16 @@ class AlphaOverlayAgentClient(
             pm.getApplicationLabel(info)?.toString()?.takeIf { it.isNotBlank() }
         }.getOrNull()
     }
+
+    private fun isDeviceLocked(): Boolean = runCatching {
+        val km = appContext.getSystemService(KeyguardManager::class.java)
+        km?.isDeviceLocked == true
+    }.getOrDefault(false)
+
+    private fun isUserUnlocked(): Boolean = runCatching {
+        val um = appContext.getSystemService(UserManager::class.java)
+        um?.isUserUnlocked != false
+    }.getOrDefault(true)
 
     private suspend fun executeRequest(
         frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
@@ -341,8 +451,8 @@ class AlphaOverlayAgentClient(
     )
 
     companion object {
-        const val DEFAULT_TIMEOUT_MS: Long = 2_000L
-        const val CHAT_TIMEOUT_MS: Long = 20_000L
+        const val DEFAULT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS
+        const val CHAT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS
         private const val MAX_READ_BYTES: Int = 512 * 1024
     }
 }

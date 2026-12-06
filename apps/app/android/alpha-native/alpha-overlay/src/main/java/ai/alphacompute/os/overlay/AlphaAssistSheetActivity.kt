@@ -128,7 +128,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         pendingInitialPrompt = null
                         submitAndPersist(queued)
                     }
-                    agentClient.fetchNotificationsStatus()
                 }
             }
         }
