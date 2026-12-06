@@ -393,9 +393,11 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertEquals("avf_terminal_launch", manager.lastEvictionReason());
         assertTrue(manager.lastEvictionAtMs() > 0L);
 
-        app.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        AlphaApplication alphaApp = new AlphaApplication();
+        alphaApp.attachBaseContext(app);
+        alphaApp.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
         assertEquals("avf_terminal_launch", manager.lastEvictionReason());
-        app.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
+        alphaApp.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
         assertEquals("trim_background", manager.lastEvictionReason());
     }
 }
