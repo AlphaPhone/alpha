@@ -3182,8 +3182,8 @@ describe("Browser hit-test", () => {
     const heldPreview = page.getByText("Weekend document", { exact: true }).element();
     await details.getByRole("button", { name: "Close details", exact: true }).click();
     await expect.element(details).not.toBeInTheDocument();
-    await actThin("File actions");
-    await actThin("Details");
+    await page.getByRole("button", { name: "File actions", exact: true }).click();
+    await fileActions.getByRole("menuitem", { name: "Details", exact: true }).click();
     await expect.element(details).toBeVisible();
     expect(thinBridge()?.perform(staleDetails)).toBe("refused");
     await actThin("Close details");

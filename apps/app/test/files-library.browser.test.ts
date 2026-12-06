@@ -115,8 +115,7 @@ it('Closes the exact file details from its Ask Alpha dock (spec/app/files/previe
     await coverLifted(alpha);
     await setAskFirst(alpha, false);
     await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    await page.getByRole("button", { name: "Files options", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Browse storage", exact: true }).click();
+    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
     const listed = page.getByRole("group", { name: "Listed", exact: true });
     await listed.getByRole("button", { name: "Documents", exact: true }).click();
     await listed.getByRole("button", { name: "notes.txt", exact: true }).click();
