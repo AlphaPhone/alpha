@@ -49,6 +49,7 @@ const actionTurnLimitMillis = 180_000;
 const maxOfferBytes = 8_192;
 const maxControls = 60;
 const checklistItemLabel = /^Item(?: \((?:[2-9]|[1-9][0-9]{1,8})\))?$/u;
+const checklistTickLabel = /^(?:Check|Uncheck) item [1-9][0-9]{0,8}$/u;
 const reviews = new WeakMap<Element, ReviewBinding>();
 const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
@@ -102,8 +103,8 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
   return { seen, anchor, layer, ...(visit === undefined ? {} : { visit }), controls };
 }
 
-function actionOf({ control, element }: SeenControl): Action | undefined {
-  if (screenControlRun(control, false) !== "ControlRunsNow") return undefined;
+function actionOf({ control, element }: SeenControl, ownerReview: boolean): Action | undefined {
+  if (screenControlRun(control, ownerReview) !== "ControlRunsNow") return undefined;
   if (control.role === "field") {
     return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value } : undefined;
   }
@@ -158,6 +159,7 @@ function ownerDraftConsequence(view: string, layer: string, { role, label }: Scr
     && (label === "Back to notes" || label === "Turn into text")) return "destructive";
   if (view === "notes" && layer === "notes-checklist-draft" && role === "field"
     && (label === "Title" || checklistItemLabel.test(label))) return "outward";
+  if (view === "notes" && layer === "notes-checklist-draft" && role === "toggle" && checklistTickLabel.test(label)) return "destructive";
   if (view === "notes" && layer === "notes-editor") {
     if (role === "field" && (label === "Title" || label === "Note")) return "outward";
     if (role === "button" && label === "Back to notes") return "destructive";
@@ -278,7 +280,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const label = draftField ? "Message" : seen.control.label;
         const reviewed = draftField ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
         const consequence = reviewed ?? seen.control.consequence;
-        const action = actionOf(seen);
+        const action = actionOf(seen, reviewed !== undefined);
         const id = action ? host.crypto.randomUUID() : undefined;
         if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
         const binding = role === "button" && consequence === "outward" && screenControlRun(seen.control, true) === "ControlRunsNow"
@@ -313,7 +315,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       retire();
       const screen = current();
       const live = screen?.controls.find(({ element }) => element === target.seen.element);
-      const action = live && actionOf(live);
+      const action = live && actionOf(live, target.ownerReview);
       if (!screen || !live || !action || !sameVisit(screen, capture)
         || (isMessageComposer(wireView, screen.layer) && !composerControl(wireView, live))
         || (target.ownerReview && draftValues(screen) !== capture.draft)
@@ -354,7 +356,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const press = (dispatch?: () => void) => {
           const latest = currentVisit();
           const control = latest?.controls.find(({ element }) => element === live.element);
-          const running = control && actionOf(control);
+          const running = control && actionOf(control, target.ownerReview);
           if (dispatched || !latest || !control || control.control.label !== live.control.label || !running
             || !sameAction(running, action) || screenSpot(latest.seen, control) !== target.spot) return false;
           dispatched = true;

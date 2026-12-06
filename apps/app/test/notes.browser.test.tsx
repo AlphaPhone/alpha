@@ -775,6 +775,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(offered()?.controls.find(({ label }) => label === "Item (2)")).toMatchObject({
     id: expect.any(String), role: "field", consequence: "outward",
   });
+  const checks = page.getByRole("checkbox");
+  await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "false");
+  expect(offered()?.controls.find(({ label }) => label === "Check item 2")).toMatchObject({
+    id: expect.any(String), role: "toggle", consequence: "destructive",
+  });
   expect(offered()).toMatchObject({
     layer: "notes-checklist-draft",
     controls: [
@@ -783,7 +788,10 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
       { id: expect.any(String), role: "button", label: "More" },
       { id: expect.any(String), role: "button", label: "Done", consequence: "destructive" },
       { id: expect.any(String), role: "field", label: "Title", consequence: "outward" },
-      ...initialItems.map((_, index) => ({ id: expect.any(String), role: "field", label: index === 0 ? "Item" : `Item (${index + 1})`, consequence: "outward" })),
+      ...initialItems.flatMap((row, index) => [
+        { id: expect.any(String), role: "toggle", label: `${typeof row === "object" && row !== null && "done" in row && row.done === true ? "Uncheck" : "Check"} item ${index + 1}`, consequence: "destructive" },
+        { id: expect.any(String), role: "field", label: index === 0 ? "Item" : `Item (${index + 1})`, consequence: "outward" },
+      ]),
       { id: expect.any(String), role: "field", label: "New item" },
     ],
   });
@@ -1034,6 +1042,49 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     index === 1 && typeof row === "object" && row !== null ? { ...row, t: duplicateText } : row);
   await expect.poll(() => savedChecklist()?.format?.data.items).toEqual(expectedRows);
   expect(world.notes.revision).toBe(revision + 5);
+  const toggleHandle = (label: string) => offered()?.controls.find((control) => control.label === label)?.id ?? "";
+  await expect.poll(() => toggleHandle("Check item 2")).not.toBe("");
+  const firstCheck = checks.nth(0).element();
+  const secondCheck = checks.nth(1).element();
+  const oldTick = toggleHandle("Check item 2");
+  await field.fill("Owner temporarily changed the item while reviewing the checkbox");
+  await field.fill(formatItem);
+  expect(host.alphaThinScreen?.perform(oldTick, undefined, true)).toBe("refused");
+  expect(host.alphaThinScreen?.perform(toggleHandle("Check item 2"))).toBe("refused");
+  await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "false");
+  const approvedTick = toggleHandle("Check item 2");
+  expect(approvedTick).not.toBe("");
+  const priorTickWrites = editsSent;
+  const tickGate = Promise.withResolvers<void>();
+  world.notes.interactGate = tickGate.promise;
+  try {
+    const checked = host.alphaThinScreen?.perform(approvedTick, undefined, true);
+    await expect.poll(() => checked === "pending" ? host.alphaThinScreen?.status(approvedTick) : checked).toBe("applied");
+    expect(checks.nth(0).element()).toBe(firstCheck);
+    expect(checks.nth(1).element()).toBe(secondCheck);
+    await expect.element(checks.nth(0)).toHaveAttribute("aria-checked", "true");
+    await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "true");
+    await expect.element(field).toHaveValue(formatItem);
+    expect(JSON.stringify(read())).not.toContain(duplicateText);
+    expect(host.alphaThinScreen?.perform(approvedTick, undefined, true)).toBe("refused");
+    await later(alpha, 1_000);
+    await expect.poll(() => editsSent).toBe(priorTickWrites + 1);
+    expect([world.notes.revision, savedChecklist()?.format?.data.items]).toEqual([revision + 5, expectedRows]);
+  } finally {
+    delete world.notes.interactGate;
+    tickGate.resolve();
+  }
+  const checkedRows = expectedRows.map((row, index) => index === 1 && typeof row === "object" && row !== null ? { ...row, done: true } : row);
+  await expect.poll(() => savedChecklist()?.format?.data.items).toEqual(checkedRows);
+  expect(world.notes.revision).toBe(revision + 6);
+  await expect.poll(() => toggleHandle("Uncheck item 2")).not.toBe("");
+  const undoTick = toggleHandle("Uncheck item 2");
+  const unchecked = host.alphaThinScreen?.perform(undoTick, undefined, true);
+  await expect.poll(() => unchecked === "pending" ? host.alphaThinScreen?.status(undoTick) : unchecked).toBe("applied");
+  await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "false");
+  await later(alpha, 1_000);
+  await expect.poll(() => savedChecklist()?.format?.data.items).toEqual(expectedRows);
+  expect(world.notes.revision).toBe(revision + 7);
   await expect.element(format).toBeEnabled();
   const formatHandle = () => offered()?.controls.find(({ label }) => label === "Turn into text")?.id ?? "";
   await expect.poll(formatHandle).not.toBe("");
@@ -1062,7 +1113,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     expect.objectContaining({ role: "field", label: "Title" }), expect.objectContaining({ role: "field", label: "Note" }),
   ]));
   expect(JSON.stringify(description)).not.toMatch(/Weekend groceries list|Oat milk|local peaches|Another owner item/u);
-  expect([world.notes.revision, savedChecklist()?.format?.kind]).toEqual([revision + 5, "list"]);
+  expect([world.notes.revision, savedChecklist()?.format?.kind]).toEqual([revision + 7, "list"]);
   expect(host.alphaThinScreen?.perform(approvedFormat, undefined, true)).toBe("refused");
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect.poll(() => savedChecklist()?.body).toContain(convertedText);

@@ -130,7 +130,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
     && (operation.type === "screen_press" || !askBeforeActing) && run === "ControlRunsNow"
   const reviewedDraft = !needsPreparation && run !== "ControlRunsNow" && offer.requiresOwnerReview?.some((index) => {
     const control = offer.controls[index]
-    return control?.role === (operation.type === "screen_fill" ? "field" : "button") && control.label === operation.label
+    return control?.label === operation.label && (control.role === "field") === (operation.type === "screen_fill")
   }) === true
   const approved = direct || (try tryPromise(() => port.review({
     id: input.id, ...words, ...(reviewedDraft ? { action: nativeAction(operation) } : {}),

@@ -18,6 +18,7 @@ import org.json.JSONObject;
 /** Owned thin screen offers and the original Notes list observation shared by the Activity and elected Assistant. */
 public final class ThinNotesObservation {
     private static final Pattern CHECKLIST_ROW_FIELD = Pattern.compile("Item(?: \\((?:[2-9]|[1-9][0-9]{1,8})\\))?");
+    private static final Pattern CHECKLIST_ROW_TICK = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
@@ -514,6 +515,7 @@ public final class ThinNotesObservation {
                 boolean notesAdd = addsNotesChecklistItem(profile, layer, role, label);
                 boolean notesTitle = notesChecklistTitle(profile, layer, role, label);
                 boolean notesItemField = editsNotesChecklistItem(profile, layer, role, label);
+                boolean notesItemTick = ticksNotesChecklistItem(profile, layer, role, label);
                 boolean checklistBack = leavesNotesChecklist(profile, layer, role, label);
                 boolean checklistFormat = convertsNotesChecklist(profile, layer, role, label);
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
@@ -526,10 +528,10 @@ public final class ThinNotesObservation {
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
                     || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
                         && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
-                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !notesItemField && !checklistBack && !checklistFormat)
+                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !notesItemField && !notesItemTick && !checklistBack && !checklistFormat)
                         || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
-                    || ((checklistBack || checklistFormat) && (id == null || disabled || !"destructive".equals(consequence)))
+                    || ((checklistBack || checklistFormat || notesItemTick) && (id == null || disabled || !"destructive".equals(consequence)))
                     || ((notesTitle || notesItemField) && (id == null || disabled || !"outward".equals(consequence)))
                     || ((notesAdd || (VIEW.equals(profile.app().id()) && "Add item".equals(label)))
                         && (!notesAdd || id != null || disabled || !"outward".equals(consequence)))
@@ -687,7 +689,7 @@ public final class ThinNotesObservation {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
         if (finishesNotesEditor(profile, layer, role, label) || leavesNotesChecklist(profile, layer, role, label)
-            || convertsNotesChecklist(profile, layer, role, label)) return "destructive";
+            || convertsNotesChecklist(profile, layer, role, label) || ticksNotesChecklistItem(profile, layer, role, label)) return "destructive";
         if (notesChecklistTitle(profile, layer, role, label) || editsNotesChecklistItem(profile, layer, role, label)) return "outward";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
@@ -731,6 +733,10 @@ public final class ThinNotesObservation {
 
     private static boolean editsNotesChecklistItem(Profile profile, String layer, String role, String label) {
         return notesChecklistView(profile, layer) && "field".equals(role) && CHECKLIST_ROW_FIELD.matcher(label).matches();
+    }
+
+    public static boolean ticksNotesChecklistItem(Profile profile, String layer, String role, String label) {
+        return notesChecklistView(profile, layer) && "toggle".equals(role) && CHECKLIST_ROW_TICK.matcher(label).matches();
     }
 
     private static boolean leavesNotesChecklist(Profile profile, String layer, String role, String label) {
