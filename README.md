@@ -158,6 +158,9 @@ At `34d5792d53`, Core, Launcher and all 18 companion debug APKs built again.
 The Android IPC and app runtime tests passed. The companion package names,
 signatures and checksums were verified from those artifacts. All 18
 installed lab-signed copies reached their own foreground activity on Android 35.
+At `9e947e7873`, Core, Launcher and all 18 companion debug APKs built again.
+Each downloaded package name, debug signing certificate and checksum matched
+its build manifest.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
@@ -207,6 +210,10 @@ confirmed both actions. With the same Core and Clock from `1faa737179`,
 Ask Alpha opened **Add city**, filled **Search cities** with `Tokyo`,
 and pressed **Clear**. Core confirmed each step. Clearing restored the
 full catalog in the same picker.
+With signed Core from `d3fadf1b8a` and Photos from `a697832d0b`, Ask Alpha
+pressed **Play video** on a five-minute synthetic clip. The same video
+advanced and displayed **Pause video**. Core confirmed the action after
+Photos reported playback.
 With Core and Photos from `d7b506`, Ask Alpha opened **Albums** and
 then described the owner-opened **Photos tools** menu, naming **New album**.
 **Press New album** opened a blank draft and **Fill Album name with Alpha
