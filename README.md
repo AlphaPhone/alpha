@@ -156,7 +156,8 @@ verification. The app and site browser exploration and the automated
 repository checks passed before owner review at that revision.
 At `34d5792d53`, Core, Launcher and all 18 companion debug APKs built again.
 The Android IPC and app runtime tests passed. The companion package names,
-signatures and checksums were verified from those artifacts.
+signatures and checksums were verified from those artifacts. All 18
+installed lab-signed copies reached their own foreground activity on Android 35.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
@@ -191,6 +192,11 @@ permission control. With the same Core and Files from `0ceb4843df`, **Oldest
 first** reordered the same two synthetic entries in Downloads and closed
 the sort menu. Core reported that it could not confirm the result. The
 owner restored **Newest first**, and the renderer showed the original order.
+With Core and Settings from `34d5792d53`, Ask Alpha pressed **Privacy**,
+**Permissions**, and **Notifications**. The resident described the current
+Notifications page and named **Back to Privacy**. It pressed that button
+and **Back to Settings**. Each navigation was confirmed by Core and by the
+rendered screen. The last return restored focus to the original Privacy row.
 With the receipt recovery in Files from `775f27aa4a` and the same Core,
 Ask Alpha applied **Smallest first** and then **Newest first**. Core
 confirmed both, and the renderer showed the same two files in each chosen
