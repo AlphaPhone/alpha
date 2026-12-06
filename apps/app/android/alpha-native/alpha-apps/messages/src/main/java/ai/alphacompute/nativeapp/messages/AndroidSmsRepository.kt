@@ -328,13 +328,72 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
     }
 }
 
+data class IncomingSmsPart(
+    val address: String,
+    val body: String,
+    val timestampMs: Long,
+)
+
+data class AssembledIncomingSms(
+    val address: String,
+    val body: String,
+    val timestampMs: Long,
+)
+
+object IncomingSmsAssembler {
+    fun assemble(parts: List<IncomingSmsPart>): List<AssembledIncomingSms> {
+        val grouped = LinkedHashMap<String, MutableList<IncomingSmsPart>>()
+        for (part in parts) {
+            val cleanAddr = part.address.trim()
+            if (cleanAddr.isEmpty()) continue
+            val key = "$cleanAddr|${part.timestampMs}"
+            grouped.getOrPut(key) { mutableListOf() }.add(part)
+        }
+        return grouped.values.map { bucket ->
+            AssembledIncomingSms(
+                address = bucket.first().address.trim(),
+                body = bucket.joinToString(separator = "") { it.body },
+                timestampMs = bucket.first().timestampMs,
+            )
+        }
+    }
+}
+
 /**
- * Passive ROLE_SMS `SMS_DELIVER` receiver. Never sends SMS automatically.
+ * Passive ROLE_SMS `SMS_DELIVER` receiver. Persists incoming SMS PDUs into `Telephony.Sms.Inbox`
+ * when Alpha Messages holds `ROLE_SMS`. Never sends SMS automatically.
  */
 class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
+        val appContext = context?.applicationContext ?: return
         if (intent?.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
-        // Passive delivery hook; MessagesActivity refreshes Telephony.Sms on resume.
+        val isDefaultSms = runCatching {
+            Telephony.Sms.getDefaultSmsPackage(appContext) == appContext.packageName
+        }.getOrDefault(false)
+        if (!isDefaultSms) return
+
+        val rawParts = runCatching {
+            Telephony.Sms.Intents.getMessagesFromIntent(intent).orEmpty().map { sms ->
+                IncomingSmsPart(
+                    address = (sms.displayOriginatingAddress ?: sms.originatingAddress).orEmpty(),
+                    body = (sms.displayMessageBody ?: sms.messageBody).orEmpty(),
+                    timestampMs = sms.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        for (message in IncomingSmsAssembler.assemble(rawParts)) {
+            val values = ContentValues().apply {
+                put(Telephony.Sms.ADDRESS, message.address)
+                put(Telephony.Sms.BODY, message.body)
+                put(Telephony.Sms.DATE, message.timestampMs)
+                put(Telephony.Sms.READ, 0)
+                put(Telephony.Sms.SEEN, 0)
+            }
+            runCatching {
+                appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+            }
+        }
     }
 }
 
@@ -348,13 +407,33 @@ class MmsDeliverReceiver : BroadcastReceiver() {
 }
 
 /**
- * ROLE_SMS `RESPOND_VIA_MESSAGE` service stub. Honors strict anti-auto-send safety policy:
- * never auto-transmits an SMS without an explicit user tap inside MessagesActivity.
+ * ROLE_SMS `RESPOND_VIA_MESSAGE` service. Honors strict anti-auto-send safety policy:
+ * opens MessagesActivity with the reply pre-filled as a draft so the user confirms before sending.
  */
 class HeadlessSmsSendService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "android.intent.action.RESPOND_VIA_MESSAGE") {
+            val parsed = SmsIntentParser.parse(
+                action = intent.action,
+                dataUri = intent.dataString,
+                smsBodyExtra = intent.getStringExtra("sms_body"),
+                extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
+            )
+            val recipient = parsed?.primaryRecipient
+            if (!recipient.isNullOrBlank()) {
+                val compose = Intent(this, MessagesActivity::class.java).apply {
+                    action = Intent.ACTION_SENDTO
+                    data = Uri.fromParts("smsto", recipient, null)
+                    if (parsed.body.isNotBlank()) {
+                        putExtra("sms_body", parsed.body)
+                    }
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                runCatching { startActivity(compose) }
+            }
+        }
         stopSelf(startId)
         return START_NOT_STICKY
     }

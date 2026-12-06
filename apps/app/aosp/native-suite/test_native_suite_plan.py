@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import os
 import re
 import subprocess
@@ -283,6 +284,42 @@ def resolve_module_manifest(module_dir: Path) -> Path:
         if match:
             return (module_dir / match.group(1)).resolve()
     return (module_dir / "src" / "main" / "AndroidManifest.xml").resolve()
+
+
+def parse_ts_string_record(source_text: str, const_name: str) -> dict[str, str]:
+    pattern = rf"const\s+{re.escape(const_name)}\b[^=]*=\s*\{{(.*?)\}};"
+    match = re.search(pattern, source_text, re.DOTALL)
+    if not match:
+        return {}
+    return dict(re.findall(r'([A-Z0-9_]+)\s*:\s*"([^"]+)"', match.group(1)))
+
+
+def intent_filter_matches(
+    flt: ET.Element,
+    required_actions: set[str],
+    required_categories: set[str] | None = None,
+    required_schemes: set[str] | None = None,
+    required_mime_types: set[str] | None = None,
+    forbid_data: bool = False,
+) -> bool:
+    actions = {a.attrib.get(ANDROID_NS + "name") for a in flt.findall("action")}
+    if not required_actions.issubset(actions):
+        return False
+    categories = {c.attrib.get(ANDROID_NS + "name") for c in flt.findall("category")}
+    if required_categories and not required_categories.issubset(categories):
+        return False
+    data_nodes = flt.findall("data")
+    if forbid_data and data_nodes:
+        return False
+    if required_schemes:
+        schemes = {d.attrib.get(ANDROID_NS + "scheme") for d in data_nodes}
+        if not required_schemes.issubset(schemes):
+            return False
+    if required_mime_types:
+        mimes = {d.attrib.get(ANDROID_NS + "mimeType") for d in data_nodes}
+        if not required_mime_types.issubset(mimes):
+            return False
+    return True
 
 
 def collect_transitive_uses_permissions(
@@ -624,6 +661,262 @@ class NativeSuitePlanTest(unittest.TestCase):
             for node in play_manifest.find("queries").findall("package")
         }
         self.assertIn("ai.alphacompute.os.settings", play_queries)
+
+    def test_role_manager_eligibility_manifest_parity(self):
+        aosp_ts = (APP_ROOT / "scripts" / "aosp.ts").read_text()
+        default_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_DEFAULT_ROLES")
+        native_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_NATIVE_DEFAULT_ROLES")
+        self.assertEqual(default_roles, {"BROWSER": "ai.alphacompute.browser", "NOTES": "ai.alphacompute.notes"})
+        self.assertEqual(native_roles, {"BROWSER": "ai.alphacompute.browser", "NOTES": "ai.alphacompute.native.notes"})
+
+        suite_registry = json.loads((APP_ROOT / "android" / "suite" / "apps.json").read_text())
+        suite_by_pkg = {entry["applicationId"]: entry for entry in suite_registry["apps"]}
+
+        browser_entry = suite_by_pkg[native_roles["BROWSER"]]
+        self.assertIn("ROLE_BROWSER", browser_entry["defaultRoles"])
+        browser_filters = browser_entry["intentFilters"]
+        for scheme in ("http", "https"):
+            self.assertTrue(
+                any(
+                    f.get("action") == "android.intent.action.VIEW"
+                    and f.get("category") == "android.intent.category.DEFAULT"
+                    and f.get("browsable") is True
+                    and f.get("scheme") == scheme
+                    and "host" not in f
+                    and "path" not in f
+                    for f in browser_filters
+                ),
+                f"ROLE_BROWSER missing unrestricted {scheme} VIEW/BROWSABLE filter",
+            )
+
+        thin_notes_entry = suite_by_pkg[default_roles["NOTES"]]
+        self.assertIn("ROLE_NOTES", thin_notes_entry["defaultRoles"])
+        self.assertTrue(
+            any(
+                f.get("action") == "android.intent.action.CREATE_NOTE"
+                and f.get("category") == "android.intent.category.DEFAULT"
+                for f in thin_notes_entry["intentFilters"]
+            ),
+            "thin ROLE_NOTES missing CREATE_NOTE/DEFAULT filter",
+        )
+
+        branding_config = ET.fromstring(
+            (AOSP_ROOT / "branding" / "overlay" / "frameworks" / "base" / "core" / "res" / "res" / "values" / "config.xml").read_text()
+        )
+        branding_strings = {node.attrib["name"]: (node.text or "").strip() for node in branding_config.findall("string")}
+        self.assertEqual(branding_strings.get("config_defaultAssistant"), "ai.alphacompute.alphaphone")
+
+        core_manifest = ET.fromstring((APP_ROOT / "android" / "app" / "manifests" / "main" / "AndroidManifest.xml").read_text())
+        core_app = core_manifest.find("application")
+        self.assertIsNotNone(core_app)
+        core_services = {svc.attrib.get(ANDROID_NS + "name"): svc for svc in core_app.findall("service")}
+        vis = core_services.get(".overlay.AlphaVoiceInteractionService")
+        self.assertIsNotNone(vis)
+        self.assertEqual(vis.attrib.get(ANDROID_NS + "exported"), "true")
+        self.assertEqual(vis.attrib.get(ANDROID_NS + "permission"), "android.permission.BIND_VOICE_INTERACTION")
+        self.assertTrue(
+            any(
+                intent_filter_matches(flt, {"android.service.voice.VoiceInteractionService"})
+                for flt in vis.findall("intent-filter")
+            )
+        )
+        vis_meta = {m.attrib.get(ANDROID_NS + "name"): m.attrib.get(ANDROID_NS + "resource") for m in vis.findall("meta-data")}
+        self.assertEqual(vis_meta.get("android.voice_interaction"), "@xml/alpha_voice_interaction_service")
+
+        vis_xml = ET.fromstring(
+            (APP_ROOT / "android" / "app" / "src" / "main" / "res" / "xml" / "alpha_voice_interaction_service.xml").read_text()
+        )
+        self.assertEqual(vis_xml.attrib.get(ANDROID_NS + "supportsAssist"), "true")
+        session_cls = vis_xml.attrib.get(ANDROID_NS + "sessionService", "")
+        recog_cls = vis_xml.attrib.get(ANDROID_NS + "recognitionService", "")
+        session_rel = session_cls.removeprefix("ai.alphacompute.alphaphone")
+        recog_rel = recog_cls.removeprefix("ai.alphacompute.alphaphone")
+        self.assertIn(session_rel, core_services)
+        self.assertEqual(core_services[session_rel].attrib.get(ANDROID_NS + "exported"), "true")
+        self.assertEqual(core_services[session_rel].attrib.get(ANDROID_NS + "permission"), "android.permission.BIND_VOICE_INTERACTION")
+        self.assertIn(recog_rel, core_services)
+        self.assertEqual(core_services[recog_rel].attrib.get(ANDROID_NS + "exported"), "true")
+        self.assertTrue(
+            any(
+                intent_filter_matches(flt, {"android.speech.RecognitionService"})
+                for flt in core_services[recog_rel].findall("intent-filter")
+            )
+        )
+
+        settings_gradle = NATIVE_GRADLE_ROOT / "settings.gradle.kts"
+        if not settings_gradle.exists():
+            return
+
+        notes_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaNotes"]["manifest_rel"]).read_text())
+        notes_app = notes_manifest.find("application")
+        self.assertIsNotNone(notes_app)
+        self.assertTrue(
+            any(
+                act.attrib.get(ANDROID_NS + "exported") == "true"
+                and any(
+                    intent_filter_matches(
+                        flt,
+                        {"android.intent.action.CREATE_NOTE"},
+                        {"android.intent.category.DEFAULT"},
+                    )
+                    for flt in act.findall("intent-filter")
+                )
+                for act in notes_app.findall("activity")
+            ),
+            "AlphaNotes missing exported CREATE_NOTE/DEFAULT activity for ROLE_NOTES",
+        )
+
+        phone_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaNativePhone"]["manifest_rel"]).read_text())
+        phone_app = phone_manifest.find("application")
+        self.assertIsNotNone(phone_app)
+        exported_phone_acts = [a for a in phone_app.findall("activity") if a.attrib.get(ANDROID_NS + "exported") == "true"]
+        self.assertTrue(
+            any(
+                intent_filter_matches(
+                    flt,
+                    {"android.intent.action.DIAL"},
+                    {"android.intent.category.DEFAULT"},
+                    forbid_data=True,
+                )
+                for act in exported_phone_acts
+                for flt in act.findall("intent-filter")
+            ),
+            "AlphaNativePhone missing bare DIAL/DEFAULT filter for ROLE_DIALER",
+        )
+        self.assertTrue(
+            any(
+                intent_filter_matches(
+                    flt,
+                    {"android.intent.action.DIAL"},
+                    {"android.intent.category.DEFAULT"},
+                    required_schemes={"tel"},
+                )
+                for act in exported_phone_acts
+                for flt in act.findall("intent-filter")
+            ),
+            "AlphaNativePhone missing tel: DIAL/DEFAULT filter for ROLE_DIALER",
+        )
+        incall_services = [
+            svc
+            for svc in phone_app.findall("service")
+            if svc.attrib.get(ANDROID_NS + "exported") == "true"
+            and svc.attrib.get(ANDROID_NS + "permission") == "android.permission.BIND_INCALL_SERVICE"
+            and any(intent_filter_matches(flt, {"android.telecom.InCallService"}) for flt in svc.findall("intent-filter"))
+        ]
+        self.assertEqual(len(incall_services), 1, "AlphaNativePhone missing exported InCallService for ROLE_DIALER")
+        incall_meta = {m.attrib.get(ANDROID_NS + "name"): m.attrib.get(ANDROID_NS + "value") for m in incall_services[0].findall("meta-data")}
+        self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_UI"), "true")
+        self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_RINGING"), "true")
+
+        msg_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaMessages"]["manifest_rel"]).read_text())
+        msg_perms = {p.attrib.get(ANDROID_NS + "name") for p in msg_manifest.findall("uses-permission")}
+        self.assertTrue(
+            {
+                "android.permission.READ_SMS",
+                "android.permission.SEND_SMS",
+                "android.permission.RECEIVE_SMS",
+                "android.permission.RECEIVE_MMS",
+                "android.permission.RECEIVE_WAP_PUSH",
+            }.issubset(msg_perms),
+            f"AlphaMessages missing required ROLE_SMS permissions: {msg_perms}",
+        )
+        msg_app = msg_manifest.find("application")
+        self.assertIsNotNone(msg_app)
+        sms_schemes = {"sms", "smsto", "mms", "mmsto"}
+        self.assertTrue(
+            any(
+                act.attrib.get(ANDROID_NS + "exported") == "true"
+                and any(
+                    intent_filter_matches(
+                        flt,
+                        {"android.intent.action.SENDTO"},
+                        {"android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"},
+                        required_schemes=sms_schemes,
+                    )
+                    for flt in act.findall("intent-filter")
+                )
+                for act in msg_app.findall("activity")
+            ),
+            "AlphaMessages missing SENDTO sms/smsto/mms/mmsto activity for ROLE_SMS",
+        )
+        self.assertTrue(
+            any(
+                rcv.attrib.get(ANDROID_NS + "exported") == "true"
+                and rcv.attrib.get(ANDROID_NS + "permission") == "android.permission.BROADCAST_SMS"
+                and any(intent_filter_matches(flt, {"android.provider.Telephony.SMS_DELIVER"}) for flt in rcv.findall("intent-filter"))
+                for rcv in msg_app.findall("receiver")
+            ),
+            "AlphaMessages missing SMS_DELIVER receiver for ROLE_SMS",
+        )
+        self.assertTrue(
+            any(
+                rcv.attrib.get(ANDROID_NS + "exported") == "true"
+                and rcv.attrib.get(ANDROID_NS + "permission") == "android.permission.BROADCAST_WAP_PUSH"
+                and any(
+                    intent_filter_matches(
+                        flt,
+                        {"android.provider.Telephony.WAP_PUSH_DELIVER"},
+                        required_mime_types={"application/vnd.wap.mms-message"},
+                    )
+                    for flt in rcv.findall("intent-filter")
+                )
+                for rcv in msg_app.findall("receiver")
+            ),
+            "AlphaMessages missing WAP_PUSH_DELIVER receiver for ROLE_SMS",
+        )
+        self.assertTrue(
+            any(
+                svc.attrib.get(ANDROID_NS + "exported") == "true"
+                and svc.attrib.get(ANDROID_NS + "permission") == "android.permission.SEND_RESPOND_VIA_MESSAGE"
+                and any(
+                    intent_filter_matches(
+                        flt,
+                        {"android.intent.action.RESPOND_VIA_MESSAGE"},
+                        {"android.intent.category.DEFAULT"},
+                        required_schemes=sms_schemes,
+                    )
+                    for flt in svc.findall("intent-filter")
+                )
+                for svc in msg_app.findall("service")
+            ),
+            "AlphaMessages missing RESPOND_VIA_MESSAGE service for ROLE_SMS",
+        )
+
+        overlay_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaOverlay"]["manifest_rel"]).read_text())
+        overlay_app = overlay_manifest.find("application")
+        self.assertIsNotNone(overlay_app)
+        self.assertTrue(
+            any(
+                act.attrib.get(ANDROID_NS + "exported") == "true"
+                and any(
+                    intent_filter_matches(
+                        flt,
+                        {"ai.alphacompute.os.overlay.ASK_ALPHA"},
+                        {"android.intent.category.DEFAULT"},
+                    )
+                    for flt in act.findall("intent-filter")
+                )
+                for act in overlay_app.findall("activity")
+            ),
+            "AlphaOverlay missing exported ASK_ALPHA sheet activity",
+        )
+        assist_aliases = [
+            alias
+            for alias in overlay_app.findall("activity-alias")
+            if alias.attrib.get(ANDROID_NS + "name") == ".AlphaAssistEntryAlias"
+            and alias.attrib.get(ANDROID_NS + "targetActivity") == ".AlphaAssistSheetActivity"
+            and alias.attrib.get(ANDROID_NS + "exported") == "true"
+            and alias.attrib.get(ANDROID_NS + "enabled") == "false"
+            and any(
+                intent_filter_matches(
+                    flt,
+                    {"android.intent.action.ASSIST"},
+                    {"android.intent.category.DEFAULT"},
+                )
+                for flt in alias.findall("intent-filter")
+            )
+        ]
+        self.assertEqual(len(assist_aliases), 1, "AlphaOverlay AlphaAssistEntryAlias drift")
 
 
 if __name__ == "__main__":

@@ -92,6 +92,63 @@ object NotesShareFormatter {
     }
 }
 
+data class ParsedNotesIntent(
+    val title: String = "",
+    val body: String = "",
+    val openInEditor: Boolean = true,
+    val useStylusMode: Boolean = false,
+)
+
+object NotesIntentParser {
+    const val ACTION_CREATE_NOTE = "android.intent.action.CREATE_NOTE"
+    const val ACTION_SEND = "android.intent.action.SEND"
+    const val EXTRA_USE_STYLUS_MODE = "android.intent.extra.USE_STYLUS_MODE"
+
+    fun parse(
+        action: String?,
+        mimeType: String?,
+        subjectExtra: String?,
+        textExtra: String?,
+        createTitleExtra: String?,
+        createBodyExtra: String?,
+        useStylusMode: Boolean = false,
+    ): ParsedNotesIntent? {
+        val cleanSubject = subjectExtra?.trim().orEmpty()
+        val cleanText = textExtra?.trim().orEmpty()
+        val cleanCreateTitle = createTitleExtra?.trim().orEmpty()
+        val cleanCreateBody = createBodyExtra?.trim().orEmpty()
+
+        if (action == ACTION_CREATE_NOTE) {
+            return ParsedNotesIntent(
+                title = cleanCreateTitle.ifEmpty { cleanSubject },
+                body = cleanCreateBody.ifEmpty { cleanText },
+                openInEditor = true,
+                useStylusMode = useStylusMode,
+            )
+        }
+        if (action == ACTION_SEND && mimeType == "text/plain") {
+            if (cleanText.isNotEmpty() || cleanSubject.isNotEmpty()) {
+                return ParsedNotesIntent(
+                    title = cleanSubject,
+                    body = cleanText,
+                    openInEditor = true,
+                    useStylusMode = false,
+                )
+            }
+            return null
+        }
+        if (cleanCreateTitle.isNotEmpty() || cleanCreateBody.isNotEmpty()) {
+            return ParsedNotesIntent(
+                title = cleanCreateTitle,
+                body = cleanCreateBody,
+                openInEditor = false,
+                useStylusMode = false,
+            )
+        }
+        return null
+    }
+}
+
 /**
  * Pure-Kotlin note filtering, pinning partition, and checklist mutations.
  */

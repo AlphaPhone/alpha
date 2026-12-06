@@ -121,6 +121,7 @@ fun PhoneScreen(
     onStartCall: (phoneNumber: String, displayName: String?) -> Unit,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onAnswerCall: () -> Unit = {},
     onEndCall: () -> Unit,
     onRequestPermissions: () -> Unit = {},
 ) {
@@ -314,6 +315,7 @@ fun PhoneScreen(
                 onToggleMute = onToggleMute,
                 onToggleSpeaker = onToggleSpeaker,
                 onMinimize = { callOverlayMinimized = true },
+                onAnswerCall = onAnswerCall,
                 onEndCall = onEndCall,
             )
         }
@@ -1143,22 +1145,30 @@ private fun ActiveCallOverlay(
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onMinimize: () -> Unit,
+    onAnswerCall: () -> Unit,
     onEndCall: () -> Unit,
 ) {
     val context = LocalContext.current
-    var elapsedSeconds by remember(callState.phoneNumber) { mutableIntStateOf(0) }
-    LaunchedEffect(callState.phoneNumber) {
-        while (true) {
-            delay(1000L)
-            elapsedSeconds += 1
+    val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    val answerGreenBg = if (darkTheme) Color(0xFF6DD58C) else Color(0xFF146C2E)
+    val answerGreenFg = if (darkTheme) Color(0xFF0A3818) else Color(0xFFFFFFFF)
+    var elapsedSeconds by remember(callState.phoneNumber, callState.isIncomingRinging) { mutableIntStateOf(0) }
+    LaunchedEffect(callState.phoneNumber, callState.isIncomingRinging) {
+        if (!callState.isIncomingRinging) {
+            while (true) {
+                delay(1000L)
+                elapsedSeconds += 1
+            }
         }
     }
-    val statusText = if (elapsedSeconds == 0) {
-        "Calling…"
-    } else {
-        val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
-        val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
-        "$mins:$secs"
+    val statusText = when {
+        callState.isIncomingRinging -> "Incoming call"
+        elapsedSeconds == 0 -> "Calling..."
+        else -> {
+            val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
+            val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
+            "$mins:$secs"
+        }
     }
 
     Surface(
@@ -1184,7 +1194,7 @@ private fun ActiveCallOverlay(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "${callState.phoneNumber} · $statusText",
+                    text = "${callState.phoneNumber} - $statusText",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1194,44 +1204,66 @@ private fun ActiveCallOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(28.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                    CallToggleCircle(
-                        icon = Icons.Rounded.MicOff,
-                        label = "Mute",
-                        active = callState.isMuted,
-                        onClick = onToggleMute,
-                    )
-                    CallToggleCircle(
-                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                        label = "Speaker",
-                        active = callState.isSpeakerOn,
-                        onClick = onToggleSpeaker,
-                    )
-                    CallToggleCircle(
-                        icon = Icons.AutoMirrored.Outlined.Message,
-                        label = "Notes",
-                        active = false,
-                        onClick = {
-                            onMinimize()
-                            openCallNotes(context, callState.displayName)
-                        },
-                    )
+                if (!callState.isIncomingRinging) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                        CallToggleCircle(
+                            icon = Icons.Rounded.MicOff,
+                            label = "Mute",
+                            active = callState.isMuted,
+                            onClick = onToggleMute,
+                        )
+                        CallToggleCircle(
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = "Speaker",
+                            active = callState.isSpeakerOn,
+                            onClick = onToggleSpeaker,
+                        )
+                        CallToggleCircle(
+                            icon = Icons.AutoMirrored.Outlined.Message,
+                            label = "Notes",
+                            active = false,
+                            onClick = {
+                                onMinimize()
+                                openCallNotes(context, callState.displayName)
+                            },
+                        )
+                    }
                 }
 
-                FilledIconButton(
-                    onClick = onEndCall,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    modifier = Modifier.size(width = 88.dp, height = 60.dp),
-                    shape = CircleShape,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CallEnd,
-                        contentDescription = "End call",
-                        modifier = Modifier.size(28.dp),
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    if (callState.isIncomingRinging) {
+                        FilledIconButton(
+                            onClick = onAnswerCall,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = answerGreenBg,
+                                contentColor = answerGreenFg,
+                            ),
+                            modifier = Modifier.size(width = 88.dp, height = 60.dp),
+                            shape = CircleShape,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = "Answer call",
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+
+                    FilledIconButton(
+                        onClick = onEndCall,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier.size(width = 88.dp, height = 60.dp),
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CallEnd,
+                            contentDescription = if (callState.isIncomingRinging) "Decline call" else "End call",
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
                 }
             }
         }

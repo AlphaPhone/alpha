@@ -71,6 +71,7 @@ data class ActiveCallState(
     val phoneNumber: String,
     val isMuted: Boolean = false,
     val isSpeakerOn: Boolean = false,
+    val isIncomingRinging: Boolean = false,
 )
 
 enum class NewContactField(val label: String) {
@@ -471,6 +472,7 @@ class PhoneStore(
     }
 
     fun toggleMute() {
+        if (TelecomCallBridge.toggleMuted()) return
         _uiState.update { state ->
             val next = state.activeCall?.copy(isMuted = !state.activeCall.isMuted)
             if (next != null) TelecomCallBridge.setMuted(next.isMuted)
@@ -479,6 +481,7 @@ class PhoneStore(
     }
 
     fun toggleSpeaker() {
+        if (TelecomCallBridge.toggleSpeaker()) return
         _uiState.update { state ->
             val next = state.activeCall?.copy(isSpeakerOn = !state.activeCall.isSpeakerOn)
             if (next != null) TelecomCallBridge.setSpeaker(next.isSpeakerOn)
@@ -486,8 +489,15 @@ class PhoneStore(
         }
     }
 
+    fun answerCall() {
+        TelecomCallBridge.answerActiveCall()
+        _uiState.update { state ->
+            state.copy(activeCall = state.activeCall?.copy(isIncomingRinging = false))
+        }
+    }
+
     fun endCall() {
-        TelecomCallBridge.disconnectActiveCall()
+        TelecomCallBridge.endOrRejectActiveCall()
         _uiState.update { it.copy(activeCall = null) }
     }
 

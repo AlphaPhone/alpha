@@ -577,4 +577,47 @@ class MessagesLogicTest {
         assertEquals("Shared text", store.uiState.value.newChatDraft?.message)
         assertEquals(1, provider.carrierSent.size)
     }
+
+    @Test
+    fun respondViaMessageParsesDraftOnlyAndIncomingSmsAssemblerJoinsMultipartPdus() {
+        val respondIntent = requireNotNull(
+            SmsIntentParser.parse(
+                action = "android.intent.action.RESPOND_VIA_MESSAGE",
+                dataUri = "smsto:%2B14155550142",
+                smsBodyExtra = null,
+                extraText = "In a meeting, calling back soon.",
+            ),
+        )
+        assertEquals("+14155550142", respondIntent.primaryRecipient)
+        assertEquals("In a meeting, calling back soon.", respondIntent.body)
+
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+            contactNames = mapOf("4155550142" to "Maya Lin"),
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.startOrOpenChat(
+            recipientName = "",
+            phoneNumber = respondIntent.primaryRecipient!!,
+            initialMessage = respondIntent.body,
+            userInitiatedSend = false,
+        )
+        assertTrue(provider.carrierSent.isEmpty())
+        assertEquals("Maya Lin", store.uiState.value.activeThread!!.senderName)
+        assertEquals("In a meeting, calling back soon.", store.uiState.value.composerText)
+
+        val assembled = IncomingSmsAssembler.assemble(
+            listOf(
+                IncomingSmsPart("+14155550142", "Part one ", 1_764_750_000_000L),
+                IncomingSmsPart("+14155550142", "part two.", 1_764_750_000_000L),
+                IncomingSmsPart("   ", "ignored", 1_764_750_000_000L),
+                IncomingSmsPart("+14155550188", "Second sender", 1_764_750_001_000L),
+            ),
+        )
+        assertEquals(2, assembled.size)
+        assertEquals("+14155550142", assembled[0].address)
+        assertEquals("Part one part two.", assembled[0].body)
+        assertEquals("+14155550188", assembled[1].address)
+        assertEquals("Second sender", assembled[1].body)
+    }
 }

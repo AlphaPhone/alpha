@@ -517,4 +517,88 @@ class NotesLogicTest {
         assertFalse(store.uiState.value.isAskingAlpha)
         assertNull(store.uiState.value.alphaAnalysis)
     }
+
+    @Test
+    fun notesIntentParserHandlesCreateNoteRoleIntentStylusExtraAndShareText() {
+        val bareCreateNote = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_CREATE_NOTE,
+                mimeType = null,
+                subjectExtra = null,
+                textExtra = null,
+                createTitleExtra = null,
+                createBodyExtra = null,
+                useStylusMode = true,
+            ),
+        )
+        assertEquals("", bareCreateNote.title)
+        assertEquals("", bareCreateNote.body)
+        assertTrue(bareCreateNote.openInEditor)
+        assertTrue(bareCreateNote.useStylusMode)
+
+        val prefilledCreateNote = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_CREATE_NOTE,
+                mimeType = "text/plain",
+                subjectExtra = "Quick Idea",
+                textExtra = "Sketch widget layout",
+                createTitleExtra = null,
+                createBodyExtra = null,
+                useStylusMode = false,
+            ),
+        )
+        assertEquals("Quick Idea", prefilledCreateNote.title)
+        assertEquals("Sketch widget layout", prefilledCreateNote.body)
+        assertTrue(prefilledCreateNote.openInEditor)
+        assertFalse(prefilledCreateNote.useStylusMode)
+
+        val store = createStore()
+        val createdId = store.createNote(
+            initialTitle = prefilledCreateNote.title,
+            initialBody = prefilledCreateNote.body,
+            openInEditor = prefilledCreateNote.openInEditor,
+        )
+        assertEquals(createdId, store.uiState.value.editingNoteId)
+        assertEquals("Quick Idea", store.uiState.value.editingNote?.title)
+        assertEquals("Sketch widget layout", store.uiState.value.editingNote?.body)
+
+        val plainShare = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_SEND,
+                mimeType = "text/plain",
+                subjectExtra = "Excerpt",
+                textExtra = "Body line",
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+        assertEquals("Excerpt", plainShare.title)
+        assertEquals("Body line", plainShare.body)
+        assertTrue(plainShare.openInEditor)
+
+        val backgroundCreate = requireNotNull(
+            NotesIntentParser.parse(
+                action = "android.intent.action.MAIN",
+                mimeType = null,
+                subjectExtra = null,
+                textExtra = null,
+                createTitleExtra = "Saved",
+                createBodyExtra = "Quietly",
+            ),
+        )
+        assertEquals("Saved", backgroundCreate.title)
+        assertEquals("Quietly", backgroundCreate.body)
+        assertFalse(backgroundCreate.openInEditor)
+
+        assertNull(
+            NotesIntentParser.parse(
+                action = "android.intent.action.MAIN",
+                mimeType = null,
+                subjectExtra = null,
+                textExtra = null,
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+    }
 }
