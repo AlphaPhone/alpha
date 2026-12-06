@@ -358,7 +358,7 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Compose", live.controls().get(0).label());
     }
 
-    @Test public void admitsDirectionsAndOnlyItsStepsControl() {
+    @Test public void admitsDirectionsStartingPointAndStepsWithoutTheDraftValue() {
         var policy = AlphaSuitePolicy.defaults();
         var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
@@ -370,11 +370,21 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(empty);
         assertEquals("Directions", empty.publicTitle());
         assertTrue(empty.controls().isEmpty());
-        String steps = directions.replace("[]", "[{\"role\":\"button\",\"label\":\"Steps\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}]");
-        var offered = ThinNotesObservation.offer(maps, steps);
+        String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String steps = "{\"role\":\"button\",\"label\":\"Steps\",\"id\":\"" + id + "\"}";
+        String starting = "{\"role\":\"field\",\"label\":\"Starting point\",\"id\":\"b935ddf1-c0ca-46cd-af6a-4002e2a84564\"}";
+        String fields = directions.replace("[]", "[" + starting + "," + steps + "]");
+        var offered = ThinNotesObservation.offer(maps, fields);
         assertNotNull(offered);
-        assertEquals("Steps", offered.controls().get(0).label());
-        assertNull(ThinNotesObservation.offer(maps, steps.replace("Steps", "Start")));
+        assertEquals(List.of("Starting point", "Steps"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(maps, fields.replace("Steps", "Start")));
+        assertNull(ThinNotesObservation.offer(maps, fields.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(maps, fields.replace("maps-directions", "maps-browse")));
+        assertNull(ThinNotesObservation.offer(maps, fields.replace("\"label\":\"Starting point\"", "\"label\":\"Starting point\",\"value\":\"Private origin\"")));
+        assertTrue(ThinNotesObservation.acceptsInput(maps, "maps-directions", "field", "Starting point", "43.73, 7.42"));
+        assertTrue(ThinNotesObservation.acceptsInput(maps, "maps-directions", "field", "Starting point", "x".repeat(300)));
+        assertFalse(ThinNotesObservation.acceptsInput(maps, "maps-directions", "field", "Starting point", "x".repeat(301)));
+        assertFalse(ThinNotesObservation.acceptsInput(maps, "maps-directions", "field", "Starting point", "Draft\nSubmit"));
         assertNull(ThinNotesObservation.offer(maps, directions.replace("[]", "[],\"text\":\"Private trip instruction\"")));
         assertNull(ThinNotesObservation.offer(otherCarrier, directions));
         assertNull(ThinNotesObservation.offer(browser, directions.replace("\"maps\"", "\"browser\"")));

@@ -2048,14 +2048,26 @@ describe("Browser hit-test", () => {
     // spec/app/maps/index.md, "Story: Get directions"
     await savedPlace.getByRole("button", { name: "Directions", exact: true }).click();
     const origin = page.getByRole("textbox", { name: "Starting point", exact: true });
-    await origin.fill("43.73, 7.42");
+    await expect.element(origin).toBeEnabled();
+    const askedRoutes = () => maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
+    const beforeTyping = askedRoutes();
+    const directionsDraft = thinOffer();
+    expect(directionsDraft).toMatchObject({ view: "maps", layer: "maps-directions", controls: [{ role: "field", label: "Starting point", id: expect.any(String) }] });
+    const oldOrigin = directionsDraft?.controls.find(({ label }) => label === "Starting point")?.id ?? "";
+    await origin.fill("Private origin draft");
+    expect(thinBridge()?.perform(oldOrigin, "43.73, 7.42")).toBe("refused");
+    await expect.element(origin).toHaveValue("Private origin draft");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Private origin draft|Private lookout|43\.73/u);
+    await actThin("Starting point", "43.73, 7.42");
+    await expect.element(origin).toHaveValue("43.73, 7.42");
+    expect(askedRoutes()).toEqual(beforeTyping);
+    await origin.click();
     await userEvent.keyboard("{Enter}");
     const directions = page.getByRole("region", { name: "Directions", exact: true });
     const steps = directions.getByText("Steps", { exact: true });
     const instructions = directions.getByRole("list").getByText("Head north", { exact: true });
     await expect.element(steps).toBeVisible();
     steps.element().scrollIntoView({ block: "nearest" });
-    const askedRoutes = () => maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
     const routed = askedRoutes();
     expect(routed.at(-1)?.body).toMatchObject({ from: { latitude: 43.73, longitude: 7.42 } });
     const priorSteps = thinOffer()?.controls.find(({ label }) => label === "Steps")?.id;
@@ -2067,7 +2079,7 @@ describe("Browser hit-test", () => {
     await expect.element(instructions).not.toBeInTheDocument();
     await actThin("Steps");
     await expect.element(instructions).toBeVisible();
-    expect(thinOffer()).toMatchObject({ view: "maps", layer: "maps-directions", controls: [{ role: "button", label: "Steps", id: expect.any(String) }] });
+    expect(thinOffer()).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([{ role: "button", label: "Steps", id: expect.any(String) }]) });
     expect(JSON.stringify(thinOffer())).not.toMatch(/Head north|Turn left|Private lookout|43\.73/u);
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await page.getByRole("button", { name: "Back to place", exact: true }).click();

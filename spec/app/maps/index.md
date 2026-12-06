@@ -876,11 +876,14 @@ pure def stepDirectionsOpenOnlyFromACard(before: Maps, via: str, after: Maps): b
 ### A route is asked from coordinates or another place, which ends a pending "Use my location"
 
 From my location, the route is asked when the fix arrives; from coordinates
-or another place, from the coordinates the screen keeps for it. No control
-of Maps prompts the owner for coordinates: a starting point is the phone, a
-saved place or a place found by its name, and only coordinates typed into
-Search drop a pin. Coordinates come only with the agent's proposal, and
-never on Google's map.
+or another place, from the coordinates the screen keeps for it. The
+Starting point field in Directions accepts a place name or coordinates
+when the provider allows it. On the standalone Directions screen, Ask
+Alpha may fill the enabled field as a local draft. An owner edit retires
+the earlier offer, the current draft is withheld from the turn, and
+filling it neither searches nor plans a route. The owner submits the field
+to use it. An agent proposal still uses its own review, and Google Maps
+refuses coordinate origins.
 
 ```quint
 pure def canPlanFrom(m: Maps, origin: N::Origin, lat: int, lng: int): bool =

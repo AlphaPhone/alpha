@@ -125,7 +125,7 @@ public final class ThinNotesObservation {
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
-            if (directions && (!maps(profile) || controls.length() > 1)) return null;
+            if (directions && (!maps(profile) || controls.length() > 2)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
             if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
@@ -195,12 +195,12 @@ public final class ThinNotesObservation {
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
-                    || (directions && (id == null || !"button".equals(role) || !"Steps".equals(label)))
+                    || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role) || !settingsBack.equals(label)))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
                     || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !chatBack)
-                    || !mapsPlaceControl(profile, layer, role, label)
+                    || !mapsControl(profile, layer, role, label)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
@@ -241,12 +241,15 @@ public final class ThinNotesObservation {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
-    private static boolean mapsPlaceControl(Profile profile, String layer, String role, String label) {
+    private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
             case "maps-place" -> maps(profile) && "button".equals(role) && ("Rename place".equals(label) || "Close place".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
-            default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label));
+            case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
+                || ("button".equals(role) && "Steps".equals(label)));
+            default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
+                || "Starting point".equals(label) || "Steps".equals(label));
         };
     }
 
@@ -255,10 +258,12 @@ public final class ThinNotesObservation {
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
         boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "photos-new-album".equals(layer)
             && "field".equals(role) && "Album name".equals(label);
-        boolean lines = "field".equals(role) && !albumName && (!editor
+        boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
+        boolean lines = "field".equals(role) && !albumName && !startingPoint && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
-        int limit = albumName ? 80 : editor && "Place name".equals(label) ? 300 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
+        int limit = albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
+            : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit
             && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
                 || code == 0x2028 || code == 0x2029);
