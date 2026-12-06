@@ -165,6 +165,7 @@ type BindLibraryMove = (move: LibraryMove) => RefCallback<HTMLButtonElement>;
 type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; readonly ticket: number };
 const closeTrashEvent = { type: "closeTrash" } as const;
 const cancelSelectionEvent = { type: "cancelSelection" } as const;
+const selectAllEvent = { type: "selectAll" } as const;
 const closeDestinationEvent = { type: "closeMoveTo" } as const;
 const closeDetailsEvent = { type: "closeDetails" } as const;
 const refreshEvent = { type: "refresh" } as const;
@@ -334,12 +335,14 @@ function heldSelectionRows(library: HTMLElement, before: FilesState) {
   const rows = Array.from(listing.children);
   const marked = Array.from(listing.querySelectorAll('button[aria-pressed="true"]'));
   if (marked.length !== before.picked.length) return undefined;
-  return (after: FilesState, selection: "clear" | "empty" | "keep") => {
+  return (after: FilesState, selection: "clear" | "empty" | "keep" | "all") => {
     if (!library.contains(listing) || after.items !== before.items || !displaysListing(listing, after)
       || listing.children.length !== rows.length || !rows.every((row, index) => listing.children[index] === row)) return false;
     if (selection === "clear") return listing.querySelector("button[aria-pressed]") === null;
     const retained = listing.querySelectorAll('button[aria-pressed="true"]');
     if (selection === "empty") return retained.length === 0 && rows.every((row) => row.querySelector('button[aria-pressed="false"]') !== null);
+    if (selection === "all") return retained.length === after.items.length && rows.length === retained.length
+      && rows.every((row) => row.querySelector('button[aria-pressed="true"]') !== null);
     return retained.length === marked.length && marked.every((row, index) => retained[index] === row);
   };
 }
@@ -632,6 +635,9 @@ export function Files({ runtime, alpha }: FilesProps) {
   const cancelSelectionVisit = selectionVisit ?? emptySelectionVisit;
   const markedLayer = state.picked.length === 1 ? singleSelectionLayer : "files-selection";
   const selectionLayer = emptySelectionVisit !== undefined ? emptySelectionLayer : selectionVisit !== undefined ? markedLayer : "files-library";
+  const selectAllVisit = !state.partial && !state.handed && state.trail.length > 1 && state.items.length > state.picked.length
+    ? cancelSelectionVisit : undefined;
+  const allSelectedLayer = state.items.length === 1 ? singleSelectionLayer : "files-selection";
   const destinationLayer = destinationLayers[destination];
   const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
   const readFiles = () => runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
@@ -689,6 +695,26 @@ export function Files({ runtime, alpha }: FilesProps) {
         return anchor === library && libraryRef.current === library && !element.isConnected
           && library.dataset.alphaFilesNavigation === filterVisit && settledLibrary(after) && listingDisplayVisit(after) === cancelSelectionVisit
           && rows(after, "clear");
+      };
+    }, state.picked);
+  };
+  const bindSelectAll: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || selectAllVisit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const library = libraryRef.current;
+      const before = readFiles();
+      const liveVisit = emptySelectionVisit === undefined ? selectedFolderVisit(before) : emptySelectionFolderVisit(before);
+      if (!library?.contains(button) || library.dataset.alphaThinLayer !== selectionLayer || liveVisit !== selectAllVisit
+        || before.partial || before.handed || before.items !== state.items || before.picked !== state.picked
+        || !enabled(before, selectAllEvent, "Owner")) return undefined;
+      const expected = step(before, selectAllEvent, "Owner").state.picked;
+      const rows = heldSelectionRows(library, before);
+      if (!rows || expected.length <= before.picked.length || expected.length !== before.items.length) return undefined;
+      return (anchor) => {
+        const after = readFiles();
+        return anchor === library && libraryRef.current === library && library.contains(button)
+          && !button.hasAttribute("data-alpha-thin-control") && !after.partial && selectedFolderVisit(after) === selectAllVisit
+          && after.picked.length === expected.length && after.picked.every((id, index) => id === expected[index]) && rows(after, "all");
       };
     }, state.picked);
   };
@@ -753,7 +779,9 @@ export function Files({ runtime, alpha }: FilesProps) {
           {selecting && canDetails && <Button variant="ghost" size="icon" aria-label="Details" onClick={() => tell(detailsEvent)}
             ref={openDetailsVisit === undefined ? undefined : bindSelectedDetails("open", openDetailsVisit)}
             data-alpha-thin-control={openDetailsVisit === undefined ? undefined : selectedDetailsLayer}><Info /></Button>}
-          {selecting && owner({ type: "selectAll" }) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell({ type: "selectAll" })}>Select all</Button>}
+          {selecting && owner(selectAllEvent) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell(selectAllEvent)}
+            ref={selectAllVisit === undefined ? undefined : bindSelectAll}
+            data-alpha-thin-control={selectAllVisit === undefined ? undefined : allSelectedLayer}>Select all</Button>}
           {!selecting && showTools && (
             <Menu>
               <MenuTrigger asChild><Button ref={toolsRef} variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>

@@ -1033,6 +1033,12 @@ and then the visible Cancel while no item is marked. Its receipt checks the
 same mounted folder and rows in each mode without picking a file or changing
 storage. An offer from the empty selection only applies to that visit.
 
+On a settled, complete listing in a nested standalone Files folder, Ask
+Alpha can press Select all while choosing items if any listed item is still
+unmarked. The receipt checks the same mounted listing and every row marked.
+An empty, fully marked, filtered or partial listing has no Select all offer.
+The press uses the listing already shown without another storage operation.
+
 ```quint
 pure def selected(picked: List[int], s: Files): Files =
   { ...s, picked: picked, change: if (picked != s.picked) C::invalidate(s.change) else s.change,

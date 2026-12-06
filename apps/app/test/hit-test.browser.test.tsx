@@ -1488,11 +1488,15 @@ describe("Browser hit-test", () => {
     await actThin("Select");
     await expect.element(emptySelectionTitle).toBeVisible();
     await expect.element(otherRow).toHaveAttribute("aria-pressed", "false");
+    const ownerSelectAll = page.getByRole("button", { name: "Select all", exact: true });
+    await expect.element(ownerSelectAll).toBeEnabled();
     const emptySelection = thinOffer();
+    expect(emptySelection?.controls.find(({ label }) => label === "Select all")).toEqual({ role: "button", label: "Select all", id: expect.any(String) });
     expect(emptySelection).toMatchObject({ layer: "files-selection-empty", controls: [
       { role: "button", label: "Cancel selection", id: expect.any(String) },
+      { role: "button", label: "Select all", id: expect.any(String) },
     ] });
-    expect(JSON.stringify(emptySelection)).not.toMatch(/Unindexed download|Private download folder|Internal storage|Select all/u);
+    expect(JSON.stringify(emptySelection)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
     const staleEmptyCancel = emptySelection?.controls[0]?.id ?? "";
     await ownerCancel.click();
     await expect.element(emptySelectionTitle).not.toBeInTheDocument();
@@ -1518,6 +1522,7 @@ describe("Browser hit-test", () => {
       expect(offer).toMatchObject({ view: "files", layer: "files-selection-single", controls: [
         { role: "button", label: "Cancel selection", id: expect.any(String) },
         { role: "button", label: "Details", id: expect.any(String) },
+        { role: "button", label: "Select all", id: expect.any(String) },
         { role: "button", label: "Rename", id: expect.any(String) },
       ] });
       return offer;
@@ -1572,6 +1577,7 @@ describe("Browser hit-test", () => {
     const selectedOffer = thinOffer();
     expect(selectedOffer).toMatchObject({ view: "files", layer: "files-selection", controls: [
       { role: "button", label: "Cancel selection", id: expect.any(String) },
+      { role: "button", label: "Select all", id: expect.any(String) },
     ] });
     expect(JSON.stringify(selectedOffer)).not.toMatch(/lease\.pdf|Unindexed download|Private download folder|Share|Delete|Copy/u);
     const staleSelection = selectedOffer?.controls[0]?.id ?? "";
@@ -1698,6 +1704,55 @@ describe("Browser hit-test", () => {
     await expect.element(otherRow).toHaveAttribute("aria-pressed", "false");
     expect([sameRows(), library.files.calls.slice(beforeSingleMove), paths()]).toEqual([true, [], original]);
     await actThin("Cancel selection");
+
+    await actThin("Files options");
+    await actThin("Select");
+    const watchedSelectAll = thinOffer()?.controls.find(({ label }) => label === "Select all")?.id;
+    expect(watchedSelectAll).toBeDefined();
+    await expect.poll(() => library.files.watching).toBe("primary:Download");
+    const changedRow = library.files.stored.find(({ path }) => path === `Download/${unindexedName}`);
+    if (!changedRow) throw new Error("The watched folder is missing its seeded file");
+    const updatedPath = "Refreshed private row.txt";
+    changedRow.path = `Download/${updatedPath}`;
+    library.files.changed();
+    const updatedRow = browseRows.getByRole("button", { name: updatedPath, exact: true });
+    await expect.element(updatedRow).toBeEnabled();
+    await expect.element(downloadRow).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(watchedSelectAll ?? "")).toBe("refused");
+    const watchedList = browseRows.element();
+    const watchedRows = Array.from(watchedList.children);
+    const pathsAfterWatch = paths();
+    const callsBeforeSelectAll = library.files.calls.length;
+    const allSelected = page.getByRole("heading", { name: `${watchedRows.length} selected`, exact: true });
+    const drawsAllMarks = () => browseRows.element() === watchedList && watchedList.children.length === watchedRows.length
+      && watchedRows.every((row, index) => watchedList.children[index] === row && row.querySelector('button[aria-pressed="true"]') !== null);
+    await actThin("Select all");
+    await expect.element(allSelected).toBeVisible();
+    await expect.element(ownerSelectAll).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Select all")).toBeUndefined();
+    expect(drawsAllMarks()).toBe(true);
+    await updatedRow.click();
+    await expect.element(updatedRow).toHaveAttribute("aria-pressed", "false");
+    await actThin("Select all");
+    await expect.element(allSelected).toBeVisible();
+    expect([drawsAllMarks(), library.files.calls.slice(callsBeforeSelectAll), paths(), library.files.trash]).toEqual([true, [], pathsAfterWatch, discarded]);
+    await actThin("Cancel selection");
+    changedRow.path = `Download/${unindexedName}`;
+    const listingLimit = library.files.listMost;
+    library.files.listMost = 1;
+    library.files.changed();
+    const partialListing = page.getByText("Partial listing", { exact: true });
+    await expect.element(partialListing).toBeVisible();
+    await actThin("Files options");
+    await actThin("Select");
+    await expect.element(ownerSelectAll).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Select all")).toBeUndefined();
+    await actThin("Cancel selection");
+    library.files.listMost = listingLimit;
+    library.files.changed();
+    await expect.element(partialListing).not.toBeInTheDocument();
+    await expect.element(downloadRow).toBeEnabled();
+
     const nested = thinOffer();
     const staleBack = nested?.controls.find(({ label }) => label === "Back")?.id;
     expect(staleBack).toBeDefined();
@@ -1925,6 +1980,11 @@ describe("Browser hit-test", () => {
     await closeFilter.click();
     expect(thinBridge()?.perform(oldClear?.id ?? "")).toBe("refused");
     await expect.element(found.getByRole("button", { name: "lease.pdf", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await ownerSelect.click();
+    await expect.element(ownerSelectAll).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Select all")).toBeUndefined();
+    await ownerCancel.click();
     const callsBeforeClear = library.files.calls.length;
     await actThin("Clear the filter");
     await expect.element(clear).not.toBeInTheDocument();

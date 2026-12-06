@@ -234,7 +234,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const phone = "+1 415 555 0102";
     const compactPhone = "4155550139";
     const email = "ada@example.com";
-    const singleFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Details" }, { role: "button", label: "Rename" }] as const;
+    const emptyFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Select all" }] as const;
+    const singleFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Details" }, { role: "button", label: "Select all" }, { role: "button", label: "Rename" }] as const;
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
@@ -269,8 +270,13 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       },
       {
         text: "Press Cancel selection", view: "files", layer: "files-selection-empty",
-        controls: [{ role: "button", label: "Cancel selection" }],
+        controls: emptyFileControls,
         operation: { type: "screen_press", label: "Cancel selection" },
+      },
+      {
+        text: "Press Select all", view: "files", layer: "files-selection-empty",
+        controls: emptyFileControls,
+        operation: { type: "screen_press", label: "Select all" },
       },
       {
         text: "Press Cancel selection", view: "files", layer: "files-selection-single",

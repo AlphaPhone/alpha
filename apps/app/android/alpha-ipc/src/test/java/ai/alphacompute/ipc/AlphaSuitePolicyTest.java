@@ -563,6 +563,17 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), emptySelection));
 
+        String selectAllControl = ", {\"role\":\"button\",\"label\":\"Select all\",\"id\":\"ba1cd2d7-56da-40d2-bc5d-1d50bac09ca8\"}]}";
+        String withSelectAll = emptySelection.replace("]}", selectAllControl);
+        var choosing = ThinNotesObservation.offer(files, withSelectAll);
+        assertNotNull(choosing);
+        assertEquals(List.of("Cancel selection", "Select all"), choosing.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(files, withSelectAll.replace("files-selection-empty", "files-selection")));
+        assertNull(ThinNotesObservation.offer(files, withSelectAll.replace("Select all", "Move all")));
+        assertNull(ThinNotesObservation.offer(files, withSelectAll.replace("Select all", "Cancel selection")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), withSelectAll));
+        assertNull(ThinNotesObservation.offer(files, emptySelection.replace("files-selection-empty", "files-library").replace("Cancel selection", "Select all")));
+
         String singleSelection = selection.replace("files-selection", "files-selection-single");
         String withRename = singleSelection.replace("]}", ", {\"role\":\"button\",\"label\":\"Rename\",\"id\":\"d64d7c77-fac8-4167-9545-aaf41791b290\"}]}");
         var single = ThinNotesObservation.offer(files, withRename);
@@ -582,6 +593,9 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Cancel selection", "Rename", "Details"), selectedWithDetails.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(files, withDetails.replace("\"Details\"", "\"Rename\"")));
         assertNull(ThinNotesObservation.offer(files, withDetails.replace("\"Details\"", "\"Open private.txt\"")));
+        var selectedWithSelectAll = ThinNotesObservation.offer(files, withDetails.replace("]}", selectAllControl));
+        assertNotNull(selectedWithSelectAll);
+        assertEquals(4, selectedWithSelectAll.controls().size());
 
         String selectedDetails = singleSelection.replace("files-selection-single", "files-selection-details").replace("Cancel selection", "Close details");
         var selectedCard = ThinNotesObservation.offer(files, selectedDetails);
