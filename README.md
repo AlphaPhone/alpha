@@ -184,6 +184,9 @@ permission control. With the same Core and Files from `0ceb4843df`, **Oldest
 first** reordered the same two synthetic entries in Downloads and closed
 the sort menu. Core reported that it could not confirm the result. The
 owner restored **Newest first**, and the renderer showed the original order.
+With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
+image and **Cancel crop** returned to the same original preview. Core
+confirmed both actions.
 
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
