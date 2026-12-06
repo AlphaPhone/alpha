@@ -384,7 +384,7 @@ public final class ThinNotesObservation {
                 case "notes-folder-rename" -> "Rename folder";
                 case "notes-checklist-draft" -> "Checklist";
                 case "notes-share" -> "Share";
-                case "notes-voice-playback" -> "Voice note";
+                case "notes-voice-note", "notes-voice-playback" -> "Voice note";
                 case "notes-previous-list" -> "Previous notes";
                 case "notes-previous-note" -> "Previous note";
                 case "notes-trash" -> "Recently deleted";
@@ -642,7 +642,8 @@ public final class ThinNotesObservation {
             }
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
-            if (notesDetail && (allowed.stream().noneMatch(control -> "Back to notes".equals(control.label()))
+            boolean voicePlayOnly = notesVoice && allowed.size() == 1 && "Play recording".equals(allowed.getFirst().label());
+            if (notesDetail && ((!voicePlayOnly && allowed.stream().noneMatch(control -> "Back to notes".equals(control.label())))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))

@@ -1980,6 +1980,8 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(complete);
         assertEquals(3, complete.controls().size());
         assertNotNull(ThinNotesObservation.offer(notes, fullDetail.replace("," + playButton, "")));
+        assertNull(ThinNotesObservation.offer(notes, detail.formatted(playButton
+            + ",{\"role\":\"button\",\"label\":\"More\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}")));
         assertTrue(ThinNotesObservation.needsActionFocus(notes, "notes-voice-note", "button", "Play recording"));
         assertFalse(ThinNotesObservation.needsActionFocus(notes, "notes-voice-playback", "button", "Stop recording playback"));
         assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, "notes-voice-note", "button", "Play recording"));
@@ -2140,7 +2142,7 @@ public final class AlphaSuitePolicyTest {
             String value = base.formatted(layer, back);
             var accepted = ThinNotesObservation.offer(notes, value);
             assertNotNull(accepted);
-            assertNull(accepted.publicTitle());
+            assertEquals("notes-voice-note".equals(layer) ? "Voice note" : null, accepted.publicTitle());
             assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to notes", null, false)), accepted.controls());
             var withMore = ThinNotesObservation.offer(notes, base.formatted(layer, back + "," + more));
             assertNotNull(withMore);
@@ -2152,8 +2154,11 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, back + "," + more.replace("More", "Share note"))));
             assertNull(ThinNotesObservation.offer(notes, value.replace("button", "field")));
             assertNull(ThinNotesObservation.offer(notes, value.replace("\"label\":\"Back to notes\"", "\"label\":\"Back to notes\",\"disabled\":true")));
-            for (String label : List.of("Play recording", "Open private source", "Private note title")) {
+            for (String label : List.of("Open private source", "Private note title")) {
                 assertNull(ThinNotesObservation.offer(notes, value.replace("Back to notes", label)));
+            }
+            if ("notes-linked-note".equals(layer)) {
+                assertNull(ThinNotesObservation.offer(notes, value.replace("Back to notes", "Play recording")));
             }
         }
     }
