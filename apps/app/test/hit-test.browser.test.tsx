@@ -2082,15 +2082,58 @@ describe("Browser hit-test", () => {
     expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
   }, 30_000);
 
-  // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
-  it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+  it('Drives standalone heard voicemail playback (spec/app/phone/voicemail.md, "Story: Listen to a voicemail")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true, now: 1_700_000_400_000 };
-    phone.telephony.callStateKnown = false;
     const caller = "Private voicemail caller";
     const transcript = "Private fixture transcript";
     phone.telephony.playableVoicemail = true;
     phone.telephony.voicemails = [{ id: 11, number: "+14155550123", date: phone.now, heard: false, deleted: false, name: caller, transcript }];
+    const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
+    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.front && state.voicemail && state.telecom === "NoCall");
+    await page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u }).click();
+    const voicemailRow = page.getByRole("button", { name: /^Voicemail from Private voicemail caller,/u });
+    await voicemailRow.click();
+    const voicemail = page.getByRole("region", { name: "Open voicemail", exact: true });
+    const play = voicemail.getByRole("button", { name: "Play", exact: true });
+    const pause = voicemail.getByRole("button", { name: "Pause", exact: true });
+    await expect.element(play).toBeEnabled();
+    expect(thinOffer()?.controls.some(({ label }) => label === "Play" || label === "Pause")).toBe(false);
+    expect(phone.telephony.voicemailHeardWrites).toEqual([]);
+    const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
+    await play.click();
+    await expect.poll(() => player.currentTime).toBeGreaterThan(0);
+    await expect.poll(() => phone.telephony.voicemailHeardWrites).toEqual(["11"]);
+    const playbackOffer = () => thinOffer()?.controls.map(({ role, label }) => ({ role, label }));
+    await expect.poll(playbackOffer).toEqual([{ role: "button", label: "Pause" }]);
+    const activePlayback = thinOffer();
+    expect(activePlayback).toMatchObject({ view: "phone", layer: "phone-voicemail-playback" });
+    expect(JSON.stringify(activePlayback)).not.toMatch(/Private voicemail caller|Private fixture transcript|14155550123|data:audio/u);
+    await actThin("Pause");
+    await expect.element(play).toBeEnabled();
+    expect(player.paused).toBe(true);
+    const heardPosition = player.currentTime;
+    expect(heardPosition).toBeGreaterThan(0);
+    await actThin("Play");
+    await expect.element(pause).toBeEnabled();
+    expect(player.paused).toBe(false);
+    expect(player.currentTime).toBeGreaterThan(heardPosition);
+
+    const stalePause = thinOffer()?.controls.find(({ label }) => label === "Pause")?.id ?? "";
+    expect(stalePause).not.toBe("");
+    await voicemailRow.click();
+    await expect.element(voicemail).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(stalePause)).toBe("refused");
+    await expect.poll(() => player.paused).toBe(true);
+    expect([phone.telephony.voicemailHeardWrites, phone.telephony.dialed, phone.telephony.placed, phone.telephony.deletionAttempts])
+      .toEqual([["11"], [], [], []]);
+  });
+
+  // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+  it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+    await page.viewport(390, 844);
+    const phone = { ...scene(), phone: true, image: true };
+    phone.telephony.callStateKnown = false;
     const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
     const keypad = page.getByRole("tab", { name: "Keypad", exact: true });
     const phoneNumber = page.getByRole("textbox", { name: "Phone number", exact: true });
@@ -2154,45 +2197,6 @@ describe("Browser hit-test", () => {
     await actThin("Recents");
     await expect.element(page.getByRole("tab", { name: "Recents", exact: true })).toHaveAttribute("aria-selected", "true");
     expect([phone.telephony.dialed, phone.telephony.placed]).toEqual([[], []]);
-
-    // spec/app/phone/voicemail.md, "Story: Listen to a voicemail"
-    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.front && state.voicemail);
-    await page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u }).click();
-    const voicemailRow = page.getByRole("button", { name: /^Voicemail from Private voicemail caller,/u });
-    await voicemailRow.click();
-    const voicemail = page.getByRole("region", { name: "Open voicemail", exact: true });
-    const play = voicemail.getByRole("button", { name: "Play", exact: true });
-    const pause = voicemail.getByRole("button", { name: "Pause", exact: true });
-    await expect.element(play).toBeEnabled();
-    expect(thinOffer()?.controls.some(({ label }) => label === "Play" || label === "Pause")).toBe(false);
-    expect(phone.telephony.voicemailHeardWrites).toEqual([]);
-    const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
-    await play.click();
-    await expect.poll(() => player.currentTime).toBeGreaterThan(0);
-    await expect.poll(() => phone.telephony.voicemailHeardWrites).toEqual(["11"]);
-    const playbackOffer = () => thinOffer()?.controls.map(({ role, label }) => ({ role, label }));
-    await expect.poll(playbackOffer).toEqual([{ role: "button", label: "Pause" }]);
-    const activePlayback = thinOffer();
-    expect(activePlayback).toMatchObject({ view: "phone", layer: "phone-voicemail-playback" });
-    expect(JSON.stringify(activePlayback)).not.toMatch(/Private voicemail caller|Private fixture transcript|14155550123|data:audio/u);
-    await actThin("Pause");
-    await expect.element(play).toBeEnabled();
-    expect(player.paused).toBe(true);
-    const heardPosition = player.currentTime;
-    expect(heardPosition).toBeGreaterThan(0);
-    await actThin("Play");
-    await expect.element(pause).toBeEnabled();
-    expect(player.paused).toBe(false);
-    expect(player.currentTime).toBeGreaterThan(heardPosition);
-
-    const stalePause = thinOffer()?.controls.find(({ label }) => label === "Pause")?.id ?? "";
-    expect(stalePause).not.toBe("");
-    await voicemailRow.click();
-    await expect.element(voicemail).not.toBeInTheDocument();
-    expect(thinBridge()?.perform(stalePause)).toBe("refused");
-    await expect.poll(() => player.paused).toBe(true);
-    expect([phone.telephony.voicemailHeardWrites, phone.telephony.dialed, phone.telephony.placed, phone.telephony.deletionAttempts])
-      .toEqual([["11"], [], [], []]);
     await phoneView.close();
 
     const messages = { ...scene(), phone: true, image: true };
