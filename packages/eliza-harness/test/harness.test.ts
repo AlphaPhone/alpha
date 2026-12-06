@@ -1,15 +1,16 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { alone, checkout, checkoutSource, pinBranchMembership, prepared } from "../src/checkout.ts";
-import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry } from "../src/pack.ts";
+import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry, workflowWorkers } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { startProvider } from "../src/providers/provider-routes.ts";
 import { qaState } from "../src/qa.ts";
@@ -388,6 +389,55 @@ describe("the eliza harness", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('restores the exact runnable worker on a warm cache hit (spec/agent/index.md, "Story: Build the pack only from the pinned eliza")', async () => {
+    const root = scratch();
+    try {
+      const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+      const program = 'process.stdout.write(require("node:fs").readFileSync(require("node:path").join(__dirname, "answer"), "utf8"))';
+      for (const answer of ["first", "second"]) {
+        const dist = path.join(root, "builds", answer);
+        fs.mkdirSync(dist, { recursive: true });
+        await workflowWorkers(dist, "same reviewed SDK").publish(async (output) => {
+          fs.mkdirSync(output);
+          const files: Record<string, string> = { "main.cjs": program, answer, "workflow-worker.json": JSON.stringify({ executable: "main.cjs", sha256: sha256(program) }) };
+          if (answer === "second") files["second-only"] = "owned by the second generation";
+          for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(output, name), text);
+          fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({ files: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha256(text)])) }));
+        }, async () => { throw new Error("The fresh fixture already held this worker"); });
+      }
+      const { packageManager } = JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")) as { packageManager: string };
+      const build = "node -e \"const chosen=fs.readFileSync('selected','utf8');fs.rmSync('dist',{force:true,recursive:true});fs.cpSync('builds/'+chosen,'dist',{recursive:true});fs.appendFileSync('executed',chosen+' ')\"";
+      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "worker-restore", private: true, version: "1.0.0", packageManager, scripts: { build } }));
+      fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\nimporters:\n  .: {}\n");
+      fs.writeFileSync(path.join(root, "turbo.json"), JSON.stringify({ tasks: { build: { inputs: ["selected"], outputs: ["dist/**"] } } }));
+      fs.writeFileSync(path.join(root, ".gitignore"), "dist/\n.turbo/\n");
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      const turbo = path.join(repository, "node_modules", ".bin", "turbo");
+      const restore = (answer: string) => {
+        fs.writeFileSync(path.join(root, "selected"), answer);
+        execFileSync(turbo, ["run", "build", "--cache=local:rw"], { cwd: root, env: { ...process.env, TURBO_FORCE: "false" }, stdio: "pipe" });
+      };
+      const workers = workflowWorkers(path.join(root, "dist"), "same reviewed SDK");
+      restore("first");
+      const first = workers.read();
+      restore("second");
+      const active = workers.read();
+      expect(fs.existsSync(first.runtimeDir)).toBe(false);
+      restore("first");
+      expect(fs.readFileSync(path.join(root, "executed"), "utf8")).toBe("first second ");
+      const restored = workers.read();
+      expect(() => workflowWorkers(path.join(root, "dist"), "another SDK").read()).toThrow();
+      const run = (worker: typeof active) => promisify(execFile)(process.execPath, [path.join(worker.runtimeDir, worker.executable)]);
+      const observed = await Promise.all([run(active), run(restored)]);
+      expect(observed.map(({ stdout }) => stdout)).toEqual(["second", "first"]);
+      expect(fs.existsSync(path.join(restored.runtimeDir, "second-only"))).toBe(false);
+      fs.appendFileSync(path.join(restored.runtimeDir, "manifest.json"), " ");
+      expect(() => workers.read()).toThrow("manifest differs");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  }, 60_000);
 
   it("seeds prepared eliza dist and gen artifacts into the pack clone only when the shared checkout matches the pinned commit", () => {
     const dir = scratch();

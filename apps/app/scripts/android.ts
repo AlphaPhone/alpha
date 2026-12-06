@@ -318,8 +318,8 @@ const packBundle = () => join(agentPack, "dist/bundle");
 const packHost = () => join(agentPack, "dist/host");
 
 /** The exact workflow worker carried in the built agent pack. */
-function workflowWorker() {
-  const { runtimeDir, executable } = packagedWorkflowWorker();
+async function workflowWorker() {
+  const { runtimeDir, executable } = await packagedWorkflowWorker();
   return { dir: runtimeDir, executable };
 }
 
@@ -329,7 +329,7 @@ export async function stageRuntime(): Promise<string> {
   const entry = join(bundle, "agent.mjs");
   const manifestFile = join(bundle, "manifest.json");
   if (!existsSync(entry) || !existsSync(manifestFile)) throw new Error("The agent pack is not built: node scripts/android.ts pack");
-  const worker = workflowWorker();
+  const worker = await workflowWorker();
   const workerManifest = readFileSync(join(worker.dir, "manifest.json"));
   const digest = createHash("sha256")
     .update(prepared().commit)
