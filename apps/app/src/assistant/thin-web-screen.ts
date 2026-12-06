@@ -94,8 +94,13 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
   if (!anchor || !layer || !layer.startsWith(`${view}-`) || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
-  const controls = seen.controls.filter(({ element, near }) => near && anchor.contains(element) && element.hasAttribute(controlMarker)
-    && !isScreenTargetProtected(element)).slice(0, maxControls);
+  const listbox = anchor.getAttribute("role") === "listbox" ? anchor.getBoundingClientRect() : undefined;
+  const controls = seen.controls.filter(({ element, near }) => {
+    if (!near || !anchor.contains(element) || !element.hasAttribute(controlMarker) || isScreenTargetProtected(element)) return false;
+    if (listbox === undefined) return true;
+    const box = element.getBoundingClientRect();
+    return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
+  }).slice(0, maxControls);
   return { seen, anchor, layer, ...(visit === undefined ? {} : { visit }), controls };
 }
 

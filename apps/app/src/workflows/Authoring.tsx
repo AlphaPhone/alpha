@@ -34,6 +34,8 @@ const presets: readonly { key: Preset; label: string }[] = [
   { key: "Weekends", label: "Weekends" }, { key: "Custom", label: "Custom" },
 ];
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const builderLayer = "workflows-step-draft";
+const inputChoicesLayer = "workflows-step-input-options";
 
 function scheduleTime(value: string): Extract<Event, { type: "setTime" }> | undefined {
   const parts = /^(\d{2}):(\d{2})$/u.exec(value);
@@ -53,6 +55,7 @@ interface ComposeStepDraft {
 }
 
 interface StepScreen {
+  readonly draft: string;
   readonly current: () => boolean;
   readonly bindCompose: (button: HTMLButtonElement, draft: ComposeStepDraft) => () => void;
 }
@@ -82,6 +85,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const [days, setDays] = useState("1");
   const [revision, setRevision] = useState(0);
   const stepForm = useRef<HTMLFormElement>(null);
+  const sourceTrigger = useRef<HTMLButtonElement>(null);
   const revised = () => setRevision((current) => current + 1);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
@@ -110,7 +114,9 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
   const sourceChoices = first ? [] : prior.map(({ id }, index) => ({ value: String(id), label: `Step ${index + 1}` }));
   const sourceValue = String(from?.id ?? "");
-  const offersSource = compose !== undefined && sourceChoices.length > 1;
+  const offersInput = compose !== undefined;
+  const offersSource = offersInput && sourceChoices.length > 1;
+  const heldSource = sourceChoices.find(({ value }) => value === sourceValue);
   const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
   const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
     && text === "" && suffix === "" && choices.length === 0;
@@ -138,21 +144,41 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       };
     });
   };
+  const sourceShown = (form: HTMLFormElement, button: HTMLButtonElement, label: string, edit: number, open: boolean) =>
+    stepForm.current === form && sourceTrigger.current === button && form.contains(button)
+    && form.dataset.alphaDraftRevision === String(edit) && screen?.current() === true
+    && button.getAttribute("aria-expanded") === String(open) && button.textContent?.trim() === label;
   const bindSource = (button: HTMLButtonElement | null) => {
-    if (!button || !screen || !offersSource) return;
-    return bindScreenFill(button, (value) => {
+    if (!button || !offersInput) return;
+    sourceTrigger.current = button;
+    const release = offersSource ? bindScreenFill(button, (value) => {
       const form = stepForm.current;
-      const held = sourceChoices.find((choice) => choice.value === sourceValue);
       const chosen = sourceChoices.find((choice) => choice.label === value);
-      const shows = (label: string, edit: number) => stepForm.current === form && form?.contains(button)
-        && form.dataset.alphaDraftRevision === String(edit) && screen.current()
-        && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === label;
-      if (!held || !chosen || chosen === held || !shows(held.label, revision)) return undefined;
+      if (!form || !heldSource || !chosen || chosen === heldSource || !sourceShown(form, button, heldSource.label, revision, false)) return undefined;
       return {
         apply: () => chooseSource(chosen.value),
-        confirmed: () => shows(chosen.label, revision + 1) === true,
+        confirmed: () => sourceShown(form, button, chosen.label, revision + 1, false),
       };
-    });
+    }) : undefined;
+    return () => {
+      release?.();
+      if (sourceTrigger.current === button) sourceTrigger.current = null;
+    };
+  };
+  const bindSourceOption = (element: HTMLElement | null, choice: typeof sourceChoices[number]) => {
+    if (!element || !screen || !heldSource || !offersInput) return;
+    const keeping = choice === heldSource;
+    const visit = JSON.stringify([screen.draft, revision, sourceValue, choice.value, ...sourceChoices.map(({ value }) => value)]);
+    return thinScreenDestination(element, () => {
+      const form = stepForm.current;
+      const trigger = sourceTrigger.current;
+      const picker = element.closest(`[role='listbox'][data-alpha-thin-layer='${inputChoicesLayer}']`);
+      if (!form || !trigger || !picker?.id || trigger.getAttribute("aria-controls") !== picker.id
+        || element.getAttribute("data-state") !== (keeping ? "checked" : "unchecked")
+        || !sourceShown(form, trigger, heldSource.label, revision, true)) return undefined;
+      return (anchor) => !picker.isConnected && anchor.contains(form)
+        && sourceShown(form, trigger, choice.label, revision + (keeping ? 0 : 1), false);
+    }, visit, "local-draft");
   };
   return (
     <form ref={stepForm} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
@@ -167,8 +193,12 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
         <Select value={sourceValue} onValueChange={chooseSource}>
-          <SelectTrigger ref={offersSource ? bindSource : undefined} aria-label="Input from" data-alpha-thin-control={offersSource ? "" : undefined} />
-          <SelectContent>{sourceChoices.map((choice) => <SelectItem key={choice.value} value={choice.value}>{choice.label}</SelectItem>)}</SelectContent>
+          <SelectTrigger ref={offersInput ? bindSource : undefined} aria-label="Input from" data-alpha-thin-control={offersSource ? "" : undefined} />
+          <SelectContent aria-label="Input from" data-alpha-thin-layer={offersInput ? inputChoicesLayer : undefined}>
+            {sourceChoices.map((choice) => <SelectItem key={choice.value} value={choice.value}
+              data-alpha-thin-control={offersInput ? builderLayer : undefined}
+              ref={offersInput ? (element) => bindSourceOption(element, choice) : undefined}>{choice.label}</SelectItem>)}
+          </SelectContent>
         </Select>
       </label>}
       {resources ? (
@@ -265,7 +295,6 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const describe = { type: "describe", unlocked: editable, generates: state.generates } as const;
   const closePrompt = { type: "cancelGeneration" } as const;
   const describeLayer = "workflows-describe-draft";
-  const builderLayer = "workflows-step-draft";
   const mayOfferPrompt = editable && !activeRun && !state.review.showing;
   const thinPrompt = mayOfferPrompt && model?.describing && model.generation.status !== "Loading" && model.drafted.length === 0;
   const draftRevision = draftStamp(state);
@@ -292,6 +321,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const thinSchedule = mayOfferPrompt && state.schedules;
   const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
   const stepScreen: StepScreen | undefined = mayOfferPrompt ? {
+    draft: draftRevision,
     current: () => {
       const current = readBuilder();
       return draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
