@@ -790,7 +790,10 @@ For Pixel 10a, set `source.factory` to the Google factory ZIP used for staging.
 The signer checks its SHA-256 against the Pixel channel and uses its verified-boot
 metadata to authenticate the compiler's partition layout and firmware. Bind the
 admitted source, exact target-files hash, executable releasetools, APK signer
-map and APEX container/payload maps. [SDK signing request](https://github.com/elizaOS/eliza/blob/ae9d394153a8a3ded9c1bdefc93c8017382e5a1d/packages/os/src/image/signing.vibe#L125-L139)
+map and APEX container/payload maps. [SDK signing request](https://github.com/elizaOS/eliza/blob/1db50f5b7e908cbab56dae6740683da3c346eab2/packages/os/src/image/signing.vibe#L125-L140)
+The signer reads the trusted source-certificate fingerprints for APKs from Alpha’s
+key manifest. Its checks cover APKs in the target files and APKs inside re-signed
+Android system modules. Keep those fingerprints with the reviewed signer revision.
 
 Verify the retained release-tools archive
 digest before using the tools. Run `pnpm --filter @repo/app aosp sign --request FILE --dry-run`, then
