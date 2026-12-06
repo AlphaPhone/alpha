@@ -1,9 +1,9 @@
 import type { ComponentProps, ReactNode } from "react";
 import { Link } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
-import { noteViewFrame } from "./view.tsx";
+import { type NoteViewBackProps, noteViewFrame } from "./view.tsx";
 
-export type LinkNoteViewProps = Omit<ComponentProps<"section">, "title"> & {
+export type LinkNoteViewProps = Omit<ComponentProps<"section">, "title"> & NoteViewBackProps & {
   title: string;
   /** The site the page is on. */
   domain: string;

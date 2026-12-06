@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useRef } from "react";
+import { type ComponentProps, type ReactNode, type Ref, useRef } from "react";
 import { ChevronLeft, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
@@ -15,12 +15,14 @@ export type MapsSearchBarProps = Omit<ComponentProps<"input">, "children" | "dan
   onSubmit?: () => void;
   /** Clears what was typed; the clear button shows only while it is given. */
   onClear?: () => void;
+  /** The mounted Clear search button in the standalone Search view. */
+  thinClear?: { readonly layer: "maps-search"; readonly ref: Ref<HTMLButtonElement> };
   /** The way out of Maps before the search glyph while browsing, as v121 put Back inside the pill. */
   back?: ReactNode;
 };
 
 /** The search field that floats over the top of the map. */
-export function MapsSearchBar({ leading, back, lead, leadLayer, onLead, onSubmit, onClear, className, ref, ...props }: MapsSearchBarProps) {
+export function MapsSearchBar({ leading, back, lead, leadLayer, onLead, onSubmit, onClear, thinClear, className, ref, ...props }: MapsSearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const attach = (node: HTMLInputElement | null) => {
     inputRef.current = node;
@@ -50,7 +52,9 @@ export function MapsSearchBar({ leading, back, lead, leadLayer, onLead, onSubmit
         {...props}
       />
       {onClear ? (
-        <button type="button" aria-label="Clear search" onClick={onClear} className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}>
+        <button type="button" aria-label="Clear search" ref={thinClear?.ref} data-alpha-thin-control={thinClear?.layer}
+          data-consequence={thinClear === undefined ? undefined : "none"} onClick={onClear}
+          className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}>
           <X aria-hidden className="size-4.5" />
         </button>
       ) : null}

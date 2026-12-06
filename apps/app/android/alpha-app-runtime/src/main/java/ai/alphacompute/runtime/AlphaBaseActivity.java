@@ -56,9 +56,8 @@ import org.json.JSONObject;
 public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String TAG = "AlphaThinApp";
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
-    private static final long SCREEN_OFFER_DURATION_MS = 120_000;
     private static final long SCREEN_READBACK_DURATION_MS = 1_200;
-    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = 4_000;
+    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS;
     private static final long SCREEN_READBACK_INTERVAL_MS = 40;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
@@ -221,7 +220,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 var reviews = ThinNotesObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
                 if (!reviews.isEmpty()) extras.putString(ThinNotesObservation.REVIEW_OFFER, review.toString());
                 thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
-                    SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered, reviews);
+                    SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews);
             }
             if (extras.isEmpty()) {
                 complete.accept(List.of());
@@ -304,13 +303,37 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
         boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
-        boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id());
+        boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id())
+            || (reviewed && ThinNotesObservation.finishesNotesEditor(offered.profile(), offered.offer().layer(), target.role(), target.label()))
+            || ThinNotesObservation.stopsNotesRecording(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.opensLocalMessageDraft(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.savesNewMessageBody(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.loadsMoreMessageContacts(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.loadsOlderConversations(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.clearsMessagesSearch(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.retriesMessagesThreads(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.loadsMoreInbox(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.readsInboxFolder(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.refreshesInbox(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.retriesCalendarDay(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.readsContactsList(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.retriesWorkflowRun(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.clearsPhotoFilter(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.readsSlackSearch(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.readsTelegramList(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.refreshesFiles(offered.profile(), offered.offer().layer(), target.role(), target.label());
         long expires = SystemClock.uptimeMillis() + (longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS);
         if (needsFocus) {
             long request = thinScreenRequest;
+            boolean startsMedia = ThinNotesObservation.startsMediaPlayback(offered.profile(), offered.offer().layer(),
+                target.role(), target.label());
             whenScreenFocused(offered, signal, expires, () -> {
-                if (request != thinScreenRequest) complete.accept(screenResult("refused"));
-                else checkThinScreenResult(offered, dispatch, readback, expires, signal, true, complete);
+                if (request != thinScreenRequest) {
+                    complete.accept(screenResult("refused"));
+                    return;
+                }
+                long readbackExpires = startsMedia ? SystemClock.uptimeMillis() + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS : expires;
+                checkThinScreenResult(offered, dispatch, readback, readbackExpires, signal, true, complete);
             }, complete);
         } else {
             checkThinScreenResult(offered, dispatch, readback, expires, signal, false, complete);
@@ -402,25 +425,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private void checkThinScreenResult(ThinScreenOffer offered, String script, String readback, long expires,
         CancellationSignal signal, boolean needsFocus, Consumer<Bundle> complete) {
-        BooleanSupplier current = () -> observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
+        long request = thinScreenRequest;
+        BooleanSupplier current = () -> request == thinScreenRequest
+            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
             && (!needsFocus || windowFocused && hasWindowFocus());
-        if (!current.getAsBoolean()) {
-            complete.accept(screenResult("uncertain"));
-            return;
-        }
-        offered.page().evaluateJavascript(script, result -> {
-            String status = "uncertain";
-            if (current.getAsBoolean()) {
-                if ("\"pending\"".equals(result) && SystemClock.uptimeMillis() < expires) {
-                    mainHandler.postDelayed(() -> checkThinScreenResult(offered, readback, readback, expires, signal, needsFocus, complete),
-                        SCREEN_READBACK_INTERVAL_MS);
-                    return;
-                }
-                if ("\"applied\"".equals(result)) status = "applied";
-                else if ("\"refused\"".equals(result)) status = "refused";
-            }
-            complete.accept(screenResult(status));
-        });
+        ThinScreenResult.waitFor(script, readback, expires, new ThinScreenResult.Schedule(
+            SystemClock::uptimeMillis, mainHandler::postAtTime, mainHandler::removeCallbacks), current,
+            (javascript, reply) -> offered.page().evaluateJavascript(javascript, reply::accept),
+            result -> complete.accept(screenResult(result)));
     }
 
     private static Bundle screenResult(String status) {

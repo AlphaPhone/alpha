@@ -71,17 +71,39 @@ export effect function settleDraftRecord(held: HeldDraft, sent: SentDraft): { re
 }
 
 module legacy {
-  import { allowsTestOrigin, type InjectedPort, type PortMessage, replyTo } from "../platform/index.vibe"
+  import { allowsTestOrigin, type InjectedPort, plugin, type PortMessage, registered, replyTo } from "../platform/index.vibe"
 
   type Request = { kind: "read"; threadId: string | null }
     | { kind: "retire"; threadId: string | null; expected: string }
 
-  export async function request(input: Request, signal: AbortSignal): Promise<unknown> {
-    if (typeof window === "undefined" || (!allowsTestOrigin() && (window.top !== window || window.location.origin !== "https://localhost"))) {
-      throw new Error("Installed Messages drafts are unavailable.")
-    }
+  interface PresenceBridge {
+    presence(input: { threadId: string | null }): Promise<unknown>
+  }
+
+  const presencePlugin = "AlphaLegacyMessagesDraft"
+
+  function packagedPage(): boolean {
+    return typeof window !== "undefined" && (allowsTestOrigin() || (window.top === window && window.location.origin === "https://localhost"))
+  }
+
+  function installedPort(): InjectedPort | undefined {
+    if (!packagedPage()) return undefined
     const candidate = (window as Window & { alphaLegacySmsDrafts?: InjectedPort }).alphaLegacySmsDrafts
-    if (!candidate || typeof candidate.postMessage !== "function") throw new Error("Installed Messages drafts are unavailable.")
+    return candidate && typeof candidate.postMessage === "function" ? candidate : undefined
+  }
+
+  export function hasInstalledPort(): boolean {
+    return installedPort() !== undefined
+  }
+
+  export async function probePresence(threadId: string | null): Promise<unknown> {
+    if (!packagedPage() || !registered(presencePlugin)) throw new Error("Installed Messages drafts are unavailable.")
+    return plugin<PresenceBridge>(presencePlugin).presence({ threadId })
+  }
+
+  export async function request(input: Request, signal: AbortSignal): Promise<unknown> {
+    const candidate = installedPort()
+    if (candidate === undefined) throw new Error("Installed Messages drafts are unavailable.")
     const port = candidate
     const requestId = crypto.randomUUID()
     const detail = JSON.stringify({ requestId, ...input })
@@ -109,7 +131,7 @@ module legacy {
     })
   }
 }
-import { request } from legacy
+import { hasInstalledPort, probePresence, request } from legacy
 
 type LegacySource = Extract<DraftSource, { readonly kind: "new" | "thread" }>
 interface LegacySmsSend {
@@ -127,6 +149,7 @@ export interface LegacySmsDraft {
 }
 
 const legacyReply = Schema.Struct({ value: Schema.NullOr(Schema.String) })
+const legacyPresence = Schema.Struct({ status: Schema.Literals(["absent", "present", "unavailable"]) })
 const retirement = Schema.Struct({ status: Schema.Literals(["removed", "conflict"]) })
 const legacyLimit = 8 * 1024 * 1024
 const legacyRecord = Schema.fromJsonString(Schema.Struct({
@@ -184,9 +207,20 @@ function legacyDraft(raw: string, source: LegacySource): LegacySmsDraft | undefi
 }
 
 /** Read only the earlier New draft or the exact provider thread named by the current conversation. */
-export effect function readLegacySmsDraft(source: DraftSource): (LegacySmsDraft | null)!DraftStoreRefused {
+export effect function readLegacySmsDraft(source: DraftSource): (LegacySmsDraft | null | "present")!DraftStoreRefused {
   if (source.kind === "recipients") return null
   const threadId = source.kind === "thread" ? source.thread : null
+  const installed = try Effect.try({ try: hasInstalledPort, catch: () => new DraftStoreRefused({ reason: "storage" }) })
+  if (!installed) {
+    const checked = timeout(tryPromise(() => probePresence(threadId)), "5 seconds") catch effect () => {
+      throw new DraftStoreRefused({ reason: "storage" })
+    }
+    const presence = Schema.decodeUnknownOption(legacyPresence, { onExcessProperty: "error" })(checked)
+    if (Option.isNone(presence)) throw new DraftStoreRefused({ reason: "malformed" })
+    if (presence.value.status === "present") return "present"
+    if (presence.value.status === "unavailable") throw new DraftStoreRefused({ reason: "storage" })
+    return null
+  }
   const raw = tryPromise((signal) => request({ kind: "read", threadId }, signal)) catch effect () => {
     throw new DraftStoreRefused({ reason: "storage" })
   }

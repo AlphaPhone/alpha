@@ -1,10 +1,10 @@
 // spec/app/files/trash.md, "Story: See what is in the Trash"; spec/app/files/trash.md, "Story: Bring something back"; spec/app/files/trash.md, "Story: Erase for good"; spec/app/files/trash.md, "The owner restores everything listed that is still kept, together, from a list read since the last job"; spec/app/files/trash.md, "The owner marks listed entries, one by one or every one, and a mark lasts while its entry is listed and no job has started"; spec/app/files/trash.md, "The phone keeps an item thirty days from when it went in; its days left count down from thirty and never go below zero"
 import { Alert, AppHeader, Button, cn, dockClearance, EmptyState, FilesCard, filesCardCancel, filesCardConfirm, FilesRow, FilesSelectionBar, Spinner, Toast } from "@repo/ui";
-import { useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useState, useSyncExternalStore, type MouseEvent, type RefCallback } from "react";
 import { Effect, type ManagedRuntime } from "effect";
 import { AudioLines, Check, ChevronLeft, FileText, Folder, Image, RefreshCw, Trash2, Undo2, Video, X } from "lucide-react";
 import type { Machine } from "../../gen/app__files__trash.effect.vibe";
-import { daysLeft, view } from "../../gen/app__files__trash.ts";
+import { daysLeft, ordinaryList, view } from "../../gen/app__files__trash.ts";
 import { useMachine } from "../../gen/app__files__trash.react.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed, Time } from "../runtime/index.vibe";
@@ -18,6 +18,7 @@ export interface TrashProps {
   runtime: ManagedRuntime.ManagedRuntime<Machine | Time | TrashFacts, unknown>;
   /** Back to the top of Files, where the rules allow it. */
   onBack?: (() => void) | undefined;
+  bindBack?: (ticket: number) => RefCallback<HTMLButtonElement>;
 }
 
 /**
@@ -25,7 +26,7 @@ export interface TrashProps {
  * saw what goes; how a job ended.
  * @model spec/app/files/trash.md
  */
-export function Trash({ runtime, onBack }: TrashProps) {
+export function Trash({ runtime, onBack, bindBack }: TrashProps) {
   const { state, can, send } = useTimed(runtime, useMachine);
   const factsShelf = runtime.runSync(Effect.flatMap(TrashFacts, (trash) => trash.view()));
   const facts = useSyncExternalStore(factsShelf.subscribe, factsShelf.snapshot, factsShelf.snapshot);
@@ -42,6 +43,7 @@ export function Trash({ runtime, onBack }: TrashProps) {
   const restore = detail === undefined ? undefined : { type: "restore", entry: detail, now: untimed } as const;
   const erase = detail === undefined ? undefined : { type: "askToErase", entry: detail } as const;
   const selecting = choosing || state.marked.length > 0;
+  const offersBack = !selecting && onBack !== undefined && bindBack !== undefined && ordinaryList(state);
   const allMarked = state.entries.length > 0 && state.marked.length === state.entries.length;
   const closeDetails = () => { if (owner({ type: "closeItemDetails" })) tell({ type: "closeItemDetails" }); };
   const stopChoosing = () => {
@@ -50,13 +52,15 @@ export function Trash({ runtime, onBack }: TrashProps) {
   };
   const restoreMarked = { type: "restoreMarked", now: untimed } as const;
   return (
-    <section aria-label="Trash" className={cn("relative flex min-h-0 flex-1 flex-col", launcherTop)}>
+    <section aria-label="Trash" data-alpha-thin-layer={offersBack ? "files-trash" : undefined}
+      data-alpha-files-trash-read={offersBack ? state.listing.ticket : undefined} className={cn("relative flex min-h-0 flex-1 flex-col", launcherTop)}>
       {selecting ? (
         <AppHeader title={`${state.marked.length} selected`} detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 [&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light in-data-[alpha-title-row]:[&>h1]:ms-0" leading={<Button variant="ghost" size="icon" aria-label="Cancel selection" onClick={stopChoosing}><X /></Button>}>
           {(allMarked ? owner({ type: "unmark" }) : owner({ type: "markAll" })) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell(allMarked ? { type: "unmark" } : { type: "markAll" })}>{allMarked ? "Deselect all" : "Select all"}</Button>}
         </AppHeader>
       ) : (
-        <AppHeader title="Trash" detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0" leading={onBack && <Button variant="ghost" size="icon" aria-label="Files" onClick={onBack}><ChevronLeft /></Button>}>
+        <AppHeader title="Trash" detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0" leading={onBack && <Button variant="ghost" size="icon" aria-label="Files" onClick={onBack}
+          data-alpha-thin-control={offersBack ? "files-library" : undefined} ref={offersBack ? bindBack(state.listing.ticket) : undefined}><ChevronLeft /></Button>}>
           {owner({ type: "refresh" }) && <Button variant="ghost" size="icon" aria-label="Refresh" onClick={() => tell({ type: "refresh" })}><RefreshCw /></Button>}
           {owner({ type: "restoreAll", now: untimed }) && <Button variant="ghost" className="h-11 px-3.5" onClick={() => tell({ type: "restoreAll", now: untimed })}>Restore all</Button>}
           {owner({ type: "askToEmpty" }) && <Button variant="ghost" className="h-11 px-3.5" onClick={() => { setAsked("empty"); tell({ type: "askToEmpty" }); }}>Empty</Button>}

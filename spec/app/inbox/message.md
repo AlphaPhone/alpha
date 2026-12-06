@@ -374,6 +374,12 @@ and its revision. Closing it releases the preview. Each attachment is one
 button: it opens the review for opening when Alpha can show it, and for
 saving when it has no preview.
 
+In standalone Inbox, Ask Alpha can press Close after the owner has opened a
+confirmed attachment preview and there is no save in progress. The same
+message stays open and the preview is released. It offers only the fixed
+Attachment title and Close. The filename, contents and use controls stay
+with the owner.
+
 ```quint
 pure def canReviewAttachment(s: MessageView, attachment: int, handling: Handling): bool =
   s.body.status == R::Loaded and not(s.fromPhone) and attachment != 0 and s.attachment == 0 and s.link == 0

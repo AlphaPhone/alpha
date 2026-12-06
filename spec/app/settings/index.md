@@ -142,6 +142,16 @@ pure def alwaysEveryPageShownIsAdmitted(s: Settings): bool = admitted(s, s.page)
 
 ### A row opens only an admitted page that hangs from the page showing, at its top
 
+On the standalone phone, Ask Alpha can use the Privacy row in Settings and
+the Permissions row in Privacy. In Privacy it can describe the fixed page
+title and use Back to Settings. Each press reports the page actually shown,
+and Back puts focus on the row that opened Privacy. The other Privacy
+controls and their values stay in Settings.
+
+In standalone Settings, opening Display from General is reported once the
+Display page shows the settled preference state. Ask Alpha can describe
+Display by its fixed title and return to General at the Display row.
+
 ```quint
 pure def canOpen(s: Settings, page: Page): bool =
   page != Top and page != BrowserPasswordsPage and page != PrivacyNotifications and parent(page) == s.page and admitted(s, page)
@@ -177,8 +187,12 @@ General. Back returns to Privacy at the row the owner left there. A notice
 or Ask Alpha opening Notifications still goes back to General.
 
 While the standalone phone shows App permissions, Ask Alpha can describe
-its fixed title. The permission reports and Android shortcuts stay in
-Settings. The description ends during an Android handoff or access review.
+its fixed title and press the shown Notifications or Back to Privacy button.
+Notifications replaces App permissions and offers its fixed title and Back
+to Privacy. Both presses are reported once the destination is showing, with
+Privacy returning to its remembered row. The permission reports, channel
+names and Android shortcuts stay in Settings. The offers end during an
+Android handoff or access review.
 
 ```quint
 pure def canOpenPrivacyNotifications(s: Settings): bool =
@@ -348,6 +362,15 @@ pure def sometimesCarrierOnALauncher(s: Settings): bool = s.page == CarrierPage 
 > without keeping a copy of them.
 
 ### Each page links to what another area owns there
+
+While Calendar is open in standalone Settings, Ask Alpha can describe its
+fixed title and press Back to Privacy. That press returns to Privacy at the
+remembered row even while the connection read is pending. Settings shows
+the connection status, Google Calendar and Android Permissions to the owner.
+
+When standalone Settings shows Inbox, Ask Alpha can describe its fixed title
+and press Back to Privacy. Privacy returns to the remembered Inbox row.
+Google & email, Load images and delivery details are for the owner.
 
 Account and plan is on the first page. Google and email is on the Inbox
 page, and Google Calendar and its saved events on the Calendar page. Collecting other apps' notifications, with its

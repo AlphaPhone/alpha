@@ -2,6 +2,7 @@
 import { parseNoteFormat, type NoteFormat } from "@elizaos/plugin-notes-client"
 import * as Link from "../../gen/app__notes__linkNote.effect.vibe"
 import * as Voice from "../../gen/app__notes__voice.effect.vibe"
+import type { VoiceNote } from "../../gen/app__notes__voice.ts"
 import type { Actor } from "../../gen/app__notes__note.effect.vibe"
 import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
@@ -186,6 +187,10 @@ function linkOut(fx: Link.Effect): Job<Link.Event, Agent | Notes | NoteContent |
   }
 }
 
+export function voicePlaybackRequest(voice: VoiceNote, ticket: number): string {
+  return JSON.stringify([voice.owner, voice.note, voice.opened, voice.revision, ticket])
+}
+
 effect function played(fx: Extract<Voice.Effect, { readonly tag: "Plays" }>): Voice.Event!!(Agent | NoteContent | NoteDevice | Shell | Voice.Machine | VoiceReview) {
   const failed: Voice.Event = { type: "played", ticket: fx.ticket, ok: false }
   const explicitOffset = (try VoiceReview).takeSeek()
@@ -206,7 +211,7 @@ effect function played(fx: Extract<Voice.Effect, { readonly tag: "Plays" }>): Vo
   const current = try (try Voice.Machine).get()
   if (!showing(try (try Shell).get(), "Notes") || !current.showing || current.halting || current.note !== fx.note ||
     current.owner !== numberOf("owner", identity) || !Voice.canPlayed(current, fx.ticket, phone)) return failed
-  return { ...failed, ok: try device.play(audioId, note.id, offset) }
+  return { ...failed, ok: try device.play(audioId, note.id, offset, voicePlaybackRequest(current, fx.ticket)) }
 }
 
 // spec/app/notes/voice.md, "Ask Alpha about this transcript hands Ask Alpha the transcript the note holds"

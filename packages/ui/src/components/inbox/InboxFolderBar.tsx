@@ -1,5 +1,5 @@
 import { Archive, Check, ChevronDown, FileText, Inbox, Mail, Send, ShieldAlert, Star, Trash2 } from "lucide-react";
-import { useRef } from "react";
+import { type RefCallback, useRef } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Chip } from "../Chip.tsx";
@@ -19,6 +19,8 @@ export type InboxFolderBarProps = {
   unavailable?: boolean;
   /** Called with the folder chosen; a folder is offered only where mail can be read, and the one shown does nothing. Left out, every folder refuses. */
   onChoose?: (folder: InboxFolder) => void;
+  /** Binds a signed read of the primary folder on the actual chip. */
+  thinChoose?: ((folder: InboxFolder) => RefCallback<HTMLButtonElement> | undefined) | undefined;
 };
 
 /**
@@ -26,7 +28,7 @@ export type InboxFolderBarProps = {
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxFolderBarProps) {
+export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoose }: InboxFolderBarProps) {
   const moreSelected = moreFolders.some((name) => name === folder);
   const moreLabel = moreSelected ? inboxFolders[folder] : "More";
   const pointerRef = useRef(false);
@@ -36,8 +38,10 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxF
     <div role="group" aria-label="Folder" tabIndex={0} className={cn(focusRing, "-mx-4 flex touch-pan-x gap-2 overflow-x-auto px-5 py-1.5")}>
       {primaryFolders.map((name) => {
         const Icon = icons[name];
+        const navigate = name === folder || refused(name) ? undefined : thinChoose?.(name);
         return (
-          <Chip key={name} pressed={name === folder} disabled={refused(name)} onPressedChange={() => name !== folder && onChoose?.(name)} className="h-11 shrink-0 [&>button]:h-11 [&>button]:px-3">
+          <Chip key={name} ref={navigate} data-alpha-thin-control={navigate === undefined ? undefined : "inbox-list"}
+            pressed={name === folder} disabled={refused(name)} onPressedChange={() => name !== folder && onChoose?.(name)} className="h-11 shrink-0 [&>button]:h-11 [&>button]:px-3">
             <span className="inline-flex items-center gap-1.5"><Icon size={16} aria-hidden />{inboxFolders[name]}</span>
           </Chip>
         );

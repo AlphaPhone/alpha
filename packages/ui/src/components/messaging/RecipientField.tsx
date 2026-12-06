@@ -28,6 +28,8 @@ export interface RecipientFieldProps {
   readOnly?: boolean;
   /** The text input, for focusing it. */
   inputRef?: Ref<HTMLInputElement>;
+  /** Exposes the labeled input to the screen bridge while withholding its value. */
+  screenControl?: boolean;
   /** What is typed changed, as the input now holds it. */
   onQuery: (query: string) => void;
   /** A tag was tapped. */
@@ -44,7 +46,7 @@ export interface RecipientFieldProps {
 }
 
 /** The To line of a new message: each recipient a tag, then a text input. It reports taps, keys and typing; what they do to the tags is the caller's. */
-export function RecipientField({ tags, selected, query, placeholder, readOnly, inputRef, onQuery, onSelect, onRemove, onKey, onCommit, onFocus, className }: RecipientFieldProps) {
+export function RecipientField({ tags, selected, query, placeholder, readOnly, inputRef, screenControl, onQuery, onSelect, onRemove, onKey, onCommit, onFocus, className }: RecipientFieldProps) {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -71,6 +73,7 @@ export function RecipientField({ tags, selected, query, placeholder, readOnly, i
         </button>
       ))}
       <input ref={inputRef} type="text" aria-label="To" value={query} placeholder={tags.length === 0 ? placeholder : undefined} readOnly={readOnly}
+        data-alpha-thin-control={screenControl ? "" : undefined} data-screen-value-withheld={screenControl ? "" : undefined}
         autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={230}
         onChange={(event) => onQuery(event.currentTarget.value)} onKeyDown={keyDown} onFocus={onFocus}
         className="h-8 min-w-24 flex-1 bg-transparent px-0.5 text-body leading-normal outline-none placeholder:text-muted-foreground" />

@@ -59,14 +59,15 @@ function writeOfflineLaunchDocument(stateDir: string, environment: Record<string
   return launchFile;
 }
 
-function startOfflineLocalAgent(stateDir: string, launchFile: string): RunningLocalAgent {
+function startOfflineLocalAgent(stateDir: string, launchFile: string, preload?: string): RunningLocalAgent {
   const agentHome = path.join(stateDir, "agent-state");
   fs.mkdirSync(agentHome, { recursive: true, mode: 0o700 });
   const socket = path.join(stateDir, "agent.sock");
   const token = randomBytes(32).toString("base64url");
   const child: ChildProcess = spawn(
     process.execPath,
-    [path.join(agentPackDir, "bundle/agent.mjs"), "serve", "--launch", launchFile, "--state", agentHome, "--socket", socket],
+    [...(preload === undefined ? [] : ["--import", preload]), path.join(agentPackDir, "bundle/agent.mjs"),
+      "serve", "--launch", launchFile, "--state", agentHome, "--socket", socket],
     {
       env: {
         PATH: process.env.PATH,
@@ -212,11 +213,278 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it('boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
+    const preload = path.join(stateDir, "phone-shaped-uuid.mjs");
+    fs.writeFileSync(preload, String.raw`
+      import crypto from "node:crypto";
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const originalRandomUUID = crypto.randomUUID;
+      let supplied = false;
+      crypto.randomUUID = (...args) => {
+        const caller = new Error().stack?.split("\n")[2];
+        if (supplied || !caller?.includes("at exactScreenTool (")) return originalRandomUUID(...args);
+        supplied = true;
+        fs.writeFileSync(new URL("./phone-shaped-uuid-used", import.meta.url), "true");
+        return "abcdefab-cdef-4abc-a415-5550102ab456";
+      };
+      syncBuiltinESMExports();
+    `);
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
     const phone = "+1 415 555 0102";
+    const compactPhone = "4155550139";
     const email = "ada@example.com";
+    const emptyFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Select all" }] as const;
+    const singleFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Details" }, { role: "button", label: "Select all" }, { role: "button", label: "Rename" }] as const;
+    const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
+      {
+        text: "Press Alternative 1", view: "maps", layer: "maps-directions",
+        controls: [{ role: "toggle", label: "Alternative 1" }, { role: "toggle", label: "Alternative 2" }],
+        operation: { type: "screen_press", label: "Alternative 1" },
+      },
+      {
+        text: "Press Map credits", view: "maps", layer: "maps-browse",
+        controls: [{ role: "button", label: "Map credits" }],
+        operation: { type: "screen_press", label: "Map credits" },
+      },
+      {
+        text: "Press Map credits", view: "maps", layer: "maps-credits",
+        controls: [{ role: "button", label: "Map credits" }],
+        operation: { type: "screen_press", label: "Map credits" },
+      },
+      {
+        text: "Press Retry map", view: "maps", layer: "maps-browse",
+        controls: [{ role: "button", label: "Search" }, { role: "button", label: "Retry map" }],
+        operation: { type: "screen_press", label: "Retry map" },
+      },
+      {
+        text: "Press Retry", view: "workflows", layer: "workflows-run-details",
+        controls: [{ role: "button", label: "Retry" }],
+        operation: { type: "screen_press", label: "Retry" },
+      },
+      {
+        text: "Press Close Clock", view: "workflows", layer: "workflows-clock-alarms",
+        controls: [{ role: "button", label: "Close Clock" }],
+        operation: { type: "screen_press", label: "Close Clock" },
+      },
+      {
+        text: "Press Close", view: "inbox", layer: "inbox-attachment",
+        controls: [{ role: "button", label: "Close" }],
+        operation: { type: "screen_press", label: "Close" },
+      },
+      {
+        text: "Press Load more", view: "inbox", layer: "inbox-list",
+        controls: [{ role: "button", label: "Load more" }],
+        operation: { type: "screen_press", label: "Load more" },
+      },
+      ...["Inbox", "Sent", "Archive"].map((label) => ({
+        text: `Press ${label}`, view: "inbox", layer: "inbox-list",
+        controls: [{ role: "toggle", label }], operation: { type: "screen_press", label },
+      }) as const),
+      {
+        text: "Press Mail options", view: "inbox", layer: "inbox-list",
+        controls: [{ role: "button", label: "Mail options" }], operation: { type: "screen_press", label: "Mail options" },
+      },
+      {
+        text: "Press Refresh", view: "inbox", layer: "inbox-options",
+        controls: [{ role: "button", label: "Refresh" }], operation: { type: "screen_press", label: "Refresh" },
+      },
+      {
+        text: "Press Clear search", view: "inbox", layer: "inbox-search",
+        controls: [{ role: "button", label: "Back to inbox" }, { role: "field", label: "Search mail" }, { role: "button", label: "Clear search" }],
+        operation: { type: "screen_press", label: "Clear search" },
+      },
+      {
+        text: "Press Try again", view: "inbox", layer: "inbox-list-unreachable",
+        controls: [{ role: "button", label: "Compose" }, { role: "button", label: "Try again" }],
+        operation: { type: "screen_press", label: "Try again" },
+      },
+      {
+        text: "Press Vibrate", view: "clock", layer: "clock-alarm-draft",
+        controls: [{ role: "toggle", label: "Vibrate" }],
+        operation: { type: "screen_press", label: "Vibrate" },
+      },
+      {
+        text: "Press More contacts", view: "contacts", layer: "contacts-list",
+        controls: [{ role: "button", label: "More contacts" }],
+        operation: { type: "screen_press", label: "More contacts" },
+      },
+      {
+        text: "Press Retry", view: "contacts", layer: "contacts-list",
+        controls: [{ role: "button", label: "Retry" }],
+        operation: { type: "screen_press", label: "Retry" },
+      },
+      {
+        text: "Press Retry", view: "calendar", layer: "calendar-day",
+        controls: [{ role: "button", label: "Retry" }],
+        operation: { type: "screen_press", label: "Retry" },
+      },
+      {
+        text: "Press 10 min", view: "calendar", layer: "calendar-new-event",
+        controls: [{ role: "toggle", label: "At start" }, { role: "toggle", label: "10 min" }, { role: "toggle", label: "1 hour" }],
+        operation: { type: "screen_press", label: "10 min" },
+      },
+      {
+        text: "Press Cancel selection", view: "files", layer: "files-selection",
+        controls: [{ role: "button", label: "Cancel selection" }],
+        operation: { type: "screen_press", label: "Cancel selection" },
+      },
+      {
+        text: "Press Cancel", view: "files", layer: "files-copy-to",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Cancel", view: "files", layer: "files-move-to",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Refresh", view: "files", layer: "files-options",
+        controls: [{ role: "button", label: "Refresh" }],
+        operation: { type: "screen_press", label: "Refresh" },
+      },
+      {
+        text: "Press Retry", view: "files", layer: "files-library",
+        controls: [{ role: "button", label: "Retry" }],
+        operation: { type: "screen_press", label: "Retry" },
+      },
+      {
+        text: "Press Browse storage", view: "files", layer: "files-options",
+        controls: [{ role: "button", label: "Browse storage" }],
+        operation: { type: "screen_press", label: "Browse storage" },
+      },
+      {
+        text: "Press Select", view: "files", layer: "files-options",
+        controls: [{ role: "button", label: "Select" }],
+        operation: { type: "screen_press", label: "Select" },
+      },
+      {
+        text: "Press Cancel selection", view: "files", layer: "files-selection-empty",
+        controls: emptyFileControls,
+        operation: { type: "screen_press", label: "Cancel selection" },
+      },
+      {
+        text: "Press Select all", view: "files", layer: "files-selection-empty",
+        controls: emptyFileControls,
+        operation: { type: "screen_press", label: "Select all" },
+      },
+      {
+        text: "Press Cancel selection", view: "files", layer: "files-selection-single",
+        controls: singleFileControls,
+        operation: { type: "screen_press", label: "Cancel selection" },
+      },
+      {
+        text: "Press Rename", view: "files", layer: "files-selection-single",
+        controls: singleFileControls,
+        operation: { type: "screen_press", label: "Rename" },
+      },
+      {
+        text: "Press Details", view: "files", layer: "files-selection-single",
+        controls: singleFileControls,
+        operation: { type: "screen_press", label: "Details" },
+      },
+      {
+        text: "Press Close details", view: "files", layer: "files-selection-details",
+        controls: [{ role: "button", label: "Close details" }],
+        operation: { type: "screen_press", label: "Close details" },
+      },
+      {
+        text: "Press Clear filter", view: "photos", layer: "photos-sections",
+        controls: [{ role: "button", label: "Clear filter" }],
+        operation: { type: "screen_press", label: "Clear filter" },
+      },
+      {
+        text: "Press Add to album", view: "photos", layer: "photos-selected-items",
+        controls: selectedPhotoControls,
+        operation: { type: "screen_press", label: "Add to album" },
+      },
+      {
+        text: "Press Cancel selection", view: "photos", layer: "photos-selected-items",
+        controls: selectedPhotoControls,
+        operation: { type: "screen_press", label: "Cancel selection" },
+      },
+      {
+        text: "Press Cancel", view: "photos", layer: "photos-add-to-album",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Chat options", view: "telegram", layer: "telegram-chat",
+        controls: [{ role: "button", label: "Chat options" }],
+        operation: { type: "screen_press", label: "Chat options" },
+      },
+      {
+        text: "Fill Search Slack with fixture roadmap", view: "slack", layer: "slack-sections",
+        controls: [{ role: "field", label: "Search Slack" }, { role: "tab", label: "Channels" }],
+        operation: { type: "screen_fill", label: "Search Slack", value: "fixture roadmap" },
+      },
+      {
+        text: "Press Clear search", view: "slack", layer: "slack-sections",
+        controls: [{ role: "field", label: "Search Slack" }, { role: "button", label: "Clear search" }],
+        operation: { type: "screen_press", label: "Clear search" },
+      },
+      {
+        text: "Press Search in chat", view: "telegram", layer: "telegram-chat-options",
+        controls: [{ role: "button", label: "Search in chat" }],
+        operation: { type: "screen_press", label: "Search in chat" },
+      },
+      {
+        text: "Fill Search in chat with project handoff", view: "telegram", layer: "telegram-chat-search",
+        controls: [{ role: "field", label: "Search in chat" }, { role: "button", label: "Close chat search" }],
+        operation: { type: "screen_fill", label: "Search in chat", value: "project handoff" },
+      },
+      {
+        text: "Press Clear chat search", view: "telegram", layer: "telegram-chat-search",
+        controls: [{ role: "field", label: "Search in chat" }, { role: "button", label: "Clear chat search" }, { role: "button", label: "Close chat search" }],
+        operation: { type: "screen_press", label: "Clear chat search" },
+      },
+      {
+        text: "Fill Search Telegram with project handoff", view: "telegram", layer: "telegram-chat-filters",
+        controls: [{ role: "field", label: "Search Telegram" }, { role: "tab", label: "Unread" }],
+        operation: { type: "screen_fill", label: "Search Telegram", value: "project handoff" },
+      },
+      {
+        text: "Press Clear search", view: "telegram", layer: "telegram-chat-filters",
+        controls: [{ role: "field", label: "Search Telegram" }, { role: "button", label: "Clear search" }, { role: "tab", label: "Unread" }],
+        operation: { type: "screen_press", label: "Clear search" },
+      },
+      {
+        text: "Press Load more", view: "telegram", layer: "telegram-chat-filters",
+        controls: [{ role: "field", label: "Search Telegram" }, { role: "button", label: "Load more" }, { role: "tab", label: "Unread" }],
+        operation: { type: "screen_press", label: "Load more" },
+      },
+      {
+        text: "Press New chat", view: "telegram", layer: "telegram-chat-filters",
+        controls: [{ role: "button", label: "New chat" }, { role: "field", label: "Search Telegram" }],
+        operation: { type: "screen_press", label: "New chat" },
+      },
+      {
+        text: `Fill Username or phone number with ${phone}`, view: "telegram", layer: "telegram-new-chat",
+        controls: [{ role: "button", label: "Close new chat" }, { role: "field", label: "Username or phone number" }],
+        operation: { type: "screen_fill", label: "Username or phone number", value: phone },
+      },
+      {
+        text: "Press Close new chat", view: "telegram", layer: "telegram-new-chat",
+        controls: [{ role: "button", label: "Close new chat" }, { role: "field", label: "Username or phone number" }],
+        operation: { type: "screen_press", label: "Close new chat" },
+      },
+      {
+        text: "Press Close profile", view: "telegram", layer: "telegram-profile",
+        controls: [{ role: "button", label: "Close profile" }],
+        operation: { type: "screen_press", label: "Close profile" },
+      },
+      {
+        text: "Press Close file", view: "telegram", layer: "telegram-file",
+        controls: [{ role: "button", label: "Close file" }],
+        operation: { type: "screen_press", label: "Close file" },
+      },
+      {
+        text: "Press Close chat search", view: "telegram", layer: "telegram-chat-search",
+        controls: [{ role: "field", label: "Search in chat" }, { role: "button", label: "Close chat search" }],
+        operation: { type: "screen_press", label: "Close chat search" },
+      },
       {
         text: "Press 20m", view: "clock", layer: "Snooze duration",
         controls: [{ role: "option", label: "10m" }, { role: "option", label: "20m" }, { role: "option", label: "30m" }],
@@ -233,20 +501,145 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_fill", label: "Phone", value: phone },
       },
       {
+        text: "Press Play video", view: "photos", layer: "photos-clip-viewer",
+        controls: [{ role: "button", label: "Play video" }],
+        operation: { type: "screen_press", label: "Play video" },
+      },
+      {
+        text: "Press Pause video", view: "photos", layer: "photos-clip-viewer",
+        controls: [{ role: "button", label: "Pause video" }],
+        operation: { type: "screen_press", label: "Pause video" },
+      },
+      {
+        text: "Press New message", view: "messages", layer: "messages-list",
+        controls: [{ role: "button", label: "Search messages" }, { role: "button", label: "New message" }],
+        operation: { type: "screen_press", label: "New message" },
+      },
+      {
+        text: `Fill To with ${phone}`, view: "messages", layer: "messages-new",
+        controls: [{ role: "button", label: "Back" }, { role: "field", label: "To" }],
+        operation: { type: "screen_fill", label: "To", value: phone },
+      },
+      {
+        text: `Fill To with ${compactPhone}`, view: "messages", layer: "messages-new",
+        controls: [{ role: "button", label: "Back" }, { role: "field", label: "To" }],
+        operation: { type: "screen_fill", label: "To", value: compactPhone },
+      },
+      {
+        text: "Press Back", view: "messages", layer: "messages-new",
+        controls: [{ role: "button", label: "Back" }, { role: "field", label: "To" }],
+        operation: { type: "screen_press", label: "Back" },
+      },
+      {
+        text: "Press Preview trim", view: "photos", layer: "photos-clip-editor",
+        controls: [{ role: "button", label: "Preview trim" }],
+        operation: { type: "screen_press", label: "Preview trim" },
+      },
+      {
+        text: "Press Close video editor", view: "photos", layer: "photos-clip-editor",
+        controls: [{ role: "button", label: "Close video editor" }],
+        operation: { type: "screen_press", label: "Close video editor" },
+      },
+      {
+        text: "Press Pause preview", view: "photos", layer: "photos-clip-editor",
+        controls: [{ role: "button", label: "Pause preview" }],
+        operation: { type: "screen_press", label: "Pause preview" },
+      },
+      {
+        text: "Press More", view: "notes", layer: "notes-linked-note",
+        controls: [{ role: "button", label: "Back to notes" }, { role: "button", label: "More" }],
+        operation: { type: "screen_press", label: "More" },
+      },
+      {
+        text: "Press More", view: "notes", layer: "notes-voice-note",
+        controls: [{ role: "button", label: "Back to notes" }, { role: "button", label: "More" }],
+        operation: { type: "screen_press", label: "More" },
+      },
+      {
+        text: "Press Back to notes", view: "notes", layer: "notes-linked-note",
+        controls: [{ role: "button", label: "Back to notes" }],
+        operation: { type: "screen_press", label: "Back to notes" },
+      },
+      {
+        text: "Press Back to notes", view: "notes", layer: "notes-voice-note",
+        controls: [{ role: "button", label: "Back to notes" }],
+        operation: { type: "screen_press", label: "Back to notes" },
+      },
+      {
+        text: "Press Play recording", view: "notes", layer: "notes-voice-note",
+        controls: [{ role: "button", label: "Back to notes" }, { role: "button", label: "More" }, { role: "button", label: "Play recording" }],
+        operation: { type: "screen_press", label: "Play recording" },
+      },
+      {
+        text: "Press More", view: "notes", layer: "notes-editor",
+        controls: [
+          { role: "button", label: "Back to notes", consequence: "destructive" },
+          { role: "button", label: "More" },
+          { role: "field", label: "Title", consequence: "outward" },
+          { role: "field", label: "Note", consequence: "outward" },
+        ],
+        operation: { type: "screen_press", label: "More" },
+      },
+      {
+        text: "Press Select", view: "notes", layer: "notes-options",
+        controls: [{ role: "button", label: "Select" }, { role: "button", label: "Recently deleted" }, { role: "button", label: "New folder" }],
+        operation: { type: "screen_press", label: "Select" },
+      },
+      {
+        text: "Fill New item with Pick up peaches", view: "notes", layer: "notes-checklist-draft",
+        controls: [{ role: "button", label: "More" }, { role: "field", label: "New item" }],
+        operation: { type: "screen_fill", label: "New item", value: "Pick up peaches" },
+      },
+      {
+        text: "Press More", view: "notes", layer: "notes-checklist-draft",
+        controls: [{ role: "button", label: "More" }, { role: "field", label: "New item" }],
+        operation: { type: "screen_press", label: "More" },
+      },
+      {
+        text: "Press Close share", view: "notes", layer: "notes-share",
+        controls: [{ role: "button", label: "Close share" }],
+        operation: { type: "screen_press", label: "Close share" },
+      },
+      {
+        text: "Press Stop recording playback", view: "notes", layer: "notes-voice-playback",
+        controls: [{ role: "button", label: "Stop recording playback" }],
+        operation: { type: "screen_press", label: "Stop recording playback" },
+      },
+      {
+        text: "Press Done", view: "notes", layer: "notes-selection-empty",
+        controls: [{ role: "button", label: "Done" }],
+        operation: { type: "screen_press", label: "Done" },
+      },
+      {
+        text: "Press Done", view: "notes", layer: "notes-selection",
+        controls: [{ role: "button", label: "Done" }],
+        operation: { type: "screen_press", label: "Done" },
+      },
+      {
+        text: "Press Clear filter", view: "notes", layer: "notes-list",
+        controls: [{ role: "button", label: "Notes options" }, { role: "button", label: "Clear filter" }],
+        operation: { type: "screen_press", label: "Clear filter" },
+      },
+      {
         text: `Fill Search your notes with ${email}`, view: "notes", layer: "notes-list",
         controls: [{ role: "field", label: "Search your notes" }],
         operation: { type: "screen_fill", label: "Search your notes", value: email },
       },
     ] as const;
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
+    const exactModelTraffic: { readonly op: string; readonly roles: readonly string[]; readonly tools: readonly string[]; readonly localReceipt: boolean }[] = [];
     const contactWitnesses: string[] = [];
     const menuQuestion = "What menu is in front of this Files preview";
     const browserMenuQuestion = "What menu is in front of this Browser screen";
     const controlsQuestion = "What controls are visible?";
     const visibleQuestion = "What can you see on this screen?";
     const inferredScreenAnswers: string[] = [];
+    const firefoxToolResult = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({
+      status: Schema.Literal("done"), opId: Schema.Int, postSnapshotId: Schema.Int,
+    }) }));
     let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
+    let expectedFirefox: { readonly opId: number; readonly postSnapshotId: number } | undefined;
 
     const mockUdsServer = net.createServer((conn) => {
       let buf = "";
@@ -262,7 +655,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             id?: string;
             op?: string;
             modelId?: string;
-            messages?: { role?: string; content?: string }[];
+            messages?: {
+              role?: string; content?: string; name?: string; toolCallId?: string; tool_call_id?: string;
+              tool_calls?: { id?: string; function?: { name?: string } }[];
+            }[];
             tools?: { function?: { name?: string } }[];
           };
           const id = req.id ?? "";
@@ -282,6 +678,14 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
             if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
             const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
+            if (repeating !== undefined) {
+              exactModelTraffic.push({
+                op,
+                roles: (req.messages ?? []).map((message) => message.role ?? ""),
+                tools: (req.tools ?? []).map((tool) => tool.function?.name ?? ""),
+                localReceipt: (req.messages ?? []).some((message) => (message.toolCallId ?? message.tool_call_id ?? "").startsWith("call_local_screen_")),
+              });
+            }
             if (repeating !== undefined && (op === "generate_stream" || canPropose)) {
               inferredExactRequests.push({ text: repeating.text, op });
               if (canPropose) {
@@ -295,7 +699,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             }
             const joined = (req.messages ?? []).map((m) => `${m.role ?? ""}:${m.content ?? ""}`).join("\n");
             if (joined.includes("What contact formats are")) contactWitnesses.push(joined);
-            const wantsControl = joined.includes("Click More information in Firefox") && !joined.includes("role=tool") && !toolDispatched;
+            const wantsControl = subject.startsWith("Click More information in Firefox") && !toolDispatched;
             if (wantsControl) {
               toolDispatched = true;
               const gemmaToolRaw = '<|tool_call>call:DEVICE_CONTROL{"op":{"type":"ui_click","snapshotId":1,"expectedPackage":"org.mozilla.firefox","nodeId":"w1_n0"}}<tool_call|><end_of_turn>';
@@ -306,7 +710,15 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
               }
               continue;
             }
-            const replyText = joined.includes("Click More information in Firefox")
+            const callId = req.messages?.findLast((message) => message.role === "assistant"
+              && message.tool_calls?.some((call) => call.function?.name === "DEVICE_CONTROL"))?.tool_calls
+              ?.find((call) => call.function?.name === "DEVICE_CONTROL")?.id;
+            const tool = callId === undefined ? undefined : req.messages?.findLast((message) => message.role === "tool"
+              && message.name === "DEVICE_CONTROL" && (message.toolCallId ?? message.tool_call_id) === callId);
+            const receipt = Schema.decodeUnknownOption(firefoxToolResult)(tool?.content);
+            const completedClick = expectedFirefox !== undefined && receipt._tag === "Some"
+              && receipt.value.data.opId === expectedFirefox.opId && receipt.value.data.postSnapshotId === expectedFirefox.postSnapshotId;
+            const replyText = completedClick
               ? "[answer] I clicked More information in Firefox completely offline."
               : "[answer] Hello from on-device Gemma 4 without any cloud sign-in.";
             if (op === "generate_stream") {
@@ -329,7 +741,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       ALPHA_LOCAL_LLM_SOCKET: localLlmSocket,
       ELIZA_SECRET_SWAP_ENABLED: "true",
     });
-    const agent = startOfflineLocalAgent(stateDir, launchFile);
+    const agent = startOfflineLocalAgent(stateDir, launchFile, preload);
 
     try {
       await waitForReady(agent);
@@ -436,6 +848,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Edit address is open in Browser. I can see Cancel editing." },
         { view: "browser", layer: "browser-switcher", title: "Tabs", button: "Back to page",
           reply: "Tabs is open in Browser. I can see Back to page." },
+        { view: "browser", layer: "browser-library", title: "Browser library", button: "Retry",
+          reply: "Browser library is open in Browser. I can see Retry." },
+        { view: "browser", layer: "browser-library", title: "Saved private bookmark title", button: "Retry",
+          reply: "In Browser, I can see Retry." },
         { view: "browser", layer: "browser-find", title: "Find in page", button: "Close find in page",
           reply: "Find in page is open in Browser. I can see Close find in page." },
         { view: "browser", layer: "browser-loaded", title: "Find in page",
@@ -444,12 +860,122 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Browser, I can see Close find in page." },
         { view: "files", layer: "browser-menu", title: "Browser menu",
           reply: "The current view is Files." },
+        { view: "calendar", layer: "calendar-new-event", title: "New event", button: "Back to calendar",
+          reply: "New event is open in Calendar. I can see Back to calendar." },
+        { view: "calendar", layer: "calendar-new-event", title: "Private draft title", button: "Back to calendar",
+          reply: "In Calendar, I can see Back to calendar." },
+        { view: "calendar", layer: "calendar-new-event", title: "New event", toggle: "This phone's calendar",
+          reply: "New event is open in Calendar. I can see This phone's calendar." },
+        { view: "calendar", layer: "calendar-new-event", title: "New event", toggle: "None",
+          reply: "New event is open in Calendar. I can see None." },
+        { view: "phone", layer: "phone-voicemail-playback", title: "Voicemail playback", button: "Pause",
+          reply: "Voicemail playback is open in Phone. I can see Pause." },
+        { view: "phone", layer: "phone-voicemail-playback", title: "Private caller fixture", button: "Play",
+          reply: "In Phone, I can see Play." },
         { view: "files", layer: "files-preview-details", title: "File details", button: "Close details",
           reply: "File details is open in Files. I can see Close details." },
         { view: "files", layer: "files-filter", title: "Filter files", button: "Apply filter",
           reply: "Filter files is open in Files. I can see Apply filter." },
+        { view: "files", layer: "files-selection", title: "File selection", button: "Cancel selection",
+          reply: "File selection is open in Files. I can see Cancel selection." },
+        { view: "files", layer: "files-selection", title: "Private receipts selection", button: "Cancel selection",
+          reply: "In Files, I can see Cancel selection." },
+        { view: "files", layer: "files-selection-empty", title: "File selection", button: "Cancel selection",
+          reply: "File selection is open in Files. I can see Cancel selection." },
+        { view: "files", layer: "files-selection-empty", title: "Private folder selection", button: "Cancel selection",
+          reply: "In Files, I can see Cancel selection." },
+        { view: "files", layer: "files-selection-single", title: "File selection", button: "Cancel selection",
+          reply: "File selection is open in Files. I can see Cancel selection." },
+        { view: "files", layer: "files-selection-single", title: "Private file name", button: "Cancel selection",
+          reply: "In Files, I can see Cancel selection." },
+        { view: "files", layer: "files-selection-details", title: "File details", button: "Close details",
+          reply: "File details is open in Files. I can see Close details." },
+        { view: "files", layer: "files-selection-details", title: "Private file name", button: "Close details",
+          reply: "In Files, I can see Close details." },
+        { view: "files", layer: "files-copy-to", title: "Copy to", button: "Cancel",
+          reply: "Copy to is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-copy-to", title: "Private destination", button: "Cancel",
+          reply: "In Files, I can see Cancel." },
+        { view: "files", layer: "files-move-to", title: "Move to", button: "Cancel",
+          reply: "Move to is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-move-to", title: "Private move destination", button: "Cancel",
+          reply: "In Files, I can see Cancel." },
         { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",
           reply: "Message details is open in Inbox. I can see Back to the list." },
+        { view: "inbox", layer: "inbox-search", title: "Search mail", button: "Back to inbox", field: "Search mail",
+          reply: "Search mail is open in Inbox. I can see Back to inbox and Search mail." },
+        { view: "inbox", layer: "inbox-search", title: "Fixture private mail query", field: "Search mail",
+          reply: "In Inbox, I can see Search mail." },
+        { view: "messages", layer: "messages-new", title: "New message", button: "Back", field: "To",
+          reply: "New message is open in Messages. I can see Back and To." },
+        { view: "messages", layer: "messages-new", title: "Private recipient title", field: "To",
+          reply: "In Messages, I can see To." },
+        { view: "messages", layer: "messages-conversation", title: "Conversation", button: "Back",
+          reply: "Conversation is open in Messages. I can see Back." },
+        { view: "messages", layer: "messages-conversation", title: "Private contact fixture", button: "Back",
+          reply: "In Messages, I can see Back." },
+        { view: "notes", layer: "notes-folder-rename", title: "Rename folder", button: "Cancel", field: "Folder name",
+          reply: "Rename folder is open in Notes. I can see Cancel and Folder name." },
+        { view: "notes", layer: "notes-folder-rename", title: "Private original folder", button: "Cancel", field: "Folder name",
+          reply: "In Notes, I can see Cancel and Folder name." },
+        { view: "notes", layer: "notes-linked-note", title: "Private source title", button: "Back to notes",
+          reply: "In Notes, I can see Back to notes." },
+        { view: "notes", layer: "notes-voice-note", title: "Private voice note title", button: "Back to notes",
+          reply: "In Notes, I can see Back to notes." },
+        { view: "notes", layer: "notes-options", title: "Notes options", button: "Rename folder", question: "What menu is open?",
+          reply: "Notes options is open." },
+        { view: "notes", layer: "notes-editor-actions", title: "Note actions", question: "What menu is open?",
+          reply: "Note actions is open." },
+        { view: "notes", layer: "notes-editor-actions", title: "Private note title", question: "What menu is open?",
+          reply: "The current view is Notes. The menu title is unavailable." },
+        { view: "notes", layer: "notes-detail-actions", title: "Note actions", question: "What menu is open?",
+          reply: "Note actions is open." },
+        { view: "notes", layer: "notes-detail-actions", title: "Private attachment title", question: "What menu is open?",
+          reply: "The current view is Notes. The menu title is unavailable." },
+        { view: "notes", layer: "notes-checklist-draft", title: "Checklist", field: "New item",
+          reply: "Checklist is open in Notes. I can see New item." },
+        { view: "notes", layer: "notes-checklist-draft", title: "Private checklist title", field: "New item",
+          reply: "In Notes, I can see New item." },
+        { view: "notes", layer: "notes-share", title: "Share", button: "Close share",
+          reply: "Share is open in Notes. I can see Close share." },
+        { view: "notes", layer: "notes-share", title: "Private note title", button: "Close share",
+          reply: "In Notes, I can see Close share." },
+        { view: "notes", layer: "notes-voice-playback", title: "Voice note", button: "Stop recording playback",
+          reply: "Voice note is open in Notes. I can see Stop recording playback." },
+        { view: "notes", layer: "notes-voice-playback", title: "Private voice note title", button: "Stop recording playback",
+          reply: "In Notes, I can see Stop recording playback." },
+        { view: "notes", layer: "notes-options", title: "Notes options", button: "Select",
+          reply: "Notes options is open in Notes. I can see Select." },
+        { view: "notes", layer: "notes-selection-empty", title: "Select notes", button: "Done",
+          reply: "Select notes is open in Notes. I can see Done." },
+        { view: "notes", layer: "notes-selection-empty", title: "Private earlier selection", button: "Done",
+          reply: "In Notes, I can see Done." },
+        { view: "notes", layer: "notes-selection", title: "Select notes", button: "Done",
+          reply: "Select notes is open in Notes. I can see Done." },
+        { view: "notes", layer: "notes-selection", title: "1 selected", button: "Done",
+          reply: "In Notes, I can see Done." },
+        { view: "notes", layer: "notes-previous-list", title: "Previous notes", button: "Return to Notes",
+          reply: "Previous notes is open in Notes. I can see Return to Notes." },
+        { view: "notes", layer: "notes-previous-note", title: "Previous note", button: "Back to previous notes",
+          reply: "Previous note is open in Notes. I can see Back to previous notes." },
+        { view: "notes", layer: "notes-previous-note", title: "Private earlier memo", button: "Back to previous notes",
+          reply: "In Notes, I can see Back to previous notes." },
+        { view: "notes", layer: "notes-trash", title: "Recently deleted", button: "Back to notes",
+          reply: "Recently deleted is open in Notes. I can see Back to notes." },
+        { view: "notes", layer: "notes-trash", title: "Private deleted memo", button: "Back to notes",
+          reply: "In Notes, I can see Back to notes." },
+        { view: "slack", layer: "slack-thread", title: "Thread", button: "Back to channel",
+          reply: "Thread is open in Slack. I can see Back to channel." },
+        { view: "slack", layer: "slack-thread", title: "Fixture private channel", button: "Back to channel",
+          reply: "In Slack, I can see Back to channel." },
+        { view: "maps", layer: "maps-credits", title: "Map credits", button: "Map credits",
+          reply: "Map credits is open in Maps. I can see Map credits." },
+        { view: "maps", layer: "maps-credits", title: "Private provider information", button: "Map credits",
+          reply: "In Maps, I can see Map credits." },
+        { view: "maps", layer: "maps-search", title: "Map search", button: "Clear search",
+          reply: "Map search is open in Maps. I can see Clear search." },
+        { view: "maps", layer: "maps-search", title: "Private map query", button: "Clear search",
+          reply: "In Maps, I can see Clear search." },
         { view: "maps", layer: "maps-place", title: "Place details", button: "Close place",
           reply: "Place details is open in Maps. I can see Close place." },
         { view: "maps", layer: "maps-place-name", title: "Rename place", button: "Cancel",
@@ -462,16 +988,76 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Agent activity is open in Settings. I can see Back to About." },
         { view: "clock", layer: "clock-alarm-edit", title: "Edit alarm", button: "Cancel",
           reply: "Edit alarm is open in Clock. I can see Cancel." },
+        { view: "clock", layer: "clock-alarm-draft", title: "New alarm", button: "Cancel",
+          reply: "New alarm is open in Clock. I can see Cancel." },
+        { view: "clock", layer: "clock-alarm-draft", title: "Private alarm draft label", button: "Cancel",
+          reply: "In Clock, I can see Cancel." },
+        { view: "clock", layer: "clock-add-city", title: "Add city", button: "Close add city",
+          reply: "Add city is open in Clock. I can see Close add city." },
+        { view: "clock", layer: "clock-add-city", title: "Private city query", button: "Close add city",
+          reply: "In Clock, I can see Close add city." },
         { view: "workflows", layer: "workflows-run-details", title: "Run details", button: "Done",
           reply: "Run details is open in Workflows. I can see Done." },
         { view: "workflows", layer: "workflows-run-history", title: "Run history",
           reply: "Run history is open in Workflows." },
+        { view: "workflows", layer: "workflows-digests", title: "Scheduled digests", button: "Schedule digest",
+          reply: "Scheduled digests is open in Workflows. I can see Schedule digest." },
+        { view: "workflows", layer: "workflows-digest-draft", title: "Schedule digest", button: "Cancel", field: "Time",
+          reply: "Schedule digest is open in Workflows. I can see Cancel and Time." },
+        { view: "workflows", layer: "workflows-digest-draft", title: "Private calendar source", button: "Cancel", field: "Time",
+          reply: "In Workflows, I can see Cancel and Time." },
         { view: "workflows", layer: "workflows-run-details", title: "Private run title", button: "Done",
           reply: "In Workflows, I can see Done." },
         { view: "workflows", layer: "workflows-list", title: "Run history",
           reply: "The current view is Workflows." },
         { view: "notes", layer: "workflows-run-history", title: "Run history",
           reply: "The current view is Notes." },
+        { view: "contacts", layer: "contacts-list", title: "Contacts", button: "Clear filter",
+          reply: "In Contacts, I can see Clear filter." },
+        { view: "contacts", layer: "contacts-detail", title: "Contact details", button: "Back to contacts",
+          reply: "Contact details is open in Contacts. I can see Back to contacts." },
+        { view: "contacts", layer: "contacts-new", title: "New contact", button: "Add phone",
+          reply: "New contact is open in Contacts. I can see Add phone." },
+        { view: "contacts", layer: "contacts-edit", title: "Edit contact", button: "Cancel",
+          reply: "Edit contact is open in Contacts. I can see Cancel." },
+        { view: "contacts", layer: "contacts-detail", title: "Fixture private contact", button: "Back to contacts",
+          reply: "In Contacts, I can see Back to contacts." },
+        { view: "contacts", layer: "contacts-edit", title: "New contact", button: "Cancel",
+          reply: "In Contacts, I can see Cancel." },
+        { view: "telegram", layer: "telegram-chat-options", title: "Chat options", button: "Search in chat",
+          question: "What menu is open?", reply: "Chat options is open." },
+        { view: "telegram", layer: "telegram-chat-search", title: "Search in chat", button: "Close chat search",
+          reply: "Search in chat is open in Telegram. I can see Close chat search." },
+        { view: "telegram", layer: "telegram-chat-search", title: "Private Telegram Query", button: "Close chat search",
+          reply: "In Telegram, I can see Close chat search." },
+        { view: "telegram", layer: "telegram-new-chat", title: "New chat", button: "Close new chat",
+          reply: "New chat is open in Telegram. I can see Close new chat." },
+        { view: "telegram", layer: "telegram-new-chat", title: "Fixture private contact", button: "Close new chat",
+          reply: "In Telegram, I can see Close new chat." },
+        { view: "telegram", layer: "telegram-profile", title: "Profile", button: "Close profile",
+          reply: "Profile is open in Telegram. I can see Close profile." },
+        { view: "telegram", layer: "telegram-profile", title: "Fixture private contact", button: "Close profile",
+          reply: "In Telegram, I can see Close profile." },
+        { view: "telegram", layer: "telegram-file", title: "File", button: "Close file",
+          reply: "File is open in Telegram. I can see Close file." },
+        { view: "telegram", layer: "telegram-file", title: "fixture-private-file.txt", button: "Close file",
+          reply: "In Telegram, I can see Close file." },
+        { view: "workflows", layer: "workflows-clock-alarms", title: "Clock alarms", button: "Close Clock",
+          reply: "Clock alarms is open in Workflows. I can see Close Clock." },
+        { view: "workflows", layer: "workflows-clock-alarms", title: "Private Clock label", button: "Close Clock",
+          reply: "In Workflows, I can see Close Clock." },
+        { view: "inbox", layer: "inbox-attachment", title: "Attachment", button: "Close",
+          reply: "Attachment is open in Inbox. I can see Close." },
+        { view: "inbox", layer: "inbox-attachment", title: "fixture-private-file.txt", button: "Close",
+          reply: "In Inbox, I can see Close." },
+        { view: "inbox", layer: "inbox-options", title: "Mail options", button: "Refresh",
+          reply: "Mail options is open in Inbox. I can see Refresh." },
+        { view: "inbox", layer: "inbox-options", title: "Private email subject", button: "Refresh",
+          reply: "In Inbox, I can see Refresh." },
+        { view: "inbox", layer: "inbox-list-unreachable", title: "Gmail connection error", button: "Try again",
+          reply: "Gmail connection error is open in Inbox. I can see Try again." },
+        { view: "inbox", layer: "inbox-list-unreachable", title: "Private Gmail account error", button: "Try again",
+          reply: "In Inbox, I can see Try again." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",
@@ -479,25 +1065,75 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "settings", layer: "settings-notifications", title: "Notifications", button: "Back to General",
           reply: "Notifications is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-privacy-notifications", title: "Notifications", button: "Back to Privacy",
+          reply: "Notifications is open in Settings. I can see Back to Privacy." },
+        { view: "settings", layer: "settings-privacy-notifications", title: "Fixture private channel", button: "Back to Privacy",
           reply: "In Settings, I can see Back to Privacy." },
+        { view: "settings", layer: "settings-privacy", title: "Privacy", button: "Permissions",
+          reply: "Privacy is open in Settings. I can see Permissions." },
+        { view: "settings", layer: "settings-privacy", title: "Fixture private setting", button: "Back to Settings",
+          reply: "In Settings, I can see Back to Settings." },
+        { view: "settings", layer: "settings-privacy-calendar", title: "Calendar", button: "Back to Privacy",
+          reply: "Calendar is open in Settings. I can see Back to Privacy." },
+        { view: "settings", layer: "settings-privacy-calendar", title: "Fixture private connection", button: "Back to Privacy",
+          reply: "In Settings, I can see Back to Privacy." },
+        { view: "settings", layer: "settings-privacy-inbox", title: "Inbox", button: "Back to Privacy",
+          reply: "Inbox is open in Settings. I can see Back to Privacy." },
+        { view: "settings", layer: "settings-privacy-inbox", title: "Inbox for private-inbox@example.invalid", button: "Back to Privacy",
+          reply: "In Settings, I can see Back to Privacy." },
+        { view: "settings", layer: "settings-display", title: "Display", button: "Back to General",
+          reply: "Display is open in Settings. I can see Back to General." },
+        { view: "settings", layer: "settings-display", title: "Fixture private device report", button: "Back to General",
+          reply: "In Settings, I can see Back to General." },
+        { view: "settings", layer: "settings-network", title: "Network", button: "Back to General",
+          reply: "Network is open in Settings. I can see Back to General." },
+        { view: "settings", layer: "settings-network", title: "Fixture private Wi-Fi", button: "Back to General",
+          reply: "In Settings, I can see Back to General." },
         { view: "settings", layer: "settings-notifications", title: "Fixture private channel", button: "Back to General",
           reply: "In Settings, I can see Back to General." },
         { view: "photos", layer: "photos-albums-tools", title: "Photos tools", button: "New album",
           question: "What menu is open?", reply: "Photos tools is open." },
+        { view: "photos", layer: "photos-selection-tools", title: "Photos tools", button: "Select",
+          question: "What menu is open?", reply: "Photos tools is open." },
+        { view: "photos", layer: "photos-selection", title: "Select items", button: "Cancel selection",
+          reply: "Select items is open in Photos. I can see Cancel selection." },
+        { view: "photos", layer: "photos-selection", title: "Fixture private photo", button: "Cancel selection",
+          reply: "In Photos, I can see Cancel selection." },
+        { view: "photos", layer: "photos-add-to-album", title: "Add to album", button: "Cancel",
+          reply: "Add to album is open in Photos. I can see Cancel." },
+        { view: "photos", layer: "photos-add-to-album", title: "Fixture private album name", button: "Cancel",
+          reply: "In Photos, I can see Cancel." },
         { view: "photos", layer: "photos-new-album", title: "New album", button: "Cancel",
           reply: "New album is open in Photos. I can see Cancel." },
+        { view: "photos", layer: "photos-album-tools", title: "Photos tools", button: "Rename album",
+          question: "What menu is open?", reply: "Photos tools is open." },
+        { view: "photos", layer: "photos-rename-album", title: "Rename album", button: "Cancel",
+          reply: "Rename album is open in Photos. I can see Cancel." },
+        { view: "photos", layer: "photos-rename-album", title: "Fixture private album", button: "Cancel",
+          reply: "In Photos, I can see Cancel." },
+        { view: "photos", layer: "photos-clip-viewer", title: "Video", button: "Play video",
+          reply: "Video is open in Photos. I can see Play video." },
+        { view: "photos", layer: "photos-clip-viewer", title: "Fixture private video", button: "Pause video",
+          reply: "In Photos, I can see Pause video." },
+        { view: "photos", layer: "photos-clip-editor", title: "Edit video", button: "Preview trim",
+          reply: "Edit video is open in Photos. I can see Preview trim." },
+        { view: "photos", layer: "photos-clip-editor", title: "Fixture private video", button: "Pause preview",
+          reply: "In Photos, I can see Pause preview." },
         { view: "photos", layer: "photos-crop", title: "Crop photo", button: "Cancel crop",
           reply: "Crop photo is open in Photos. I can see Cancel crop." },
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];
-      for (const [index, { view, layer, title, button, reply, question }] of visibleScreens.entries()) {
+      for (const [index, { view, layer, title, button, field, toggle, reply, question }] of visibleScreens.entries()) {
         const revision = index + 3;
         const answer = await agentStream(agent, `/api/conversations/${panels.id}/messages/stream`, {
           text: question ?? visibleQuestion,
           metadata: encodeTurnContext({
             observation: { view, revision, sensitive: false },
-            screen: { view, layer, revision, controls: button === undefined ? [] : [{ role: "button", label: button }],
+            screen: { view, layer, revision, controls: [
+              ...(button === undefined ? [] : [{ role: "button" as const, label: button }]),
+              ...(field === undefined ? [] : [{ role: "field" as const, label: field }]),
+              ...(toggle === undefined ? [] : [{ role: "toggle" as const, label: toggle }]),
+            ],
               text: title, truncated: false },
           }, { optionalFields: true }),
         }, deviceHeaders);
@@ -517,6 +1153,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const requestMessageIds: string[] = [];
       for (const [index, request] of exactScreenRequests.entries()) {
         const revision = index + 1;
+        const trafficStart = exactModelTraffic.length;
         repeating = request;
         const answer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
           text: request.text,
@@ -530,13 +1167,22 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         const reply = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
         expect(reply.kind).toBe("Done");
         if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
-        expect(reply.text).toBe("I’ve prepared that action.");
+        if (reply.text !== "I’ve prepared that action.") {
+          const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
+          const shape = Schema.decodeUnknownOption(Schema.Struct({
+            proposals: Schema.Array(Schema.Struct({ payload: Schema.Struct({ requestMessageId: Schema.String }) })),
+          }))(listed.body);
+          const hasProposal = shape._tag === "Some" && shape.value.proposals.some(({ payload }) => payload.requestMessageId === reply.userMessageId);
+          expect(reply.text, JSON.stringify({ index, hasProposal, proposalStatus: listed.status,
+            traffic: exactModelTraffic.slice(trafficStart), actionResults: (reply.actionResults ?? []).map(({ action }) => action) })).toBe("I’ve prepared that action.");
+        }
         expect(reply.actionResults).toMatchObject([{
           action: "PROPOSE_DEVICE_ACTION",
           data: { proposalId: expect.any(String) as unknown, state: "pending", executed: false, awaitingDeviceExecution: true },
         }]);
         requestMessageIds.push(reply.userMessageId);
       }
+      expect(fs.existsSync(path.join(stateDir, "phone-shaped-uuid-used"))).toBe(true);
       expect(inferredExactRequests).toEqual([]);
       const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
       expect(listed.status).toBe(200);
@@ -593,6 +1239,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           executedOpId = op.opId;
           const postObs = await observeFirefox("https://www.iana.org/help/example-domains", []);
           const postSnap = (postObs.body as { snapshotId: number }).snapshotId;
+          expectedFirefox = { opId: op.opId, postSnapshotId: postSnap };
           const receipt = await agentCall(agent, "POST", "/api/alpha-control/receipt", {
             opId: op.opId,
             outcome: "done",
@@ -607,7 +1254,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
 
       const controlResult = await controlTurn;
       expect(controlResult.status).toBe(200);
-      expect(controlResult.sseText).toContain("I clicked More information in Firefox completely offline.");
+      const controlReply = await readReplyStream(Readable.from([Buffer.from(controlResult.sseText)]));
+      expect(controlReply).toMatchObject({ kind: "Done", text: "I clicked More information in Firefox completely offline.",
+        actionResults: [{ action: "DEVICE_CONTROL", data: { status: "done", ...expectedFirefox } }] });
 
       const deleted = await agentCall(agent, "POST", "/api/alpha/local-llm/delete", { modelId: "gemma-4-e2b-it-q4" });
       expect(deleted.status).toBe(200);

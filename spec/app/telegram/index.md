@@ -20,6 +20,24 @@ This spec holds only what the phone decides beyond them.
 
 ### The chats show only while the agent says the account is signed in, and sign-in shows otherwise
 
+From the ordinary signed-in list in standalone Telegram, Ask Alpha can
+press New chat, fill Username or phone number in that sheet, and press
+Close new chat. Closing clears the unsubmitted draft and returns to
+the same mounted list and filter. Only the owner's Open starts a contact
+lookup. The screen offer uses the fixed labels and keeps account identity,
+the draft and chat rows private.
+
+When the owner opens an ordinary direct chat's profile in standalone
+Telegram, Ask Alpha can see the fixed Profile title and press Close profile.
+Closing returns to the same chat and timeline and retires any pending profile
+read. Profile details and the provider actions in the sheet stay with the owner.
+
+When the owner opens an attachment in an ordinary direct chat in standalone
+Telegram, Ask Alpha can see File and press Close file when no copy is being
+saved. The same message, attachment, chat and timeline remain. The file's name,
+metadata and contents stay private, and the retry and save controls stay with
+the owner.
+
 ```quint
 pure def telegramShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawTelegramChatsNeedTheSignIn(stage: str): bool = telegramShowsChats(stage) implies stage == "Authenticated"
@@ -75,6 +93,27 @@ typed, so the agent is not asked again for every key. A cleared search,
 or a filter or folder chosen, shows the chats at once: a search waits the
 whole typing pause when something is typed, and not at all when it is
 cleared.
+
+On the standalone linked chat list, Ask Alpha can fill Search Telegram
+or press Clear search alongside the public filters. Telegram confirms the
+field and accepted chat-list read in that same account and filter. Clearing
+restores the unfiltered result for that filter and retires older matches.
+The screen offer carries no account, query or results.
+
+On a settled standalone chat list with a next page, Ask Alpha can press
+Load more in the current account and filter. The existing page read consumes
+that cursor once. Telegram confirms the press only when that read adds an
+actual displayed chat and preserves the preceding rows in order. Account,
+filter and cursor identities and the chat rows stay with the owner.
+
+In a settled authenticated chat in standalone Telegram, Ask Alpha can
+open Chat options, press Search in chat, fill that field, press Clear chat
+search, or press Close chat search. The query uses the open chat's existing
+debounced search. Clearing keeps the same field open, empties it and drops its
+results without another request. Clearing or closing retires the pending
+answer. The same chat and timeline remain open. The screen descriptions
+use the fixed menu, field, clear and close labels. Chat identities, query
+text and results stay with the owner.
 
 ```quint
 import read as R from "../../kit/read"

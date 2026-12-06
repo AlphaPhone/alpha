@@ -1,12 +1,13 @@
 import { NOT_DISPATCHED } from "@elizaos/agent";
 import { Effect, Stream } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Camera } from "../gen/app__camera.effect.vibe";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as WorkflowClock } from "../gen/app__workflows__clock.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
@@ -15,11 +16,17 @@ import { civilDay, dayStart } from "../src/calendar/time.ts";
 import camera from "../src/camera/index.tsx";
 import { showReviewedContact } from "../src/contacts/reads.vibe";
 import files from "../src/files/index.tsx";
+import { savedKey, written } from "../src/home/saved.vibe";
+import { Player } from "../src/phone/voicemail.vibe";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
+import { TelegramDesk } from "../src/telegram/desk.vibe";
+import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
+import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
+import { cloudRoute } from "./fakes/maps.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
@@ -45,6 +52,62 @@ async function actThin(label: string, value?: string) {
   const outcome = thinBridge()?.perform(id, value);
   await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome).toBe("applied");
   return id;
+}
+
+const parseNestedJson = (raw: string): unknown => JSON.parse(String(JSON.parse(raw)));
+
+async function dismissAskAndSheet(alpha: Awaited<ReturnType<typeof open>>["alpha"], sheet: ReturnType<typeof page.getByRole>) {
+  await userEvent.keyboard("{Escape}");
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await expect.element(sheet).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(sheet).not.toBeInTheDocument();
+}
+
+async function openHomeEditBar(world: Scene, review: ReturnType<typeof textReview>) {
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice"));
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  const home = page.getByRole("navigation", { name: "Apps on Home" });
+  await home.getByRole("button", { name: "Notes", exact: true }).click({ button: "right" });
+  const add = page.getByRole("button", { name: "Add to Home", exact: true });
+  return { alpha, home, add };
+}
+
+async function expectUncertainThinRetry(failureNotice: ReturnType<typeof page.getByText>) {
+  const retryId = () => thinOffer()?.controls.find(({ label }) => label === "Retry")?.id;
+  await expect.poll(retryId).toBeDefined();
+  const failsAgain = retryId() ?? "";
+  expect(thinBridge()?.perform(failsAgain)).toBe("pending");
+  await expect.poll(() => thinBridge()?.status(failsAgain), { timeout: 6_000 }).toBe("uncertain");
+  await expect.element(failureNotice).toBeVisible();
+  return retryId;
+}
+
+async function expectSecondPageAppended(read: string, rows: () => Element[], initial: Element) {
+  await expect.poll(() => thinBridge()?.status(read)).toBe("applied");
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]).toBe(initial);
+}
+
+function expectUntouchedTelephony(world: Scene, originalPeople: Scene["telephony"]["people"]) {
+  expect({
+    people: world.telephony.people,
+    permissionRequests: world.telephony.contactPermissionRequests,
+    placed: world.telephony.placed,
+    dialed: world.telephony.dialed,
+    sent: world.telephony.sent,
+    editors: world.telephony.editors,
+    staged: world.telephony.staged,
+  }).toEqual({ people: originalPeople, permissionRequests: 0, placed: [], dialed: [], sent: [], editors: [], staged: [] });
+}
+
+async function reopenCalendarDraft(title: ReturnType<typeof page.getByRole>, draft: ReturnType<typeof page.getByRole>) {
+  title.element().scrollIntoView({ block: "center" });
+  await actThin("Back to calendar");
+  await expect.element(draft).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
 }
 
 function calendarProviderActivity(world: Scene) {
@@ -336,29 +399,157 @@ describe("Browser hit-test", () => {
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
     await expect.element(london).not.toBeInTheDocument();
     expect(world.clock.world).toEqual([]);
-    await userEvent.keyboard("{Escape}");
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
-    await expect.element(sheet).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(sheet).not.toBeInTheDocument();
+    await dismissAskAndSheet(alpha, sheet);
   });
 
-  it('Opens, fills, and clears the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+  // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
+  it('Works the portrait Home edit bar (spec/app/home/index.md, "Story: Edit Home")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const kept = written([{ tag: "Own", view: "Notes" }]);
+    localStorage.setItem(savedKey, kept);
+    const review = textReview(world.notes.owner, "portrait-open-add", { type: "screen_press", label: "Add to Home" });
+    const { alpha, add } = await openHomeEditBar(world, review);
+    const done = page.getByRole("button", { name: "Done", exact: true });
+    await expect.element(add).toBeEnabled();
+    const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    const openAsk = async () => {
+      await ask.getByRole("button", { name: "Open conversation" }).click();
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    };
+    await openAsk();
+    await expect.poll(() => seeScreen(document)?.controls.filter(({ control }) => ["Add to Home", "Done", "Notes"].includes(control.label)).map(({ control }) => control.label), { timeout: 3_000 }).toEqual(["Add to Home", "Done"]);
+    for (const locator of [add, done]) {
+      const control = locator.element();
+      const { x, y } = centerOf(control);
+      expect(document.elementFromPoint(x, y)?.closest("button")).toBe(control);
+    }
+    const askFor = async (label: string) => {
+      const composer = ask.getByRole("textbox", { name: "Message Alpha" });
+      await composer.click();
+      await userEvent.keyboard(`Press ${label}`);
+      world.ask.nextReplyChunks = [`Pressing ${label}.`];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await ask.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    await askFor("Add to Home");
+    const shelf = page.getByRole("dialog", { name: "Add to Home", exact: true });
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" })]);
+    await expect.element(shelf).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(shelf).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(shelf).not.toBeInTheDocument();
+    await openAsk();
+    Object.assign(review.proposal, { id: "portrait-home-done", state: "pending" });
+    review.proposal.payload.operation = { type: "screen_press", label: "Done" };
+    await askFor("Done");
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" }),
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-home-done" }),
+    ]);
+    await expect.element(done).not.toBeInTheDocument();
+    expect(localStorage.getItem(savedKey)).toBe(kept);
+  });
+
+  // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
+  it('Adds an app from portrait Add to Home (spec/app/home/index.md, "Story: Edit Home")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const views = ["Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Workflows", "Settings", "Wallet", "Phone", "Messages"] as const;
+    const kept = views.map((view) => ({ tag: "Own" as const, view }));
+    localStorage.setItem(savedKey, written(kept));
+    const review = textReview(world.notes.owner, "portrait-add-files-old", { type: "screen_press", label: "Files" });
+    const { alpha, home, add } = await openHomeEditBar(world, review);
+    await expect.element(add).toBeEnabled();
+    await add.click();
+    const sheet = page.getByRole("dialog", { name: "Add to Home", exact: true });
+    const files = sheet.getByRole("button", { name: "Files", exact: true });
+    const dock = sheet.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(files).toBeEnabled();
+    await expect.element(dock).toBeVisible();
+    const askForFiles = async () => {
+      const visit = sheet.element();
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      const composer = dock.getByRole("textbox", { name: "Message Alpha" });
+      await composer.click();
+      await userEvent.keyboard("Press Files");
+      await expect.element(composer).toHaveValue("Press Files");
+      expect(sheet.element()).toBe(visit);
+      expect(localStorage.getItem(savedKey)).toBe(written(kept));
+      world.ask.nextReplyChunks = ["Adding Files."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    const turns: NonNullable<typeof world.ask.metadata> = [];
+    world.ask.metadata = turns;
+    const first = sheet.element();
+    const held = Promise.withResolvers<void>();
+    const beforeReads = review.pendingReads;
+    review.proposalsGate = held.promise;
+    try {
+      await askForFiles();
+      await expect.poll(() => review.pendingReads).toBeGreaterThan(beforeReads);
+      await dismissAskAndSheet(alpha, sheet);
+      await add.click();
+      await expect.element(files).toBeEnabled();
+      expect(sheet.element()).not.toBe(first);
+    } finally {
+      review.proposalsGate = undefined;
+      held.resolve();
+    }
+    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    expect(review.claims).not.toContain("portrait-add-files-old");
+    expect(localStorage.getItem(savedKey)).toBe(written(kept));
+    Object.assign(review.proposal, { id: "portrait-add-files", state: "pending" });
+    await askForFiles();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "portrait-add-files" })]);
+    expect(turns.at(-1)).toMatchObject({ screen: { view: "home", layer: "Add to Home", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "button", label: "Files" }) as unknown,
+    ]) as unknown } });
+    expect(turns.at(-1)).toHaveProperty("screen.controls", expect.not.arrayContaining([expect.objectContaining({ label: "Done" })]));
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.poll(() => localStorage.getItem(savedKey)).toBe(written([...kept, { tag: "Own", view: "Files" }]));
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(home.getByRole("button", { name: "Files", exact: true })).toBeVisible();
+  });
+
+  it('Opens, fills, clears, and closes the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
+    const pinned = [
+      { id: "city-54", city: "Rome", region: "Italy", timeZone: "Europe/Rome", order: 0 },
+      { id: "city-45", city: "Paris", region: "France", timeZone: "Europe/Paris", order: 1 },
+    ];
+    world.clock.world = pinned;
+    world.clock.version = 1;
     await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
     const add = page.getByRole("button", { name: "Add city", exact: true });
+    const worldClock = page.getByRole("region", { name: "World Clock", exact: true });
+    await expect.element(worldClock.getByRole("button", { name: "Paris options", exact: true })).toBeVisible();
+    const retainedWorld = worldClock.element();
+    const worldButtons = () => Array.from(retainedWorld.querySelectorAll("button[aria-label$=' options']"), (button) => button.getAttribute("aria-label"));
+    expect(worldButtons()).toEqual(["Rome options", "Paris options"]);
     await expect.element(add).toBeVisible();
     await expect.poll(() => thinOffer()?.layer).toBe("clock-world");
     await actThin("Add city");
 
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
+    const close = sheet.getByRole("button", { name: "Close add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
     const london = sheet.getByRole("button", { name: /^London\b/ });
+    await expect.element(close).toBeEnabled();
     await expect.element(search).toBeVisible();
+    await expect.element(search).toHaveFocus();
     await expect.element(london).toBeVisible();
     const picker = thinOffer();
     expect(picker).toMatchObject({ view: "clock", layer: "clock-add-city", controls: [
+      { id: expect.any(String) as unknown, role: "button", label: "Close add city" },
       { id: expect.any(String) as unknown, role: "field", label: "Search cities" },
     ] });
     const field = await actThin("Search cities", "Tokyo");
@@ -379,12 +570,26 @@ describe("Browser hit-test", () => {
     await actThin("Clear");
     await expect.element(search).toHaveValue("");
     await expect.element(london).toBeVisible();
-    expect([sheet.element() === retainedSheet, search.element() === retainedSearch, world.clock.world]).toEqual([true, true, []]);
+    expect([sheet.element() === retainedSheet, search.element() === retainedSearch, world.clock.world]).toEqual([true, true, pinned]);
 
+    await actThin("Search cities", "Tokyo");
+    await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
+    await actThin("Close add city");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect([worldClock.element() === retainedWorld, worldButtons(), world.clock.world]).toEqual([true, ["Rome options", "Paris options"], pinned]);
+    await actThin("Add city");
+    await expect.element(search).toHaveValue("");
+    const staleClose = thinOffer()?.controls.find(({ label }) => label === "Close add city")?.id ?? "";
+    expect(staleClose).not.toBe("");
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
+    await actThin("Add city");
+    await expect.element(close).toBeEnabled();
+    expect(thinBridge()?.perform(staleClose)).toBe("refused");
+    await actThin("Close add city");
+    await expect.element(sheet).not.toBeInTheDocument();
     await expect.element(add).toBeVisible();
-    expect(world.clock.world).toEqual([]);
+    expect([worldButtons(), world.clock.world]).toEqual([["Rome options", "Paris options"], pinned]);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -425,6 +630,68 @@ describe("Browser hit-test", () => {
     ]) as unknown });
     expect(offered?.controls.find(({ label }) => label === "Save")?.id).toBeUndefined();
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+
+    const shownTime = () => ["Selected hour", "Selected minute", "Toggle AM or PM"].map((name) =>
+      draft.element().querySelector(`[aria-label="${name}"]`)?.textContent?.trim());
+    const earlierMinute = draft.getByRole("button", { name: "Decrease minute", exact: true });
+    await expect.element(earlierMinute).toBeEnabled();
+    earlierMinute.element().scrollIntoView({ block: "nearest" });
+    const earlierMinuteOffer = thinOffer()?.controls.find(({ label }) => label === "Decrease minute");
+    expect([earlierMinuteOffer?.role, typeof earlierMinuteOffer?.id]).toEqual(["button", "string"]);
+    const [firstHour, firstMinute, firstPeriod] = shownTime();
+    expect([firstMinute, firstPeriod]).toEqual(["00", "AM"]);
+    const sameDraft = draft.element();
+    await actThin("Decrease minute");
+    expect(shownTime()).toEqual([firstHour, "59", "AM"]);
+    await actThin("Increase minute");
+    expect(shownTime()).toEqual([firstHour, "00", "AM"]);
+    await actThin("Increase hour");
+    const nextHour = String(Number(firstHour) + 1).padStart(firstHour?.length ?? 1, "0");
+    expect(shownTime()).toEqual([nextHour, "00", "AM"]);
+    const oldHour = thinOffer()?.controls.find(({ label }) => label === "Decrease hour")?.id ?? "";
+    expect(oldHour).not.toBe("");
+    await draft.getByRole("button", { name: "Increase minute", exact: true }).click();
+    expect(thinBridge()?.perform(oldHour)).toBe("refused");
+    expect(shownTime()).toEqual([nextHour, "01", "AM"]);
+    await actThin("Decrease hour");
+    expect(shownTime()).toEqual([firstHour, "01", "AM"]);
+    await actThin("Toggle AM or PM");
+    expect(shownTime()).toEqual([firstHour, "01", "PM"]);
+    await actThin("Toggle AM or PM");
+    await actThin("Decrease minute");
+    expect([shownTime(), draft.element() === sameDraft, world.clock.alarms, clockWrites])
+      .toEqual([[firstHour, "00", "AM"], true, [savedAlarm, otherAlarm], []]);
+
+    const repeat = draft.getByRole("group", { name: "Repeat days", exact: true });
+    const activeDays = () => Array.from(repeat.element().querySelectorAll('button[aria-pressed="true"]'), (day) => day.getAttribute("aria-label"));
+    const weekdays = draft.getByRole("button", { name: "Weekdays", exact: true });
+    await expect.element(weekdays).toBeEnabled();
+    weekdays.element().scrollIntoView({ block: "nearest" });
+    expect(thinOffer()?.controls.find(({ label }) => label === "Weekdays")).toMatchObject({ role: "toggle", id: expect.any(String) as unknown });
+    await actThin("Weekdays");
+    expect(activeDays()).toEqual(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+    const selectedPreset = thinOffer()?.controls.find(({ label }) => label === "Weekdays");
+    expect(selectedPreset).toEqual({ role: "toggle", label: "Weekdays", disabled: true });
+
+    const olderWeekends = thinOffer()?.controls.find(({ label }) => label === "Weekends")?.id ?? "";
+    expect(olderWeekends).not.toBe("");
+    await repeat.getByRole("button", { name: "Monday", exact: true }).click();
+    expect(thinBridge()?.perform(olderWeekends)).toBe("refused");
+    expect(activeDays()).toEqual(["Tuesday", "Wednesday", "Thursday", "Friday"]);
+    await actThin("Weekends");
+    expect(activeDays()).toEqual(["Sunday", "Saturday"]);
+    await actThin("Every day");
+    const allDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    expect(activeDays()).toEqual(allDays);
+    await actThin("One-time");
+    expect(activeDays()).toEqual([]);
+    for (const day of allDays) await actThin(day);
+    expect(activeDays()).toEqual(allDays);
+    await actThin("Sunday");
+    expect(activeDays()).toEqual(allDays.slice(1));
+    await actThin("One-time");
+    expect([activeDays(), world.clock.alarms, clockWrites]).toEqual([[], [savedAlarm, otherAlarm], []]);
+
     await actThin("Alarm label", "Morning walk");
     await expect.element(label).toHaveValue("Morning walk");
     expect(JSON.stringify(thinOffer())).not.toContain("Morning walk");
@@ -485,6 +752,38 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.layer).toBe("clock-alarm-draft");
     await expect.element(snooze).toHaveTextContent("20m");
     await expect.element(label).toHaveValue("Morning walk");
+    const vibrate = draft.getByRole("switch", { name: "Vibrate", exact: true });
+    vibrate.element().scrollIntoView({ block: "center" });
+    await expect.element(vibrate).toBeEnabled();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    const vibrationOffer = () => thinOffer()?.controls.find(({ label }) => label === "Vibrate");
+    const ownerVibration = vibrationOffer();
+    expect(ownerVibration).toMatchObject({ role: "toggle", label: "Vibrate", id: expect.any(String) as unknown });
+    const retainedSwitch = vibrate.element();
+    await vibrate.click();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "false");
+    await vibrate.click();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    expect(thinBridge()?.perform(ownerVibration?.id ?? "")).toBe("refused");
+
+    await actThin("Vibrate");
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "false");
+    await actThin("Vibrate");
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    expect(vibrate.element()).toBe(retainedSwitch);
+    expect(draft.element()).toBe(sameDraft);
+    expect([shownTime(), activeDays(), world.clock.alarms, clockWrites]).toEqual([[firstHour, "00", "AM"], [], [savedAlarm, otherAlarm], []]);
+    await expect.element(label).toHaveValue("Morning walk");
+    await expect.element(snooze).toHaveTextContent("20m");
+    await expect.element(sound).toHaveTextContent("Chime");
+
+    const closedVibration = vibrationOffer()?.id ?? "";
+    expect(closedVibration).not.toBe("");
+    await draft.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(draft).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Add alarm", exact: true }).click();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    expect(thinBridge()?.perform(closedVibration)).toBe("refused");
     await actThin("Cancel");
     await expect.element(draft).not.toBeInTheDocument();
     expect(thinOffer()?.layer).toBe("clock-alarms");
@@ -612,20 +911,67 @@ describe("Browser hit-test", () => {
     expect(world.clock.timers).toEqual([]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"
   it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.workflows.catalogGeneration = 1;
     const mutations: string[] = [];
+    const workflowRequests: string[] = [];
     const { agent } = services(world);
-    await openOver(fakeWorld(world, { agent: (request) => {
+    const { alpha } = await openOver(fakeWorld(world, { agent: (request) => {
       const { pathname } = new URL(request.url);
-      if (request.method !== "GET" && /^\/api\/(?:workflow\/|triggers|scheduled-tasks)/u.test(pathname)) mutations.push(pathname);
+      if (/^\/api\/(?:workflow\/|triggers|scheduled-tasks)/u.test(pathname)) {
+        workflowRequests.push(pathname);
+        if (request.method !== "GET") mutations.push(pathname);
+      }
       return agent(request);
     } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
     await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
     await actThin("Add to Workflows");
+    const alarmOpener = page.getByRole("button", { name: "Clock alarms", exact: true });
+    await expect.element(alarmOpener).toBeEnabled();
+    const parentAlarmOpener = alarmOpener.element();
+    const parentAdd = parentAlarmOpener.closest("[data-alpha-thin-layer='workflows-add']");
+    await alarmOpener.click();
+    const clockAlarms = page.getByRole("dialog", { name: "Clock alarms", exact: true });
+    const closeClock = clockAlarms.getByRole("button", { name: "Close Clock", exact: true });
+    const alarmLabel = clockAlarms.getByRole("textbox", { name: "Alarm label", exact: true });
+    const currentClock = () => workflows.runtime(alpha).runSync(Effect.flatMap(WorkflowClock, (machine) => machine.get()));
+    await expect.poll(() => currentClock().history.status).toBe("Loaded");
+    await expect.element(alarmLabel).toBeEnabled();
+    await alarmLabel.fill("Private unsent Clock label");
+    await expect.element(alarmLabel).toHaveValue("Private unsent Clock label");
+    await expect.element(closeClock).toBeEnabled();
+    const clockOffer = thinOffer();
+    expect(clockOffer).toMatchObject({ layer: "workflows-clock-alarms", controls: [
+      { role: "button", label: "Close Clock", id: expect.any(String) as unknown },
+    ] });
+    const clockDescription = seeScreen(document);
+    expect([clockDescription?.layer, clockDescription?.controls.map(({ control }) => control.label)]).toEqual(["Clock alarms", ["Close Clock"]]);
+    expect([JSON.stringify(clockOffer), clockDescription?.text].join(" ")).not.toMatch(/Private unsent Clock label|Alarm label|Review Clock request/u);
+    const beforeReview = clockOffer?.controls[0]?.id ?? "";
+    const handoff = currentClock().handoff;
+    await clockAlarms.getByRole("button", { name: "Review Clock request", exact: true }).click();
+    await expect.element(clockAlarms.getByRole("button", { name: "Confirm Clock request", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(beforeReview)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await clockAlarms.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
+    const oldClockClose = thinOffer()?.controls.find(({ label }) => label === "Close Clock")?.id ?? "";
+    expect(oldClockClose).not.toBe("");
+    await closeClock.click();
+    await expect.element(clockAlarms).not.toBeInTheDocument();
+    await expect.element(alarmOpener).toBeEnabled();
+    await alarmOpener.click();
+    await expect.element(alarmLabel).toHaveValue("Private unsent Clock label");
+    await expect.poll(() => currentClock().history.status).toBe("Loaded");
+    expect(thinBridge()?.perform(oldClockClose)).toBe("refused");
+    await actThin("Close Clock");
+    await expect.element(clockAlarms).not.toBeInTheDocument();
+    await expect.element(alarmOpener).toBeEnabled();
+    expect(alarmOpener.element()).toBe(parentAlarmOpener);
+    expect(parentAlarmOpener.closest("[data-alpha-thin-layer='workflows-add']")).toBe(parentAdd);
+    expect([currentClock().open, currentClock().handoff, world.clock.alarms]).toEqual([false, handoff, []]);
     await actThin("More options");
     await actThin("Steps");
 
@@ -653,6 +999,43 @@ describe("Browser hit-test", () => {
     const steps = page.getByRole("list", { name: "Workflow steps", exact: true });
     await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
     await expect.element(input).toHaveValue("");
+    const schedule = page.getByRole("group", { name: "When", exact: true });
+    const manual = schedule.getByRole("button", { name: "Manual", exact: true });
+    const custom = schedule.getByRole("button", { name: "Custom", exact: true });
+    const wednesday = schedule.getByRole("button", { name: "Wednesday", exact: true });
+    const time = schedule.getByLabelText(/^Time(?: in .+)?$/u);
+    await expect.element(manual).toHaveAttribute("aria-pressed", "true");
+    await expect.element(custom).toBeEnabled();
+    custom.element().scrollIntoView({ block: "center" });
+    const beforeSchedule = [...workflowRequests];
+    await actThin("Custom");
+    await expect.element(custom).toHaveAttribute("aria-pressed", "true");
+    await expect.element(wednesday).toBeEnabled();
+    wednesday.element().scrollIntoView({ block: "center" });
+    await actThin("Wednesday");
+    await expect.element(wednesday).toHaveAttribute("aria-pressed", "true");
+    await expect.element(time).toBeEnabled();
+    time.element().scrollIntoView({ block: "center" });
+    const zoneLabel = time.element().closest("label")?.textContent ?? "";
+    expect(zoneLabel).toMatch(/^Time in /u);
+    const beforeDayEdit = thinOffer()?.controls.find(({ label }) => label === "Time")?.id ?? "";
+    expect(beforeDayEdit).not.toBe("");
+    const monday = schedule.getByRole("button", { name: "Monday", exact: true });
+    await monday.click();
+    await expect.element(monday).toHaveAttribute("aria-pressed", "false");
+    expect(thinBridge()?.perform(beforeDayEdit, "09:30")).toBe("refused");
+    time.element().scrollIntoView({ block: "center" });
+    await actThin("Time", "09:30");
+    await expect.element(time).toHaveValue("09:30");
+    const timedDraft = JSON.stringify(thinOffer());
+    expect(timedDraft).not.toContain(zoneLabel);
+    expect(timedDraft).not.toContain("09:30");
+    manual.element().scrollIntoView({ block: "center" });
+    await actThin("Manual");
+    await expect.element(manual).toHaveAttribute("aria-pressed", "true");
+    await expect.element(time).not.toBeInTheDocument();
+    await expect.element(wednesday).not.toBeInTheDocument();
+    expect(workflowRequests).toEqual(beforeSchedule);
     const review = page.getByRole("button", { name: "Review workflow", exact: true });
     await expect.element(review).toBeEnabled();
     await review.click();
@@ -706,11 +1089,145 @@ describe("Browser hit-test", () => {
     await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
     expect(thinBridge()?.perform(staleName, "Obsolete draft")).toBe("refused");
     await expect.element(name).toHaveValue(draftName);
+
+    const step = page.getByRole("combobox", { name: "Step", exact: true });
+    await expect.element(step).toHaveTextContent("Supplied text");
+    step.element().scrollIntoView({ block: "center" });
+    const beforeCompose = [...workflowRequests];
+    await actThin("Step", "Compose text");
+    await expect.element(step).toHaveTextContent("Compose text");
+    await expect.element(page.getByRole("combobox", { name: "Input from", exact: true })).toHaveTextContent("Step 1");
+    const prefix = page.getByRole("textbox", { name: "Prefix", exact: true });
+    const suffix = page.getByRole("textbox", { name: "Suffix", exact: true });
+    const beforeTyping = thinOffer()?.controls.find(({ label }) => label === "Step")?.id ?? "";
+    expect(beforeTyping).not.toBe("");
+    await prefix.fill("Owner started writing");
+    expect(thinBridge()?.perform(beforeTyping, "Supplied text")).toBe("refused");
+    await expect.element(prefix).toHaveValue("Owner started writing");
+    expect(thinOffer()?.controls.find(({ label }) => label === "Step")).toBeUndefined();
+    const stalePrefix = thinOffer()?.controls.find(({ label }) => label === "Prefix")?.id ?? "";
+    expect(stalePrefix).not.toBe("");
+    await suffix.fill("Owner’s other edit");
+    expect(thinBridge()?.perform(stalePrefix, "Older edit")).toBe("refused");
+    await expect.element(prefix).toHaveValue("Owner started writing");
+    const prefixText = "Private draft prefix\nSecond line";
+    const suffixText = "Private draft suffix";
+    await actThin("Prefix", prefixText);
+    await actThin("Suffix", suffixText);
+    await expect.element(prefix).toHaveValue(prefixText);
+    await expect.element(suffix).toHaveValue(suffixText);
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(/Private draft prefix|Private draft suffix/u);
+    add.element().scrollIntoView({ block: "center" });
+    await actThin("Add step");
+    await expect.element(steps.getByRole("listitem").nth(1)).toHaveTextContent("Compose text");
+    await expect.element(prefix).toHaveValue("");
+    await expect.element(suffix).toHaveValue("");
+    expect(workflowRequests).toEqual(beforeCompose);
+
+    name.element().scrollIntoView({ block: "center" });
+    await actThin("Back");
+    const stepsButton = page.getByRole("button", { name: "Steps", exact: true });
+    await expect.element(stepsButton).toBeEnabled();
+    await actThin("Steps");
+    await expect.element(name).toHaveValue(draftName);
+    await expect.element(steps.getByRole("listitem").nth(0)).toHaveTextContent("Supplied text");
+    await expect.element(steps.getByRole("listitem").nth(1)).toHaveTextContent("Compose text");
     await actThin("Back");
     await expect.element(name).not.toBeInTheDocument();
+    expect(thinOffer()?.layer).toBe("workflows-add-more");
     await actThin("Back");
     await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
     expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Edits and cancels a new schedule in standalone digests (spec/app/digests/schedules.md, "Story: Keep my digest schedules")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, now: Date.UTC(2026, 0, 5, 12) };
+    const revision = "d".repeat(64);
+    const sourceLabel = "Private source calendar";
+    world.workflows.hosted = { entries: [], reads: 0, acknowledgements: [], loops: [], sources: [{
+      id: "phone-day", revision, kind: "calendar", label: sourceLabel, revoked: false,
+      observedAt: new Date(world.now - 3_600_000).toISOString(), expiresAt: new Date(world.now + 86_400_000).toISOString(),
+      live: { provider: "native", ownerId: "owner-1", agentId: "agent-1", installationId: "install-1", enrollmentId: "enrol-1", sourceId: "phone-day", revision },
+    }] };
+    const { agent } = services(world);
+    const requests: Array<{ path: string; method: string }> = [];
+    let releaseSources = () => {};
+    const sources = new Promise<void>((resolve) => { releaseSources = resolve; });
+    await openOver(fakeWorld(world, { agent: async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path.startsWith("/api/workflow/hosted/")) requests.push({ path, method: request.method });
+      if (path === "/api/workflow/hosted/sources") await sources;
+      const response = await agent(request);
+      if (path !== "/api/workflow/status") return response;
+      const status: unknown = await response.clone().json();
+      return status !== null && typeof status === "object"
+        ? Response.json({ ...status, hostedNativeSourceProtocol: 1, hostedNativeEveningProtocol: 1 }) : response;
+    } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
+
+    await actThin("Add to Workflows");
+    const digest = page.getByRole("button", { name: "Scheduled digest", exact: true });
+    await expect.element(digest).toBeEnabled();
+    const openDigest = thinOffer()?.controls.find(({ label }) => label === "Scheduled digest")?.id ?? "";
+    expect(openDigest).not.toBe("");
+    expect(thinBridge()?.perform(openDigest)).toBe("pending");
+    try {
+      await expect.poll(() => requests.some(({ path }) => path === "/api/workflow/hosted/sources")).toBe(true);
+      expect(thinBridge()?.status(openDigest)).toBe("pending");
+    } finally {
+      releaseSources();
+    }
+    await expect.poll(() => thinBridge()?.status(openDigest)).toBe("applied");
+    await expect.element(page.getByRole("heading", { name: "Scheduled digests", exact: true })).toBeVisible();
+    const enteredRequests = [...requests];
+    const schedule = page.getByRole("button", { name: "Schedule digest", exact: true });
+    await expect.element(schedule).toBeEnabled();
+    schedule.element().scrollIntoView({ block: "center" });
+    await actThin("Schedule digest");
+
+    const morning = page.getByRole("button", { name: "Morning", exact: true });
+    const evening = page.getByRole("button", { name: "Evening", exact: true });
+    const time = page.getByLabelText("Time", { exact: true });
+    await expect.element(morning).toHaveAttribute("aria-pressed", "true");
+    await expect.element(evening).toBeEnabled();
+    const staleTime = thinOffer()?.controls.find(({ label }) => label === "Time")?.id ?? "";
+    expect(staleTime).not.toBe("");
+    await evening.click();
+    await expect.element(evening).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(staleTime, "10:20")).toBe("refused");
+    await actThin("Morning");
+    await expect.element(morning).toHaveAttribute("aria-pressed", "true");
+    await actThin("Evening");
+    await expect.element(evening).toHaveAttribute("aria-pressed", "true");
+    await actThin("Time", "21:15");
+    await expect.element(time).toHaveValue("21:15");
+    expect(JSON.stringify(thinBridge()?.read())).not.toContain(sourceLabel);
+    expect(JSON.stringify(thinBridge()?.read())).not.toContain("21:15");
+    expect(thinOffer()?.controls.some(({ label }) => /^(?:Review|Schedule digest|Run missed digest)$/u.test(label))).toBe(false);
+
+    const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+    cancel.element().scrollIntoView({ block: "center" });
+    await actThin("Cancel");
+    await expect.element(time).not.toBeInTheDocument();
+    await expect.element(schedule).toBeEnabled();
+    await schedule.click();
+    await expect.element(morning).toHaveAttribute("aria-pressed", "true");
+    await expect.element(time).not.toHaveValue("21:15");
+    const previousVisit = thinOffer()?.controls.find(({ label }) => label === "Time")?.id ?? "";
+    expect(previousVisit).not.toBe("");
+    await cancel.click();
+    await schedule.click();
+    await expect.element(time).toBeEnabled();
+    expect(thinBridge()?.perform(previousVisit, "09:20")).toBe("refused");
+    await cancel.click();
+    await expect.element(time).not.toBeInTheDocument();
+    expect(requests).toEqual(enteredRequests);
+    await actThin("Back");
+    await expect.element(page.getByRole("heading", { name: "Add to Workflows", exact: true })).toBeVisible();
+    await expect.element(digest).toBeEnabled();
+    expect(world.workflows.hosted.loops).toEqual([]);
+    expect(requests.every(({ method }) => method === "GET")).toBe(true);
   }, 30_000);
 
   // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
@@ -719,7 +1236,21 @@ describe("Browser hit-test", () => {
     const workflows = { ...scene(), phone: true };
     workflows.launcher.launcher = false;
     workflows.workflows.run = true;
-    const opened = await openOver(fakeWorld(workflows), only("view:Workflows", "notice"), {
+    const { agent } = services(workflows);
+    const runPath = "/api/workflow/executions/monthly-statement-r1";
+    const runReads: string[] = [];
+    const runWrites: string[] = [];
+    let failedRunRead = true;
+    const opened = await openOver(fakeWorld(workflows, { agent: async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === runPath && request.method === "GET") {
+        runReads.push(path);
+        if (failedRunRead) return new Response(null, { status: 503 });
+      } else if (path.startsWith("/api/workflow/") && request.method !== "GET") {
+        runWrites.push(path);
+      }
+      return agent(request);
+    } }), only("view:Workflows", "notice"), {
       world: workflows, surface: { mode: "app", view: "Workflows" },
     });
     const rows = page.getByRole("list", { name: "Workflows", exact: true });
@@ -765,6 +1296,34 @@ describe("Browser hit-test", () => {
     await execution.click();
     const runDetails = page.getByRole("region", { name: "Run details", exact: true });
     const done = runDetails.getByRole("button", { name: "Done", exact: true });
+    const retry = runDetails.getByRole("button", { name: "Retry", exact: true });
+    const failed = runDetails.getByRole("status").filter({ hasText: "Couldn’t load run" });
+    await expect.element(failed).toBeVisible();
+    await expect.element(retry).toBeEnabled();
+    const failedOffer = thinOffer();
+    expect(failedOffer).toMatchObject({
+      view: "workflows", layer: "workflows-run-details", controls: [{ role: "button", label: "Retry", id: expect.any(String) as unknown }],
+    });
+    expect(JSON.stringify(failedOffer)).not.toMatch(/Monthly statement|monthly-statement-r1|Finished execution/);
+    const staleRetry = failedOffer?.controls[0]?.id ?? "";
+    const beforeRetries = runReads.length;
+    const beforeWrites = [...runWrites];
+    await done.click();
+    await expect.element(execution).toBeVisible();
+    await execution.click();
+    await expect.element(failed).toBeVisible();
+    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+    expect(runReads).toHaveLength(beforeRetries + 1);
+    await expectUncertainThinRetry(failed);
+    expect(runReads).toHaveLength(beforeRetries + 2);
+
+    const retainedRun = runDetails.element();
+    failedRunRead = false;
+    await actThin("Retry");
+    await expect.element(retry).not.toBeInTheDocument();
+    expect(runDetails.element()).toBe(retainedRun);
+    expect(runReads.slice(beforeRetries)).toEqual([runPath, runPath, runPath]);
+    expect(runWrites).toEqual(beforeWrites);
     const output = "Your statement is ready.";
     const runText = runDetails.getByText(output, { exact: true });
     await expect.element(runText).toBeVisible();
@@ -945,7 +1504,63 @@ describe("Browser hit-test", () => {
     expect([world.inbox.drafts.size, world.inbox.changes, world.inbox.attached]).toEqual([0, [], []]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Reads further back in standalone Inbox (spec/app/inbox/index.md, "Story: Read further back")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Private Inbox newsletter ${at}`, ["INBOX"]));
+    const { cloud } = services(world);
+    const heldPage = Promise.withResolvers<void>();
+    await openOver(fakeWorld(world, { cloud: async (request) => {
+      const url = new URL(request.url);
+      const answer = await cloud(request);
+      if (url.pathname.endsWith("/gmail/search") && url.searchParams.get("pageToken") === "p25") await heldPage.promise;
+      return answer;
+    } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
+    const messages = page.getByRole("list", { name: "Email messages" });
+    const more = page.getByRole("button", { name: "Load more", exact: true });
+    const lastMessage = messages.getByRole("button", { name: /Private Inbox newsletter 30/ });
+    const offerPage = async () => {
+      await expect.element(more).toBeEnabled();
+      more.element().scrollIntoView({ block: "center" });
+      await expect.element(more).toBeVisible();
+      expect(messages.element().children).toHaveLength(25);
+      const offered = thinOffer();
+      expect(offered).toMatchObject({ view: "inbox", layer: "inbox-list", controls: expect.arrayContaining([
+        expect.objectContaining({ role: "button", label: "Load more", id: expect.any(String) as unknown }) as unknown,
+      ]) as unknown });
+      expect(JSON.stringify(offered)).not.toMatch(/Private Inbox newsletter|g30|p25|@mail.test/u);
+      return offered?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    };
+    try {
+      const stale = await offerPage();
+      await page.getByRole("button", { name: "Sent", exact: true }).click();
+      await expect.element(more).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "Inbox", exact: true }).click();
+      await expect.element(more).toBeEnabled();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const current = await offerPage();
+      const mounted = messages.element();
+      const original = Array.from(mounted.children);
+      expect(thinBridge()?.perform(current)).toBe("pending");
+      expect(thinBridge()?.status(current)).toBe("pending");
+      expect(mounted.children).toHaveLength(25);
+      await expect.element(lastMessage).not.toBeInTheDocument();
+      await expect.poll(() => world.inbox.pageReads.some(({ query, cursor }) => query === "in:inbox" && cursor === "p25")).toBe(true);
+      heldPage.resolve();
+      await expect.poll(() => thinBridge()?.status(current)).toBe("applied");
+      expect(messages.element()).toBe(mounted);
+      expect(Array.from(mounted.children).slice(0, 25)).toEqual(original);
+      expect(mounted.children).toHaveLength(28);
+      await expect.element(lastMessage).toBeVisible();
+      await expect.element(more).not.toBeInTheDocument();
+      expect(thinBridge()?.perform(current)).toBe("refused");
+      expect([world.inbox.changes, world.inbox.attachmentReads, world.inbox.attached]).toEqual([[], [], []]);
+    } finally {
+      heldPage.resolve();
+    }
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/index.md, "Story: See my mail"
   it('Returns from Inbox messages (spec/app/inbox/message.md, "Story: Read a message")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
@@ -953,28 +1568,285 @@ describe("Browser hit-test", () => {
     const fixture = world.inbox.mail.find(({ card }) => card.id === "g1");
     if (fixture === undefined) throw new Error("Missing Inbox message fixture");
     fixture.card = { ...fixture.card, isUnread: false, labels: fixture.card.labels.filter((label) => label !== "UNREAD") };
+    const privateFile = "Private reviewed Inbox attachment.txt";
+    const privateContents = "Fixture private content from the reviewed Inbox attachment";
+    const attachmentBytes = new TextEncoder().encode(privateContents);
+    fixture.files = [...(fixture.files ?? []), { partId: "2", name: privateFile, mimeType: "text/plain", size: attachmentBytes.length, supported: true }];
+    fixture.attachmentData = { ...fixture.attachmentData, "2": attachmentBytes };
     const { cloud } = services(world);
     const offlineAccounts: { current: Promise<void> | undefined } = { current: undefined };
+    let sentPage: Promise<void> | undefined;
+    let refreshedInbox: Promise<void> | undefined;
+    let inboxUnavailable = true;
     const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
-      if (offlineAccounts.current !== undefined && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") await offlineAccounts.current;
-      return cloud(request);
+      const url = new URL(request.url);
+      if (offlineAccounts.current !== undefined && url.pathname === "/api/v1/eliza/google/accounts") await offlineAccounts.current;
+      const answer = await cloud(request);
+      if (sentPage !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:sent") await sentPage;
+      if (inboxUnavailable && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
+        && !url.searchParams.has("pageToken")) return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
+      if (refreshedInbox !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
+        && !url.searchParams.has("pageToken")) await refreshedInbox;
+      return answer;
     } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
     const app = await mount();
     const list = page.getByRole("list", { name: "Email messages" });
+    const inboxReads = () => world.inbox.pageReads.filter(({ query, cursor }) => query === "in:inbox" && cursor === null).length;
     const standup = list.getByRole("button", { name: /Standup notes/ });
     const revised = list.getByRole("button", { name: /Revised term sheet/ });
     const back = page.getByRole("button", { name: "Back to the list", exact: true });
     const standupMessage = page.getByRole("main", { name: "Standup notes", exact: true });
     const revisedMessage = page.getByRole("main", { name: "Revised term sheet", exact: true });
+    const initialFailure = page.getByText("Mail could not be read", { exact: true });
+    const firstTryAgain = page.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(initialFailure).toBeVisible();
+    await expect.element(firstTryAgain).toBeEnabled();
+    await expect.element(list).not.toBeInTheDocument();
+    const failedFirst = thinOffer();
+    expect(failedFirst).toMatchObject({ view: "inbox", layer: "inbox-list-unreachable", controls: expect.arrayContaining([
+      { role: "button", label: "Try again", id: expect.any(String) as unknown },
+    ]) as unknown });
+    const initialPane = firstTryAgain.element().closest("[data-alpha-subview='inbox-list']");
+    const retryFirst = failedFirst?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const heldFirst = Promise.withResolvers<void>();
+    const failedFirstReads = inboxReads();
+    expect(failedFirstReads).toBeGreaterThanOrEqual(2);
+    inboxUnavailable = false;
+    const firstMessages = world.inbox.mail.splice(0);
+    refreshedInbox = heldFirst.promise;
+    try {
+      expect(thinBridge()?.perform(retryFirst)).toBe("pending");
+      await expect.poll(inboxReads).toBe(failedFirstReads + 1);
+      await expect.element(list).not.toBeInTheDocument();
+      expect(thinBridge()?.status(retryFirst)).toBe("pending");
+      heldFirst.resolve();
+      await expect.poll(() => thinBridge()?.status(retryFirst)).toBe("applied");
+    } finally {
+      refreshedInbox = undefined;
+      heldFirst.resolve();
+      world.inbox.mail.push(...firstMessages);
+    }
+    await expect.element(initialFailure).not.toBeInTheDocument();
+    const emptyInbox = page.getByText("Your Inbox is empty", { exact: true });
+    await expect.element(emptyInbox).toBeVisible();
+    expect(emptyInbox.element().closest("[data-alpha-subview='inbox-list']")).toBe(initialPane);
+    await actThin("Mail options");
+    await actThin("Refresh");
     await expect.element(standup).toBeEnabled();
+    expect(standup.element().closest("[data-alpha-subview='inbox-list']")).toBe(initialPane);
+    const folders = page.getByRole("group", { name: "Folder", exact: true });
+    const sent = folders.getByRole("button", { name: "Sent", exact: true });
+    const inboxFolder = folders.getByRole("button", { name: "Inbox", exact: true });
+    const archiveFolder = folders.getByRole("button", { name: "Archive", exact: true });
+    const sentNote = list.getByRole("button", { name: /Notes from me/ });
+    await expect.element(sent).toBeEnabled();
+    const primary = thinOffer();
+    expect(primary?.controls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Sent", role: "toggle", id: expect.any(String) as unknown }) as unknown,
+      expect.objectContaining({ label: "Archive", role: "toggle", id: expect.any(String) as unknown }) as unknown,
+    ]));
+    expect(primary?.controls.find(({ label }) => label === "Inbox")).toBeUndefined();
+    expect(JSON.stringify(primary)).not.toMatch(/Revised term sheet|Notes from me|gmail.example/u);
+    const staleSent = primary?.controls.find(({ label }) => label === "Sent")?.id ?? "";
+    const originalPane = folders.element().closest("[data-alpha-subview='inbox-list']");
+    await sent.click();
+    await expect.element(sentNote).toBeVisible();
+    await inboxFolder.click();
+    await expect.element(standup).toBeEnabled();
+    expect(thinBridge()?.perform(staleSent)).toBe("refused");
+
+    const heldSent = Promise.withResolvers<void>();
+    sentPage = heldSent.promise;
+    const sentId = thinOffer()?.controls.find(({ label }) => label === "Sent")?.id ?? "";
+    const beforeSent = world.inbox.pageReads.filter(({ query }) => query === "in:sent").length;
+    try {
+      expect(thinBridge()?.perform(sentId)).toBe("pending");
+      await expect.element(sent).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(() => world.inbox.pageReads.filter(({ query }) => query === "in:sent").length).toBe(beforeSent + 1);
+      expect(thinBridge()?.status(sentId)).toBe("pending");
+      await expect.element(sentNote).not.toBeInTheDocument();
+      heldSent.resolve();
+      await expect.poll(() => thinBridge()?.status(sentId)).toBe("applied");
+    } finally {
+      sentPage = undefined;
+      heldSent.resolve();
+    }
+    await expect.element(sentNote).toBeVisible();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Sent")).toBeUndefined();
+    await actThin("Archive");
+    await expect.element(archiveFolder).toHaveAttribute("aria-pressed", "true");
+    await expect.element(page.getByText("No archived messages", { exact: true })).toBeVisible();
+    await actThin("Inbox");
+    await expect.element(standup).toBeEnabled();
+    expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
     expect(thinOffer()?.controls).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: "Compose", id: expect.any(String) as unknown }) as unknown,
       expect.objectContaining({ label: "More folders", id: expect.any(String) as unknown }) as unknown,
     ]) as unknown);
-    await page.getByRole("button", { name: "Search email", exact: true }).click();
-    await expect.element(page.getByRole("searchbox", { name: "Search mail", exact: true })).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
-    await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+    const options = page.getByRole("button", { name: "Mail options", exact: true });
+    await expect.element(options).toBeEnabled();
+    const opener = thinOffer()?.controls.find(({ label }) => label === "Mail options");
+    await options.click();
+    const refreshMail = page.getByRole("menuitem", { name: "Refresh", exact: true });
+    await expect.element(refreshMail).toBeEnabled();
+    await expect.element(page.getByRole("menuitem", { name: "Select emails", exact: true })).toBeVisible();
+    const firstOptions = thinOffer();
+    expect({ opener, menu: firstOptions }).toMatchObject({
+      opener: { role: "button", label: "Mail options", id: expect.any(String) as unknown },
+      menu: { layer: "inbox-options", controls: [{ role: "button", label: "Refresh", id: expect.any(String) as unknown }] },
+    });
+    const staleRefresh = firstOptions?.controls[0]?.id ?? "";
+    await userEvent.keyboard("{Escape}");
+    await expect.element(refreshMail).not.toBeInTheDocument();
+    await options.click();
+    await expect.element(refreshMail).toBeEnabled();
+    expect(thinBridge()?.perform(staleRefresh)).toBe("refused");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(refreshMail).not.toBeInTheDocument();
+    await actThin("Mail options");
+    await expect.element(refreshMail).toBeEnabled();
+    const offeredRefresh = thinOffer();
+    expect(offeredRefresh).toMatchObject({ view: "inbox", layer: "inbox-options", controls: [{ role: "button", label: "Refresh", id: expect.any(String) as unknown }] });
+    expect(JSON.stringify(offeredRefresh)).not.toMatch(/Select emails|Google account|Revised term sheet|gmail.example/u);
+    const menu = refreshMail.element().closest("[data-alpha-thin-layer='inbox-options']");
+    const refreshId = offeredRefresh?.controls[0]?.id ?? "";
+    const heldRefresh = Promise.withResolvers<void>();
+    const arrived = "Latest Inbox result after refresh";
+    world.inbox.mail.unshift(letter(78, arrived, ["INBOX"]));
+    const newRow = list.getByRole("button", { name: new RegExp(arrived, "u") });
+    const priorReads = inboxReads();
+    refreshedInbox = heldRefresh.promise;
+    try {
+      expect(thinBridge()?.perform(refreshId)).toBe("pending");
+      await expect.poll(inboxReads).toBe(priorReads + 1);
+      await expect.element(refreshMail).not.toBeInTheDocument();
+      await expect.element(newRow).not.toBeInTheDocument();
+      expect(thinBridge()?.status(refreshId)).toBe("pending");
+      heldRefresh.resolve();
+      await expect.poll(() => thinBridge()?.status(refreshId)).toBe("applied");
+    } finally {
+      refreshedInbox = undefined;
+      heldRefresh.resolve();
+    }
+    await expect.element(newRow).toBeVisible();
+    expect(menu?.isConnected).toBe(false);
+    expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
+    inboxUnavailable = true;
+    await options.click();
+    await refreshMail.click();
+    const failedList = page.getByText("Gmail could not be reached", { exact: true });
+    const tryAgain = page.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(failedList).toBeVisible();
+    await expect.element(tryAgain).toBeEnabled();
+    const failedOffer = thinOffer();
+    expect(failedOffer).toMatchObject({ view: "inbox", layer: "inbox-list-unreachable", controls: expect.arrayContaining([
+      { role: "button", label: "Compose", id: expect.any(String) as unknown },
+      { role: "button", label: "More folders", id: expect.any(String) as unknown },
+      { role: "button", label: "Try again", id: expect.any(String) as unknown },
+    ]) as unknown });
+    expect(JSON.stringify(failedOffer)).not.toMatch(/Reconnect Gmail|Revised term sheet|gmail.example|temporarily_unavailable/u);
+    const staleRetry = failedOffer?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const beforeOwnerRetry = inboxReads();
+    await tryAgain.click();
+    await expect.poll(inboxReads).toBe(beforeOwnerRetry + 2);
+    await expect.element(failedList).toBeVisible();
+    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+
+    const repeatedRetry = thinOffer()?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const beforeRepeatedRetry = inboxReads();
+    expect(thinBridge()?.perform(repeatedRetry)).toBe("pending");
+    await expect.poll(inboxReads).toBe(beforeRepeatedRetry + 2);
+    await expect.element(failedList).toBeVisible();
+    await expect.poll(() => thinBridge()?.status(repeatedRetry), { timeout: 4_500 }).toBe("uncertain");
+
+    inboxUnavailable = false;
+    const retryId = thinOffer()?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const heldRetry = Promise.withResolvers<void>();
+    const recovered = "A recovered Inbox result";
+    world.inbox.mail.unshift(letter(79, recovered, ["INBOX"]));
+    const recoveredRow = list.getByRole("button", { name: new RegExp(recovered, "u") });
+    const beforeRetry = inboxReads();
+    refreshedInbox = heldRetry.promise;
+    try {
+      expect(thinBridge()?.perform(retryId)).toBe("pending");
+      await expect.poll(inboxReads).toBe(beforeRetry + 1);
+      await expect.element(recoveredRow).not.toBeInTheDocument();
+      expect(thinBridge()?.status(retryId)).toBe("pending");
+      heldRetry.resolve();
+      await expect.poll(() => thinBridge()?.status(retryId)).toBe("applied");
+    } finally {
+      refreshedInbox = undefined;
+      heldRetry.resolve();
+    }
+    await expect.element(recoveredRow).toBeVisible();
+    await expect.element(failedList).not.toBeInTheDocument();
+    expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
+    await expect.element(standup).toBeEnabled();
+    const openSearch = page.getByRole("button", { name: "Search email", exact: true });
+    const search = page.getByRole("searchbox", { name: "Search mail", exact: true });
+    const closeSearch = page.getByRole("button", { name: "Back to inbox", exact: true });
+    const query = "private budget test query";
+    const targetList = list.element();
+    const pageReads = [...world.inbox.pageReads];
+    await expect.element(openSearch).toBeEnabled();
+    await actThin("Search email");
+    await expect.element(search).toHaveValue("");
+    const openedSearch = thinOffer();
+    expect(openedSearch).toMatchObject({ view: "inbox", layer: "inbox-search", controls: [
+      { role: "button", label: "Back to inbox", id: expect.any(String) as unknown },
+      { role: "field", label: "Search mail", id: expect.any(String) as unknown },
+    ] });
+    const beforeTyping = openedSearch?.controls.find(({ label }) => label === "Search mail")?.id ?? "";
+    await search.fill("Something the owner typed");
+    await search.fill("");
+    expect(thinBridge()?.perform(beforeTyping, query)).toBe("refused");
+    await actThin("Search mail", query);
+    await expect.element(search).toHaveValue(query);
+    const clearDraft = page.getByRole("button", { name: "Clear search", exact: true });
+    await expect.element(clearDraft).toBeVisible();
+    await expect.element(clearDraft).toBeEnabled();
+    const offeredClear = thinOffer();
+    const clearControl = offeredClear?.controls.find(({ label }) => label === "Clear search");
+    expect(clearControl).toEqual({ role: "button", label: "Clear search", id: expect.any(String) as unknown });
+    expect(JSON.stringify(offeredClear)).not.toContain(query);
+    const heldSearch = search.element();
+    await search.fill("Typing remained with the owner");
+    await search.fill(query);
+    expect(thinBridge()?.perform(clearControl?.id ?? "")).toBe("refused");
+    await actThin("Clear search");
+    await expect.element(search).toHaveValue("");
+    await expect.element(clearDraft).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
+    expect(search.element()).toBe(heldSearch);
+    expect(world.inbox.pageReads).toEqual(pageReads);
+    await actThin("Search mail", query);
+    for (const privateValue of [query, world.inbox.google?.email ?? "missing account", fixture.card.subject]) {
+      expect(JSON.stringify(thinOffer())).not.toContain(privateValue);
+    }
+    await actThin("Back to inbox");
+    await expect.element(openSearch).toBeEnabled();
+    expect(list.element()).toBe(targetList);
+    expect(world.inbox.pageReads).toEqual(pageReads);
+
+    await openSearch.click();
+    await search.fill(query);
+    const beforeSubmitting = thinOffer()?.controls.find(({ label }) => label === "Search mail")?.id ?? "";
+    expect(beforeSubmitting).not.toBe("");
+    const loadingSearch = Promise.withResolvers<void>();
+    world.inbox.pageReply = loadingSearch.promise;
+    try {
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => world.inbox.pageReads.at(-1)?.query).toContain(query);
+      expect(thinBridge()?.perform(beforeSubmitting, "stale query")).toBe("refused");
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      delete world.inbox.pageReply;
+      loadingSearch.resolve();
+    }
+    await expect.element(page.getByText("No messages match this search", { exact: true })).toBeVisible();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
+    await closeSearch.click();
+    await expect.element(standup).toBeEnabled();
     await page.getByRole("button", { name: "More folders", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Drafts", exact: true }).click();
     await expect.element(page.getByText("No drafts", { exact: true })).toBeVisible();
@@ -1006,6 +1878,40 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(beforeReview)).toBe("refused");
     expect(thinOffer()).toBeUndefined();
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    const retainedMessage = revisedMessage.element();
+    const openTextFile = page.getByRole("button", { name: /^Open Private reviewed Inbox attachment\.txt/u });
+    await openTextFile.click();
+    await review.getByRole("button", { name: "Open", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: privateFile, exact: true });
+    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
+    const closeFile = preview.getByRole("button", { name: "Close", exact: true });
+    await expect.element(closeFile).toBeEnabled();
+    const attachmentOffer = thinOffer();
+    expect(attachmentOffer).toMatchObject({ layer: "inbox-attachment", controls: [
+      { role: "button", label: "Close", id: expect.any(String) as unknown },
+    ] });
+    const attachmentScreen = seeScreen(document);
+    expect([attachmentScreen?.layer, attachmentScreen?.controls.map(({ control }) => control.label)]).toEqual(["Attachment", ["Close"]]);
+    expect([JSON.stringify(attachmentOffer), attachmentScreen?.text].join(" ")).not.toMatch(/Private reviewed Inbox|Fixture private content|SHA-256|Save as|Save/u);
+    const olderAttachment = attachmentOffer?.controls[0]?.id ?? "";
+    await closeFile.click();
+    await expect.element(preview).not.toBeInTheDocument();
+    await expect.element(openTextFile).toBeEnabled();
+    await openTextFile.click();
+    await expect.element(review).toBeVisible();
+    expect(thinBridge()?.perform(olderAttachment)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await review.getByRole("button", { name: "Open", exact: true }).click();
+    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(olderAttachment)).toBe("refused");
+    const beforeAttachmentClose = [[...world.inbox.bodyReads], [...world.inbox.attachmentReads], world.inbox.savedAttachments.size, [...world.inbox.changes]];
+    await actThin("Close");
+    await expect.element(preview).not.toBeInTheDocument();
+    await expect.element(openTextFile).toBeEnabled();
+    expect(revisedMessage.element()).toBe(retainedMessage);
+    expect([world.inbox.bodyReads, world.inbox.attachmentReads, world.inbox.savedAttachments.size, world.inbox.changes]).toEqual(beforeAttachmentClose);
+    expect(world.inbox.attachmentReads).toEqual(["g1/2", "g1/2"]);
+    expect(world.inbox.savedAttachments.size).toBe(0);
     await actThin("Back to the list");
     await expect.element(revised).toHaveFocus();
     expect(list.element()).toBe(retained);
@@ -1023,6 +1929,7 @@ describe("Browser hit-test", () => {
       await expect.element(page.getByText("Saved list", { exact: true })).toBeVisible();
       await expect.element(revised).toBeVisible();
       expect(thinOffer()?.controls.length).not.toBe(0);
+      expect(thinOffer()?.controls.find(({ label }) => label === "Search email")).toBeUndefined();
     } finally {
       held.resolve();
     }
@@ -1038,11 +1945,11 @@ describe("Browser hit-test", () => {
     await actThin("Back to the list");
     await expect.element(revised).toBeVisible();
     expect(thinOffer()).toEqual(messageList);
-    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], []]);
+    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], ["g1/2", "g1/2"]]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-  it('Works thin naming and filter drafts (spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/trash.md, "Story: See what is in the Trash"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+  it('Works thin Files controls (spec/app/files/index.md, "Story: Arrange and filter what I see")', async () => {
     await page.viewport(390, 844);
     const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
       const dialog = page.getByRole("dialog", { name: heading, exact: true });
@@ -1067,10 +1974,558 @@ describe("Browser hit-test", () => {
     library.files.stored.push({ volume: "primary", path: `Download/${unindexedName}`, directory: false, mimeType: "text/plain", size: 6, modified: 8, indexed: false });
     const folderName = "Private download folder";
     library.files.stored.push({ volume: "primary", path: `Download/${folderName}`, directory: true, mimeType: "", size: 0, modified: 4 });
+    const trashedName = "Discarded budget.txt";
+    const discarded = [trashedName, "Old travel plan.txt"].map((name, index) => ({
+      id: String(91 + index), was: { volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 720, modified: 4 }, deletedAt: library.now,
+    }));
+    library.files.trash.push(...discarded);
     const paths = () => library.files.stored.map(({ volume, path }) => [volume, path]);
     const original = paths();
     const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
     await expect.element(page.getByRole("button", { name: "Files tools", exact: true })).toBeVisible();
+    const sections = page.getByRole("group", { name: "Categories", exact: true });
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
+    const trash = page.getByRole("button", { name: "Trash", exact: true });
+    trash.element().scrollIntoView({ block: "center" });
+    await expect.element(trash).toBeVisible();
+    await expect.element(trash).toBeEnabled();
+    const offeredTrash = thinOffer()?.controls.find(({ label }) => label === "Trash");
+    expect(offeredTrash).toEqual({ role: "button", label: "Trash", id: expect.any(String) as unknown });
+    const openTrash = offeredTrash?.id ?? "";
+    const trashRead = Promise.withResolvers<void>();
+    const trashCalls = library.files.calls.length;
+    library.files.hold = trashRead.promise;
+    try {
+      expect(thinBridge()?.perform(openTrash)).toBe("pending");
+      await expect.poll(() => library.files.calls.slice(trashCalls).filter((call) => call === "trashList")).toEqual(["trashList"]);
+      expect(thinBridge()?.status(openTrash)).toBe("pending");
+      trashRead.resolve();
+      await expect.poll(() => thinBridge()?.status(openTrash)).toBe("applied");
+    } finally {
+      trashRead.resolve();
+      delete library.files.hold;
+    }
+    const discardedRow = page.getByRole("button", { name: trashedName, exact: true });
+    await expect.element(discardedRow).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Restore all", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Empty", exact: true })).toBeEnabled();
+    const trashOffer = thinOffer();
+    expect(trashOffer).toMatchObject({ layer: "files-trash", controls: [{ role: "button", label: "Files", id: expect.any(String) as unknown }] });
+    expect(JSON.stringify(trashOffer)).not.toMatch(/Discarded budget|Old travel plan|Documents|Restore|Empty/u);
+    const oldFiles = trashOffer?.controls[0]?.id;
+    await discardedRow.click();
+    const trashDetails = page.getByRole("dialog", { name: trashedName, exact: true });
+    await expect.element(trashDetails).toBeVisible();
+    expect(thinBridge()?.perform(oldFiles ?? "")).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await trashDetails.getByRole("button", { name: "Cancel", exact: true }).click();
+    await actThin("Files");
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
+    expect(library.files.trash).toEqual(discarded);
+    expect(library.files.calls.slice(trashCalls).filter((call) => /restore|erase/u.test(call))).toEqual([]);
+    for (const name of ["All files", "Downloads", "Images", "Videos", "Audio", "Documents"]) {
+      await expect.element(sections.getByRole("button", { name, exact: true })).toBeEnabled();
+      expect(thinOffer()?.controls.find(({ label }) => label === name)).toMatchObject({ role: "button", id: expect.any(String) as unknown });
+    }
+    const pressBeforeRead = async (label: string, method: "storageList" | "storageState" = "storageList") => {
+      const read = Promise.withResolvers<void>();
+      const ready = library.files.gate;
+      const calls = library.files.calls.length;
+      library.files.gate = read.promise;
+      try {
+        const id = thinOffer()?.controls.find((control) => control.label === label)?.id ?? "";
+        expect(id).not.toBe("");
+        expect(thinBridge()?.perform(id)).toBe("pending");
+        await expect.poll(() => library.files.calls.slice(calls).filter((call) => call === method)).toEqual([method]);
+        expect(thinBridge()?.status(id)).toBe("pending");
+        read.resolve();
+        await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+        return id;
+      } finally {
+        read.resolve();
+        library.files.gate = ready;
+      }
+    };
+    const failFilesRead = async (method: "storageList" | "storageState", alert: ReturnType<typeof page.getByText>, begin: () => void | Promise<void>) => {
+      const failing = Promise.withResolvers<void>();
+      const ready = library.files.gate;
+      const calls = library.files.calls.length;
+      library.files.gate = failing.promise;
+      try {
+        await begin();
+        await expect.element(alert).not.toBeInTheDocument();
+        await expect.poll(() => library.files.calls.slice(calls)).toEqual([method]);
+        failing.resolve();
+        await expect.element(alert).toBeVisible();
+      } finally {
+        failing.resolve();
+        library.files.gate = ready;
+      }
+    };
+    await pressBeforeRead("All files");
+    const browseRows = page.getByRole("group", { name: "Listed", exact: true });
+    const downloadFolder = browseRows.getByRole("button", { name: "Download", exact: true });
+    const ownerBack = page.getByRole("button", { name: "Back", exact: true });
+    await expect.element(downloadFolder).toBeVisible();
+    await downloadFolder.click();
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    const settledFolder = browseRows.element();
+    const refreshItem = page.getByRole("menuitem", { name: "Refresh", exact: true });
+    await actThin("Files options");
+    await expect.element(refreshItem).toBeEnabled();
+    const folderRefreshOffer = thinOffer();
+    expect(folderRefreshOffer?.controls.find(({ label }) => label === "Refresh")).toEqual({ role: "button", label: "Refresh", id: expect.any(String) as unknown });
+    expect(JSON.stringify(folderRefreshOffer)).not.toMatch(/Unindexed download|Private download folder|lease\.pdf|Internal storage/u);
+    const readsBeforeRefresh = library.files.calls.length;
+    const closedRefresh = folderRefreshOffer?.controls.find(({ label }) => label === "Refresh")?.id ?? "";
+    await userEvent.keyboard("{Escape}");
+    await expect.element(refreshItem).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await expect.element(refreshItem).toBeEnabled();
+    expect([thinBridge()?.perform(closedRefresh), library.files.calls.length]).toEqual(["refused", readsBeforeRefresh]);
+    const refreshedFolder = await pressBeforeRead("Refresh");
+    expect(thinBridge()?.perform(refreshedFolder)).toBe("refused");
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    expect([browseRows.element() === settledFolder, library.files.calls.slice(readsBeforeRefresh), paths()]).toEqual([true, ["storageList"], original]);
+    const folderRefreshFrame = page.getByRole("region", { name: "Files", exact: true });
+    const retainedFolderFrame = folderRefreshFrame.element();
+    const currentFolderTitle = page.getByRole("heading", { name: "Download", exact: true });
+    const failedFolderAt = library.files.refusing.length;
+    library.files.refusing.push("storageList:Download:lost");
+    await actThin("Files options");
+    await refreshItem.click();
+    const folderReadError = page.getByText("Couldn't load folder", { exact: true });
+    await expect.element(folderReadError).toBeVisible();
+    await expect.element(currentFolderTitle).toBeVisible();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await expect.element(refreshItem).toBeEnabled();
+    const failedFolderOffer = thinOffer();
+    expect(failedFolderOffer?.controls.find(({ label }) => label === "Refresh")).toEqual({ role: "button", label: "Refresh", id: expect.any(String) as unknown });
+    expect(JSON.stringify(failedFolderOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    await failFilesRead("storageList", folderReadError, () => refreshItem.click());
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await expect.element(refreshItem).toBeEnabled();
+    expect(thinBridge()?.perform(failedFolderOffer?.controls.find(({ label }) => label === "Refresh")?.id ?? "")).toBe("refused");
+    const retryFolderHandle = thinOffer()?.controls.find(({ label }) => label === "Refresh")?.id ?? "";
+    await failFilesRead("storageList", folderReadError, () => {
+      expect(thinBridge()?.perform(retryFolderHandle)).toBe("pending");
+      expect(thinBridge()?.status(retryFolderHandle)).toBe("pending");
+    });
+    await expect.poll(() => thinBridge()?.status(retryFolderHandle), { timeout: 5_500 }).toBe("uncertain");
+    await expect.element(folderReadError).toBeVisible();
+    await expect.element(page.getByText("Folder removed", { exact: true })).not.toBeInTheDocument();
+    await expect.element(currentFolderTitle).toBeVisible();
+    library.files.refusing.splice(failedFolderAt, 1);
+    await actThin("Files options");
+    await expect.element(refreshItem).toBeEnabled();
+    const goodFolderRefresh = library.files.calls.length;
+    await pressBeforeRead("Refresh");
+    await expect.element(folderReadError).not.toBeInTheDocument();
+    await expect.element(currentFolderTitle).toBeVisible();
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeEnabled();
+    expect([folderRefreshFrame.element() === retainedFolderFrame, library.files.calls.slice(goodFolderRefresh), paths(), library.files.trash])
+      .toEqual([true, ["storageList"], original, discarded]);
+    const selectDownload = browseRows.getByRole("checkbox", { name: `Select ${unindexedName}`, exact: true });
+    const otherRow = browseRows.getByRole("button", { name: "lease.pdf", exact: true });
+    const privateFolder = browseRows.getByRole("button", { name: folderName, exact: true });
+    const selectionTitle = page.getByRole("heading", { name: "2 selected", exact: true });
+    const ownerCancel = page.getByRole("button", { name: "Cancel", exact: true });
+    const listingBeforeSelection = browseRows.element();
+    const rowsBeforeSelection = Array.from(listingBeforeSelection.children);
+    const sameRows = () => browseRows.element() === listingBeforeSelection && listingBeforeSelection.children.length === rowsBeforeSelection.length
+      && rowsBeforeSelection.every((row, index) => listingBeforeSelection.children[index] === row);
+    const callsBeforeSelection = library.files.calls.length;
+    const emptySelectionTitle = page.getByRole("heading", { name: "0 selected", exact: true });
+    const ownerSelect = page.getByRole("menuitem", { name: "Select", exact: true });
+    await actThin("Files options");
+    await expect.element(ownerSelect).toBeEnabled();
+    const selectOffer = thinOffer();
+    expect(selectOffer?.controls.find(({ label }) => label === "Select")).toEqual({ role: "button", label: "Select", id: expect.any(String) as unknown });
+    expect(JSON.stringify(selectOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    await actThin("Select");
+    await expect.element(emptySelectionTitle).toBeVisible();
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "false");
+    const ownerSelectAll = page.getByRole("button", { name: "Select all", exact: true });
+    await expect.element(ownerSelectAll).toBeEnabled();
+    const emptySelection = thinOffer();
+    expect(emptySelection?.controls.find(({ label }) => label === "Select all")).toEqual({ role: "button", label: "Select all", id: expect.any(String) as unknown });
+    expect(emptySelection).toMatchObject({ layer: "files-selection-empty", controls: [
+      { role: "button", label: "Cancel selection", id: expect.any(String) as unknown },
+      { role: "button", label: "Select all", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(emptySelection)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    const staleEmptyCancel = emptySelection?.controls[0]?.id ?? "";
+    await ownerCancel.click();
+    await expect.element(emptySelectionTitle).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await ownerSelect.click();
+    await expect.element(emptySelectionTitle).toBeVisible();
+    expect(thinBridge()?.perform(staleEmptyCancel)).toBe("refused");
+    await actThin("Cancel selection");
+    await expect.element(emptySelectionTitle).not.toBeInTheDocument();
+    await expect.element(otherRow).not.toHaveAttribute("aria-pressed");
+    expect([sameRows(), library.files.calls.slice(callsBeforeSelection), paths(), library.files.trash]).toEqual([true, [], original, discarded]);
+    const downloadRow = browseRows.getByRole("button", { name: unindexedName, exact: true });
+    const singleSelectionTitle = page.getByRole("heading", { name: "1 selected", exact: true });
+    const selectionBar = page.getByRole("toolbar", { name: "Selection actions", exact: true });
+    const ownerDetails = page.getByRole("button", { name: "Details", exact: true });
+    const selectOne = async () => {
+      selectDownload.element().focus();
+      await userEvent.keyboard(" ");
+      await expect.element(singleSelectionTitle).toBeVisible();
+    };
+    const selectedFileOffer = () => {
+      const offer = thinOffer();
+      expect(offer).toMatchObject({ view: "files", layer: "files-selection-single", controls: [
+        { role: "button", label: "Cancel selection", id: expect.any(String) as unknown },
+        { role: "button", label: "Details", id: expect.any(String) as unknown },
+        { role: "button", label: "Select all", id: expect.any(String) as unknown },
+        { role: "button", label: "Rename", id: expect.any(String) as unknown },
+      ] });
+      return offer;
+    };
+    await selectOne();
+    for (const label of ["Rename", "Copy", "Move"]) {
+      await expect.element(selectionBar.getByRole("button", { name: label, exact: true })).toBeEnabled();
+    }
+    await expect.element(ownerDetails).toBeEnabled();
+    expect(JSON.stringify(selectedFileOffer())).not.toMatch(/Unindexed download|Private download folder|Copy|Move/u);
+    const detailsDialog = page.getByRole("dialog", { name: unindexedName, exact: true });
+    const ownerCloseDetails = detailsDialog.getByRole("button", { name: "Close", exact: true });
+    await actThin("Details");
+    await expect.element(detailsDialog.getByText("Location", { exact: true })).toBeVisible();
+    const markedDetailsOffer = thinOffer();
+    expect(markedDetailsOffer).toMatchObject({ view: "files", layer: "files-selection-details", controls: [
+      { role: "button", label: "Close details", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(markedDetailsOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage|Location|Modified|Size|Download\//u);
+    await ownerCloseDetails.click();
+    await expect.element(detailsDialog).not.toBeInTheDocument();
+    await ownerDetails.click();
+    await expect.element(ownerCloseDetails).toBeVisible();
+    expect(thinBridge()?.perform(markedDetailsOffer?.controls[0]?.id ?? "")).toBe("refused");
+    await actThin("Close details");
+    await expect.element(detailsDialog).not.toBeInTheDocument();
+    await expect.element(downloadRow).toHaveAttribute("aria-pressed", "true");
+    expect([sameRows(), library.files.calls.slice(callsBeforeSelection), paths()]).toEqual([true, [], original]);
+    await actThin("Rename");
+    await checkDraft("Rename", "files-rename", "Rename", "unsubmitted-name.txt");
+    await expect.element(downloadRow).toHaveAttribute("aria-pressed", "true");
+    const oneSelection = selectedFileOffer();
+    await ownerCancel.click();
+    await selectOne();
+    expect(thinBridge()?.perform(oneSelection?.controls[0]?.id ?? "")).toBe("refused");
+    const previousSingle = selectedFileOffer()?.controls[0]?.id ?? "";
+    await otherRow.click();
+    await downloadRow.click();
+    await expect.element(singleSelectionTitle).toBeVisible();
+    expect(thinBridge()?.perform(previousSingle)).toBe("refused");
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
+    await actThin("Cancel selection");
+    await expect.element(otherRow).not.toHaveAttribute("aria-pressed");
+    expect([sameRows(), library.files.calls.slice(callsBeforeSelection), paths()]).toEqual([true, [], original]);
+    const selectTwo = async () => {
+      await selectOne();
+      await otherRow.click();
+      await expect.element(selectionTitle).toBeVisible();
+      await expect.element(ownerCancel).toBeEnabled();
+    };
+    await selectTwo();
+    const selectedOffer = thinOffer();
+    expect(selectedOffer).toMatchObject({ view: "files", layer: "files-selection", controls: [
+      { role: "button", label: "Cancel selection", id: expect.any(String) as unknown },
+      { role: "button", label: "Select all", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(selectedOffer)).not.toMatch(/lease\.pdf|Unindexed download|Private download folder|Share|Delete|Copy/u);
+    const staleSelection = selectedOffer?.controls[0]?.id ?? "";
+    await otherRow.click();
+    await privateFolder.click();
+    await expect.element(selectionTitle).toBeVisible();
+    expect(thinBridge()?.perform(staleSelection)).toBe("refused");
+    await expect.element(privateFolder).toHaveAttribute("aria-pressed", "true");
+    const reviewedSelection = thinOffer()?.controls[0]?.id ?? "";
+    expect(reviewedSelection).not.toBe("");
+    await selectionBar.getByRole("button", { name: "Delete", exact: true }).click();
+    const deletion = page.getByRole("dialog", { name: "Move 2 items to the Trash?", exact: true });
+    await expect.element(deletion).toBeVisible();
+    expect(thinBridge()?.perform(reviewedSelection)).toBe("refused");
+    expect(thinOffer()?.layer).not.toBe("files-selection");
+    await deletion.getByRole("button", { name: "Cancel", exact: true }).click();
+    await ownerCancel.click();
+    await selectTwo();
+    const retiredSelection = thinOffer()?.controls[0]?.id ?? "";
+    expect(retiredSelection).not.toBe("");
+    await ownerCancel.click();
+    await selectTwo();
+    expect(thinBridge()?.perform(retiredSelection)).toBe("refused");
+    await actThin("Cancel selection");
+    await expect.element(page.getByRole("heading", { name: "Download", exact: true })).toBeVisible();
+    await expect.element(selectionBar).not.toBeInTheDocument();
+    expect(sameRows()).toBe(true);
+    expect([listingBeforeSelection.querySelectorAll("button[aria-pressed]").length, library.files.calls.slice(callsBeforeSelection), paths()]).toEqual([0, [], original]);
+    await selectTwo();
+    const copyDialog = page.getByRole("dialog", { name: "Copy to", exact: true });
+    const chooseDestination = copyDialog.getByRole("button", { name: `Open ${folderName}`, exact: true });
+    const closeCopy = copyDialog.getByRole("button", { name: "Cancel", exact: true });
+    const openCopy = async () => {
+      await selectionBar.getByRole("button", { name: "Copy", exact: true }).click();
+      await expect.element(chooseDestination).toBeVisible();
+      await expect.element(copyDialog.getByRole("button", { name: "Copy here", exact: true })).toBeVisible();
+      await expect.element(closeCopy).toBeEnabled();
+    };
+    const destinationCancelHandle = () => thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id;
+    const destinationPath = copyDialog.getByRole("navigation", { name: "Destination path", exact: true });
+    const destinationFolder = () => destinationPath.element().querySelector('[aria-current="location"]')?.textContent?.split(" › ").at(-1);
+    await openCopy();
+    const copyOffer = thinOffer();
+    expect(copyOffer).toMatchObject({ view: "files", layer: "files-copy-to", controls: [
+      { role: "button", label: "Cancel", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(copyOffer)).not.toMatch(/Private download folder|Unindexed download|lease\.pdf|Copy here|Open /u);
+    const oldDestination = copyOffer?.controls[0]?.id ?? "";
+    await chooseDestination.click();
+    await expect.poll(destinationFolder).toBe(folderName);
+    expect(thinBridge()?.perform(oldDestination)).toBe("refused");
+    await expect.poll(destinationCancelHandle).toBeDefined();
+    const previousPick = destinationCancelHandle() ?? "";
+    await closeCopy.click();
+    await otherRow.click();
+    await expect.element(singleSelectionTitle).toBeVisible();
+    await openCopy();
+    expect(thinBridge()?.perform(previousPick)).toBe("refused");
+    const expectSingleSelectionKept = async (dialog: ReturnType<typeof page.getByRole>, beforeCalls: number) => {
+      await expect.element(dialog).not.toBeInTheDocument();
+      await expect.element(singleSelectionTitle).toBeVisible();
+      selectedFileOffer();
+      await expect.element(downloadRow).toHaveAttribute("aria-pressed", "true");
+      await expect.element(otherRow).toHaveAttribute("aria-pressed", "false");
+      expect([sameRows(), library.files.calls.slice(beforeCalls), paths()]).toEqual([true, [], original]);
+    };
+    const beforeSingleCancel = library.files.calls.length;
+    await actThin("Cancel");
+    await expectSingleSelectionKept(copyDialog, beforeSingleCancel);
+    await otherRow.click();
+    await expect.element(selectionTitle).toBeVisible();
+    await openCopy();
+    await chooseDestination.click();
+    await expect.poll(destinationFolder).toBe(folderName);
+    await expect.poll(destinationCancelHandle).toBeDefined();
+    const beforeCancelCopy = library.files.calls.length;
+    await actThin("Cancel");
+    await expect.element(copyDialog).not.toBeInTheDocument();
+    await expect.element(selectionTitle).toBeVisible();
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect([sameRows(), library.files.calls.slice(beforeCancelCopy), paths()]).toEqual([true, [], original]);
+    const moveDialog = page.getByRole("dialog", { name: "Move to", exact: true });
+    const chooseMoveFolder = moveDialog.getByRole("button", { name: `Open ${folderName}`, exact: true });
+    const closeMove = moveDialog.getByRole("button", { name: "Cancel", exact: true });
+    const openMove = async () => {
+      await selectionBar.getByRole("button", { name: "Move", exact: true }).click();
+      await expect.element(chooseMoveFolder).toBeVisible();
+      await expect.element(moveDialog.getByRole("button", { name: "Move here", exact: true })).toBeVisible();
+      await expect.element(closeMove).toBeEnabled();
+    };
+    await openMove();
+    const moveOffer = thinOffer();
+    expect(moveOffer).toMatchObject({ view: "files", layer: "files-move-to", controls: [
+      { role: "button", label: "Cancel", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(moveOffer)).not.toMatch(/Private download folder|Unindexed download|lease\.pdf|Move here|Open /u);
+    const previousMove = moveOffer?.controls[0]?.id ?? "";
+    await closeMove.click();
+    await openCopy();
+    expect(thinBridge()?.perform(previousMove)).toBe("refused");
+    await closeCopy.click();
+    await openMove();
+    const originalMoveFolder = destinationCancelHandle() ?? "";
+    expect(originalMoveFolder).not.toBe("");
+    await chooseMoveFolder.click();
+    const movePath = moveDialog.getByRole("navigation", { name: "Destination path", exact: true });
+    await expect.poll(() => movePath.element().querySelector('[aria-current="location"]')?.textContent?.split(" › ").at(-1)).toBe(folderName);
+    expect(thinBridge()?.perform(originalMoveFolder)).toBe("refused");
+    await expect.poll(destinationCancelHandle).toBeDefined();
+    const beforeCancelMove = library.files.calls.length;
+    await actThin("Cancel");
+    await expect.element(moveDialog).not.toBeInTheDocument();
+    await expect.element(selectionTitle).toBeVisible();
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect([sameRows(), library.files.calls.slice(beforeCancelMove), paths()]).toEqual([true, [], original]);
+    await otherRow.click();
+    await expect.element(singleSelectionTitle).toBeVisible();
+    await openMove();
+    const beforeSingleMove = library.files.calls.length;
+    await actThin("Cancel");
+    await expectSingleSelectionKept(moveDialog, beforeSingleMove);
+    await actThin("Cancel selection");
+
+    await actThin("Files options");
+    await actThin("Select");
+    const watchedSelectAll = thinOffer()?.controls.find(({ label }) => label === "Select all")?.id;
+    expect(watchedSelectAll).toBeDefined();
+    await expect.poll(() => library.files.watching).toBe("primary:Download");
+    const changedRow = library.files.stored.find(({ path }) => path === `Download/${unindexedName}`);
+    if (!changedRow) throw new Error("The watched folder is missing its seeded file");
+    const updatedPath = "Refreshed private row.txt";
+    changedRow.path = `Download/${updatedPath}`;
+    library.files.changed();
+    const updatedRow = browseRows.getByRole("button", { name: updatedPath, exact: true });
+    await expect.element(updatedRow).toBeEnabled();
+    await expect.element(downloadRow).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(watchedSelectAll ?? "")).toBe("refused");
+    const watchedList = browseRows.element();
+    const watchedRows = Array.from(watchedList.children);
+    const pathsAfterWatch = paths();
+    const callsBeforeSelectAll = library.files.calls.length;
+    const allSelected = page.getByRole("heading", { name: `${watchedRows.length} selected`, exact: true });
+    const drawsAllMarks = () => browseRows.element() === watchedList && watchedList.children.length === watchedRows.length
+      && watchedRows.every((row, index) => watchedList.children[index] === row && row.querySelector('button[aria-pressed="true"]') !== null);
+    await actThin("Select all");
+    await expect.element(allSelected).toBeVisible();
+    await expect.element(ownerSelectAll).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Select all")).toBeUndefined();
+    expect(drawsAllMarks()).toBe(true);
+    await updatedRow.click();
+    await expect.element(updatedRow).toHaveAttribute("aria-pressed", "false");
+    await actThin("Select all");
+    await expect.element(allSelected).toBeVisible();
+    expect([drawsAllMarks(), library.files.calls.slice(callsBeforeSelectAll), paths(), library.files.trash]).toEqual([true, [], pathsAfterWatch, discarded]);
+    await actThin("Cancel selection");
+    changedRow.path = `Download/${unindexedName}`;
+    const listingLimit = library.files.listMost;
+    library.files.listMost = 1;
+    library.files.changed();
+    const partialListing = page.getByText("Partial listing", { exact: true });
+    await expect.element(partialListing).toBeVisible();
+    await actThin("Files options");
+    await actThin("Select");
+    await expect.element(ownerSelectAll).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Select all")).toBeUndefined();
+    await actThin("Cancel selection");
+    library.files.listMost = listingLimit;
+    library.files.changed();
+    await expect.element(partialListing).not.toBeInTheDocument();
+    await expect.element(downloadRow).toBeEnabled();
+
+    const nested = thinOffer();
+    const staleBack = nested?.controls.find(({ label }) => label === "Back")?.id;
+    expect(staleBack).toBeDefined();
+    expect(JSON.stringify(nested)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    await ownerBack.click();
+    await expect.element(downloadFolder).toBeVisible();
+    expect(thinBridge()?.perform(staleBack ?? "")).toBe("refused");
+    await downloadFolder.click();
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    await pressBeforeRead("Back");
+    await expect.element(downloadFolder).toBeVisible();
+    await actThin("Back");
+    await expect.element(sections.getByRole("button", { name: "Downloads", exact: true })).toBeVisible();
+    const settledHome = sections.element();
+    await actThin("Files tools");
+    await expect.element(refreshItem).toBeEnabled();
+    const homeReadsBeforeRefresh = library.files.calls.length;
+    const refreshedHome = await pressBeforeRead("Refresh", "storageState");
+    expect(thinBridge()?.perform(refreshedHome)).toBe("refused");
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeEnabled();
+    expect(sections.element()).toBe(settledHome);
+    expect(new Set(library.files.calls.slice(homeReadsBeforeRefresh))).toEqual(new Set(["storageState", "storageCategory", "trashList"]));
+    expect([paths(), library.files.trash]).toEqual([original, discarded]);
+    const retryHomeFrame = page.getByRole("region", { name: "Files", exact: true });
+    const retainedRetryHome = retryHomeFrame.element();
+    await actThin("Files tools");
+    const lostStorage = "storageState:lost";
+    const lostStorageAt = library.files.refusing.length;
+    library.files.refusing.push(lostStorage);
+    await refreshItem.click();
+    const unreadableStorage = page.getByText("Storage unreadable", { exact: true });
+    const retryStorage = page.getByRole("button", { name: "Retry", exact: true });
+    await expect.element(unreadableStorage).toBeVisible();
+    await expect.element(retryStorage).toBeEnabled();
+    const retryOffer = thinOffer();
+    expect(retryOffer?.controls.find(({ label }) => label === "Retry")).toEqual({ role: "button", label: "Retry", id: expect.any(String) as unknown });
+    expect(JSON.stringify(retryOffer)).not.toMatch(/Internal storage|Private download folder|Unindexed download/u);
+    await failFilesRead("storageState", unreadableStorage, () => retryStorage.click());
+    await expect.element(retryStorage).toBeEnabled();
+    expect(thinBridge()?.perform(retryOffer?.controls.find(({ label }) => label === "Retry")?.id ?? "")).toBe("refused");
+    const failingRetry = thinOffer()?.controls.find(({ label }) => label === "Retry")?.id ?? "";
+    await failFilesRead("storageState", unreadableStorage, () => {
+      expect(thinBridge()?.perform(failingRetry)).toBe("pending");
+      expect(thinBridge()?.status(failingRetry)).toBe("pending");
+    });
+    await expect.element(retryStorage).toBeEnabled();
+    await expect.poll(() => thinBridge()?.status(failingRetry), { timeout: 5_500 }).toBe("uncertain");
+    await expect.element(unreadableStorage).toBeVisible();
+    library.files.refusing.splice(lostStorageAt, 1);
+    const goodHomeRetry = library.files.calls.length;
+    await pressBeforeRead("Retry", "storageState");
+    await expect.element(retryStorage).not.toBeInTheDocument();
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeEnabled();
+    expect(retryHomeFrame.element()).toBe(retainedRetryHome);
+    expect(new Set(library.files.calls.slice(goodHomeRetry))).toEqual(new Set(["storageState", "storageCategory", "trashList"]));
+    expect([paths(), library.files.trash]).toEqual([original, discarded]);
+    await pressBeforeRead("All files");
+    await expect.element(downloadFolder).toBeEnabled();
+    await downloadFolder.click();
+    await expect.element(privateFolder).toBeEnabled();
+    await actThin("Files options");
+    const ownerBrowse = page.getByRole("menuitem", { name: "Browse storage", exact: true });
+    await expect.element(ownerBrowse).toBeEnabled();
+    const browseOffer = thinOffer();
+    const offeredBrowse = browseOffer?.controls.find(({ label }) => label === "Browse storage");
+    expect(offeredBrowse).toEqual({ role: "button", label: "Browse storage", id: expect.any(String) as unknown });
+    expect(JSON.stringify(browseOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(ownerBrowse).not.toBeInTheDocument();
+    await privateFolder.click();
+    await expect.element(page.getByText("Empty folder", { exact: true })).toBeVisible();
+    await expect.poll(() => library.files.watching).toBe(`primary:Download/${folderName}`);
+    const filesFrame = page.getByRole("region", { name: "Files", exact: true });
+    const heldFilesFrame = filesFrame.element();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await expect.element(ownerBrowse).toBeEnabled();
+    const callsBeforeBrowse = library.files.calls.length;
+    expect([thinBridge()?.perform(offeredBrowse?.id ?? ""), library.files.calls.length]).toEqual(["refused", callsBeforeBrowse]);
+    await actThin("Browse storage");
+    await expect.element(ownerBrowse).not.toBeInTheDocument();
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeEnabled();
+    await expect.poll(() => library.files.watching).toBeUndefined();
+    expect([filesFrame.element() === heldFilesFrame, library.files.calls.slice(callsBeforeBrowse), paths(), library.files.trash]).toEqual([true, ["storageUnwatch"], original, discarded]);
+    for (const category of ["Downloads", "Images", "Videos", "Audio", "Documents"]) {
+      await actThin(category);
+      await expect.element(page.getByRole("heading", { name: category, exact: true })).toBeVisible();
+      if (category === "Downloads") await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+      if (category === "Downloads" || category === "Images") {
+        const listed = category === "Downloads" ? browseRows : page.getByRole("group", { name: "Folders", exact: true });
+        await expect.element(listed).toBeVisible();
+        const originalListing = listed.element();
+        const rows = Array.from(originalListing.children);
+        const callsBeforeLayout = library.files.calls.length;
+        const sameRows = () => {
+          const current = listed.element();
+          return current === originalListing && current.children.length === rows.length && rows.every((row, index) => current.children[index] === row);
+        };
+        await actThin("Files options");
+        await expect.element(page.getByRole("menuitem", { name: "Grid view", exact: true })).toBeEnabled();
+        const gridOffer = thinOffer();
+        expect(gridOffer?.controls.find(({ label }) => label === "Grid view")).toMatchObject({ role: "button", id: expect.any(String) as unknown });
+        expect(JSON.stringify(gridOffer)).not.toMatch(/lease\.pdf|beach\.jpg|Unindexed download|Open Download/u);
+        expect(gridOffer?.controls.some(({ label }) => label === "Largest first")).toBe(false);
+        await actThin("Grid view");
+        expect([sameRows(), getComputedStyle(originalListing).display]).toEqual([true, "grid"]);
+        await actThin("Files options");
+        const listHandle = () => thinOffer()?.controls.find(({ label }) => label === "List view")?.id;
+        await expect.poll(listHandle, { timeout: 4_000 }).toBeDefined();
+        const oldList = listHandle();
+        await userEvent.keyboard("{Escape}");
+        expect(thinBridge()?.perform(oldList ?? "")).toBe("refused");
+        await actThin("Files options");
+        await actThin("List view");
+        expect([sameRows(), getComputedStyle(originalListing).display, library.files.calls.slice(callsBeforeLayout)]).toEqual([true, "block", []]);
+      }
+      await actThin("Back");
+      await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
+    }
     const initialCalls = library.files.calls.length;
     const filter = page.getByRole("searchbox", { name: "Filter", exact: true });
     const closeFilter = page.getByRole("button", { name: "Close filter controls", exact: true });
@@ -1081,7 +2536,9 @@ describe("Browser hit-test", () => {
       await expect.element(filter).toBeVisible();
     };
     await openFilter();
-    await actThin("Filter", "Alpha private filter draft");
+    const fill = await actThin("Filter", "Alpha private filter draft");
+    expect.soft(thinBridge()?.status(fill)).toBe("applied");
+    expect(thinBridge()?.perform(fill, "Replay")).toBe("refused");
     await expect.element(filter).toHaveValue("Alpha private filter draft");
     await expect.element(page.getByRole("button", { name: "Apply filter", exact: true })).toBeEnabled();
     const filterOffer = thinOffer();
@@ -1117,8 +2574,13 @@ describe("Browser hit-test", () => {
       expect(thinBridge()?.status(apply ?? "")).toBe("pending");
       search.resolve();
       await expect.poll(() => thinBridge()?.status(apply ?? "")).toBe("applied");
+      expect.soft(thinBridge()?.status(apply ?? "")).toBe("applied");
+      expect(thinBridge()?.perform(apply ?? "")).toBe("refused");
+      expect(thinBridge()?.status(fill)).toBe("uncertain");
       await expect.element(page.getByRole("group", { name: "Found", exact: true }).getByRole("button", { name: "notes.txt", exact: true })).toBeVisible();
       expect(JSON.stringify(thinOffer())).not.toMatch(/notes\.txt|Documents/u);
+      expect(thinBridge()?.status(apply ?? "")).toBe("uncertain");
+      expect(library.files.calls.slice(initialCalls)).toEqual(["storageQuery"]);
     } finally {
       search.resolve();
       delete library.files.hold;
@@ -1170,7 +2632,8 @@ describe("Browser hit-test", () => {
       ["Newest first", namesBefore],
     ] as const;
     for (const [name, expected] of displayOrders) {
-      await actThin(name);
+      const sorted = await actThin(name);
+      expect(thinBridge()?.status(sorted)).toBe("applied");
       expect([names(), currentList.element() === folderListing, currentList.element().parentElement === scroll]).toEqual([expected, true, true]);
       await actThin("Files options");
       await expect.element(page.getByRole("menuitem", { name, exact: true })).toHaveAttribute("aria-checked", "true");
@@ -1205,6 +2668,11 @@ describe("Browser hit-test", () => {
     await closeFilter.click();
     expect(thinBridge()?.perform(oldClear?.id ?? "")).toBe("refused");
     await expect.element(found.getByRole("button", { name: "lease.pdf", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await ownerSelect.click();
+    await expect.element(ownerSelectAll).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Select all")).toBeUndefined();
+    await ownerCancel.click();
     const callsBeforeClear = library.files.calls.length;
     await actThin("Clear the filter");
     await expect.element(clear).not.toBeInTheDocument();
@@ -1312,7 +2780,7 @@ describe("Browser hit-test", () => {
     await actThin("New list");
     await checkDraft("New list", "reminders-list-draft", "Create list", "Weekend errands", "Rose");
     expect(reminderLists()).toEqual(originals);
-  }, 30_000);
+  }, 60_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works the thin reminder task draft (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
@@ -1344,15 +2812,46 @@ describe("Browser hit-test", () => {
     // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"
     const smartViews = ["Today", "Scheduled", "All", "Overdue", "Completed"] as const;
     const overview = page.getByRole("region", { name: "Smart lists", exact: true });
+    const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
+    const home = search.element().closest("[data-alpha-thin-layer='reminders-lists']");
+    const schedules = [...world.reminders.scheduled];
+    await actThin("Search reminders", "Zipper repair");
+    await expect.element(search).toHaveValue("Zipper repair");
+    await expect.element(page.getByText("Zipper repair", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Alphabetical errand", { exact: true })).not.toBeInTheDocument();
+    const results = thinOffer();
+    expect(results).toMatchObject({ view: "reminders", layer: "reminders-lists" });
+    expect(results?.controls.map(({ role, label }) => ({ role, label })))
+      .toEqual([{ role: "button", label: "New reminder" }, { role: "field", label: "Search reminders" }, { role: "button", label: "Clear" }]);
+    expect(JSON.stringify(results)).not.toMatch(/Zipper repair|Alphabetical errand|Confidential packing/u);
+    const staleClear = results?.controls.find(({ label }) => label === "Clear")?.id ?? "";
+    expect(staleClear).not.toBe("");
+    await search.fill("Alphabetical errand");
+    await expect.element(page.getByText("Alphabetical errand", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(staleClear)).toBe("refused");
+    await expect.element(search).toHaveValue("Alphabetical errand");
+    await actThin("Search reminders", "No matching reminder fixture");
+    await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+    await actThin("Clear");
+    await expect.element(search).toHaveValue("");
+    await expect.element(overview).toBeVisible();
+    expect(search.element().closest("[data-alpha-thin-layer='reminders-lists']")).toBe(home);
+    expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
+
     const viewHandles = () => thinOffer()?.controls.filter(({ label }) => smartViews.some((view) => view === label));
     await expect.poll(() => viewHandles()?.length).toBe(smartViews.length);
     expect(viewHandles()?.map(({ role, label, id }) => ({ role, label, actionable: id !== undefined })))
       .toEqual(smartViews.map((label) => ({ role: "button", label, actionable: true })));
-    const staleScheduled = viewHandles()?.find(({ label }) => label === "Scheduled")?.id ?? "";
+    const overviewOffer = thinOffer();
+    const staleScheduled = overviewOffer?.controls.find(({ label }) => label === "Scheduled")?.id ?? "";
+    const staleSearch = overviewOffer?.controls.find(({ label }) => label === "Search reminders")?.id ?? "";
+    expect(staleSearch).not.toBe("");
     await overview.getByRole("button", { name: /^\d+ Today$/u }).click();
     await expect.element(page.getByRole("heading", { name: "Today", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(staleScheduled)).toBe("refused");
     await actThin("Back");
+    expect(thinBridge()?.perform(staleSearch, "Retired reminder query")).toBe("refused");
+    await expect.element(search).toHaveValue("");
     for (const view of ["Today", "Scheduled", "Overdue"]) {
       await actThin(view);
       await expect.element(page.getByRole("heading", { name: view, exact: true })).toBeVisible();
@@ -1646,8 +3145,345 @@ describe("Browser hit-test", () => {
     expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
   }, 30_000);
 
+  it('Drives standalone heard voicemail playback (spec/app/phone/voicemail.md, "Story: Listen to a voicemail")', async () => {
+    await page.viewport(390, 844);
+    const phone = { ...scene(), phone: true, image: true, now: 1_700_000_400_000 };
+    const caller = "Private voicemail caller";
+    const transcript = "Private fixture transcript";
+    phone.telephony.playableVoicemail = true;
+    phone.telephony.voicemails = [{ id: 11, number: "+14155550123", date: phone.now, heard: false, deleted: false, name: caller, transcript }];
+    const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
+    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.front && state.voicemail && state.telecom === "NoCall");
+    await page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u }).click();
+    const voicemailRow = page.getByRole("button", { name: /^Voicemail from Private voicemail caller,/u });
+    await voicemailRow.click();
+    const voicemail = page.getByRole("region", { name: "Open voicemail", exact: true });
+    const play = voicemail.getByRole("button", { name: "Play", exact: true });
+    const pause = voicemail.getByRole("button", { name: "Pause", exact: true });
+    await expect.element(play).toBeEnabled();
+    expect(thinOffer()?.controls.some(({ label }) => label === "Play" || label === "Pause")).toBe(false);
+    expect(phone.telephony.voicemailHeardWrites).toEqual([]);
+    const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
+    await play.click();
+    await expect.poll(() => player.currentTime).toBeGreaterThan(0);
+    await expect.poll(() => phone.telephony.voicemailHeardWrites).toEqual(["11"]);
+    const playbackOffer = () => thinOffer()?.controls.map(({ role, label }) => ({ role, label }));
+    await expect.poll(playbackOffer).toEqual([{ role: "button", label: "Pause" }]);
+    const activePlayback = thinOffer();
+    expect(activePlayback).toMatchObject({ view: "phone", layer: "phone-voicemail-playback" });
+    expect(JSON.stringify(activePlayback)).not.toMatch(/Private voicemail caller|Private fixture transcript|14155550123|data:audio/u);
+    await actThin("Pause");
+    await expect.element(play).toBeEnabled();
+    expect(player.paused).toBe(true);
+    const heardPosition = player.currentTime;
+    expect(heardPosition).toBeGreaterThan(0);
+    await actThin("Play");
+    await expect.element(pause).toBeEnabled();
+    expect(player.paused).toBe(false);
+    expect(player.currentTime).toBeGreaterThan(heardPosition);
+
+    const stalePause = thinOffer()?.controls.find(({ label }) => label === "Pause")?.id ?? "";
+    expect(stalePause).not.toBe("");
+    await voicemailRow.click();
+    await expect.element(voicemail).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(stalePause)).toBe("refused");
+    await expect.poll(() => player.paused).toBe(true);
+    expect([phone.telephony.voicemailHeardWrites, phone.telephony.dialed, phone.telephony.placed, phone.telephony.deletionAttempts])
+      .toEqual([["11"], [], [], []]);
+  });
+
+  it('Pages thin Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.threadPageLimit = 1;
+    messages.telephony.texts.push(
+      { id: 20, thread: 20, address: "+14155550122", box: "inbox", date: 1_600_000_018_000, body: "Private older reply", read: false },
+      { id: 21, thread: 21, address: "+14155550123", box: "inbox", date: 1_600_000_008_000, body: "Another older reply", read: false },
+    );
+    const before = JSON.stringify(messages.telephony.texts);
+    const world = fakeWorld(messages);
+    const { close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    try {
+      const rows = () => [...document.querySelectorAll("[data-alpha-messages-threads] ul > li")];
+      const older = page.getByRole("button", { name: "Older conversations", exact: true });
+      const olderId = () => thinOffer()?.controls.find(({ label }) => label === "Older conversations")?.id ?? "";
+      const labels = () => thinOffer()?.controls.map(({ label }) => label);
+      await expect.element(older).toBeVisible();
+      await expect.poll(labels).toEqual(["Search messages", "New message", "Older conversations"]);
+      const stale = olderId();
+      expect(stale).not.toBe("");
+      await page.getByRole("button", { name: "Search messages", exact: true }).click();
+      await expect.element(page.getByRole("searchbox", { name: "Search conversations", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Back to messages", exact: true }).click();
+      await expect.element(older).toBeVisible();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const [initial] = rows();
+      expect(rows()).toHaveLength(1);
+      const requested = Promise.withResolvers<void>();
+      const pageReady = Promise.withResolvers<void>();
+      messages.telephony.beforeThreadPage = (cursor) => {
+        if (cursor === undefined) return undefined;
+        requested.resolve();
+        return pageReady.promise;
+      };
+      const read = olderId();
+      try {
+        expect(thinBridge()?.perform(read)).toBe("pending");
+        await requested.promise;
+        expect(thinBridge()?.status(read)).toBe("pending");
+        expect(rows()).toEqual([initial]);
+      } finally {
+        delete messages.telephony.beforeThreadPage;
+        pageReady.resolve();
+      }
+      await expectSecondPageAppended(read, rows, initial);
+      expect(thinBridge()?.perform(read)).toBe("refused");
+      const prefix = rows();
+      await actThin("Older conversations");
+      expect(rows()).toHaveLength(3);
+      expect(rows().slice(0, prefix.length)).toEqual(prefix);
+      await expect.element(older).not.toBeInTheDocument();
+      expect(labels()).toEqual(["Search messages", "New message"]);
+      for (const privateWord of ["Maya", "Private older reply", "Another older reply", "+14155550123"]) {
+        expect(JSON.stringify(thinOffer())).not.toContain(privateWord);
+      }
+      expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([before, []]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
+  it('Retries thin Messages reads (spec/app/messages/index.md, "Story: See my conversations")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    const unavailable = () => Promise.reject(new Error("Synthetic conversation read unavailable"));
+    messages.telephony.beforeThreadPage = unavailable;
+    const unchangedMessages = JSON.stringify(messages.telephony.texts);
+    const { alpha, close } = await openOver(fakeWorld(messages), only("view:Messages", "notice"), {
+      world: messages, surface: { mode: "app", view: "Messages" },
+    });
+    try {
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      const retryId = () => thinOffer()?.controls.find(({ label }) => label === "Retry")?.id ?? "";
+      const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+      const failure = page.getByText("Couldn’t load conversations", { exact: true });
+      const readAgain = async () => {
+        await expect.element(retry).toBeEnabled();
+        await expect.poll(retryId).not.toBe("");
+        const handle = retryId();
+        const reading = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        messages.telephony.beforeThreadPage = () => { reading.resolve(); return finish.promise; };
+        try {
+          expect(thinBridge()?.perform(handle)).toBe("pending");
+          await reading.promise;
+          expect(thinBridge()?.status(handle)).toBe("pending");
+        } finally {
+          delete messages.telephony.beforeThreadPage;
+          finish.resolve();
+        }
+        await expect.poll(() => thinBridge()?.status(handle)).toBe("applied");
+        expect(thinBridge()?.perform(handle)).toBe("refused");
+        await expect.element(failure).not.toBeInTheDocument();
+      };
+      await expect.element(failure).toBeVisible();
+      await readAgain();
+      await expect.element(maya).toBeVisible();
+      await actThin("Search messages");
+      const query = page.getByRole("searchbox", { name: "Search conversations", exact: true });
+      messages.telephony.beforeThreadPage = unavailable;
+      await query.fill("prior private query");
+      await later(alpha, typingPause);
+      await expect.element(failure).toBeVisible();
+      const stale = retryId();
+      expect(stale).not.toBe("");
+      await query.fill("five");
+      await later(alpha, typingPause);
+      await expect.element(failure).toBeVisible();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const field = query.element();
+      const search = thinOffer();
+      expect(search?.layer).toBe("messages-search");
+      expect(JSON.stringify(search)).not.toMatch(/five|Maya|prior private query/u);
+      await readAgain();
+      expect(query.element()).toBe(field);
+      await expect.element(query).toHaveValue("five");
+      await expect.element(maya).toBeVisible();
+      expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([unchangedMessages, []]);
+    } finally {
+      delete messages.telephony.beforeThreadPage;
+      await close();
+    }
+  }, 30_000);
+
+  it('Pages contacts in thin New message (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.contactPageLimit = 1;
+    const world = fakeWorld(messages, { nativePlugins: { AlphaLegacyMessagesDraft: () => ({ presence: () => Promise.resolve({ status: "absent" }) }) } });
+    const { alpha, close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    try {
+      await expect.poll(() => thinOffer()?.controls.some(({ label }) => label === "New message")).toBe(true);
+      await actThin("New message");
+      const to = page.getByRole("textbox", { name: "To", exact: true });
+      const more = page.getByRole("button", { name: "More contacts", exact: true });
+      const rows = () => [...document.querySelectorAll("[data-alpha-messages-contact-picker] > li")];
+      const moreId = () => thinOffer()?.controls.find(({ label }) => label === "More contacts")?.id ?? "";
+      await expect.element(to).toHaveValue("");
+      await expect.element(more).toBeVisible();
+      await expect.poll(moreId).not.toBe("");
+      expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "To", "More contacts", "Message"]);
+      const stale = moreId();
+      await to.fill("Ben");
+      await later(alpha, typingPause);
+      await expect.element(page.getByRole("button", { name: "Ben Ortiz", exact: true })).toBeVisible();
+      await expect.element(more).not.toBeInTheDocument();
+      await to.fill("");
+      await later(alpha, typingPause);
+      await expect.element(more).toBeVisible();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const [initial] = rows();
+      expect(rows()).toHaveLength(1);
+      const slot = "sms-draft:v2:new";
+      const before = messages.secrets.get(slot);
+      const beforeContacts = JSON.stringify(messages.telephony.people);
+      const requested = Promise.withResolvers<readonly [string, string]>();
+      const accepted = Promise.withResolvers<void>();
+      messages.telephony.readContacts = async (query, cursor) => {
+        if (cursor === undefined) return;
+        requested.resolve([query, cursor]);
+        await accepted.promise;
+      };
+      const read = moreId();
+      try {
+        expect(thinBridge()?.perform(read)).toBe("pending");
+        expect(await requested.promise).toEqual(["", expect.any(String) as unknown]);
+        expect(thinBridge()?.status(read)).toBe("pending");
+        expect(rows()).toEqual([initial]);
+      } finally {
+        delete messages.telephony.readContacts;
+        accepted.resolve();
+      }
+      await expectSecondPageAppended(read, rows, initial);
+      await expect.element(more).not.toBeInTheDocument();
+      await expect.element(to).toHaveValue("");
+      expect(thinBridge()?.perform(read)).toBe("refused");
+      expect(JSON.stringify(thinOffer())).not.toMatch(/Maya|Ben|41555501|Send/u);
+      expect([messages.secrets.get(slot), messages.telephony.contacts, JSON.stringify(messages.telephony.people), messages.telephony.sent])
+        .toEqual([before, true, beforeContacts, []]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
+  it('Saves a reviewed New message body (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.sms = "denied";
+    messages.telephony.callStateKnown = false;
+    const reads: unknown[] = [];
+    const world = fakeWorld(messages, { nativePlugins: { AlphaLegacyMessagesDraft: () => ({
+      presence: (options: unknown) => { reads.push(options); return Promise.resolve({ status: "absent" }); },
+    }) } });
+    const { alpha, close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    try {
+      const opening = page.getByRole("button", { name: "New message", exact: true });
+      const to = page.getByRole("textbox", { name: "To", exact: true });
+      const body = page.getByRole("textbox", { name: "Message", exact: true });
+      const bodyId = () => thinOffer()?.controls.find(({ role, label }) => role === "field" && label === "Message")?.id ?? "";
+      const leaveDraft = async () => {
+        await actThin("Back");
+        if (document.querySelector("[data-alpha-messages-draft-visit]") !== null) await actThin("Back");
+        await expect.element(to).not.toBeInTheDocument();
+      };
+      await expect.element(opening).toBeEnabled();
+      await actThin("New message");
+      await expect.element(body).toHaveValue("");
+      await expect.element(to).toHaveValue("");
+      expect(reads).toEqual([{ threadId: null }]);
+      await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "CallUnknown");
+      await expect.poll(bodyId).not.toBe("");
+      expect(thinOffer()?.controls.find(({ label }) => label === "Message")).toMatchObject({ role: "field", consequence: "destructive" });
+      const stale = bodyId();
+      const typed = "4155550139";
+      const slot = "sms-draft:v2:new";
+      const before = messages.secrets.get(slot);
+      await to.fill(typed);
+      expect(thinBridge()?.perform(stale, "Unwanted changes", true)).toBe("refused");
+      await expect.element(to).toHaveValue(typed);
+      await expect.element(body).toHaveValue("");
+      expect(messages.secrets.get(slot)).toBe(before);
+      await to.fill("");
+      await expect.poll(bodyId).not.toBe("");
+      const earlierBlank = bodyId();
+      await to.fill(typed);
+      await to.fill("");
+      await expect.element(to).toHaveValue("");
+      expect(thinBridge()?.perform(earlierBlank, "Another unwanted change", true)).toBe("refused");
+      expect(messages.secrets.get(slot)).toBe(before);
+      await leaveDraft();
+      await actThin("New message");
+      await expect.element(to).toHaveValue("");
+      await expect.element(body).toHaveValue("");
+      const beforeCall = bodyId();
+      expect(beforeCall).not.toBe("");
+      messages.telephony.callStateKnown = true;
+      messages.telephony.emergency = true;
+      messages.telephony.live = [{ id: "draft-call-fixture", state: "active", connectedAt: messages.now }];
+      messages.telephony.report();
+      await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "MaybeEmergencyCall");
+      expect(thinBridge()?.perform(beforeCall, "Do not write while a call is live", true)).toBe("refused");
+      expect(bodyId()).toBe("");
+      expect(messages.secrets.get(slot)).toBe(before);
+      messages.telephony.live = [];
+      messages.telephony.callStateKnown = false;
+      messages.telephony.report();
+      await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "CallUnknown");
+      await expect.element(body).toHaveValue("");
+      const field = body.element();
+      const focus = document.activeElement;
+      const saveReady = Promise.withResolvers<void>();
+      const saving = Promise.withResolvers<void>();
+      let writes = 0;
+      messages.platform.secureExchange = (key) => {
+        if (key !== slot) return undefined;
+        writes += 1;
+        saving.resolve();
+        return saveReady.promise;
+      };
+      await expect.poll(bodyId).not.toBe("");
+      const reviewed = bodyId();
+      const written = "This will stay in my unaddressed draft";
+      try {
+        expect(thinBridge()?.perform(reviewed, written)).toBe("refused");
+        expect(thinBridge()?.perform(reviewed, written, true)).toBe("pending");
+        await saving.promise;
+        expect([writes, messages.secrets.get(slot), thinBridge()?.status(reviewed)]).toEqual([1, before, "pending"]);
+        expect(document.activeElement).toBe(focus);
+        await expect.element(to).toHaveValue("");
+      } finally {
+        delete messages.platform.secureExchange;
+        saveReady.resolve();
+      }
+      await expect.poll(() => thinBridge()?.status(reviewed)).toBe("applied");
+      await expect.element(body).toHaveValue(written);
+      expect(body.element()).toBe(field);
+      expect(document.activeElement).toBe(focus);
+      const kept = messages.secrets.get(slot);
+      if (kept === undefined) throw new Error("Expected the encrypted New draft to have a kept revision");
+      expect(parseNestedJson(kept)).toMatchObject({ source: { kind: "new" }, revision: 1, recipients: "", body: written, pictures: [] });
+      expect(thinBridge()?.perform(reviewed, written, true)).toBe("refused");
+      expect(JSON.stringify(thinOffer())).not.toMatch(/unaddressed draft|4155550139|Send/u);
+      expect(bodyId()).toBe("");
+      await leaveDraft();
+      await actThin("New message");
+      await expect.element(body).toHaveValue(written);
+      await expect.element(to).toHaveValue("");
+      expect([messages.secrets.get(slot), messages.telephony.sms, messages.telephony.sent]).toEqual([kept, "denied", []]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
-  it('Navigates thin Phone and searches Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
+  // spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+  it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true };
     phone.telephony.callStateKnown = false;
@@ -1717,7 +3553,20 @@ describe("Browser hit-test", () => {
     await phoneView.close();
 
     const messages = { ...scene(), phone: true, image: true };
-    const { alpha } = await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    let legacyDraftStatus: "absent" | "present" | "unavailable" | "refused" | "malformed" = "absent";
+    let heldLegacy: Promise<void> | undefined;
+    const legacyDraftProbes: unknown[] = [];
+    const { alpha, close } = await openOver(fakeWorld(messages, { nativePlugins: {
+      AlphaLegacyMessagesDraft: () => ({
+        async presence(options: unknown) {
+          legacyDraftProbes.push(options);
+          await heldLegacy;
+          if (legacyDraftStatus === "refused") throw new Error("Core did not establish legacy draft absence");
+          if (legacyDraftStatus === "malformed") return { status: "absent", value: "Unexpected legacy contents" };
+          return { status: legacyDraftStatus };
+        },
+      }),
+    } }), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
     await expect.element(page.getByRole("button", { name: "Search messages", exact: true })).toBeEnabled();
     expect(JSON.stringify(thinOffer())).not.toContain("See you at five");
     await actThin("Search messages");
@@ -1728,9 +3577,303 @@ describe("Browser hit-test", () => {
     await later(alpha, typingPause);
     await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain("unmatched private query");
+    const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
+    await expect.element(clearSearch).toBeVisible();
+    const clearId = () => thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    await expect.poll(clearId).not.toBe("");
+    const oldClear = clearId();
+    const latePage = Promise.withResolvers<void>();
+    const lateRequested = Promise.withResolvers<void>();
+    const clearPage = Promise.withResolvers<void>();
+    const clearRequested = Promise.withResolvers<void>();
+    let holdingTypedPage = false;
+    const unchangedMessages = JSON.stringify(messages.telephony.texts);
+    messages.telephony.beforeThreadPage = () => {
+      if (holdingTypedPage) return undefined;
+      holdingTypedPage = true;
+      lateRequested.resolve();
+      return latePage.promise;
+    };
+    try {
+      await query.fill("previous private query");
+      expect(thinBridge()?.perform(oldClear)).toBe("refused");
+      await later(alpha, typingPause);
+      await lateRequested.promise;
+      await query.fill("current private query");
+      await later(alpha, typingPause);
+      await expect.poll(clearId).not.toBe("");
+      const field = query.element();
+      const clearing = thinOffer();
+      expect(JSON.stringify(clearing)).not.toContain("current private query");
+      const freshClear = clearing?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+      messages.telephony.beforeThreadPage = () => { clearRequested.resolve(); return clearPage.promise; };
+      expect(thinBridge()?.perform(freshClear)).toBe("pending");
+      await clearRequested.promise;
+      await expect.element(query).toHaveValue("");
+      expect(query.element()).toBe(field);
+      expect(thinBridge()?.status(freshClear)).toBe("pending");
+      delete messages.telephony.beforeThreadPage;
+      clearPage.resolve();
+      await expect.poll(() => thinBridge()?.status(freshClear)).toBe("applied");
+      latePage.resolve();
+      await later(alpha, typingPause);
+      await expect.element(page.getByRole("button", { name: "Maya Chen", exact: true })).toBeVisible();
+      await expect.element(query).toHaveValue("");
+      expect(clearId()).toBe("");
+      expect(JSON.stringify(messages.telephony.texts)).toBe(unchangedMessages);
+    } finally {
+      delete messages.telephony.beforeThreadPage;
+      clearPage.resolve();
+      latePage.resolve();
+    }
     await actThin("Back to messages");
     await expect.element(query).not.toBeInTheDocument();
+    const opening = page.getByRole("button", { name: "New message", exact: true });
+    await expect.element(opening).toBeEnabled();
+    const threads = () => [...document.querySelectorAll("[data-alpha-messages-threads] ul button")].map((row) => row.getAttribute("aria-label"));
+    await expect.poll(() => threads().length).toBeGreaterThan(0);
+    const original = threads();
+    const to = page.getByRole("textbox", { name: "To", exact: true });
+    await opening.click();
+    await expect.element(to).toHaveValue("");
+    expect(legacyDraftProbes).toEqual([{ threadId: null }]);
+    await actThin("Back");
+    await expect.element(to).not.toBeInTheDocument();
+    const failedDraft = page.getByText("Couldn’t open draft", { exact: true });
+    const newSlot = "sms-draft:v2:new";
+    const knownDraftAbsence = messages.secrets.get(newSlot);
+    for (const state of ["present", "unavailable", "refused", "malformed"] as const) {
+      const probes = legacyDraftProbes.length;
+      legacyDraftStatus = state;
+      await opening.click();
+      await expect.poll(() => legacyDraftProbes.length).toBe(probes + 1);
+      await expect.element(failedDraft).toBeVisible();
+      await expect.element(to).not.toBeInTheDocument();
+      expect(messages.secrets.get(newSlot)).toBe(knownDraftAbsence);
+    }
+    legacyDraftStatus = "absent";
+    const draftRead = Promise.withResolvers<void>();
+    heldLegacy = draftRead.promise;
+    const probesBeforeOpening = legacyDraftProbes.length;
+    const newOffer = () => thinOffer()?.controls.find(({ label }) => label === "New message")?.id;
+    await expect.poll(newOffer).toBeDefined();
+    const newDraftId = newOffer() ?? "";
+    expect(thinBridge()?.perform(newDraftId)).toBe("pending");
+    const pressedAt = performance.now();
+    try {
+      await expect.poll(() => legacyDraftProbes.length).toBe(probesBeforeOpening + 1);
+      await expect.poll(() => performance.now() - pressedAt, { timeout: 3_000 }).toBeGreaterThan(1_300);
+      expect(thinBridge()?.status(newDraftId)).toBe("pending");
+      await expect.element(to).not.toBeInTheDocument();
+    } finally {
+      heldLegacy = undefined;
+      draftRead.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(newDraftId)).toBe("applied");
+    await expect.element(to).toHaveValue("");
+    expect(legacyDraftProbes).toHaveLength(probesBeforeOpening + 1);
+    const rejected = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
+    expect(rejected).not.toBe("");
+    expect(thinBridge()?.perform(rejected, "4155550139,4155550140")).toBe("refused");
+    await expect.element(to).toHaveValue("");
+    const typed = "4155550139";
+    await actThin("To", typed);
+    await expect.element(to).toHaveValue(typed);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "To"]);
+    expect(JSON.stringify(thinOffer())).not.toContain(typed);
+    expect(to.element().parentElement?.querySelectorAll("button")).toHaveLength(0);
+
+    const stale = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
+    expect(stale).not.toBe("");
+    await to.fill("4155550118");
+    expect(thinBridge()?.perform(stale, typed)).toBe("refused");
+    await expect.element(to).toHaveValue("4155550118");
+    await actThin("Back");
+    await expect.element(to).toHaveValue("4155550118");
+    expect(thinOffer()?.layer).toBe("messages-new");
+    await actThin("Back");
+    await expect.element(to).not.toBeInTheDocument();
+    expect(threads()).toEqual(original);
+    await actThin("New message");
+    await expect.element(to).toHaveValue("");
+    expect(thinBridge()?.perform(stale, typed)).toBe("refused");
+    await actThin("Back");
+
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    const sourceText = messages.telephony.texts.find(({ address }) => address === "+14155550100");
+    if (!sourceText) throw new Error("Expected the Messages fixture's conversation");
+    await maya.click();
+    const reply = page.getByRole("textbox", { name: "Text Maya", exact: true });
+    await expect.element(reply).toHaveValue("");
+    expect(legacyDraftProbes.at(-1)).toEqual({ threadId: `thread:${sourceText.thread}` });
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "Message"]);
+    expect(thinOffer()?.layer).toBe("messages-conversation");
+    const replyId = () => thinOffer()?.controls.find(({ label, role }) => label === "Message" && role === "field")?.id ?? "";
+    expect(thinOffer()?.controls.find(({ label }) => label === "Message")).toMatchObject({ consequence: "destructive" });
+    const fromEmpty = thinOffer()?.controls[0]?.id ?? "";
+    expect(fromEmpty).not.toBe("");
+    for (const privateWord of ["Maya", "See you at five", "Text Maya", "Send"]) {
+      expect(JSON.stringify(thinOffer())).not.toContain(privateWord);
+    }
+    const ownerEditRetires = replyId();
+    expect(ownerEditRetires).not.toBe("");
+    await reply.fill("Synthetic reply draft");
+    await expect.element(reply).toHaveValue("Synthetic reply draft");
+    expect(thinBridge()?.perform(ownerEditRetires, "Unexpected replacement", true)).toBe("refused");
+    expect(thinBridge()?.perform(fromEmpty)).toBe("refused");
+    const conversationBack = () => thinOffer()?.controls.find(({ label, role }) => label === "Back" && role === "button")?.id ?? "";
+    await expect.poll(conversationBack).not.toBe("");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    await reply.fill("");
+    await expect.element(reply).toHaveValue("");
+    await expect.poll(replyId).not.toBe("");
+    const staleVisit = replyId();
+    const ownerBack = page.getByRole("button", { name: "Back", exact: true });
+    await ownerBack.click();
+    await expect.element(maya).toBeVisible();
+    await maya.click();
+    await expect.element(reply).toHaveValue("");
+    expect(thinBridge()?.perform(staleVisit, "Unexpected reply after reopening", true)).toBe("refused");
+    await expect.poll(replyId).not.toBe("");
+
+    const written = "Keep this reply on my phone";
+    const replySlot = `sms-draft:v2:thread:${sourceText.thread}`;
+    const rawBefore = messages.secrets.get(replySlot);
+    if (rawBefore === undefined) throw new Error("The owner-cleared reply must already have a saved revision");
+    const before: unknown = parseNestedJson(rawBefore);
+    if (typeof before !== "object" || before === null || !("revision" in before) || typeof before.revision !== "number") {
+      throw new Error("The earlier reply lacks its stored revision");
+    }
+    const releaseSave = Promise.withResolvers<void>();
+    let saves = 0;
+    messages.platform.secureExchange = (slot) => {
+      if (slot !== replySlot) return undefined;
+      saves += 1;
+      return releaseSave.promise;
+    };
+    const reviewedReply = replyId();
+    try {
+      expect(thinBridge()?.perform(reviewedReply, written)).toBe("refused");
+      expect(thinBridge()?.perform(reviewedReply, written, true)).toBe("pending");
+      await expect.poll(() => saves).toBe(1);
+      expect([messages.secrets.get(replySlot), thinBridge()?.status(reviewedReply)]).toEqual([rawBefore, "pending"]);
+    } finally {
+      delete messages.platform.secureExchange;
+      releaseSave.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(reviewedReply)).toBe("applied");
+    await expect.element(reply).toHaveValue(written);
+    const rawAfter = messages.secrets.get(replySlot);
+    if (rawAfter === undefined) throw new Error("The reviewed reply was not saved");
+    expect(parseNestedJson(rawAfter)).toMatchObject({ revision: before.revision + 1, body: written, author: "OwnerWrote", pictures: [],
+      source: { kind: "thread", thread: `thread:${sourceText.thread}` } });
+    await expect.poll(conversationBack).not.toBe("");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    expect(JSON.stringify(thinOffer())).not.toContain(written);
+    expect(thinBridge()?.perform(reviewedReply, written, true)).toBe("refused");
+    const staleKeptBack = conversationBack();
+    await ownerBack.click();
+    await expect.element(maya).toBeVisible();
+    await maya.click();
+    await expect.element(reply).toHaveValue(written);
+    expect(thinBridge()?.perform(staleKeptBack)).toBe("refused");
+    let unexpectedWrites = 0;
+    messages.platform.secureExchange = (slot) => {
+      if (slot === replySlot) unexpectedWrites += 1;
+      return undefined;
+    };
+    try {
+      await actThin("Back");
+      await expect.element(reply).not.toBeInTheDocument();
+      expect(threads()).toEqual(original);
+      await maya.click();
+      await expect.element(reply).toHaveValue(written);
+      expect([messages.secrets.get(replySlot), unexpectedWrites]).toEqual([rawAfter, 0]);
+    } finally {
+      delete messages.platform.secureExchange;
+    }
+    await expect.poll(conversationBack).not.toBe("");
+    const beforeOwnerChange = conversationBack();
+    await reply.fill("");
+    await expect.element(reply).toHaveValue("");
+    expect(thinBridge()?.perform(beforeOwnerChange)).toBe("refused");
+    await actThin("Back");
+    expect(threads()).toEqual(original);
+
+    const verification = "Your verification code is 481920";
+    messages.telephony.texts.push({ ...sourceText, id: 8310, date: messages.now, body: verification, box: "inbox" });
+    messages.telephony.changed();
+    await maya.click();
+    await expect.element(page.getByText(verification, { exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
     expect(messages.telephony.sent).toEqual([]);
+    await close();
+
+    const unreadable = { ...scene(), phone: true, image: true };
+    unreadable.telephony.sms = "denied";
+    unreadable.telephony.contacts = false;
+    await openOver(fakeWorld(unreadable), only("view:Messages", "notice"), { world: unreadable, surface: { mode: "app", view: "Messages" } });
+    const smsAccess = page.getByRole("button", { name: "Allow SMS read access", exact: true });
+    await expect.element(smsAccess).toBeVisible();
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["New message"]);
+    await actThin("New message");
+    await expect.element(to).toHaveValue("");
+    await expect.element(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
+    await actThin("To", typed);
+    await expect.element(to).toHaveValue(typed);
+    const previousTo = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
+    expect(previousTo).not.toBe("");
+    expect(JSON.stringify(thinOffer())).not.toContain(typed);
+    await actThin("Back");
+    await expect.element(to).toHaveValue(typed);
+    await actThin("Back");
+    await expect.element(smsAccess).toBeVisible();
+    expect(thinBridge()?.perform(previousTo, typed)).toBe("refused");
+    expect(threads()).toEqual([]);
+    expect([unreadable.telephony.sms, unreadable.telephony.contacts, unreadable.telephony.sent]).toEqual(["denied", false, []]);
+  }, 30_000);
+
+  // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers"
+  it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    world.telephony.contactsListFails = true;
+    const requests: { query: string; cursor: string | undefined }[] = [];
+    world.telephony.readContacts = (query, cursor) => { requests.push({ query, cursor }); return Promise.resolve(); };
+    const originalPeople = structuredClone(world.telephony.people);
+    await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    const error = page.getByText("Couldn’t load contacts", { exact: true });
+    await expect.element(error).toBeVisible();
+    await expect.element(retry).toBeEnabled();
+    const retained = retry.element().closest("[data-alpha-thin-layer='contacts-list']");
+    expect(retained).not.toBeNull();
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ view: "contacts", layer: "contacts-list" });
+    const stale = offer?.controls.find(({ label }) => label === "Retry");
+    expect(stale).toMatchObject({ role: "button", label: "Retry", id: expect.any(String) as unknown });
+    expect(JSON.stringify(offer)).not.toContain("Maya Chen");
+    const started = requests.length;
+
+    await retry.click();
+    await expect.poll(() => requests.length).toBe(started + 1);
+    await expect.element(error).toBeVisible();
+    expect(thinBridge()?.perform(stale?.id ?? "")).toBe("refused");
+    expect(requests).toHaveLength(started + 1);
+    const retryId = await expectUncertainThinRetry(error);
+    expect(requests).toHaveLength(started + 2);
+
+    world.telephony.contactsListFails = false;
+    await actThin("Retry");
+    await expect.element(error).not.toBeInTheDocument();
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    await expect.element(maya).toBeVisible();
+    expect(maya.element().closest("[data-alpha-thin-layer='contacts-list']")).toBe(retained);
+    expect(retryId()).toBeUndefined();
+    expect(JSON.stringify(thinOffer())).not.toContain("Maya Chen");
+    expect(requests.slice(started)).toEqual(Array.from({ length: 3 }, () => ({ query: "", cursor: undefined })));
+    expectUntouchedTelephony(world, originalPeople);
   }, 30_000);
 
   // spec/app/contacts/index.md, "Closing the contact returns to the list"
@@ -1982,6 +4125,73 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
+  it('Pages the standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    world.telephony.contactPageLimit = 1;
+    const first = world.telephony.people.at(0);
+    if (first === undefined) throw new Error("Expected the owner's first contact");
+    world.telephony.people.push({ ...first, id: "9", displayName: "Ada Fixture", givenName: "Ada", familyName: "Fixture" });
+    const originalPeople = structuredClone(world.telephony.people);
+    const pageReply = Promise.withResolvers<void>();
+    const requests: { query: string; cursor: string | undefined }[] = [];
+    const heldRead = { at: undefined as number | undefined };
+    world.telephony.readContacts = async (query, cursor) => {
+      requests.push({ query, cursor });
+      if (requests.length === heldRead.at) await pageReply.promise;
+    };
+    await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    const more = page.getByRole("button", { name: "More contacts", exact: true });
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    const ben = page.getByRole("button", { name: "Ben Ortiz", exact: true });
+    const ada = page.getByRole("button", { name: "Ada Fixture", exact: true });
+    await expect.element(maya).toBeVisible();
+    await expect.element(more).toBeEnabled();
+    const list = more.element().closest("[data-alpha-thin-layer='contacts-list']");
+    const mayaRow = maya.element();
+    expect(list).not.toBeNull();
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ view: "contacts", layer: "contacts-list" });
+    const stale = offer?.controls.find(({ label }) => label === "More contacts");
+    expect(stale)
+      .toMatchObject({ role: "button", label: "More contacts", id: expect.any(String) as unknown });
+    expect(JSON.stringify(offer)).not.toContain("Maya Chen");
+    const started = requests.length;
+
+    await more.click();
+    await expect.element(ben).toBeVisible();
+    await expect.element(more).toBeEnabled();
+    const benRow = ben.element();
+    expect(maya.element()).toBe(mayaRow);
+    expect(thinBridge()?.perform(stale?.id ?? "")).toBe("refused");
+    expect(requests).toHaveLength(started + 1);
+
+    const moreId = () => thinOffer()?.controls.find(({ label }) => label === "More contacts")?.id;
+    await expect.poll(moreId).toBeDefined();
+    const id = moreId() ?? "";
+    heldRead.at = started + 2;
+    try {
+      expect(thinBridge()?.perform(id)).toBe("pending");
+      await expect.poll(() => requests.length).toBe(heldRead.at);
+      expect(thinBridge()?.status(id)).toBe("pending");
+      await expect.element(ada).not.toBeInTheDocument();
+    } finally {
+      pageReply.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+    await expect.element(ada).toBeVisible();
+    expect(ada.element().closest("[data-alpha-thin-layer='contacts-list']")).toBe(list);
+    expect(maya.element()).toBe(mayaRow);
+    expect(ben.element()).toBe(benRow);
+    await expect.element(more).not.toBeInTheDocument();
+    expect(moreId()).toBeUndefined();
+    expect(requests.slice(started)).toEqual([{ query: "", cursor: expect.any(String) as unknown }, { query: "", cursor: expect.any(String) as unknown }]);
+    expect(requests.at(-1)?.cursor).not.toBe(requests.at(-2)?.cursor);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Maya Chen|Ben Ortiz|Ada Fixture|v1\./);
+    expectUntouchedTelephony(world, originalPeople);
+  }, 30_000);
+
   it('Works thin search and contact drafts (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {
       const field = page.getByRole(role, { name: label, exact: true });
@@ -2010,6 +4220,30 @@ describe("Browser hit-test", () => {
     await fillThin({ label: "Phone", value: "+14155550162", layer: "contacts-new", role: "textbox" });
     await fillThin({ label: "Email", value: "elena.fixture@example.test", layer: "contacts-new", role: "textbox" });
     await fillThin({ label: "Notes", value: "Draft contact fixture", layer: "contacts-new", role: "textbox" });
+    const addPhone = page.getByRole("button", { name: "Add phone", exact: true });
+    const addEmail = page.getByRole("button", { name: "Add email", exact: true });
+    const fillExtraContactValue = async (label: string, value: string) => {
+      const field = page.getByRole("textbox", { name: label, exact: true });
+      await expect.element(field).toHaveValue("");
+      field.element().scrollIntoView({ block: "center" });
+      await fillThin({ label, value, layer: "contacts-new", role: "textbox" });
+    };
+    addPhone.element().scrollIntoView({ block: "center" });
+    await expect.element(addPhone).toBeEnabled();
+    await actThin("Add phone");
+    await fillExtraContactValue("Phone 2", "+14155550164");
+    addPhone.element().scrollIntoView({ block: "center" });
+    const oldAddPhone = thinOffer()?.controls.find(({ label }) => label === "Add phone")?.id;
+    expect(oldAddPhone).toBeDefined();
+    await addPhone.click();
+    expect(bridge?.perform(oldAddPhone ?? "")).toBe("refused");
+    await fillExtraContactValue("Phone 3", "+14155550165");
+    addEmail.element().scrollIntoView({ block: "center" });
+    await actThin("Add email");
+    await fillExtraContactValue("Email 2", "elena.second@example.test");
+    await expect.element(page.getByRole("textbox", { name: "Phone", exact: true })).toHaveValue("+14155550162");
+    await expect.element(page.getByRole("textbox", { name: "Phone 2", exact: true })).toHaveValue("+14155550164");
+    await expect.element(page.getByRole("textbox", { name: "Email", exact: true })).toHaveValue("elena.fixture@example.test");
     expect(thinOffer()?.controls.find(({ label }) => label === "Save")).toEqual({ label: "Save", role: "button", consequence: "outward" });
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
     await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
@@ -2036,6 +4270,13 @@ describe("Browser hit-test", () => {
     const savedKey = "alpha/maps/saved@1";
     const savedName = "Private lookout";
     const savedPlaces = JSON.stringify([{ name: savedName, spot: { name: savedName, at: { lat: 43740000, lng: 7426000 } } }]);
+    const originPoint = { latitude: 43.73, longitude: 7.42 };
+    const destination = { latitude: 43.74, longitude: 7.426 };
+    maps.maps.routes = [
+      cloudRoute("initial", originPoint, destination, 650, 3),
+      cloudRoute("scenic", originPoint, destination, 950, 4),
+      cloudRoute("longer", originPoint, destination, 1350, 5),
+    ];
     localStorage.setItem(savedKey, savedPlaces);
     const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
@@ -2051,16 +4292,70 @@ describe("Browser hit-test", () => {
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain(savedName);
     // spec/app/maps/index.md, "Story: Get directions"
-    await savedPlace.getByRole("button", { name: "Directions", exact: true }).click();
+    await expect.element(savedPlace.getByRole("button", { name: "Directions", exact: true })).toBeEnabled();
+    const placeOffer = thinOffer();
+    expect(placeOffer?.controls.find(({ label }) => label === "Directions")).toMatchObject({ role: "button", id: expect.any(String) as unknown });
+    const placeDirections = placeOffer?.controls.find(({ label }) => label === "Directions")?.id ?? "";
+    await actThin("Directions");
     const origin = page.getByRole("textbox", { name: "Starting point", exact: true });
-    await origin.fill("43.73, 7.42");
+    await expect.element(origin).toBeEnabled();
+    const askedRoutes = () => maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
+    const beforeTyping = askedRoutes();
+    const directionsDraft = thinOffer();
+    expect(directionsDraft).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([
+      { role: "field", label: "Starting point", id: expect.any(String) as unknown },
+      { role: "button", label: "Back to place", id: expect.any(String) as unknown },
+    ]) as unknown });
+    expect(thinBridge()?.perform(placeDirections)).toBe("refused");
+    const oldOrigin = directionsDraft?.controls.find(({ label }) => label === "Starting point")?.id ?? "";
+    await origin.fill("Private origin draft");
+    expect(thinBridge()?.perform(oldOrigin, "43.73, 7.42")).toBe("refused");
+    await expect.element(origin).toHaveValue("Private origin draft");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Private origin draft|Private lookout|43\.73/u);
+    await actThin("Starting point", "43.73, 7.42");
+    await expect.element(origin).toHaveValue("43.73, 7.42");
+    expect(askedRoutes()).toEqual(beforeTyping);
+    await origin.click();
     await userEvent.keyboard("{Enter}");
     const directions = page.getByRole("region", { name: "Directions", exact: true });
+    // spec/app/maps/index.md, "The provider's routes are listed in order, and choosing one shows it and sends no new request"
+    const routeChoices = directions.getByRole("group", { name: "Routes", exact: true });
+    const recommended = routeChoices.getByRole("button", { name: /^Recommended, /u });
+    const first = routeChoices.getByRole("button", { name: /^Alternative 1, /u });
+    const second = routeChoices.getByRole("button", { name: /^Alternative 2, /u });
+    await expect.element(recommended).toHaveAttribute("aria-pressed", "true");
+    const routeOrder = routeChoices.element();
+    const routeButtons = [recommended.element(), first.element(), second.element()];
+    const activity = () => ({ routes: askedRoutes(), location: [...maps.maps.watches], guidance: maps.maps.guidance.session });
+    const providerBefore = activity();
+    first.element().scrollIntoView({ block: "nearest" });
+    const routeOffer = thinOffer();
+    const oldChoice = routeOffer?.controls.find(({ label }) => label === "Alternative 1")?.id ?? "";
+    expect(oldChoice).not.toBe("");
+    expect(routeOffer).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([
+      { role: "toggle", label: "Alternative 1", id: expect.any(String) as unknown },
+      { role: "toggle", label: "Alternative 2", id: expect.any(String) as unknown },
+    ]) as unknown });
+    expect(JSON.stringify(routeOffer)).not.toMatch(/650 m|950 m|1\.4 km|Private lookout|43\.73/u);
+    await first.click();
+    await expect.element(first).toHaveAttribute("aria-pressed", "true");
+    await recommended.click();
+    await expect.element(recommended).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(oldChoice)).toBe("refused");
+    for (const [choice, label] of [[first, "Alternative 1"], [second, "Alternative 2"], [recommended, "Recommended"]] as const) {
+      choice.element().scrollIntoView({ block: "nearest" });
+      await actThin(label);
+      await expect.element(choice).toHaveAttribute("aria-pressed", "true");
+      expect(routeButtons.filter((button) => button.getAttribute("aria-pressed") === "true")).toEqual([choice.element()]);
+      expect(thinOffer()?.controls.find((control) => control.label === label)).toBeUndefined();
+    }
+    expect(routeChoices.element()).toBe(routeOrder);
+    expect([recommended.element(), first.element(), second.element()]).toEqual(routeButtons);
+    expect(activity()).toEqual(providerBefore);
     const steps = directions.getByText("Steps", { exact: true });
     const instructions = directions.getByRole("list").getByText("Head north", { exact: true });
     await expect.element(steps).toBeVisible();
     steps.element().scrollIntoView({ block: "nearest" });
-    const askedRoutes = () => maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
     const routed = askedRoutes();
     expect(routed.at(-1)?.body).toMatchObject({ from: { latitude: 43.73, longitude: 7.42 } });
     const priorSteps = thinOffer()?.controls.find(({ label }) => label === "Steps")?.id;
@@ -2072,15 +4367,59 @@ describe("Browser hit-test", () => {
     await expect.element(instructions).not.toBeInTheDocument();
     await actThin("Steps");
     await expect.element(instructions).toBeVisible();
-    expect(thinOffer()).toMatchObject({ view: "maps", layer: "maps-directions", controls: [{ role: "button", label: "Steps", id: expect.any(String) as unknown }] });
+    expect(thinOffer()).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([{ role: "button", label: "Steps", id: expect.any(String) as unknown }]) as unknown });
     expect(JSON.stringify(thinOffer())).not.toMatch(/Head north|Turn left|Private lookout|43\.73/u);
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
-    await page.getByRole("button", { name: "Back to place", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "Back to place", exact: true })).toBeEnabled();
+    await actThin("Back to place");
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("maps-place");
+    expect(JSON.stringify(thinOffer())).not.toContain(savedName);
+    expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");
     await actThin("Search");
+    const mapsSearch = page.getByRole("searchbox", { name: "Search Maps", exact: true });
+    const searchSheet = page.getByRole("region", { name: "Search results", exact: true });
+    const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
+    const kinds = searchSheet.getByRole("navigation", { name: "Kinds of place", exact: true });
+    await expect.element(kinds).toBeVisible();
+    const openedSearch = searchSheet.element();
+    await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
+    await mapsSearch.click();
+    await userEvent.keyboard("{Enter}");
+    const harbour = searchSheet.getByRole("button", { name: "Harbour Cafe", exact: true });
+    await expect.element(harbour).toBeVisible();
+    const searchActivity = () => ({
+      provider: maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search").length,
+      coverage: maps.maps.coverageReads,
+      location: [...maps.maps.watches],
+    });
+    const beforeClear = searchActivity();
+    expect(beforeClear.provider).toBeGreaterThan(0);
+    const searched = thinOffer();
+    expect(searched?.controls.find(({ label }) => label === "Clear search")?.id).toBeTypeOf("string");
+    expect(JSON.stringify(searched)).not.toMatch(/harbour|private lookout|43\.73/iu);
+    await actThin("Clear search");
+    await expect.element(clearSearch).not.toBeInTheDocument();
+    await expect.element(mapsSearch).toHaveValue("");
+    await expect.element(kinds).toBeVisible();
+    await expect.element(harbour).not.toBeInTheDocument();
+    await expect.element(searchSheet.getByRole("button", { name: "Search harbour", exact: true })).toBeVisible();
+    expect(searchSheet.element()).toBe(openedSearch);
     await fillThin({ label: "Search Maps", value: "coffee", layer: "maps-search", role: "searchbox" });
+    const retiredClear = thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    expect(retiredClear).not.toBe("");
+    await mapsSearch.fill("owner map replacement");
+    expect(thinBridge()?.perform(retiredClear)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("owner map replacement");
+    await actThin("Clear search");
+    await later(mapsView.alpha, 400);
+    expect(searchActivity()).toEqual(beforeClear);
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
+    await actThin("Back");
+    expect(thinOffer()?.layer).toBe("maps-browse");
+    await expect.element(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
     await mapsView.close();
 
     const signedOut = { ...scene(), phone: true, signedIn: false };
@@ -2095,6 +4434,9 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.some(({ label }) => label === "Sign in" || label === "My location")).toBe(false);
     await actThin("Search");
     await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
+    await actThin("Clear search");
+    await expect.element(mapsSearch).toHaveValue("");
+    await expect.element(kinds).toBeVisible();
     expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
 
     // spec/app/maps/index.md, "Story: Look at a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -2156,7 +4498,120 @@ describe("Browser hit-test", () => {
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);
 
-  it('Thin Camera mode and flash (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
+  it('Maps credits (spec/app/maps/credits.md, "Story: See the map for what I am looking at")', async () => {
+    // spec/app/maps/connection.md, "Story: See the map"
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    const unavailable = () => new Response(null, { status: 503 });
+    const mapStyle = () => Response.json({
+      version: 8, sources: {}, layers: [{ id: "land", type: "background", paint: { "background-color": ["rgb", 203, 224, 192] } }],
+    });
+    const ownerRetry = Promise.withResolvers<Response>();
+    const failed = Promise.withResolvers<Response>();
+    const drawn = Promise.withResolvers<Response>();
+    let answer = () => Promise.resolve(unavailable());
+    let styles = 0;
+    const originalFetch = Object.getOwnPropertyDescriptor(window, "fetch");
+    const fetchFromPage = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== "https://tiles.openfreemap.org/styles/bright") return fetchFromPage(input, init);
+      styles += 1;
+      return answer();
+    };
+    try {
+      await openOver(fakeWorld(world), only("view:Maps", "notice"), { world, surface: { mode: "app", view: "Maps" } });
+      const parent = page.getByRole("region", { name: "Maps", exact: true });
+      const map = page.getByRole("application", { name: "Map", exact: true });
+      const retry = page.getByRole("button", { name: "Retry map", exact: true });
+      const handle = () => thinOffer()?.controls.find(({ label }) => label === "Retry map")?.id;
+      await expect.element(retry).toBeEnabled();
+      await expect.poll(() => styles).toBeGreaterThan(0);
+      await expect.poll(handle, { timeout: 4_000 }).toBeDefined();
+      const before = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
+      const activity = before();
+      const section = parent.element();
+      const mounted = map.element();
+      answer = () => ownerRetry.promise;
+      const held = handle() ?? "";
+      const ownerRequested = styles;
+      await retry.click();
+      await expect.poll(() => styles).toBeGreaterThan(ownerRequested);
+      await expect.element(retry).not.toBeInTheDocument();
+      ownerRetry.resolve(unavailable());
+      await expect.element(retry).toBeEnabled();
+      expect(handle()).toBeDefined();
+      expect(thinBridge()?.perform(held)).toBe("refused");
+
+      answer = () => failed.promise;
+      const offered = thinOffer();
+      const unsuccessful = offered?.controls.find(({ label }) => label === "Retry map")?.id ?? "";
+      const started = styles;
+      expect(offered).toMatchObject({ view: "maps", layer: "maps-browse" });
+      expect(thinBridge()?.perform(unsuccessful)).toBe("pending");
+      await expect.poll(() => styles).toBeGreaterThan(started);
+      expect(thinBridge()?.status(unsuccessful)).toBe("pending");
+      failed.resolve(unavailable());
+      await expect.element(retry).toBeEnabled();
+      await expect.poll(() => thinBridge()?.status(unsuccessful), { timeout: 5_000 }).toBe("uncertain");
+      expect(thinBridge()?.perform(unsuccessful)).toBe("refused");
+
+      answer = () => drawn.promise;
+      const previous = mounted.querySelector("canvas.maplibregl-canvas");
+      const success = handle() ?? "";
+      const requested = styles;
+      expect(previous).toBeInstanceOf(HTMLCanvasElement);
+      expect(thinBridge()?.perform(success)).toBe("pending");
+      await expect.poll(() => styles).toBeGreaterThan(requested);
+      await expect.poll(() => {
+        const canvas = mounted.querySelector("canvas.maplibregl-canvas");
+        return canvas !== null && canvas !== previous;
+      }).toBe(true);
+      expect(thinBridge()?.status(success)).toBe("pending");
+      drawn.resolve(mapStyle());
+      await expect.poll(() => thinBridge()?.status(success)).toBe("applied");
+      await expect.element(retry).not.toBeInTheDocument();
+      expect(parent.element()).toBe(section);
+      expect(map.element()).toBe(mounted);
+      expect(previous?.isConnected).toBe(false);
+      const replacement = mounted.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas");
+      expect(replacement?.width).toBeGreaterThan(0);
+      expect(replacement?.height).toBeGreaterThan(0);
+      // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+      const credits = page.getByRole("button", { name: "Map credits", exact: true });
+      const panel = page.getByRole("dialog", { name: "Map credits", exact: true });
+      await expect.element(credits).toBeEnabled();
+      const toggle = credits.element();
+      await actThin("Map credits");
+      await expect.element(panel).toBeVisible();
+      await expect.element(credits).toHaveAttribute("aria-expanded", "true");
+      expect(thinOffer()).toMatchObject({ view: "maps", layer: "maps-credits", controls: [{ role: "button", label: "Map credits" }] });
+      expect(seeScreen(document)?.text).not.toContain("receive searches and route points");
+      const oldClose = thinOffer()?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
+      expect(oldClose).not.toBe("");
+      await credits.click();
+      await expect.element(panel).not.toBeInTheDocument();
+      await credits.click();
+      await expect.element(panel).toBeVisible();
+      expect(thinBridge()?.perform(oldClose)).toBe("refused");
+      await actThin("Map credits");
+      await expect.element(panel).not.toBeInTheDocument();
+      await expect.element(credits).toHaveAttribute("aria-expanded", "false");
+      expect(thinOffer()?.layer).toBe("maps-browse");
+      expect(credits.element()).toBe(toggle);
+      expect(map.element()).toBe(mounted);
+      expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
+      expect(before()).toEqual(activity);
+    } finally {
+      ownerRetry.resolve(unavailable());
+      failed.resolve(unavailable());
+      drawn.resolve(mapStyle());
+      if (originalFetch) Object.defineProperty(window, "fetch", originalFetch);
+      else window.fetch = fetchFromPage;
+    }
+  });
+
+  it('Thin Camera controls (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
@@ -2193,8 +4648,32 @@ describe("Browser hit-test", () => {
     await actThin("Video mode");
     await expect.element(video).toHaveAttribute("aria-checked", "true");
     expect(world.camera.modes.at(-1)).toBe("video");
-    await expect.element(page.getByRole("radio", { name: "Light on", exact: true })).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode"]);
+    const lightOn = page.getByRole("radio", { name: "Light on", exact: true });
+    const lightOff = page.getByRole("radio", { name: "Light off", exact: true });
+    await expect.element(lightOn).toBeEnabled();
+    const torch = Promise.withResolvers<void>();
+    const light = id("Light on") ?? "";
+    const beforeLight = [...world.camera.flashes];
+    world.camera.flashGate = () => torch.promise;
+    try {
+      expect(bridge?.perform(light)).toBe("pending");
+      await expect.element(lightOn).toHaveAttribute("aria-checked", "true");
+      expect([bridge?.status(light), world.camera.flashes]).toEqual(["pending", beforeLight]);
+    } finally {
+      torch.resolve();
+      delete world.camera.flashGate;
+    }
+    await expect.poll(() => bridge?.status(light)).toBe("applied");
+    expect(id("Light on")).toBeUndefined();
+    await actThin("Light off");
+    await expect.element(lightOff).toHaveAttribute("aria-checked", "true");
+    expect(world.camera.flashes).toEqual([...beforeLight, "torch", "off"]);
+    const retiredLight = id("Light on") ?? "";
+    await lightOn.click();
+    await expect.poll(() => world.camera.flashes.at(-1)).toBe("torch");
+    await lightOff.click();
+    await expect.poll(() => world.camera.flashes.at(-1)).toBe("off");
+    expect(bridge?.perform(retiredLight)).toBe("refused");
     await actThin("Photo mode");
     await expect.element(photo).toHaveAttribute("aria-checked", "true");
     expect(world.camera.modes.at(-1)).toBe("photo");
@@ -2244,6 +4723,11 @@ describe("Browser hit-test", () => {
     const after = await runtime.runPromise(Camera.use((machine) => machine.get()));
     expect(world.camera.modes.at(-1)).toBe("photo");
     expect([after.visit, after.preview, after.permission, after.mic, after.film]).toEqual([before.visit, before.preview, before.permission, before.mic, before.film]);
+    const unconfirmedLight = id("Light on") ?? "";
+    const afterFlash = [...world.camera.flashes];
+    expect(bridge?.perform(unconfirmedLight)).toBe("pending");
+    await expect.poll(() => bridge?.status(unconfirmedLight)).toBe("refused");
+    expect(world.camera.flashes).toEqual(afterFlash);
     delete world.camera.refuseMode;
 
     const retry = page.getByRole("button", { name: "Retry", exact: true });
@@ -2287,6 +4771,20 @@ describe("Browser hit-test", () => {
     expect(world.camera.preview?.direction).toBe("front");
     expect(world.camera.zooms).toEqual([2, 2, 5, 1].map((zoom) => ({ direction: "back", zoom })));
     await expect.element(zoomTwo).not.toBeInTheDocument();
+
+    await actThin("Switch to back camera");
+    await expect.element(video).toHaveAttribute("aria-checked", "true");
+    await expect.poll(() => world.camera.modes.at(-1)).toBe("video");
+    const idleLight = id("Light on") ?? "";
+    expect(idleLight).not.toBe("");
+    world.camera.videoBytes = 0;
+    await page.getByRole("button", { name: "Start recording", exact: true }).click();
+    await expect.element(page.getByRole("timer", { name: "Recording", exact: true })).toBeVisible();
+    await expect.element(lightOn).toBeEnabled();
+    expect(bridge?.perform(idleLight)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Stop recording", exact: true }).click();
+    await until(alpha, runtime, Camera, (state) => state.film.stage === "Empty");
     expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 
@@ -2396,6 +4894,17 @@ describe("Browser hit-test", () => {
 
     const settings = { ...scene(), phone: true };
     settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
+    const networkName = "Fixture private Wi-Fi";
+    settings.settings.networks = settings.settings.networks.map((network) => ({ ...network, ssid: networkName }));
+    settings.inbox.googleAccounts = [{
+      email: "calendar-fixture@example.invalid", connection: "settings-calendar-connection",
+      capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"],
+    }];
+    const { cloud } = services(settings);
+    let settingsConnection: Promise<void> | undefined;
+    let settingsConnectionReads = 0;
+    let settingsCloudWrites = 0;
+    let settingsPreferenceWrites = 0;
     const androidOpened = Promise.withResolvers<void>();
     const permissionsOpened = Promise.withResolvers<void>();
     const ElizaSystem: Faked = (emit, onUnplug) => ({
@@ -2406,7 +4915,9 @@ describe("Browser hit-test", () => {
         return { status: "opened", page: target, specific: true };
       },
     });
-    const preferences = new Map<string, string>();
+    const preferences = new Map<string, string>([
+      ["alpha.preferences", JSON.stringify({ askFirst: true, images: true, shares: [] })],
+    ]);
     const refusal = Promise.withResolvers<boolean>();
     let refuseAppearance = false;
     const AlphaPreferences = () => ({
@@ -2415,12 +4926,20 @@ describe("Browser hit-test", () => {
         return Promise.resolve({ found: preferences.has(key), value: preferences.get(key) ?? null, launcherValueSettled: true });
       },
       set: async ({ key, value }: { key: string; value: string }) => {
+        settingsPreferenceWrites += 1;
         const ok = key === "alpha.appearance" && refuseAppearance ? await refusal.promise : true;
         if (ok) preferences.set(key, value);
         return { ok };
       },
     });
-    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem } }), only("view:Settings", "notice"), {
+    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
+      if (request.method !== "GET") settingsCloudWrites += 1;
+      if (request.method === "GET" && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") {
+        settingsConnectionReads += 1;
+        await settingsConnection;
+      }
+      return cloud(request);
+    } }), only("view:Settings", "notice"), {
       world: settings, surface: { mode: "app", view: "Settings" },
     });
     const general = page.getByRole("heading", { name: "General", exact: true });
@@ -2494,8 +5013,11 @@ describe("Browser hit-test", () => {
     }
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
+    const displayRow = page.getByRole("button", { name: /^Display\b/ });
+    const displayHeading = page.getByRole("heading", { name: "Display", exact: true });
+    const displayBack = page.getByRole("button", { name: "Back to General", exact: true });
     await actThin("Display");
-    await expect.element(page.getByRole("heading", { name: "Display", exact: true })).toBeVisible();
+    await expect.element(displayHeading).toBeVisible();
     const dark = page.getByRole("radio", { name: "Dark", exact: true });
     const larger = page.getByRole("button", { name: "115 percent", exact: true });
     await expect.element(dark).toBeEnabled();
@@ -2518,13 +5040,23 @@ describe("Browser hit-test", () => {
     const system = page.getByRole("radio", { name: "System", exact: true });
     const systemId = thinOffer()?.controls.find(({ label }) => label === "System")?.id ?? "";
     refuseAppearance = true;
+    let delayedDisplayId = "";
     try {
       expect(status?.perform(systemId)).toBe("pending");
       await expect.element(system).toHaveAttribute("aria-checked", "true");
       expect(status?.status(systemId)).toBe("pending");
+      await displayBack.click();
+      await expect.element(displayRow).toHaveFocus();
+      const displayHandle = () => thinOffer()?.controls.find(({ label }) => label === "Display")?.id;
+      await expect.poll(displayHandle).toBeDefined();
+      delayedDisplayId = displayHandle() ?? "";
+      expect(status?.perform(delayedDisplayId)).toBe("pending");
+      await expect.element(displayHeading).toBeVisible();
+      expect(status?.status(delayedDisplayId)).toBe("pending");
     } finally {
       refusal.resolve(false);
     }
+    await expect.poll(() => status?.status(delayedDisplayId)).toBe("applied");
     await expect.poll(() => status?.status(systemId)).toBe("uncertain");
     await expect.element(dark).toHaveAttribute("aria-checked", "true");
     await expect.element(page.getByText("Not saved. Nothing changed")).toBeVisible();
@@ -2533,12 +5065,15 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.filter(({ label }) => ownerControls.includes(label))).toEqual([]);
 
     const stale = thinOffer()?.controls.find(({ label }) => label === "System")?.id ?? "";
-    await page.getByRole("button", { name: "Back to General", exact: true }).click();
+    const staleDisplayBack = thinOffer()?.controls.find(({ label }) => label === "Back to General")?.id ?? "";
+    await displayBack.click();
     await expect.element(general).toBeVisible();
     expect(thinBridge()?.perform(stale)).toBe("refused");
     await actThin("Display");
+    expect(thinBridge()?.perform(staleDisplayBack)).toBe("refused");
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
+    await expect.element(displayRow).toHaveFocus();
     await actThin("Back to Settings");
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
     await actThin("About");
@@ -2556,29 +5091,185 @@ describe("Browser hit-test", () => {
     await actThin("Back to About");
     await actThin("Back to Settings");
 
-    await page.getByRole("button", { name: "Privacy", exact: true }).click();
-    await page.getByRole("button", { name: "Permissions", exact: true }).click();
+    const privacyRow = page.getByRole("button", { name: "Privacy", exact: true });
+    await expect.element(privacyRow).toBeEnabled();
+    page.getByRole("button", { name: "About", exact: true }).element().focus({ preventScroll: true });
+    const privacyId = await actThin("Privacy");
+    const privacyScreen = page.getByRole("heading", { name: "Privacy", exact: true });
+    await expect.element(privacyScreen).toBeVisible();
+    const ownerPrivacy = page.getByRole("button", { name: "Password manager", exact: true });
+    await expect.element(ownerPrivacy).toBeEnabled();
+    ownerPrivacy.element().focus({ preventScroll: true });
+    const permissionsRow = page.getByRole("button", { name: "Permissions", exact: true });
+    const controlsInPrivacy = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy", revision: expect.any(Number) as unknown,
+      controls: [
+        { role: "button", label: "Back to Settings", id: expect.any(String) as unknown },
+        { role: "button", label: "Permissions", id: expect.any(String) as unknown },
+      ],
+    };
+    await expect.poll(thinOffer).toEqual(controlsInPrivacy);
+    expect(thinBridge()?.perform(privacyId)).toBe("refused");
+    const permissionsId = await actThin("Permissions");
     await expect.element(page.getByRole("heading", { name: "App permissions", exact: true })).toBeVisible();
     const permissionCamera = page.getByRole("button", { name: /^Camera\b/ });
+    const permissionBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
     await expect.element(permissionCamera).toBeEnabled();
+    await expect.element(permissionBack).toBeEnabled();
+    const grantsBefore = structuredClone(settings.settings.hostFacts.permissions);
     const beforePermissions = settings.settings.opened.length;
     await expect.poll(thinOffer).toEqual({
-      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-app-permissions", revision: expect.any(Number) as unknown, controls: [],
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-app-permissions", revision: expect.any(Number) as unknown,
+      controls: [
+        { role: "button", label: "Back to Privacy", id: expect.any(String) as unknown },
+        { role: "button", label: "Notifications", id: expect.any(String) as unknown },
+      ],
     });
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
-    expect(settings.settings.opened).toHaveLength(beforePermissions);
+    const backId = await actThin("Back to Privacy");
+    await expect.element(privacyScreen).toBeVisible();
+    await expect.element(permissionsRow).toHaveFocus();
+    expect(thinBridge()?.perform(permissionsId)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(controlsInPrivacy);
+    expect([settings.settings.opened.length, settings.settings.hostFacts.permissions]).toEqual([beforePermissions, grantsBefore]);
+    await actThin("Permissions");
+    await expect.element(permissionBack).toBeEnabled();
+    expect(thinBridge()?.perform(backId)).toBe("refused");
+    await expect.poll(() => thinOffer()?.controls[0]?.id).toBeDefined();
+    const handedOffBack = thinOffer()?.controls[0]?.id ?? "";
     try {
       await permissionCamera.click();
       await expect.poll(() => settings.settings.opened.slice(beforePermissions)).toEqual(["privacy"]);
+      expect(thinBridge()?.perform(handedOffBack)).toBe("refused");
       expect(thinOffer()).toBeUndefined();
     } finally {
       permissionsOpened.resolve();
     }
     await expect.poll(() => thinOffer()?.layer).toBe("settings-app-permissions");
-    await page.getByRole("button", { name: /^Notifications\b/ }).click();
+    await expect.element(page.getByRole("button", { name: /^Notifications\b/ })).toBeEnabled();
+    const notificationsId = await actThin("Notifications");
     await expect.element(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Back to Privacy", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("heading", { name: "App permissions", exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /Fixture private channel/ })).toBeEnabled();
+    await expect.poll(thinOffer).toEqual({
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy-notifications", revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) as unknown }],
+    });
+    expect(thinBridge()?.perform(notificationsId)).toBe("refused");
+    await actThin("Back to Privacy");
+    await expect.element(privacyScreen).toBeVisible();
+    await expect.element(permissionsRow).toHaveFocus();
+    await expect.poll(thinOffer).toEqual(controlsInPrivacy);
+    await actThin("Back to Settings");
+    await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+    await expect.element(privacyRow).toHaveFocus();
+    expect([settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions]).toEqual([["privacy"], grantsBefore]);
+
+    await actThin("Privacy");
+    const calendarRow = page.getByRole("button", { name: "Calendar", exact: true });
+    const calendarBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
+    const calendarHeading = page.getByRole("heading", { name: "Calendar", exact: true });
+    const calendarOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy-calendar", revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) as unknown }],
+    };
+    const readingCalendar = Promise.withResolvers<void>();
+    const previousReads = settingsConnectionReads;
+    settingsConnection = readingCalendar.promise;
+    let calendarBackId: string;
+    try {
+      await calendarRow.click();
+      await expect.element(calendarHeading).toBeVisible();
+      await expect.poll(() => settingsConnectionReads).toBe(previousReads + 1);
+      await expect.element(page.getByRole("button", { name: /^Google Calendar\b/ })).toBeEnabled();
+      await expect.element(page.getByRole("button", { name: "Permissions Opens in Android settings", exact: true })).toBeEnabled();
+      await expect.element(calendarBack).toBeEnabled();
+      await expect.poll(thinOffer).toEqual(calendarOffer);
+      calendarBackId = await actThin("Back to Privacy");
+      await expect.element(privacyScreen).toBeVisible();
+      await expect.element(calendarRow).toHaveFocus();
+      expect(settingsConnectionReads).toBe(previousReads + 1);
+    } finally {
+      settingsConnection = undefined;
+      readingCalendar.resolve();
+    }
+    await calendarRow.click();
+    await expect.element(calendarHeading).toBeVisible();
+    await expect.element(page.getByText("Connected", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(calendarBackId)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(calendarOffer);
+    await actThin("Back to Privacy");
+    await expect.element(calendarRow).toHaveFocus();
+    expect([settingsConnectionReads, settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions])
+      .toEqual([previousReads + 2, ["privacy"], grantsBefore]);
+
+    const inboxRow = page.getByRole("button", { name: "Inbox", exact: true });
+    const inboxBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
+    const inboxHeading = page.getByRole("heading", { name: "Inbox", exact: true });
+    const inboxOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy-inbox", revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) as unknown }],
+    };
+    await inboxRow.click();
+    await expect.element(inboxHeading).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Google & email", exact: true })).toBeEnabled();
+    const images = page.getByRole("switch", { name: "Load images", exact: true });
+    await expect.element(images).toBeEnabled();
+    await expect.element(images).toHaveAttribute("aria-checked", "true");
+    await expect.poll(thinOffer).toEqual(inboxOffer);
+    const oldInboxBack = thinOffer()?.controls[0]?.id ?? "";
+    await inboxBack.click();
+    await expect.element(inboxRow).toHaveFocus();
+    await inboxRow.click();
+    await expect.element(inboxHeading).toBeVisible();
+    expect(thinBridge()?.perform(oldInboxBack)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(inboxOffer);
+    const inboxWrites = () => [settingsCloudWrites, settingsPreferenceWrites, settings.settings.opened.length, settings.settings.consents.length];
+    const beforeInboxBack = inboxWrites();
+    await actThin("Back to Privacy");
+    await expect.element(privacyScreen).toBeVisible();
+    await expect.element(inboxRow).toHaveFocus();
+    expect(inboxWrites()).toEqual(beforeInboxBack);
+
+    await actThin("Back to Settings");
+    await actThin("General");
+    const networkRow = page.getByRole("button", { name: "Network", exact: true });
+    const networkHeading = page.getByRole("heading", { name: "Network", exact: true });
+    const networkOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-network", revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Back to General", id: expect.any(String) as unknown }],
+    };
+    await expect.element(networkRow).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Network")).toBeUndefined();
+    const scanPending = Promise.withResolvers<void>();
+    const previousScans = settings.settings.wifiScans;
+    const previousJoins = settings.settings.joins.length;
+    const previousAndroid = settings.settings.opened.length;
+    settings.settings.wifiScanGate = scanPending.promise;
+    try {
+      await networkRow.click();
+      await expect.element(networkHeading).toBeVisible();
+      await expect.poll(() => settings.settings.wifiScans).toBe(previousScans + 1);
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      scanPending.resolve();
+    }
+    const network = page.getByRole("button", { name: new RegExp(`^${networkName}`, "u") });
+    await expect.element(network).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Scan again", exact: true })).toBeEnabled();
+    await expect.poll(thinOffer).toEqual(networkOffer);
+    const staleNetworkBack = thinOffer()?.controls[0]?.id ?? "";
+    await network.click();
+    await expect.element(page.getByLabelText(`Password for ${networkName}`, { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(staleNetworkBack)).toBe("refused");
     expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(thinOffer).toEqual(networkOffer);
+    await actThin("Back to General");
+    await expect.element(networkHeading).not.toBeInTheDocument();
+    await expect.element(networkRow).toHaveFocus();
+    expect([settings.settings.wifiScans, settings.settings.joins.length, settings.settings.opened.length])
+      .toEqual([previousScans + 1, previousJoins, previousAndroid]);
   }, 30_000);
 
   // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -2629,7 +5320,9 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  // spec/app/slack/index.md, "Story: Search my Slack workspace"
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
   it('Uses thin messaging tabs and drafts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
     await page.viewport(390, 844);
     for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
@@ -2644,18 +5337,260 @@ describe("Browser hit-test", () => {
     const tg = telegram.telegram;
     tg.status = { ...tg.status, user: tg.me, auth: { ...tg.status.auth, stage: "Authenticated", account: 701067, credentialRev: 701073 } };
     const chat = "user:82", title = "Fixture confidential contact";
-    tg.chats = [{ chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 }];
-    tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
-    const telegramApp = await openOver(fakeWorld(telegram), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
+    const telegramChannel = "channel:92", channelTitle = "Fixture confidential channel";
+    tg.chats = [
+      { chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 },
+      { chat: telegramChannel, title: channelTitle, kind: "BroadcastChannel", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: false, readInboxMaxId: 0 },
+    ];
+    const fileName = "private-telegram-file.txt", fileText = "Fixture private Telegram file content";
+    const fileMedia = { kind: "document", id: "705010", mime: "text/plain", size: fileText.length, name: fileName } as const;
+    const filePayload = { mime: fileMedia.mime, base64: btoa(fileText), name: fileName };
+    const heldFile = Promise.withResolvers<typeof filePayload>();
+    tg.messages.set(chat, [
+      { id: 4, chat, date: 1_700_000_004, text: "", out: true, mentioned: false, reactions: [], media: fileMedia },
+      { id: 3, chat, date: 1_700_000_003, text: "", out: false, mentioned: false, reactions: [], fromName: title, media: fileMedia },
+      { id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title },
+    ]);
+    tg.media.set(`${chat}:3@${fileMedia.id}`, filePayload);
+    tg.media.set(`${chat}:4@${fileMedia.id}`, heldFile.promise);
+    tg.messages.set(telegramChannel, [{ id: 2, chat: telegramChannel, date: 1_700_000_002, text: "Broadcast history stays private", out: false, mentioned: false, reactions: [], fromName: channelTitle }]);
+    const profileTitle = "Fixture private Telegram profile", profileAbout = "Fixture private Telegram biography";
+    tg.profiles.set(chat, { chat, kind: "DirectMessage", title: profileTitle, about: profileAbout, username: "private_fixture_handle", phone: "+1 415 555 0102" });
+    const searches: Array<readonly [string, string]> = [];
+    const clearSearchRead = Promise.withResolvers<void>();
+    const clearSearchReply = Promise.withResolvers<void>();
+    const lateSearch = Promise.withResolvers<void>();
+    const lateReply = Promise.withResolvers<void>();
+    tg.chatSearch = async (peer, query) => {
+      searches.push([peer, query]);
+      if (query === "telegram history stays") {
+        await clearSearchRead.promise;
+        clearSearchReply.resolve();
+      }
+      if (query !== "stays private") return;
+      await lateSearch.promise;
+      lateReply.resolve();
+    };
+    const { agent: telegramAgent } = services(telegram);
+    const filteredSearch = Promise.withResolvers<void>();
+    const filteredAnswer = Promise.withResolvers<void>();
+    const clearedList = Promise.withResolvers<void>();
+    const listSearches: string[] = [];
+    const clearFilters: string[] = [];
+    const pages: Array<readonly [string, string]> = [];
+    const heldListPage = Promise.withResolvers<void>();
+    let holdListPage = false;
+    const contactLookups: string[] = [];
+    const profileRequests: string[] = [];
+    const heldProfileRead = Promise.withResolvers<void>();
+    const releasedProfileReply = Promise.withResolvers<void>();
+    let holdProfile = false;
+    let holdClearList = false;
+    const telegramApp = await openOver(fakeWorld(telegram, { agent: async (request) => {
+      const url = new URL(request.url);
+      const query = url.searchParams.get("query") ?? "";
+      if (url.pathname === "/api/telegram/account/resolve") contactLookups.push(url.searchParams.get("name") ?? "");
+      if (url.pathname === "/api/telegram/account/chats") {
+        const cursor = url.searchParams.get("cursor");
+        if (cursor) {
+          pages.push([url.searchParams.get("filter") ?? "all", cursor]);
+          if (holdListPage) await heldListPage.promise;
+        }
+      }
+      if (url.pathname === "/api/telegram/account/profile" && url.searchParams.get("chat") === chat) {
+        profileRequests.push(chat);
+        if (holdProfile) {
+          await heldProfileRead.promise;
+          const result = await telegramAgent(request);
+          releasedProfileReply.resolve();
+          return result;
+        }
+      }
+      if (url.pathname === "/api/telegram/account/search" && !url.searchParams.get("chat")) {
+        listSearches.push(query);
+        if (query === title) {
+          await filteredSearch.promise;
+          const answer = await telegramAgent(request);
+          filteredAnswer.resolve();
+          return answer;
+        }
+      }
+      if (holdClearList && url.pathname === "/api/telegram/account/chats" && query === "") {
+        clearFilters.push(url.searchParams.get("filter") ?? "all");
+        await clearedList.promise;
+      }
+      return telegramAgent(request);
+    } }), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
     const contact = page.getByRole("button", { name: new RegExp(title) });
     await expect.element(contact).toBeVisible();
+    const listSearch = page.getByRole("searchbox", { name: "Search Telegram", exact: true });
+    const clearListSearch = page.getByRole("button", { name: "Clear search", exact: true });
+    await expect.element(listSearch).toBeEnabled();
+    const retainedListInput = listSearch.element();
+    const retainedList = retainedListInput.closest("[data-alpha-telegram-list]");
+    const mainOffer = thinOffer();
+    const offeredListSearch = mainOffer?.controls.find(({ label }) => label === "Search Telegram");
+    const mainTab = page.getByRole("tab", { name: "All", exact: true });
+    const otherChat = page.getByRole("button", { name: new RegExp(channelTitle) });
+    expect(mainOffer).toMatchObject({ layer: "telegram-chat-filters", controls: expect.arrayContaining([
+      { role: "field", label: "Search Telegram", id: expect.any(String) as unknown },
+      { role: "tab", label: "Unread", id: expect.any(String) as unknown },
+    ]) as unknown });
+    try {
+      const fillList = offeredListSearch?.id ?? "";
+      expect(thinBridge()?.perform(fillList, title)).toBe("pending");
+      await expect.element(listSearch).toHaveValue(title);
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => listSearches).toEqual([title]);
+      await expect.poll(() => thinBridge()?.status(fillList), { timeout: 4_000 }).toBe("applied");
+      await expect.element(contact).toBeVisible();
+      await expect.element(otherChat).not.toBeInTheDocument();
+      await expect.element(clearListSearch).toBeEnabled();
+      const filtered = thinOffer();
+      const olderClear = filtered?.controls.find(({ label }) => label === "Clear search");
+      expect(olderClear).toMatchObject({ role: "button", label: "Clear search", id: expect.any(String) as unknown });
+      expect(JSON.stringify(filtered)).not.toMatch(/Fixture confidential|701067|701073|user:82|channel:92/u);
+      await listSearch.fill("Different owner draft");
+      await listSearch.fill(title);
+      expect(thinBridge()?.perform(olderClear?.id ?? "")).toBe("refused");
+
+      const currentClear = thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+      expect(currentClear).not.toBe("");
+      holdClearList = true;
+      expect(thinBridge()?.perform(currentClear)).toBe("pending");
+      await expect.element(listSearch).toHaveValue("");
+      await expect.poll(() => clearFilters).toEqual(["all"]);
+      expect(thinBridge()?.status(currentClear)).toBe("pending");
+      await expect.element(otherChat).not.toBeInTheDocument();
+      clearedList.resolve();
+      await expect.poll(() => thinBridge()?.status(currentClear), { timeout: 4_000 }).toBe("applied");
+      await expect.element(otherChat).toBeVisible();
+      await expect.element(contact).toBeVisible();
+      await expect.element(mainTab).toHaveAttribute("aria-selected", "true");
+      await expect.element(clearListSearch).not.toBeInTheDocument();
+      expect(listSearch.element()).toBe(retainedListInput);
+      expect(listSearch.element().closest("[data-alpha-telegram-list]")).toBe(retainedList);
+    } finally {
+      holdClearList = false;
+      clearedList.resolve();
+      filteredSearch.resolve();
+    }
+    await filteredAnswer.promise;
+    await later(telegramApp.alpha, 1);
+    const afterClearingList = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    expect([afterClearingList.list.state.selected.query, afterClearingList.found, listSearches, clearFilters, tg.read, tg.sent])
+      .toEqual(["", undefined, [title], ["all"], [], []]);
+    const beforeSwitch = thinOffer()?.controls.find(({ label }) => label === "Search Telegram")?.id ?? "";
+    expect(beforeSwitch).not.toBe("");
+    const switchTelegramAccount = async (account: number) => {
+      tg.status = { ...tg.status, auth: { ...tg.status.auth, account } };
+      await telegramApp.alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, (desk) => desk.look()));
+      await expect.poll(() => telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => {
+        const latest = desk.shown.get();
+        return [latest.status?.auth.account, latest.list.state.list.status];
+      }))).toEqual([account, "Loaded"]);
+      await expect.element(contact).toBeVisible();
+    };
+    await switchTelegramAccount(701071);
+    expect(thinBridge()?.perform(beforeSwitch, "Old account draft")).toBe("refused");
+    await expect.element(listSearch).toHaveValue("");
+    await switchTelegramAccount(701067);
+    const newChatButton = page.getByRole("button", { name: "New chat", exact: true });
+    await expect.element(newChatButton).toBeEnabled();
+    const finderParent = newChatButton.element().closest("[data-alpha-telegram-list]");
+    await actThin("New chat");
+    const newChatSheet = page.getByRole("dialog", { name: "New chat", exact: true });
+    const newChatName = newChatSheet.getByRole("textbox", { name: "Username or phone number", exact: true });
+    const closeNewChat = newChatSheet.getByRole("button", { name: "Close new chat", exact: true });
+    await expect.element(newChatName).toBeEnabled();
+    await expect.element(closeNewChat).toBeEnabled();
+    const submitNewChat = newChatSheet.getByRole("button", { name: "Open", exact: true });
+    await expect.element(submitNewChat).toBeDisabled();
+    const mountedFinder = newChatSheet.element();
+    const mountedName = newChatName.element();
+    const newChatOffer = thinOffer();
+    expect(newChatOffer).toMatchObject({ layer: "telegram-new-chat", controls: [
+      { role: "button", label: "Close new chat", id: expect.any(String) as unknown },
+      { role: "field", label: "Username or phone number", id: expect.any(String) as unknown },
+    ] });
+    const oldName = newChatOffer?.controls.find(({ role }) => role === "field")?.id ?? "";
+    await newChatName.fill("@owner_fixture_contact");
+    await newChatName.fill("");
+    expect(thinBridge()?.perform(oldName, "@old_fixture_contact")).toBe("refused");
+    const privateName = "+1 415 555 0102";
+    await actThin("Username or phone number", privateName);
+    await expect.element(newChatName).toHaveValue(privateName);
+    await expect.element(submitNewChat).toBeEnabled();
+    expect(newChatSheet.element()).toBe(mountedFinder);
+    expect(newChatName.element()).toBe(mountedName);
+    const typedFinder = thinOffer();
+    expect(JSON.stringify(typedFinder)).not.toMatch(/415 555 0102|701067|701073|Fixture confidential|"label":"Open"/u);
+    const drawnFinder = seeScreen(document)?.controls.map(({ control }) => control);
+    expect(drawnFinder?.map(({ label }) => label)).toEqual(["Close new chat", "Username or phone number"]);
+    expect(drawnFinder?.find(({ role }) => role === "field")?.value).toBeUndefined();
+    const oldCloseFinder = typedFinder?.controls.find(({ label }) => label === "Close new chat")?.id ?? "";
+    expect(oldCloseFinder).not.toBe("");
+    await closeNewChat.click();
+    await expect.element(newChatSheet).not.toBeInTheDocument();
+    await expect.element(contact).toBeVisible();
+    await newChatButton.click();
+    await expect.element(newChatName).toHaveValue("");
+    expect(newChatSheet.element()).not.toBe(mountedFinder);
+    expect(thinBridge()?.perform(oldCloseFinder)).toBe("refused");
+    await actThin("Username or phone number", privateName);
+    await actThin("Close new chat");
+    await expect.element(newChatSheet).not.toBeInTheDocument();
+    await expect.element(contact).toBeVisible();
+    expect(newChatButton.element().closest("[data-alpha-telegram-list]")).toBe(finderParent);
+    expect([contactLookups, tg.read, tg.sent]).toEqual([[], [], []]);
     const unread = page.getByRole("tab", { name: "Unread", exact: true });
     expect(JSON.stringify(thinOffer())).not.toContain(title);
     await actThin("Unread");
     await expect.element(unread).toHaveAttribute("aria-selected", "true");
     await expect.element(contact).not.toBeInTheDocument();
+    tg.chatsPageSize = 1;
     await actThin("All");
     await expect.element(contact).toBeVisible();
+    await expect.element(otherChat).not.toBeInTheDocument();
+    const loadMoreChats = page.getByRole("button", { name: "Load more", exact: true });
+    await expect.element(loadMoreChats).toBeEnabled();
+    const oldAccountPage = thinOffer()?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    expect(oldAccountPage).not.toBe("");
+    await switchTelegramAccount(701071);
+    expect(thinBridge()?.perform(oldAccountPage)).toBe("refused");
+    await switchTelegramAccount(701067);
+    await expect.element(loadMoreChats).toBeEnabled();
+    const oldFilterPage = thinOffer()?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    expect(oldFilterPage).not.toBe("");
+    await unread.click();
+    await expect.element(contact).not.toBeInTheDocument();
+    await mainTab.click();
+    await expect.element(loadMoreChats).toBeEnabled();
+    expect(thinBridge()?.perform(oldFilterPage)).toBe("refused");
+    const firstEntry = contact.element();
+    const pageList = firstEntry.closest("ul[data-alpha-telegram-list-read]");
+    const currentPage = thinOffer();
+    const pageId = currentPage?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    expect(pageId).not.toBe("");
+    expect(JSON.stringify(currentPage)).not.toMatch(/Fixture confidential|701067|701073|user:82|channel:92|"cursor"/u);
+    try {
+      holdListPage = true;
+      expect(thinBridge()?.perform(pageId)).toBe("pending");
+      await expect.poll(() => pages).toEqual([["all", "1"]]);
+      expect(thinBridge()?.status(pageId)).toBe("pending");
+      await expect.element(otherChat).not.toBeInTheDocument();
+      heldListPage.resolve();
+      await expect.poll(() => thinBridge()?.status(pageId), { timeout: 4_000 }).toBe("applied");
+      await expect.element(otherChat).toBeVisible();
+      await expect.element(loadMoreChats).not.toBeInTheDocument();
+      expect(contact.element()).toBe(firstEntry);
+      expect(otherChat.element().closest("ul[data-alpha-telegram-list-read]")).toBe(pageList);
+      expect([pages, tg.read, tg.sent]).toEqual([[["all", "1"]], [], []]);
+    } finally {
+      holdListPage = false;
+      heldListPage.resolve();
+      delete tg.chatsPageSize;
+    }
     await contact.click();
     const telegramField = page.getByRole("textbox", { name: "Message", exact: true });
     await expect.element(telegramField).toBeVisible();
@@ -2664,6 +5599,7 @@ describe("Browser hit-test", () => {
     const conversation = thinBridge()?.read();
     expect(conversation?.offer).toMatchObject({ view: "telegram", layer: "telegram-composer", controls: [
       { role: "button", label: "Back to chats", id: expect.any(String) as unknown },
+      { role: "button", label: "Chat options", id: expect.any(String) as unknown },
       { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown },
     ] });
     expect(JSON.stringify(conversation)).not.toMatch(/Telegram history stays private|Fixture confidential contact|Attach media/u);
@@ -2671,6 +5607,166 @@ describe("Browser hit-test", () => {
     await telegramField.fill("Owner is still writing");
     expect(thinBridge()?.perform(priorBack)).toBe("refused");
     await expect.element(telegramField).toHaveValue("Owner is still writing");
+    await telegramField.fill("");
+    const retainedChat = document.querySelector("[data-alpha-telegram-conversation]");
+    const retainedTimeline = retainedChat?.querySelector("[data-alpha-chat-scroller]");
+    const profileOpener = page.getByRole("button", { name: `Open ${title} profile`, exact: true });
+    await expect.element(profileOpener).toBeEnabled();
+    const beforeProfile = [tg.read.length, tg.sent.length, tg.chats[0]?.muteUntil];
+    await profileOpener.click();
+    const profileSheet = page.getByRole("dialog", { name: profileTitle, exact: true });
+    const closeProfile = profileSheet.getByRole("button", { name: "Close profile", exact: true });
+    await expect.element(profileSheet.getByText(profileAbout, { exact: true })).toBeVisible();
+    await expect.element(closeProfile).toBeEnabled();
+    const profileOffer = thinOffer();
+    expect(profileOffer).toMatchObject({ layer: "telegram-profile", controls: [
+      { role: "button", label: "Close profile", id: expect.any(String) as unknown },
+    ] });
+    const describedProfile = seeScreen(document);
+    expect([describedProfile?.layer, describedProfile?.controls.map(({ control }) => control.label)]).toEqual(["Profile", ["Close profile"]]);
+    expect([JSON.stringify(profileOffer), describedProfile?.text].join(" ")).not.toMatch(/Fixture private Telegram|private_fixture_handle|415 555 0102|Mute notifications|701067|user:82/u);
+    const earlierProfileClose = profileOffer?.controls[0]?.id ?? "";
+    await closeProfile.click();
+    await expect.element(profileSheet).not.toBeInTheDocument();
+    await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
+    try {
+      holdProfile = true;
+      await profileOpener.click();
+      await expect.element(page.getByLabelText("Loading profile details", { exact: true })).toBeVisible();
+      await expect.poll(() => profileRequests).toEqual([chat, chat]);
+      expect(thinBridge()?.perform(earlierProfileClose)).toBe("refused");
+      await actThin("Close profile");
+      await expect.element(page.getByRole("button", { name: "Close profile", exact: true })).not.toBeInTheDocument();
+      await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
+      expect([document.querySelector("[data-alpha-telegram-conversation]") === retainedChat,
+        retainedChat?.querySelector("[data-alpha-chat-scroller]") === retainedTimeline]).toEqual([true, true]);
+      expect([tg.read.length, tg.sent.length, tg.chats[0]?.muteUntil]).toEqual(beforeProfile);
+    } finally {
+      holdProfile = false;
+      heldProfileRead.resolve();
+    }
+    await releasedProfileReply.promise;
+    await later(telegramApp.alpha, 1);
+    const afterProfile = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    expect([afterProfile.conversation.state.chat, afterProfile.profile, afterProfile.profileLoading]).toEqual([chat, undefined, false]);
+    const fileButtons = page.getByRole("button", { name: /private-telegram-file\.txt/u });
+    const openFile = fileButtons.nth(0), openCopiedFile = fileButtons.nth(1);
+    await expect.element(openFile).toBeEnabled();
+    await openFile.click();
+    const attachmentSheet = page.getByRole("dialog", { name: fileName, exact: true });
+    const closeFile = attachmentSheet.getByRole("button", { name: "Close file", exact: true });
+    await expect.element(attachmentSheet.getByText(fileText, { exact: true })).toBeVisible();
+    await expect.element(attachmentSheet.getByRole("button", { name: "Save copy", exact: true })).toBeEnabled();
+    await expect.element(closeFile).toBeEnabled();
+    const fileOffer = thinOffer();
+    expect(fileOffer).toMatchObject({ layer: "telegram-file", controls: [
+      { role: "button", label: "Close file", id: expect.any(String) as unknown },
+    ] });
+    const earlierFileClose = fileOffer?.controls[0]?.id ?? "";
+    const describedFile = seeScreen(document);
+    expect([describedFile?.layer, describedFile?.controls.map(({ control }) => control.label)]).toEqual(["File", ["Close file"]]);
+    expect([JSON.stringify(fileOffer), describedFile?.text].join(" ")).not.toMatch(/private-telegram-file|Fixture private Telegram|text\/plain|705010|Save copy|Retry/u);
+    await closeFile.click();
+    await expect.element(attachmentSheet).not.toBeInTheDocument();
+    const download = vi.spyOn(URL, "createObjectURL");
+    try {
+      await openCopiedFile.click();
+      await expect.element(attachmentSheet.getByLabelText(`Loading ${fileName}`, { exact: true })).toBeVisible();
+      expect(thinBridge()?.perform(earlierFileClose)).toBe("refused");
+      await actThin("Close file");
+      await expect.element(attachmentSheet).not.toBeInTheDocument();
+      await expect.element(openFile).toBeVisible();
+      await expect.element(openCopiedFile).toBeVisible();
+      expect([document.querySelector("[data-alpha-telegram-conversation]") === retainedChat,
+        retainedChat?.querySelector("[data-alpha-chat-scroller]") === retainedTimeline]).toEqual([true, true]);
+      expect([tg.mediaReads, tg.forwarded, tg.sentMedia]).toEqual([[`${chat}:3@${fileMedia.id}`, `${chat}:4@${fileMedia.id}`], [], []]);
+      expect(download).not.toHaveBeenCalled();
+    } finally {
+      download.mockRestore();
+      heldFile.resolve(filePayload);
+    }
+    await expect.poll(() => telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.media.get().get(`${chat}:4`)?.status))).toBe("ready");
+    await expect.element(attachmentSheet).not.toBeInTheDocument();
+    const searchField = page.getByRole("searchbox", { name: "Search in chat", exact: true });
+    const closeSearch = page.getByRole("button", { name: "Close chat search", exact: true });
+    const searchItem = page.getByRole("menuitem", { name: "Search in chat", exact: true });
+    await actThin("Chat options");
+    await expect.element(searchItem).toBeVisible();
+    expect(thinOffer()).toMatchObject({ layer: "telegram-chat-options", controls: [{ role: "button", label: "Search in chat", id: expect.any(String) as unknown }] });
+    const oldMenuSearch = await actThin("Search in chat");
+    await expect.element(searchItem).not.toBeInTheDocument();
+    await expect.element(searchField).toHaveValue("");
+    expect(thinOffer()).toMatchObject({ layer: "telegram-chat-search", controls: [
+      { role: "field", label: "Search in chat", id: expect.any(String) as unknown },
+      { role: "button", label: "Close chat search", id: expect.any(String) as unknown },
+    ] });
+    await actThin("Search in chat", "Telegram history");
+    await expect.element(searchField).toHaveValue("Telegram history");
+    await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+    await later(telegramApp.alpha, 350);
+    await expect.poll(() => document.querySelector('[aria-label="Chat search results"]')?.textContent).toContain("Telegram history stays private");
+    const clearChat = page.getByRole("button", { name: "Clear chat search", exact: true });
+    await expect.element(clearChat).toBeEnabled();
+    const searchOffer = thinOffer();
+    const oldClear = searchOffer?.controls.find(({ label }) => label === "Clear chat search");
+    expect(oldClear).toMatchObject({ role: "button", label: "Clear chat search", id: expect.any(String) as unknown });
+    expect(JSON.stringify(searchOffer)).not.toMatch(/Telegram history|Fixture confidential contact|701067|701073|user:82|Mute chat/u);
+    const oldField = searchOffer?.controls.find(({ role }) => role === "field")?.id ?? "";
+    await searchField.fill("Owner query replaced earlier text");
+    expect(thinBridge()?.perform(oldClear?.id ?? "")).toBe("refused");
+    expect(thinBridge()?.perform(oldField, "Stale query")).toBe("refused");
+    await expect.element(searchField).toHaveValue("Owner query replaced earlier text");
+    const retainedField = searchField.element();
+    const retainedSearch = retainedField.closest("[data-alpha-telegram-chat-search]");
+    const readChat = () => telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    try {
+      await actThin("Search in chat", "Telegram history stays");
+      await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => searches).toEqual([[chat, "telegram history"], [chat, "telegram history stays"]]);
+      await actThin("Clear chat search");
+      await expect.element(searchField).toHaveValue("");
+      await expect.element(clearChat).not.toBeInTheDocument();
+      await expect.element(page.getByLabelText("Searching messages")).not.toBeInTheDocument();
+      expect(searchField.element()).toBe(retainedField);
+      expect(searchField.element().closest("[data-alpha-telegram-chat-search]")).toBe(retainedSearch);
+      expect(retainedChat?.querySelector("[data-alpha-chat-scroller]")).toBe(retainedTimeline);
+      expect(document.querySelector('[aria-label="Chat search results"]')).toBeNull();
+    } finally {
+      clearSearchRead.resolve();
+    }
+    await clearSearchReply.promise;
+    await later(telegramApp.alpha, 1);
+    const afterClear = readChat();
+    expect([afterClear.conversation.state.chat, afterClear.chatSearching, afterClear.chatFound]).toEqual([chat, false, undefined]);
+    expect(searches).toEqual([[chat, "telegram history"], [chat, "telegram history stays"]]);
+    try {
+      await actThin("Search in chat", "stays private");
+      await expect.element(searchField).toHaveValue("stays private");
+      await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => searches).toEqual([[chat, "telegram history"], [chat, "telegram history stays"], [chat, "stays private"]]);
+      const oldClose = await actThin("Close chat search");
+      await expect.element(searchField).not.toBeInTheDocument();
+      await expect.element(telegramField).toHaveValue("");
+      expect([document.querySelector("[data-alpha-telegram-conversation]") === retainedChat,
+        retainedChat?.querySelector("[data-alpha-chat-scroller]") === retainedTimeline]).toEqual([true, true]);
+      await actThin("Chat options");
+      expect(thinBridge()?.perform(oldMenuSearch)).toBe("refused");
+      await actThin("Search in chat");
+      await expect.element(searchField).toHaveValue("");
+      expect(thinBridge()?.perform(oldClose)).toBe("refused");
+    } finally {
+      lateSearch.resolve();
+    }
+    await lateReply.promise;
+    await later(telegramApp.alpha, 1);
+    const afterLate = readChat();
+    expect([afterLate.conversation.state.chat, afterLate.chatSearching, afterLate.chatFound]).toEqual([chat, false, undefined]);
+    await expect.element(page.getByLabelText("Searching messages")).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-label="Chat search results"]')).toBeNull();
+    await expect.element(closeSearch).toBeEnabled();
+    await actThin("Close chat search");
     const previous = "Unsent original";
     const replacement = "Reviewed local draft";
     const draftId = async (field: typeof telegramField, layer: string, privateText: string) => {
@@ -2710,8 +5806,57 @@ describe("Browser hit-test", () => {
     const chats = contact.element().closest("[data-alpha-telegram-list]");
     expect(chats).not.toBeNull();
     expect(Array.from(chats?.attributes ?? [], ({ value }) => value).join(" ")).not.toMatch(/701067|701073/u);
+    const channelRow = page.getByRole("button", { name: new RegExp(channelTitle) });
+    await channelRow.click();
+    await expect.element(page.getByText("Broadcast history stays private", { exact: true })).toBeVisible();
+    await expect.element(telegramField).not.toBeInTheDocument();
+    expect(thinOffer()).toMatchObject({ view: "telegram", layer: "telegram-chat", controls: [
+      { role: "button", label: "Chat options", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Fixture confidential channel|Broadcast history|channel:92|Mute/u);
+    const releasedAccountRead = Promise.withResolvers<void>();
+    const returnedAccountRead = Promise.withResolvers<void>();
+    tg.chatSearch = async (peer, query) => {
+      searches.push([peer, query]);
+      if (query !== "broadcast history") return;
+      await releasedAccountRead.promise;
+      returnedAccountRead.resolve();
+    };
+    try {
+      await actThin("Chat options");
+      await actThin("Search in chat");
+      await actThin("Search in chat", "Broadcast history");
+      await expect.element(searchField).toHaveValue("Broadcast history");
+      await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => searches.at(-1)).toEqual([telegramChannel, "broadcast history"]);
+      const oldAccount = thinOffer();
+      const fieldBeforeAccountChange = oldAccount?.controls.find(({ role }) => role === "field")?.id ?? "";
+      const closeBeforeAccountChange = oldAccount?.controls.find(({ role }) => role === "button")?.id ?? "";
+      tg.status = { ...tg.status, auth: { ...tg.status.auth, account: 701069 } };
+      await telegramApp.alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, (desk) => desk.look()));
+      await expect.element(channelRow).toBeVisible();
+      await expect.element(searchField).not.toBeInTheDocument();
+      await channelRow.click();
+      await expect.element(page.getByText("Broadcast history stays private", { exact: true })).toBeVisible();
+      expect(thinBridge()?.perform(fieldBeforeAccountChange, "Retired query")).toBe("refused");
+      expect(thinBridge()?.perform(closeBeforeAccountChange)).toBe("refused");
+      await actThin("Chat options");
+      await actThin("Search in chat");
+      await expect.element(searchField).toHaveValue("");
+    } finally {
+      releasedAccountRead.resolve();
+    }
+    await returnedAccountRead.promise;
+    await later(telegramApp.alpha, 1);
+    const afterAccountChange = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    expect([afterAccountChange.status?.auth.account, afterAccountChange.conversation.state.chat, afterAccountChange.chatFound])
+      .toEqual([701069, telegramChannel, undefined]);
+    await actThin("Close chat search");
+    await expect.element(searchField).not.toBeInTheDocument();
+    await expect.element(page.getByText("Broadcast history stays private", { exact: true })).toBeVisible();
     expect(tg.sent).toEqual([]);
-    expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["Telegram history stays private"]);
+    expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["", "", "Telegram history stays private"]);
     await telegramApp.close();
 
     const slack = { ...scene(), phone: true };
@@ -2726,10 +5871,49 @@ describe("Browser hit-test", () => {
       ts: "1700000100.000100", user: "U2", userName: "ana", text: "Slack history stays private", replyCount: 1,
       latestReply: "1700000101.000100", reactions: [], edited: false, own: false,
     }]);
-    await openOver(fakeWorld(slack), only("view:Slack", "notice"), { world: slack, surface: { mode: "app", view: "Slack" } });
+    const slackApp = await openOver(fakeWorld(slack), only("view:Slack", "notice"), { world: slack, surface: { mode: "app", view: "Slack" } });
     const channel = page.getByRole("button", { name: /fixture-confidential-channel/ });
     await expect.element(channel).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["All", "Channels", "DMs"]);
+    const slackSearch = page.getByRole("searchbox", { name: "Search Slack", exact: true });
+    await expect.element(slackSearch).toBeEnabled();
+    const slackSearchOffer = thinOffer();
+    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["Search Slack", "All", "Channels", "DMs"]);
+    const searchId = slackSearchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
+    const heldSearch = Promise.withResolvers<void>();
+    slack.slack.holdConversations = new Map([[slackAccount, heldSearch.promise]]);
+    const query = "Slack history";
+    try {
+      expect(thinBridge()?.perform(searchId, query)).toBe("pending");
+      await expect.element(slackSearch).toHaveValue(query);
+      await expect.poll(async () => {
+        if (slack.slack.holdConversations?.has(slackAccount)) await later(slackApp.alpha, 100);
+        return slack.slack.holdConversations?.has(slackAccount);
+      }).toBe(false);
+      expect(thinBridge()?.status(searchId)).toBe("pending");
+      expect(slack.slack.searched).toEqual([]);
+    } finally {
+      heldSearch.resolve();
+    }
+    await expect.poll(() => slack.slack.searched).toEqual([query.toLowerCase()]);
+    const match = page.getByText("Slack history stays private", { exact: true });
+    await expect.element(match).toBeVisible();
+    await expect.poll(() => thinBridge()?.status(searchId)).toBe("applied");
+    const onSearch = thinOffer();
+    const retiredClear = onSearch?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    expect(retiredClear).not.toBe("");
+    expect(JSON.stringify(onSearch)).not.toMatch(/Slack history|fixture-confidential-channel|T724311|U724392/u);
+    await slackSearch.fill("No matching confidential results");
+    await expect.poll(async () => {
+      if (slack.slack.searched.length < 2) await later(slackApp.alpha, 100);
+      return slack.slack.searched;
+    }).toEqual([query.toLowerCase(), "no matching confidential results"]);
+    await expect.element(page.getByText("No results", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(retiredClear)).toBe("refused");
+    await actThin("Clear search");
+    await expect.element(slackSearch).toHaveValue("");
+    await expect.element(channel).toBeVisible();
+    await expect.element(match).not.toBeInTheDocument();
+    expect([slack.slack.searched, slack.slack.posted]).toEqual([[query.toLowerCase(), "no matching confidential results"], []]);
     expect(JSON.stringify(thinOffer())).not.toContain(workspace);
     await actThin("DMs");
     await expect.element(page.getByRole("tab", { name: "DMs", exact: true })).toHaveAttribute("aria-selected", "true");
@@ -2761,12 +5945,35 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(slackDraft, "An old draft", true)).toBe("refused");
     const beforeThread = thinOffer()?.controls.find(({ label }) => label === "Back to conversations")?.id;
     expect(beforeThread).toBeDefined();
-    await page.getByRole("button", { name: /^1 reply(?: |$)/u }).click();
+    const openThread = page.getByRole("button", { name: /^1 reply(?: |$)/u });
+    await openThread.click();
     const threadBack = page.getByRole("button", { name: "Back to channel", exact: true });
+    const reply = page.getByRole("textbox", { name: "Reply…", exact: true });
     await expect.element(threadBack).toBeEnabled();
     expect(thinBridge()?.perform(beforeThread ?? "")).toBe("refused");
+    await expect.poll(thinOffer).toMatchObject({ view: "slack", layer: "slack-thread", controls: [
+      { role: "button", label: "Back to channel", id: expect.any(String) as unknown },
+    ] });
+    const offeredThread = thinOffer();
+    expect(JSON.stringify(offeredThread)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Reply…|Send|T724311|U724392/u);
+    const threadDraftChanged = offeredThread?.controls[0]?.id ?? "";
+    await reply.fill("Keep what the owner typed");
+    expect(thinBridge()?.perform(threadDraftChanged)).toBe("refused");
     expect(thinOffer()).toBeUndefined();
-    await threadBack.click();
+    await expect.element(reply).toHaveValue("Keep what the owner typed");
+    await reply.fill("");
+    const markedBeforeBack = [...slack.slack.marked];
+    let resetFronts = 0;
+    slack.slack.holdFrontReset = () => { resetFronts += 1; return Promise.resolve(); };
+    const previousThread = await actThin("Back to channel");
+    expect([slack.slack.marked, slack.slack.posted, slack.slack.uploadedFiles]).toEqual([markedBeforeBack, [], []]);
+    await expect.element(slackField).toHaveValue("");
+    await expect.element(page.getByText("Slack history stays private", { exact: true })).toBeVisible();
+    await openThread.click();
+    await expect.element(threadBack).toBeEnabled();
+    expect(thinBridge()?.perform(previousThread)).toBe("refused");
+    await actThin("Back to channel");
+    expect(resetFronts).toBe(0);
     const closeStarted = Promise.withResolvers<void>();
     const releaseClose = Promise.withResolvers<void>();
     slack.slack.holdFrontReset = () => { closeStarted.resolve(); return releaseClose.promise; };
@@ -2807,6 +6014,58 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("textbox", { name: "Recipient", exact: true })).toBeVisible();
     expect(thinBridge()).toBeUndefined();
     expect(world.wallet.operations).toEqual([]);
+  }, 30_000);
+
+  // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"
+  it('Retries a failed standalone Calendar day (spec/app/calendar/index.md, "Story: See my days")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true, signedIn: false, now: new Date(2026, 10, 25, 8).getTime() };
+    world.inbox.google = undefined;
+    world.calendar.granted = true;
+    world.calendar.dayReadFails = true;
+    const title = "Private Calendar Retry event";
+    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    world.calendar.phoneEvents.push({ id: "retry-day", calendarId: "local", title, begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    const activity = calendarProviderActivity(world);
+    await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    const error = page.getByText("Couldn't load day", { exact: true });
+    const day = page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true });
+    const timeline = page.getByRole("region", { name: "Calendar timeline", exact: true });
+    await expect.element(error).toBeVisible();
+    await expect.element(retry).toBeEnabled();
+    await expect.element(day).toHaveAttribute("aria-current", "date");
+    const retained = timeline.element();
+    const ownerOffer = thinOffer();
+    expect(ownerOffer).toMatchObject({ view: "calendar", layer: "calendar-day" });
+    const offeredRetry = (offer = thinOffer()) => offer?.controls.find(({ label }) => label === "Retry");
+    const staleRetry = offeredRetry(ownerOffer);
+    expect(staleRetry).toMatchObject({ role: "button", label: "Retry", id: expect.any(String) as unknown });
+    expect(JSON.stringify(ownerOffer)).not.toContain(title);
+    const before = activity();
+    const started = before.eventReads.length;
+
+    await retry.click();
+    await expect.poll(() => world.calendar.eventReads.length).toBe(started + 1);
+    await expect.element(error).toBeVisible();
+    expect(thinBridge()?.perform(staleRetry?.id ?? "")).toBe("refused");
+    expect(world.calendar.eventReads).toHaveLength(started + 1);
+    await expect.poll(() => offeredRetry()?.id).toBeDefined();
+    const failingId = offeredRetry()?.id ?? "";
+    expect(thinBridge()?.perform(failingId)).toBe("pending");
+    await expect.poll(() => thinBridge()?.status(failingId), { timeout: 6_000 }).toBe("uncertain");
+    await expect.element(error).toBeVisible();
+    expect(world.calendar.eventReads).toHaveLength(started + 2);
+
+    world.calendar.dayReadFails = false;
+    await actThin("Retry");
+    await expect.element(error).not.toBeInTheDocument();
+    await expect.element(timeline.getByRole("button", { name: /^Private Calendar Retry event,/ })).toBeVisible();
+    await expect.element(day).toHaveAttribute("aria-current", "date");
+    expect(timeline.element()).toBe(retained);
+    expect(offeredRetry()).toBeUndefined();
+    expect(JSON.stringify(thinOffer())).not.toContain(title);
+    expect(activity()).toEqual({ ...before, eventReads: [...before.eventReads, "list", "list", "list"] });
   }, 30_000);
 
   // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; spec/app/calendar/index.md, "Today comes back to today"; spec/app/calendar/index.md, "Opening a reminder shows that reminder by itself until I go back"; spec/app/calendar/index.md, "Choosing a layout closes the menu, and the agenda goes back to today"
@@ -3054,6 +6313,119 @@ describe("Browser hit-test", () => {
     await actThin("Start later");
     expect(activity()).toEqual(beforeTime);
     expect(JSON.stringify(thinOffer())).not.toContain("Private calendar fixture");
+    const agentCalendar = draft.getByRole("button", { name: "Eliza Calendar", exact: true });
+    const phoneCalendar = draft.getByRole("button", { name: "This phone's calendar", exact: true });
+    const videoLink = draft.getByRole("switch", { name: "Video link", exact: true });
+    await expect.element(agentCalendar).toHaveAttribute("aria-pressed", "true");
+    await expect.element(videoLink).not.toBeInTheDocument();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Video link")).toBeUndefined();
+    phoneCalendar.element().scrollIntoView({ block: "center" });
+    const phoneTarget = thinOffer()?.controls.find(({ label }) => label === "This phone's calendar");
+    expect(phoneTarget).toMatchObject({ role: "toggle", id: expect.any(String) as unknown });
+    const beforeCalendarChoice = activity();
+    const beforeDestinationTimes = [startTime, endTime].map((field) => {
+      const input = field.element();
+      if (!(input instanceof HTMLInputElement)) throw new Error("Expected the calendar's time input");
+      return input.value;
+    });
+    await phoneCalendar.click();
+    await expect.element(phoneCalendar).toHaveAttribute("aria-pressed", "true");
+    await agentCalendar.click();
+    await expect.element(agentCalendar).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(phoneTarget?.id ?? "")).toBe("refused");
+    expect(thinOffer()?.controls.some(({ label }) => label === "Eliza Calendar")).toBe(false);
+    phoneCalendar.element().scrollIntoView({ block: "center" });
+    await actThin("This phone's calendar");
+    await expect.element(phoneCalendar).toHaveAttribute("aria-pressed", "true");
+    await expect.element(title).toHaveValue("Private calendar fixture");
+    await expect.element(startTime).toHaveValue(beforeDestinationTimes[0]);
+    await expect.element(endTime).toHaveValue(beforeDestinationTimes[1]);
+    await reopenCalendarDraft(title, draft);
+    await expect.element(phoneCalendar).toHaveAttribute("aria-pressed", "true");
+    expect(activity()).toEqual(beforeCalendarChoice);
+    await expect.element(videoLink).toBeEnabled();
+    videoLink.element().scrollIntoView({ block: "center" });
+    const beforeVideo = activity();
+    await actThin("Video link");
+    await expect.element(videoLink).toHaveAttribute("aria-checked", "true");
+    await expect.element(draft.getByRole("button", { name: "Open in Android Calendar", exact: true })).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Open in Android Calendar")).toBeUndefined();
+    await actThin("Video link");
+    await expect.element(videoLink).toHaveAttribute("aria-checked", "false");
+    await expect.element(draft.getByRole("button", { name: "Open in Android Calendar", exact: true })).not.toBeInTheDocument();
+    expect(activity()).toEqual(beforeVideo);
+
+    const repeatGroup = draft.getByRole("group", { name: "Repeat", exact: true });
+    const repeatChip = (label: string) => repeatGroup.getByRole("button", { name: label, exact: true });
+    await expect.element(repeatChip("Once")).toHaveAttribute("aria-pressed", "true");
+    repeatChip("Daily").element().scrollIntoView({ block: "center" });
+    const beforeRepeat = activity();
+    await actThin("Daily");
+    await expect.element(repeatChip("Daily")).toHaveAttribute("aria-pressed", "true");
+    await actThin("Weekly");
+    await expect.element(repeatChip("Weekly")).toHaveAttribute("aria-pressed", "true");
+    const alertGroup = draft.getByRole("group", { name: "Alert", exact: true });
+    const alertChip = (label: string) => alertGroup.getByRole("button", { name: label, exact: true });
+    const noAlert = alertChip("None");
+    const tenMinutes = alertChip("10 min");
+    const hour = alertChip("1 hour");
+    const androidHandoff = draft.getByRole("button", { name: "Open in Android Calendar", exact: true });
+    await expect.element(noAlert).toHaveAttribute("aria-pressed", "true");
+    const retainedAlert = alertGroup.element();
+    for (const label of ["At start", "1 hour", "10 min"]) {
+      const chip = alertChip(label);
+      await expect.element(chip).toBeEnabled();
+      chip.element().scrollIntoView({ block: "center" });
+      expect(thinOffer()?.controls.find((control) => control.label === label)).toMatchObject({ role: "toggle", label, id: expect.any(String) as unknown });
+      await actThin(label);
+      await expect.element(chip).toHaveAttribute("aria-pressed", "true");
+      await expect.element(androidHandoff).toBeEnabled();
+      expect(thinOffer()?.controls.find((control) => control.label === label || control.label === "Open in Android Calendar")).toBeUndefined();
+      expect(alertGroup.element()).toBe(retainedAlert);
+    }
+    noAlert.element().scrollIntoView({ block: "center" });
+    const staleAlertChoices = thinOffer()?.controls.filter(({ label }) => label === "None" || label === "At start");
+    expect(staleAlertChoices).toEqual([
+      { label: "None", role: "toggle", id: expect.any(String) as unknown },
+      { label: "At start", role: "toggle", id: expect.any(String) as unknown },
+    ]);
+    await hour.click();
+    await expect.element(hour).toHaveAttribute("aria-pressed", "true");
+    await tenMinutes.click();
+    await expect.element(tenMinutes).toHaveAttribute("aria-pressed", "true");
+    for (const stale of staleAlertChoices ?? []) expect(thinBridge()?.perform(stale.id ?? "")).toBe("refused");
+    noAlert.element().scrollIntoView({ block: "center" });
+    await actThin("None");
+    await expect.element(noAlert).toHaveAttribute("aria-pressed", "true");
+    await expect.element(androidHandoff).not.toBeInTheDocument();
+    await expect.element(phoneCalendar).toHaveAttribute("aria-pressed", "true");
+    await expect.element(repeatChip("Weekly")).toHaveAttribute("aria-pressed", "true");
+    await expect.element(title).toHaveValue("Private calendar fixture");
+    await expect.element(startTime).toHaveValue(beforeDestinationTimes[0]);
+    await expect.element(endTime).toHaveValue(beforeDestinationTimes[1]);
+    expect(alertGroup.element()).toBe(retainedAlert);
+
+    repeatChip("Weekly").element().scrollIntoView({ block: "center" });
+    const staleRepeat = thinOffer()?.controls.find(({ label }) => label === "Weekdays");
+    expect(staleRepeat).toMatchObject({ label: "Weekdays", role: "toggle" });
+    expect(staleRepeat?.id).toBeTypeOf("string");
+    expect(activity()).toEqual(beforeRepeat);
+    await reopenCalendarDraft(title, draft);
+    await expect.element(repeatChip("Weekly")).toHaveAttribute("aria-pressed", "true");
+    await expect.element(phoneCalendar).toHaveAttribute("aria-pressed", "true");
+    await expect.element(noAlert).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(staleRepeat?.id ?? "")).toBe("refused");
+    repeatChip("Once").element().scrollIntoView({ block: "center" });
+    await actThin("Once");
+    await expect.element(repeatChip("Once")).toHaveAttribute("aria-pressed", "true");
+    videoLink.element().scrollIntoView({ block: "center" });
+    const phoneVideo = thinOffer()?.controls.find(({ label }) => label === "Video link")?.id ?? "";
+    expect(phoneVideo).not.toBe("");
+    await agentCalendar.click();
+    await expect.element(videoLink).not.toBeInTheDocument();
+    await expect.element(repeatGroup).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(phoneVideo)).toBe("refused");
+    title.element().scrollIntoView({ block: "center" });
     const save = thinOffer()?.controls.find(({ label }) => label === "Save event");
     expect(save).toMatchObject({ role: "button", consequence: "outward" });
     expect(save?.id).toBeUndefined();
@@ -3079,7 +6451,7 @@ describe("Browser hit-test", () => {
     await expect.element(endTime).toHaveValue("10:46");
     expect(thinBridge()?.perform(staleTitle, "Stale title")).toBe("refused");
     await actThin("Back to calendar");
-    expect(world.calendar.phoneEvents).toEqual([]);
+    expect([world.calendar.phoneEvents, world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.writes]).toEqual([[], 0, 0, []]);
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/calendar/editor.md, "Story: Write an event"
@@ -3463,8 +6835,46 @@ describe("Browser hit-test", () => {
     await expect.element(menuPanel).not.toBeInTheDocument();
     await openMenu();
     expect(thinBridge()?.perform(retiredMenu)).toBe("refused");
+    world.browser.refusing = ["bookmarks"];
     await actThin(libraryLabel);
     await libraryShown();
+    const retryButton = page.getByRole("button", { name: "Retry", exact: true });
+    const retryControl = () => thinOffer()?.controls.find(({ label }) => label === "Retry");
+    const libraryReads = () => world.browser.calls.filter((call) => call === "bookmarks").length;
+    await expect.element(retryButton).toBeVisible();
+    expect(thinOffer()).toMatchObject({ view: "browser", layer: "browser-library" });
+    const offeredRetry = retryControl();
+    expect(offeredRetry).toMatchObject({ role: "button", label: "Retry" });
+    expect(offeredRetry?.id).toBeTypeOf("string");
+    const staleRetry = offeredRetry?.id ?? "";
+    const readsBeforeRetry = libraryReads();
+    await actThin("History");
+    await expect.element(history).toHaveAttribute("aria-selected", "true");
+    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+    expect(libraryReads()).toBe(readsBeforeRetry);
+    await actThin("Retry");
+    await expect.element(retryButton).toBeVisible();
+    expect(libraryReads()).toBe(readsBeforeRetry + 1);
+
+    const recovered = Promise.withResolvers<void>();
+    delete world.browser.refusing;
+    world.browser.holdBookmarks = recovered.promise;
+    const recoveryId = retryControl()?.id ?? "";
+    try {
+      expect(thinBridge()?.perform(recoveryId)).toBe("pending");
+      await expect.element(page.getByLabelText("Loading history", { exact: true })).toBeVisible();
+      expect(thinBridge()?.status(recoveryId)).toBe("pending");
+      await expect.element(retryButton).not.toBeInTheDocument();
+    } finally {
+      delete world.browser.holdBookmarks;
+      recovered.resolve();
+    }
+    await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
+    await expect.poll(() => thinBridge()?.status(recoveryId)).toBe("applied");
+    expect(libraryReads()).toBe(readsBeforeRetry + 2);
+    await expect.element(history).toHaveAttribute("aria-selected", "true");
+    libraryOffer("History");
+    await actThin("Bookmarks");
     await expect.element(page.getByText(bookmark.title, { exact: true })).toBeVisible();
     libraryOffer("Bookmarks");
     await actThin("History");

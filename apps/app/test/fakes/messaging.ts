@@ -484,6 +484,7 @@ export interface TelegramScene {
   readonly read: string[];
   /** What the chats and the messages were searched for, in order. */
   readonly searched: string[];
+  chatSearch?: (chat: string, query: string) => Promise<void>;
 }
 
 const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"] => ({
@@ -577,6 +578,7 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "search": {
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
             scene.searched.push(query);
+            if (chat !== "") await scene.chatSearch?.(chat, query);
             const pool = chat === "" ? [...scene.messages.values()].flat() : shown;
             return Response.json({ messages: pool.filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
           }

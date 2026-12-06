@@ -184,6 +184,16 @@ public final class AlphaPlatformBrokerService extends Service {
             if (pluginName == null || pluginName.isBlank() || method == null || method.isBlank()) {
                 return pluginErrorEnvelope("INVALID", "Plugin name and method are required");
             }
+            if (AlphaIpcContract.LEGACY_MESSAGES_DRAFT_PLUGIN.equals(pluginName)) {
+                if (!policy.isLegacyMessagesDraftPresenceAllowed(callingPkg, method)) {
+                    return pluginErrorEnvelope("UNAUTHORIZED", "Installed Messages draft check not permitted");
+                }
+                try {
+                    return AlphaCorePluginDispatch.legacyMessagesDraftPresence(AlphaPlatformBrokerService.this, argsJson);
+                } catch (JSONException | IllegalArgumentException invalid) {
+                    return pluginErrorEnvelope("INVALID", "Invalid installed Messages draft check");
+                }
+            }
             if ("AlphaDevice".equals(pluginName) && "setAgentGoogleConsent".equals(method)
                 && !policy.isGoogleConsentAllowed(callingPkg)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "Google consent change not permitted for " + callingPkg);

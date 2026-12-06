@@ -170,6 +170,17 @@ clears the warning when it leaves nothing unsaved. Nothing is typed into a note
 on its way to Recently deleted. Switching between text and a checklist
 counts as an edit and is kept and saved the same way.
 
+Ask Alpha can fill the visible New item field of the current saved
+checklist in standalone Notes. It uses the same pending text as owner
+typing, without adding or saving the item. The owner's Add item, Done,
+Back and format controls keep their existing behavior.
+The checklist's More button opens the same Note actions menu as a saved
+text note, with the pending item still in the field. Ask Alpha can describe
+the menu title. Its choices remain available to the owner.
+Ask Alpha can press Done in a saved text note or checklist after the owner
+approves that exact press. Done keeps the editor's normal close behavior,
+including adding a checklist's pending nonblank item before closing.
+
 ```quint
 pure val keepWithin: int = 1000
 

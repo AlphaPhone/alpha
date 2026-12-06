@@ -340,7 +340,7 @@ const drafts = Layer.effect(Drafts, effect {
       const plain = keptNewDraft(raw)
       if (found.record === null || found.record.revision <= 2) {
         const legacy = readLegacySmsDraft(newSource) catch () => undefined
-        if (!(try current) || (legacy === undefined && found.record === null)) return false
+        if (!(try current) || legacy === "present" || (legacy === undefined && found.record === null)) return false
         if (legacy !== null && legacy !== undefined) {
           const recovered = Effect.provideService(recoverLegacySmsDraft(found, legacy, current), Vault, vault) catch () => undefined
           if (recovered?.kind === "ready") found = recovered.draft
@@ -614,8 +614,8 @@ effect function stageEdit<R = never>(thread: number, event: DraftEdit, change: P
   })
 }
 
-export effect function writeMessageDraft(thread: number, body: string): boolean!!(Drafts | Composer.Machine) {
-  return try stageEdit(thread, { type: "typeText", empty: body === "" }, { body })
+export effect function writeMessageDraft<R = never>(thread: number, body: string, current: boolean!!R = succeed(true)): boolean!!(Drafts | Composer.Machine | R) {
+  return try stageEdit(thread, { type: "typeText", empty: body === "" }, { body }, current)
 }
 
 export effect function offerMessageDraft<R = never>(thread: number, body: string, current: boolean!!R = succeed(true)): boolean!!(Drafts | Composer.Machine | R) {
@@ -1022,6 +1022,7 @@ export function newDraftHeld(state: Composer.Composer, revision: number): boolea
 }
 
 type NewDraftEdit = Partial<Pick<NewMessageDraft, "recipients" | "body" | "pictures">>
+type NewDraftExpectation = { readonly revision?: number; readonly picking?: boolean; readonly handoff?: NewMessagePrefill }
 
 // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft"
 effect function saveMessageHandoff(handoff: NewMessagePrefill): boolean!!NewMessageHost {
@@ -1034,7 +1035,7 @@ effect function saveMessageHandoff(handoff: NewMessagePrefill): boolean!!NewMess
     store.replace(handoff, undefined)
     return false
   }
-  const saved = try editNewMessage(handoff.visit, { recipients: handoff.address }, undefined, undefined, handoff)
+  const saved = try editNewMessage(handoff.visit, { recipients: handoff.address }, { handoff })
   store.replace(handoff, !saved && (try current) ? { ...handoff, phase: "SaveFailed" } : undefined)
   return saved
 }
@@ -1057,20 +1058,21 @@ export effect function retryMessageHandoff(handoff: NewMessageHandoff): boolean!
 }
 
 /** Put a real edit in the visible New visit, preserving its other fields and retiring any replaced recipient. */
-export effect function editNewMessage(visit: number, edit: NewDraftEdit, expected?: number, picking?: boolean, handoff?: NewMessagePrefill): boolean!!(Messages | Shell | Drafts | Conversations | Composer.Machine) {
+export effect function editNewMessage<R = never>(visit: number, edit: NewDraftEdit, expected: NewDraftExpectation = {}, current: boolean!!R = succeed(true)): boolean!!(Messages | Shell | Drafts | Conversations | Composer.Machine | R) {
   const store = try Drafts
   const messages = try Messages
   const shell = try Shell
   const composer = try Composer.Machine
   return try Semaphore.withPermit(store.newVisits, effect {
+    const { revision, picking, handoff } = expected
     const place = try messages.get()
     const before = try store.newDraft()
     const where = try shell.get()
     if (!showing(where, "Messages") || !holdsNewDraft(place, visit) || before.revision !== place.newDraft.revision
-      || (expected !== undefined && expected !== before.revision)
+      || (revision !== undefined && revision !== before.revision)
       || (picking !== undefined && picking !== place.newDraft.picking)
       || newDraftHeld(try composer.get(), before.revision)) return false
-    if (handoff !== undefined && (where.route !== handoff.route || store.messageHandoff.get() !== handoff || before.recipients !== "")) return false
+    if (!(try current) || (handoff !== undefined && (where.route !== handoff.route || store.messageHandoff.get() !== handoff || before.recipients !== ""))) return false
     const draft = { ...before, ...edit, revision: before.revision + 1 }
     if (draft.recipients.length > 230) return false
     const thread = edit.recipients === undefined ? place.newDraft.recipient : try numberForNew(draft)
@@ -1222,7 +1224,7 @@ export effect function attachNewPictures(visit: number, revision: number, files:
     size += bytes.byteLength
   }
   if (pictures.length > before.pictures.length && (try supported(1, 1))) {
-    try editNewMessage(visit, { pictures }, revision)
+    try editNewMessage(visit, { pictures }, { revision })
   }
 }
 

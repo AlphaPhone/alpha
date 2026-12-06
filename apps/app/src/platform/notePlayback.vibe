@@ -22,7 +22,7 @@ module browser {
         if (connection() !== owner) throw Error("Recording connection changed")
         return { audioId: row.audioId, noteId: row.noteId, durationMs: row.durationMs }
       },
-      async play(audioId: string, noteId: string, offsetMs: number): Promise<boolean> {
+      async play(audioId: string, noteId: string, offsetMs: number, started: () => void): Promise<boolean> {
         halt()
         const ticket = generation
         const owner = connection()
@@ -53,7 +53,9 @@ module browser {
           try {
             player.src = url
             player.currentTime = offsetMs / 1000
-            void player.play().catch(() => finish(false))
+            void player.play().then(() => {
+              if (active === finish && ticket === generation && connection() === owner && !document.hidden && !player.paused) started()
+            }).catch(() => finish(false))
           } catch {
             finish(false)
           }

@@ -206,6 +206,12 @@ sort or filter on the same list after the menu closes and preserves the other
 settings. These local view preferences keep the reminder records intact.
 Clear completed stays in the app.
 
+In the standalone overview, Ask Alpha can fill Search reminders and press
+the visible Clear button. It confirms the search after the current query's
+results draw on the same loaded overview. Clear restores its smart lists.
+The query and matching reminders stay on the phone, with the reminder
+records and schedules intact.
+
 ```quint
 pure def canSelectSmartView(s: Reminders, view: SmartView): bool =
   s.view != Smart({ view: view })
@@ -265,6 +271,19 @@ pure def stepLeavesOverview(before: Reminders, via: str, after: Reminders): bool
 Deleting a custom list either reassigns its items to the default Reminders list
 or cascades and deletes its items; it is refused while an Undo window is held so
 a held item is never orphaned.
+
+In the standalone Reminders app, Ask Alpha can press the current list
+editor's close button while no save is underway. This dismisses the
+unsubmitted draft and returns to the same lists or list view without
+writing. A close request from an earlier editor cannot close its replacement.
+
+In that editor, Ask Alpha can offer **Create list** or **Save list**. The
+owner's review names exactly the new name, color and icon, along with the
+original list during an edit. The approval applies only to the same mounted
+draft while the Reminders view is current. An edit also requires the original
+list's unchanged stored fields. A fresh read with the same fields still
+represents the same list. Ask Alpha waits for the exact write to be confirmed
+before closing the editor and confirming the change on the returned list view.
 
 ```quint
 pure def canCreateList(s: Reminders): bool = not(writing(s)) and s.lists.length() < 32
