@@ -102,6 +102,57 @@ it("draws the selected PDF one page at a time", async () => {
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Closes the exact file details from its Ask Alpha dock (spec/app/files/preview.md, "Story: Look at a file")', async () => {
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const content = "Words in the owner's opened document";
+  world.files.texts["Documents/notes.txt"] = content;
+  const review = textReview(world.notes.owner, "close-file-details", { type: "screen_press", label: "Close details" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+  try {
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Browse storage", exact: true }).click();
+    const listed = page.getByRole("group", { name: "Listed", exact: true });
+    await listed.getByRole("button", { name: "Documents", exact: true }).click();
+    await listed.getByRole("button", { name: "notes.txt", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: "Preview", exact: true });
+    await expect.element(preview.getByText(content, { exact: true })).toBeVisible();
+    const opened = preview.element();
+    const providerCalls = world.files.calls.length;
+    await preview.getByRole("button", { name: "File actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Details", exact: true }).click();
+
+    const details = page.getByRole("dialog", { name: "notes.txt", exact: true });
+    await expect.element(details.getByText("Internal storage › Documents", { exact: true })).toBeVisible();
+    const portal = details.element();
+    const dock = details.getByRole("region", { name: "Ask Alpha", exact: true });
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Close details");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Closing the file details."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-file-details" })]);
+    await expect.element(details).not.toBeInTheDocument();
+    await expect.element(preview.getByText(content, { exact: true })).toBeVisible();
+    expect([portal.isConnected, preview.element() === opened, world.files.calls.slice(providerCalls)]).toEqual([false, true, []]);
+    const screen = world.ask.metadata.at(-1)?.screen;
+    expect(screen).toMatchObject({ view: "files", layer: "File details", controls: [
+      expect.objectContaining({ label: "Close details", role: "button" }),
+    ] });
+    for (const privateValue of ["notes.txt", content, "Internal storage", "Documents", "Message Alpha"]) expect(JSON.stringify(screen)).not.toContain(privateValue);
+  } finally {
+    await closeAll();
+  }
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Fill a folder draft and review Create from its dialog (spec/app/files/index.md, "Story: Change my files")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true };

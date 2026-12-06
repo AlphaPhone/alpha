@@ -7,6 +7,8 @@ export type FilesCardProps = {
   open: boolean;
   /** Withholds the card from screen descriptions, or admits its draft fields while requiring review of its confirm action. */
   screen?: "withheld" | "draft";
+  /** Offers Ask Alpha inside a card of facts with a fixed public label in place of its owner's title. */
+  readOnlyScreen?: { readonly label: string; readonly ref: Ref<HTMLDivElement> };
   /** The standalone draft's scope and the scope that Cancel returns to. */
   thinDraft?: { readonly layer: string; readonly back: string; readonly confirmRef?: Ref<HTMLButtonElement> };
   /** The standalone scope of a card that shows facts. */
@@ -45,15 +47,18 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, screen, thinDraft, thinReadOnlyLayer, thinReadOnlyCancel, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen, readOnlyScreen, thinDraft, thinReadOnlyLayer, thinReadOnlyCancel, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
   const draft = screen === "draft";
   const thin = draft ? thinDraft : undefined;
+  const facts = screen === undefined ? readOnlyScreen : undefined;
   const readOnlyCancel = screen === undefined && thinReadOnlyLayer !== undefined ? thinReadOnlyCancel : undefined;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent withAskAlpha={draft} data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer} data-screen-withheld={screen === "withheld" ? "" : undefined} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
-        <DialogTitle className="mb-1.5 leading-field">{title}</DialogTitle>
-        {message ? <p className="mb-3 text-base leading-chat wrap-anywhere text-muted-foreground">{message}</p> : null}
+      <DialogContent withAskAlpha={draft || facts !== undefined} ref={facts?.ref} aria-label={facts?.label}
+        data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer} data-screen-withheld={screen === "withheld" ? "" : undefined}
+        aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
+        <DialogTitle data-screen-withheld={facts === undefined ? undefined : ""} className="mb-1.5 leading-field">{title}</DialogTitle>
+        {message ? <p data-screen-withheld={facts === undefined ? undefined : ""} className="mb-3 text-base leading-chat wrap-anywhere text-muted-foreground">{message}</p> : null}
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">

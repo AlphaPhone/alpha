@@ -3178,11 +3178,19 @@ describe("Browser hit-test", () => {
     const wire = JSON.stringify([menuOffer, detailsOffer]);
     for (const privateValue of ["notes.txt", "Weekend document", "Internal storage", "Documents"]) expect(wire).not.toContain(privateValue);
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    const staleDetails = detailsOffer?.controls.find(({ label }) => label === "Close details")?.id ?? "";
+    const heldPreview = page.getByText("Weekend document", { exact: true }).element();
+    await details.getByRole("button", { name: "Close details", exact: true }).click();
+    await expect.element(details).not.toBeInTheDocument();
+    await actThin("File actions");
+    await actThin("Details");
+    await expect.element(details).toBeVisible();
+    expect(thinBridge()?.perform(staleDetails)).toBe("refused");
     await actThin("Close details");
     await expect.element(details).not.toBeInTheDocument();
     await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
-    expect(thinOffer()?.layer).toBe("files-preview");
-    expect(library.files.calls.slice(providerCalls)).toEqual([]);
+    expect([thinOffer()?.layer, page.getByText("Weekend document", { exact: true }).element() === heldPreview, library.files.calls.slice(providerCalls)])
+      .toEqual(["files-preview", true, []]);
     await actThin("Rename notes.txt");
     await checkDraft("Rename", "files-rename", "Rename", "revised-notes.txt");
     expect(paths()).toEqual(original);

@@ -25,10 +25,11 @@ headed with the file's name, and each after the first with the name and
 
 The foreground File actions menu in packaged Files reports its fixed
 menu name, including when it offers no controls to Ask Alpha. Ask Alpha
-can open Details for the held file and use Close details to return to
-its preview. The details offer carries the fixed card title and its
-Close details control. The file name, paths and facts in the card stay
-on the phone.
+can open Details for the held file. The owner can also speak to Ask Alpha
+inside the same Details card in the Launcher. Both surfaces describe the
+card as File details and offer Close details. The press confirms once the
+card closes and the same file preview returns. The file name, paths and
+facts in the card stay on the phone.
 
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 

@@ -6,10 +6,10 @@ import { ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FileText, FolderInpu
 import type { Machine as Browser } from "../../gen/app__files.effect.vibe";
 import { previewActionReady, type Files } from "../../gen/app__files.ts";
 import { useMachine as useFiles } from "../../gen/app__files.react.ts";
-import type { Machine } from "../../gen/app__files__preview.effect.vibe";
+import { Machine } from "../../gen/app__files__preview.effect.vibe";
 import { loaded, showing, showsFileFacts, turnTo, usable, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
 import { useMachine } from "../../gen/app__files__preview.react.ts";
-import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
+import { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
 import { useMachine as useRecent } from "../../gen/app__files__recent.react.ts";
 import type { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useInbox } from "../../gen/app__inbox.react.ts";
@@ -18,6 +18,7 @@ import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
 import { changedOn, folderLocation, parentPath, sized, validFileName } from "./entries.vibe";
 import { Handles } from "./handles.vibe";
 import { Opened, emailAccount, pictureFits } from "./preview.vibe";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { isAndroidNative } from "../platform/index.vibe";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
@@ -29,6 +30,8 @@ const actionsPanel = "w-55 min-w-0 rounded-tile p-1.5 ring-1 ring-border shadow-
 const actionRow = "min-h-11 rounded-lg px-3.5 py-2 [&_svg]:size-5";
 const fully = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const linesPerCard = 8;
+
+type DetailsVisit = Pick<PreviewState, "viewer" | "item" | "revision"> & { readonly grant: number };
 
 export interface PreviewProps {
   /** Provides the preview and Recent machines, and what the viewer read, of preview.vibe. */
@@ -71,7 +74,9 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const content = useStore(contentShelf);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const nameButtonRef = useRef<HTMLButtonElement>(null);
-  const [details, setDetails] = useState<{ readonly viewer: number; readonly revision: number }>();
+  const previewRef = useRef<HTMLElement>(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const [details, setDetails] = useState<DetailsVisit>();
   const [rename, setRename] = useState<{ readonly viewer: number; readonly revision: number; readonly name: string }>();
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const playing = state?.playing ?? false;
@@ -84,7 +89,10 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
       node.pause();
     }
   }, [playing, can, send]);
-  const focusOnOpen = useCallback((node: HTMLElement | null) => node?.focus({ preventScroll: true }), []);
+  const focusOnOpen = useCallback((node: HTMLElement | null) => {
+    previewRef.current = node;
+    node?.focus({ preventScroll: true });
+  }, []);
   if (!state || !recent.state || !showing(state) || files?.covered) return null;
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
@@ -109,9 +117,36 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const picture = { type: "useInMessages", fitsPicture: pictureFits(file) } as const;
   const facts = file !== undefined && showsFileFacts(state, file.key, file.revision) ? file : undefined;
   const showDetails = facts !== undefined;
-  const detailsOpen = showDetails && details?.viewer === state.viewer && details.revision === state.revision;
+  const detailsOpen = showDetails && details?.viewer === state.viewer && details.item === state.item
+    && details.revision === state.revision && details.grant === grant;
   const thinDetails = !privateFile && showDetails ? "files-preview-details" : undefined;
   const previewVisit = !privateFile && (showDetails || state.kind === "Pdf") ? JSON.stringify([state.viewer, state.revision]) : undefined;
+  const closeDetails = () => setDetails((visit) => visit === details ? undefined : visit);
+  const readDetailsClose = (button: HTMLButtonElement) => {
+    const portal = detailsRef.current;
+    const preview = previewRef.current;
+    if (!detailsOpen || thinDetails === undefined || details === undefined || facts === undefined || !portal?.contains(button)
+      || !preview?.isConnected || seeScreen(button.ownerDocument)?.root !== portal) return undefined;
+    const sameFile = () => runtime.runSync(Effect.gen(function* () {
+      const current = yield* Machine.use((machine) => machine.get());
+      const recent = yield* RecentMachine.use((machine) => machine.get());
+      const granted = yield* Effect.flatMap(Opened, (opened) => opened.grant(details.grant));
+      return current.viewer === details.viewer && current.item === details.item && current.revision === details.revision
+        && !current.secret && (current.kind !== "Text" || (loaded(current) && contentShelf.get().viewer === current.viewer))
+        && recent.shown.key === details.item && recent.shown.grant === details.grant
+        && Option.getOrUndefined(granted) === facts && showsFileFacts(current, facts.key, facts.revision);
+    }));
+    if (!sameFile()) return undefined;
+    return () => !portal.isConnected && previewRef.current === preview && preview.isConnected
+      && seeScreen(button.ownerDocument)?.root?.contains(preview) === true && sameFile();
+  };
+  const bindDetailsClose = (button: HTMLButtonElement | null) => {
+    if (!button || !detailsOpen || thinDetails === undefined) return;
+    return thinScreenDestination(button, () => {
+      const confirmed = readDetailsClose(button);
+      return confirmed === undefined ? undefined : (anchor) => anchor === previewRef.current && confirmed();
+    }, details, "local-draft");
+  };
   const pdfDrawing = mine && state.kind === "Pdf" && state.drawing.status === "Loaded" && content.page !== undefined
     ? { image: content.page, mark: pdfPageMark(state) } : undefined;
   const offeredPdf = privateFile ? undefined : pdfDrawing;
@@ -186,7 +221,8 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
                 {openElsewhere && <MenuItem className={actionRow} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{isAndroidNative() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
                 {showRename && !renameTitle && <MenuItem className={actionRow} data-alpha-thin-control="files-rename" onSelect={startRename}><Pencil />Rename</MenuItem>}
                 {forget && <MenuItem className={actionRow} onSelect={() => tell({ type: "forget" })}><X />Forget</MenuItem>}
-                {showDetails && <MenuItem className={actionRow} data-alpha-thin-control={thinDetails} onSelect={() => setDetails({ viewer: state.viewer, revision: state.revision })}><Info />Details</MenuItem>}
+                {showDetails && <MenuItem className={actionRow} data-alpha-thin-control={thinDetails}
+                  onSelect={() => setDetails({ viewer: state.viewer, item: state.item, revision: state.revision, grant })}><Info />Details</MenuItem>}
                 {owner(trash) && <MenuItem className={actionRow} onSelect={() => tell(trash)}><Trash2 />Delete</MenuItem>}
               </MenuContent>
             </Menu>
@@ -252,14 +288,22 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             />
           </form>
         </FilesCard>
-        <FilesCard screen={privateFile ? "withheld" : undefined} open={detailsOpen} thinReadOnlyLayer={thinDetails} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
-          <dl aria-label="File details" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
+        <FilesCard screen={privateFile ? "withheld" : undefined} open={detailsOpen} thinReadOnlyLayer={thinDetails}
+          readOnlyScreen={thinDetails === undefined ? undefined : { label: "File details", ref: detailsRef }}
+          onOpenChange={(open) => { if (!open) closeDetails(); }} title={name}>
+          <dl aria-label="File details" data-screen-withheld="" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
             <dt className="text-muted-foreground">Type</dt><dd className="wrap-anywhere">{kind}</dd>
             {bytes !== undefined && <><dt className="text-muted-foreground">Size</dt><dd className="wrap-anywhere">{bytes >= 1024 ? `${sized(bytes)} (${bytes.toLocaleString()} bytes)` : sized(bytes)}</dd></>}
             {modified !== undefined && <><dt className="text-muted-foreground">Modified</dt><dd className="wrap-anywhere"><time dateTime={modified.toISOString()}>{fully.format(modified)}</time></dd></>}
             {location !== undefined && <><dt className="text-muted-foreground">Location</dt><dd className="wrap-anywhere">{location}</dd></>}
           </dl>
-          <div className="mt-4.5 flex justify-end"><button type="button" aria-label="Close details" data-alpha-thin-control={thinDetails === undefined ? undefined : "files-preview"} className={filesCardCancel} onClick={() => setDetails(undefined)}>Close</button></div>
+          <div className="mt-4.5 flex justify-end"><button ref={bindDetailsClose} type="button" aria-label="Close details"
+            data-alpha-thin-control={thinDetails === undefined ? undefined : "files-preview"} data-screen-press-receipt={thinDetails === undefined ? undefined : ""}
+            className={filesCardCancel} onClick={(event) => {
+              const button = event.currentTarget;
+              reportScreenPress(button, Promise.resolve(readDetailsClose(button) ?? false));
+              closeDetails();
+            }}>Close</button></div>
         </FilesCard>
     </section>
   );
