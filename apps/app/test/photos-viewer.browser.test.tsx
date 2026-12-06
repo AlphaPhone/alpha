@@ -453,7 +453,9 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
       .toEqual([current.tab, current.album, current.library.ticket, current.rows, reads, [], originals]);
   };
   await selectionRoundTrip("Camera.jpg");
-  await page.getByRole("tab", { name: "Albums", exact: true }).click();
+  const libraryControls = offer()?.controls.map(({ label, role, id: handle }) => [label, role, handle !== undefined]);
+  expect(libraryControls).toEqual([["Photos tools", "button", true], ["Library", "tab", false], ["Albums", "tab", true]]);
+  await pressOffered("Albums");
   const album = page.getByRole("button", { name: "Outdoor walks", exact: true });
   await expect.element(album).toBeVisible();
   await album.click();

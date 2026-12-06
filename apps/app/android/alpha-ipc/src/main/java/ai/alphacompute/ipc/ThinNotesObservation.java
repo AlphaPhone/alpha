@@ -102,7 +102,8 @@ public final class ThinNotesObservation {
             boolean photoAlbum = "photos-album-grid".equals(layer);
             boolean photoAlbumTools = "photos-albums-tools".equals(layer);
             boolean photoNewAlbum = "photos-new-album".equals(layer);
-            boolean photoLibrary = "photos-sections".equals(layer) || "photos-library-grid".equals(layer);
+            boolean photoSections = "photos-sections".equals(layer);
+            boolean photoLibrary = "photos-library-grid".equals(layer);
             boolean photoSelectionTools = "photos-selection-tools".equals(layer);
             boolean photoSelection = "photos-selection".equals(layer);
             boolean photoCrop = "photos-crop".equals(layer);
@@ -130,6 +131,7 @@ public final class ThinNotesObservation {
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
+            if (photoSections && (!photos || controls.length() > 3)) return null;
             if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection) && (!photos || controls.length() != 1)) return null;
             if (photoNewAlbum && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
@@ -202,11 +204,14 @@ public final class ThinNotesObservation {
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
+                boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
+                boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
-                    || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
-                    || (photoAlbum && (id == null || !"button".equals(role) || !("Back to albums".equals(label) || "Photos tools".equals(label))))
-                    || (photoLibrary && (id == null || !"button".equals(role) || !"Photos tools".equals(label)))
+                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
+                    || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (photoSections && !(photoTools || photoTab))
+                    || (photoLibrary && !photoTools)
                     || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
                     || (photoSelection && (id == null || !"button".equals(role) || !"Cancel selection".equals(label)))
                     || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))
