@@ -170,6 +170,11 @@ pure def alwaysTheTranscriptIsAPrefixOfTheAudio(v: VoiceNote): bool =
 
 ### The owner reads the new transcript, and adding it writes it to the note only as it was shown
 
+On a saved idle voice note with transcript text already waiting, Ask Alpha
+can press Review transcript and then Cancel in that same sheet. The sheet
+shares its fixed title and Cancel label. The transcript and Add to note stay
+with the owner, and closing the sheet retains the unadded transcript.
+
 ```quint
 pure def canShowTranscript(v: VoiceNote, by: Actor): bool =
   by == Owner and v.showing and v.heard > v.added and not(v.review.showing) and not(busy(v))

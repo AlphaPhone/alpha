@@ -288,7 +288,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await close();
 });
 
-// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"; spec/app/notes/voice.md, "Story: Share the text of a saved voice note"
+// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"; spec/app/notes/voice.md, "Story: Share the text of a saved voice note"; spec/app/notes/voice.md, "Story: Read and use the transcript"
 it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -298,6 +298,18 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   world.notes.notes = world.notes.notes.map((item) => item.id === noteId && item.format !== undefined
     ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId } } }
     : item);
+  const reviewClip = { noteId: "held-transcript-note", audioId: "held-transcript-audio", durationMs: 5_000, title: "Private field recording" };
+  const transcriptWords = "The private meeting moves to Thursday.";
+  const transcribedWindows: number[] = [];
+  world.notes.notes.unshift(note(reviewClip.noteId, reviewClip.title, "", world.now, {
+    kind: "voice", data: { audioId: reviewClip.audioId, durationMs: reviewClip.durationMs, segments: [{ durationMs: reviewClip.durationMs }] },
+  }));
+  world.notes.audio.set(reviewClip.audioId, { noteId: reviewClip.noteId, durationMs: reviewClip.durationMs });
+  world.voice.noteTranscription = ({ noteId, recordingId, offsetMs }) => {
+    expect({ noteId, recordingId }).toEqual({ noteId: reviewClip.noteId, recordingId: reviewClip.audioId });
+    transcribedWindows.push(offsetMs);
+    return Promise.resolve(transcriptWords);
+  };
   const openPage = vi.spyOn(window, "open").mockReturnValue(null);
   onTestFinished(() => openPage.mockRestore());
   const mutations: string[] = [];
@@ -541,6 +553,52 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   expect(world.notes.playing).toBeUndefined();
   expect(openPage).not.toHaveBeenCalled();
   expect(mutations).toEqual([]);
+  await page.getByRole("button", { name: `Open ${reviewClip.title}`, exact: true }).click();
+  const generateTranscript = page.getByRole("button", { name: "Generate transcript", exact: true });
+  await expect.element(generateTranscript).toBeEnabled();
+  await generateTranscript.click();
+  const reviewTranscript = page.getByRole("button", { name: "Review transcript", exact: true });
+  await expect.element(reviewTranscript).toBeEnabled();
+  expect(transcribedWindows).toEqual([0]);
+  const findReviewControl = (label: string) => read()?.offer?.controls.find((control) => control.label === label);
+  const priorOpen = findReviewControl("Review transcript");
+  expect(priorOpen).toMatchObject({ role: "button", id: expect.any(String) });
+  const retainedPane = page.getByRole("region", { name: reviewClip.title, exact: true }).element();
+  const paneMore = page.getByRole("button", { name: "More", exact: true }).element();
+  const transcriptDialog = page.getByRole("dialog", { name: "Review transcript", exact: true });
+  const cancelReview = transcriptDialog.getByRole("button", { name: "Cancel", exact: true });
+  const revisionBefore = world.notes.revision;
+  await reviewTranscript.click();
+  await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
+  const priorDialog = transcriptDialog.element();
+  expect(host.alphaThinScreen?.perform(priorOpen?.id ?? "")).toBe("refused");
+  const priorCancel = findReviewControl("Cancel");
+  expect(priorCancel).toMatchObject({ role: "button", id: expect.any(String) });
+  await cancelReview.click();
+  await expect.element(transcriptDialog).not.toBeInTheDocument();
+  await expect.element(reviewTranscript).toBeEnabled();
+  await pressNamed("Review transcript");
+  await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
+  expect(transcriptDialog.element()).not.toBe(priorDialog);
+  await expect.element(transcriptDialog.getByRole("button", { name: "Add to note", exact: true })).toBeEnabled();
+  expect(host.alphaThinScreen?.perform(priorCancel?.id ?? "")).toBe("refused");
+  expect(read()?.offer).toMatchObject({ layer: "notes-voice-transcript-review", controls: [
+    { id: expect.any(String), role: "button", label: "Cancel" },
+  ] });
+  const actualReview = seeScreen(document);
+  expect(JSON.stringify(actualReview && describeScreen(actualReview, "notes", 1))).not.toContain(transcriptWords);
+  expect(JSON.stringify(read())).not.toMatch(/private meeting|Private field recording|Add to note|held-transcript/u);
+  await pressNamed("Cancel");
+  await expect.element(transcriptDialog).not.toBeInTheDocument();
+  await expect.element(reviewTranscript).toBeEnabled();
+  expect(page.getByRole("region", { name: reviewClip.title, exact: true }).element()).toBe(retainedPane);
+  expect(page.getByRole("button", { name: "More", exact: true }).element()).toBe(paneMore);
+  expect(read()?.offer?.layer).toBe("notes-voice-note");
+  await pressNamed("Review transcript");
+  await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
+  await pressNamed("Cancel");
+  expect({ revision: world.notes.revision, mutations, transcribedWindows, playing: world.notes.playing, copied: world.settings.copied })
+    .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0], playing: undefined, copied: [] });
   await close();
 });
 

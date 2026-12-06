@@ -2181,6 +2181,25 @@ public final class AlphaSuitePolicyTest {
         var complete = ThinNotesObservation.offer(notes, fullDetail);
         assertNotNull(complete);
         assertEquals(3, complete.controls().size());
+        String reviewOpener = playButton.replace("Play recording", "Review transcript").replace("b63c7", "b63c8");
+        var staged = ThinNotesObservation.offer(notes, fullDetail.replace(playButton, playButton + "," + reviewOpener));
+        assertNotNull(staged);
+        assertEquals(List.of("Back to notes", "More", "Play recording", "Review transcript"),
+            staged.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(reviewOpener)));
+        assertNull(ThinNotesObservation.offer(notes, detail.formatted(reviewOpener)));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, fullDetail.replace(playButton, playButton + "," + reviewOpener)));
+        String reviewShape = shape.replace("notes-voice-playback", "notes-voice-transcript-review");
+        String closeReview = playButton.replace("Play recording", "Cancel");
+        var review = ThinNotesObservation.offer(notes, reviewShape.formatted(closeReview));
+        assertNotNull(review);
+        assertEquals("Review transcript", review.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Cancel", null, false)), review.controls());
+        assertNull(ThinNotesObservation.offer(notes, reviewShape.formatted(closeReview.replace("Cancel", "Add to note"))));
+        assertNull(ThinNotesObservation.offer(notes, reviewShape.formatted(closeReview.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(notes, reviewShape.formatted(closeReview + "," + reviewOpener)));
+        assertNull(ThinNotesObservation.offer(notes, reviewShape.formatted("")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, reviewShape.formatted(closeReview)));
         assertNotNull(ThinNotesObservation.offer(notes, fullDetail.replace("," + playButton, "")));
         assertNull(ThinNotesObservation.offer(notes, detail.formatted(playButton
             + ",{\"role\":\"button\",\"label\":\"More\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}")));

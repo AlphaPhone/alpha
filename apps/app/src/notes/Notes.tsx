@@ -62,6 +62,7 @@ const checklistDraftLayer = "notes-checklist-draft";
 const shareLayer = "notes-share";
 const voicePlaybackLayer = "notes-voice-playback";
 const voiceNoteLayer = "notes-voice-note";
+const voiceTranscriptLayer = "notes-voice-transcript-review";
 const noteActionsTitle = "Note actions";
 const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
 
@@ -839,6 +840,8 @@ function VoiceNote(props: NoteDetailProps) {
   const review = runtime.runSync(VoiceReview);
   const staged = useSyncExternalStore(review.subscribe, review.snapshot, review.snapshot);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const reviewButtonRef = useRef<HTMLButtonElement>(null);
   const state = voice.state;
   const note = state?.showing ? collection.noteByNumber.get(state.note) : undefined;
   const audioId = note === undefined ? "" : audioIdOf(note);
@@ -865,8 +868,9 @@ function VoiceNote(props: NoteDetailProps) {
   const current = state.revision === collection.version;
   const close = voice.can(back, "Owner") ? () => void voice.send(back, From.owner) : undefined;
   const readVoice = () => runtime.runSync(VoiceMachine.use((current) => current.get()));
-  const quietVoice = (live: VoiceNoteState) => live.listen.status !== "Loading" && live.writing.outcome !== "Sent"
-    && live.handoff.status !== "Loading" && !live.review.showing;
+  const settledVoice = (live: VoiceNoteState) => live.listen.status !== "Loading" && live.writing.outcome !== "Sent"
+    && live.handoff.status !== "Loading";
+  const quietVoice = (live: VoiceNoteState) => settledVoice(live) && !live.review.showing;
   const ordinary = state.owner > 0 && note !== undefined && current && quietVoice(state);
   const quiet = ordinary && !state.sharing;
   const thin = close && quiet && state.play.status === "Idle"
@@ -904,6 +908,52 @@ function VoiceNote(props: NoteDetailProps) {
   const sameClip = (live: VoiceNoteState) => live.showing && live.owner === state.owner && live.note === state.note
     && live.opened === state.opened && live.revision === state.revision
     && runtime.runSync(NoteContent).snapshot().collection === collection;
+  const samePending = (live: VoiceNoteState) => sameClip(live) && pending !== undefined && review.match(live) === pending
+    && live.heard === state.heard && live.added === state.added && live.listen === state.listen && live.writing === state.writing
+    && live.handoff === state.handoff && live.play === state.play && !live.sharing && !live.halting && !live.unconfirmed;
+  const transcriptVisit = props.captureNotesReturn !== undefined && pending !== undefined && current && note !== undefined
+    && state.owner > 0 && state.play.status === "Idle" && settledVoice(state) && !state.sharing && !state.halting && !state.unconfirmed;
+  const canShowReview = pending !== undefined && voice.can(showTranscript, "Owner");
+  const openReview = transcriptVisit && canShowReview;
+  const shownReview = transcriptVisit && state.review.showing && state.review.shown === state.review.revision && voice.can(back, "Owner");
+  const bindTranscriptReview = (button: HTMLButtonElement | null) => {
+    reviewButtonRef.current = button;
+    if (!button || !openReview) return;
+    const cleanup = thinScreenDestination(button, () => {
+      const pane = button.closest(`[data-alpha-thin-layer="${voiceNoteLayer}"]`);
+      const before = readVoice();
+      if (!pane || transcriptRef.current !== null || before !== state || !samePending(before) || before.review.showing) return undefined;
+      return (anchor) => {
+        const after = readVoice();
+        return pane.isConnected && anchor === transcriptRef.current && anchor.getAttribute("data-state") === "open"
+          && anchor.querySelector(`button[data-alpha-thin-control="${voiceNoteLayer}"]`) !== null
+          && after.review.showing && after.review.revision === before.review.revision
+          && after.review.shown === before.review.revision && samePending(after);
+      };
+    }, state);
+    return () => {
+      cleanup();
+      if (reviewButtonRef.current === button) reviewButtonRef.current = null;
+    };
+  };
+  const bindDismissTranscript = (button: HTMLButtonElement | null) => {
+    if (!button || !shownReview) return;
+    return thinScreenDestination(button, () => {
+      const dialog = transcriptRef.current;
+      const trigger = moreRef.current;
+      const pane = trigger?.closest("section");
+      const before = readVoice();
+      if (!dialog?.contains(button) || dialog.getAttribute("data-state") !== "open" || !pane || !trigger || before !== state
+        || !before.review.showing || before.review.shown !== before.review.revision || !samePending(before)) return undefined;
+      return (anchor) => {
+        const after = readVoice();
+        const opener = reviewButtonRef.current;
+        return !dialog.isConnected && transcriptRef.current === null && anchor === pane && moreRef.current === trigger && pane.contains(trigger)
+          && opener !== null && pane.contains(opener) && !opener.disabled && samePending(after)
+          && !after.review.showing && after.review.revision === before.review.revision;
+      };
+    }, state);
+  };
   const restingLayer = canPlay || (close && state.play.status === "Idle") ? voiceNoteLayer : undefined;
   const shareReturnLayer = props.captureNotesReturn !== undefined && ordinary && !state.unconfirmed && voice.can(closeShare, "Owner")
     ? (canStop ? voicePlaybackLayer : restingLayer) : undefined;
@@ -1012,22 +1062,28 @@ function VoiceNote(props: NoteDetailProps) {
       </div>}
       {state.deaf && <Alert variant="warn" className="mt-4">Transcription failed</Alert>}
       {canRetry && <Button className="mt-4" variant="secondary" onClick={() => generate(true)}>Try again</Button>}
-      {pending !== undefined && voice.can(showTranscript, "Owner") && <Button className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, From.owner)}>Review transcript</Button>}
+      {canShowReview && <Button ref={bindTranscriptReview} data-alpha-thin-control={openReview ? voiceTranscriptLayer : undefined}
+        className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, From.owner)}>Review transcript</Button>}
       {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
       {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Pin unconfirmed" : "Transcript unconfirmed"}</Alert>}
       {state.play.status === "Failed" && <Alert variant="warn" className="mt-4">Playback failed</Alert>}
       {state.unconfirmed && <Alert variant="warn" className="mt-4">Couldn't stop playback</Alert>}
       <Sheet open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, From.owner); }}>
         <SheetContent
-          data-screen-withheld=""
+          ref={transcriptRef}
+          data-screen-withheld={shownReview ? undefined : ""}
+          data-alpha-thin-layer={shownReview ? voiceTranscriptLayer : undefined}
+          data-alpha-thin-describe={shownReview ? "" : undefined}
           title="Review transcript"
-          description="Check the generated transcript before adding it to this note."
+          description={<span data-screen-withheld="">Check the generated transcript before adding it to this note.</span>}
           actions={<>
-            {voice.can(back, "Owner") && <Button variant="secondary" size="lg" onClick={() => void voice.send(back, From.owner)}>Cancel</Button>}
-            {voice.can(addTranscript, "Owner") && <Button size="lg" onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
+            {voice.can(back, "Owner") && <Button ref={shownReview ? bindDismissTranscript : undefined}
+              data-alpha-thin-control={shownReview ? voiceNoteLayer : undefined} variant="secondary" size="lg"
+              onClick={() => void voice.send(back, From.owner)}>Cancel</Button>}
+            {voice.can(addTranscript, "Owner") && <Button data-screen-withheld="" size="lg" onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
           </>}
         >
-          <div className="space-y-2 text-base leading-relaxed whitespace-pre-wrap text-foreground">
+          <div data-screen-withheld="" className="space-y-2 text-base leading-relaxed whitespace-pre-wrap text-foreground">
             {pending?.lines.map((line) => <p key={`${line.at}:${line.t}`}>{line.t}</p>)}
           </div>
         </SheetContent>
