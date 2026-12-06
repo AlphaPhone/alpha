@@ -1,9 +1,10 @@
 // spec/app/maps/index.md, "Story: Move between the screen's modes"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/maps/index.md, "Story: Look at a place"; spec/app/maps/index.md, "Story: Get directions"; spec/app/maps/index.md, "Story: Navigate"; spec/app/maps/index.md, "Story: Use my location"; spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/maps/credits.md, "Story: See the map for what I am looking at"
 import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, type MapViewProps, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
 import { type CSSProperties, type PointerEvent, type ReactNode, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
+import { mapsCreditsLayer, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
@@ -461,9 +462,23 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   ].filter(Boolean);
   const compactSignInCard = signedOut && !disclosing && said.length === 1 && statusActions.length === 1;
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;
-  const thinCredits = standalone && infoShown && ordinaryBrowse(state) && info.drawn
+  const screenCredits = infoShown && ordinaryBrowse(state) && info.drawn
     && info.plane === state.link.plane && state.link.surface === "Drawn";
-  const creditsLayer = thinCredits && info.infoOpen ? "maps-credits" : undefined;
+  const creditsLayer = screenCredits && info.infoOpen ? mapsCreditsLayer : undefined;
+  const thinCredits = standalone && screenCredits;
+  const launcherCredits = !standalone && screenCredits;
+  const toggleCredits = (button: HTMLButtonElement) => {
+    const open = info.infoOpen;
+    const destination = launcherCredits ? mapCreditsDestination(button, runtime, mapSurfaceVisit(state), open) : undefined;
+    const moved = credits.send({ type: open ? "closeInfo" : "openInfo" });
+    if (!launcherCredits) { void moved; return; }
+    reportScreenPress(button, moved.then((result) => destination !== undefined && Exit.isSuccess(result) && (() => {
+      const screen = seeScreen(button.ownerDocument);
+      if (screen?.root === undefined) return false;
+      const anchor = open ? screen.root.querySelector('[data-alpha-thin-layer="maps-browse"]') : screen.root;
+      return anchor !== null && destination(anchor);
+    })));
+  };
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
     <section aria-label="Maps" data-alpha-thin-layer={directionsOnScreen ? "maps-directions" : !disclosing ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined}
@@ -580,9 +595,10 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
               className="pointer-events-auto relative -order-1 shrink-0">
               <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
                 aria-controls={info.infoOpen ? creditsPanel : undefined}
-                data-alpha-thin-control={thinCredits ? info.infoOpen ? "maps-browse" : "maps-credits" : undefined}
+                data-alpha-thin-control={thinCredits ? info.infoOpen ? "maps-browse" : mapsCreditsLayer : undefined}
+                data-screen-press-receipt={launcherCredits ? "" : undefined}
                 ref={thinCredits ? (button) => bindMapCredits(button, runtime, state, info.infoOpen) : undefined}
-                onClick={() => void credits.send({ type: info.infoOpen ? "closeInfo" : "openInfo" })}><Info className="size-5" /></MapsRoundButton>
+                onClick={(event) => toggleCredits(event.currentTarget)}><Info className="size-5" /></MapsRoundButton>
               {info.infoOpen && (
                 <div id={creditsPanel} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
                   className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
@@ -661,26 +677,28 @@ const searchVisit = (state: State) => JSON.stringify([state.link.account, state.
 function bindMapCredits(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State, open: boolean) {
   if (button === null) return undefined;
   const visit = mapSurfaceVisit(state);
-  return thinScreenDestination(button, () => {
-    const root = button.closest("[data-alpha-thin-layer='maps-browse']");
-    const holder = button.parentElement;
-    const canvas = root?.querySelector("canvas.maplibregl-canvas");
-    if (!root || !holder || !canvas) return undefined;
-    const panel = () => holder.querySelector("[role='dialog'][aria-label='Map credits']");
-    const before = panel();
-    const current = (shown: boolean) => {
-      const [map, credits] = readMapScreen(runtime);
-      const body = panel();
-      return ordinaryBrowse(map) && mapSurfaceVisit(map) === visit && map.link.surface === "Drawn"
-        && credits.drawn && credits.plane === map.link.plane && credits.infoOpen === shown
-        && button.getAttribute("aria-expanded") === String(shown) && (shown
-          ? body !== null && button.getAttribute("aria-controls") === body.id
-          : body === null && !button.hasAttribute("aria-controls"));
-    };
-    if (!current(open)) return undefined;
-    return (anchor) => root.contains(canvas) && holder.contains(button) && current(!open)
-      && (open ? anchor === root && !before?.isConnected : anchor === holder && (panel()?.getClientRects().length ?? 0) > 0);
-  }, `${visit}/${open}`);
+  return thinScreenDestination(button, () => mapCreditsDestination(button, runtime, visit, open), `${visit}/${open}`);
+}
+
+function mapCreditsDestination(button: HTMLButtonElement, runtime: MapsRuntime, visit: string, open: boolean) {
+  const root = button.closest("[data-alpha-thin-layer='maps-browse']");
+  const holder = button.parentElement;
+  const canvas = root?.querySelector("canvas.maplibregl-canvas");
+  if (!root || !holder || !canvas) return undefined;
+  const panel = () => holder.querySelector("[role='dialog'][aria-label='Map credits']");
+  const before = panel();
+  const current = (shown: boolean) => {
+    const [map, credits] = readMapScreen(runtime);
+    const body = panel();
+    return ordinaryBrowse(map) && mapSurfaceVisit(map) === visit && map.link.surface === "Drawn"
+      && credits.drawn && credits.plane === map.link.plane && credits.infoOpen === shown
+      && button.getAttribute("aria-expanded") === String(shown) && (shown
+        ? body !== null && button.getAttribute("aria-controls") === body.id
+        : body === null && !button.hasAttribute("aria-controls"));
+  };
+  if (!current(open)) return undefined;
+  return (anchor: Element) => root.contains(canvas) && holder.contains(button) && current(!open)
+    && (open ? anchor === root && !before?.isConnected : anchor === holder && (panel()?.getClientRects().length ?? 0) > 0);
 }
 
 function bindClearSearch(button: HTMLButtonElement | null, runtime: Shown<ScreenMachine | CreditsMachine | Atlas | Resident>["runtime"], state: State, typed: string) {

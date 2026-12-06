@@ -5067,6 +5067,90 @@ describe("Browser hit-test", () => {
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);
 
+  it('Works Launcher Map credits (spec/app/maps/credits.md, "Story: See the map for what I am looking at")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const operation = { type: "screen_press", label: "Map credits" } as const;
+    const review = textReview(world.notes.owner, "launcher-map-credits-unused", operation);
+    world.telephony.textReview = review;
+    const fetchFromPage = window.fetch;
+    window.fetch = (input, init) => (input instanceof Request ? input.url : String(input)) === "https://tiles.openfreemap.org/styles/bright"
+      ? Promise.resolve(Response.json({ version: 8, sources: {}, layers: [{ id: "land", type: "background", paint: { "background-color": "#cbe0c0" } }] }))
+      : fetchFromPage.call(window, input, init);
+    try {
+      const { alpha } = await open(world, only("home", "assistant", "notice", "view:Maps"));
+      await coverLifted(alpha);
+      await setAskFirst(alpha, false);
+      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Maps" })));
+      const map = page.getByRole("application", { name: "Map", exact: true });
+      const credits = page.getByRole("button", { name: "Map credits", exact: true });
+      const panel = page.getByRole("dialog", { name: "Map credits", exact: true });
+      await expect.element(credits).toBeEnabled();
+      const drawn = map.element();
+      const canvas = drawn.querySelector("canvas.maplibregl-canvas");
+      expect(canvas).toBeInstanceOf(HTMLCanvasElement);
+      const trigger = credits.element();
+      await credits.click();
+      await expect.element(panel).toBeVisible();
+      await expect.element(panel.getByText("Routes share selected points", { exact: true })).toBeVisible();
+      const original = panel.element();
+      const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+      await ask.getByRole("button", { name: "Open conversation" }).click();
+      const composer = ask.getByRole("textbox", { name: "Message Alpha", exact: true });
+      world.ask.metadata = [];
+      const request = async (id: string) => {
+        world.ask.nextReplyChunks = ["Working the credits on this map."];
+        world.ask.nextActions = () => { alsoPending(review, id, operation, lastOwnerTurn(world).messageId); return [directProposal(id)]; };
+        await composer.fill("Press Map credits");
+        await ask.getByRole("button", { name: "Send", exact: true }).click();
+      };
+      const mapActivity = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
+      const activity = mapActivity();
+      await request("launcher-map-credits-close");
+      await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", layer: "maps-credits", text: "Map credits",
+        controls: [{ role: "button", label: "Map credits" }] } });
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/receive searches and route points|Routes share selected points/u);
+      await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" })]);
+      expect(original.isConnected).toBe(false);
+      await expect.element(credits).toHaveAttribute("aria-expanded", "false");
+      await request("launcher-map-credits-open");
+      await deviceReceipts(alpha, review).toEqual([
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" }),
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-open" }),
+      ]);
+      await expect.element(panel).toBeVisible();
+      expect(panel.element()).not.toBe(original);
+      const held = Promise.withResolvers<void>();
+      const previousReads = review.pendingReads;
+      review.proposalsGate = held.promise;
+      let replacement: Element | undefined;
+      try {
+        await request("launcher-map-credits-retired");
+        await expect.poll(() => review.pendingReads).toBeGreaterThan(previousReads);
+        const retired = panel.element();
+        await userEvent.keyboard("{Escape}");
+        await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+        expect(panel.element()).toBe(retired);
+        await credits.click();
+        await expect.element(panel).not.toBeInTheDocument();
+        await credits.click();
+        await expect.element(panel).toBeVisible();
+        replacement = panel.element();
+        expect(replacement).not.toBe(retired);
+      } finally {
+        review.proposalsGate = undefined;
+        held.resolve();
+      }
+      await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+      expect(review.claims).not.toContain("launcher-map-credits-retired");
+      expect(panel.element()).toBe(replacement);
+      expect([map.element(), drawn.querySelector("canvas.maplibregl-canvas"), credits.element(), mapActivity()]).toEqual([drawn, canvas, trigger, activity]);
+    } finally {
+      window.fetch = fetchFromPage;
+    }
+  }, 30_000);
+
   it('Maps credits (spec/app/maps/credits.md, "Story: See the map for what I am looking at")', async () => {
     // spec/app/maps/connection.md, "Story: See the map"
     await page.viewport(390, 844);

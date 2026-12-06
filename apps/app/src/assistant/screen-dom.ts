@@ -21,6 +21,7 @@ export interface SeenScreen {
 
 export const walletSectionsLayer = "wallet-sections";
 export const walletPassDraftLayer = "wallet-add-pass";
+export const mapsCreditsLayer = "maps-credits";
 const contactsCardLayer = "contacts-detail";
 const walletTabLabels = ["Crypto", "Passes & Cards"] as const;
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
@@ -427,6 +428,17 @@ function contactsCardScreen(card: Element): SeenScreen {
   return { root: card, layer: contactsCardLayer, controls, text: "Contact details" };
 }
 
+function mapsCreditsScreen(holder: Element): SeenScreen {
+  const [button, second] = holder.querySelectorAll('button[aria-label="Map credits"][aria-expanded="true"]');
+  const panel = holder.querySelector('[role="dialog"][aria-label="Map credits"]');
+  if (holder.closest(`${away},${withheld}`) !== null || !button || second || !panel || !rendered(panel)
+    || panel.id === "" || button.getAttribute("aria-controls") !== panel.id) return { controls: [], text: "" };
+  const back = controlOf(button, visibleSurface(holder));
+  const controls = back?.near && back.control.role === "button" && back.control.label === "Map credits"
+    && back.control.value === undefined && back.control.consequence === undefined && !back.control.disabled && !isScreenTargetProtected(back.element) ? [back] : [];
+  return { root: holder, layer: mapsCreditsLayer, controls, text: "Map credits" };
+}
+
 /** What the view in front of `doc` draws now, or nothing while no page is mounted or the view is withheld: no control and no text while a withheld layer, such as a review, stands in front or the page lies covered with no layer over it. @throws {never} */
 export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
@@ -438,6 +450,8 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
   if (contact !== null) return contactsCardScreen(contact);
+  const credits = front === undefined ? page.querySelector(`[data-alpha-thin-layer="${mapsCreditsLayer}"]`) : null;
+  if (credits !== null) return mapsCreditsScreen(credits);
   const root = front ?? page;
   const rawControls: SeenControl[] = [];
   const reading: Reading = { controls: rawControls, lines: [], line: "", left: elementsMost };
