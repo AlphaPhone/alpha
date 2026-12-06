@@ -220,6 +220,10 @@ Core attempted a press. A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
 press. The menu stayed closed.
+With signed Core from `46b6267493` and Notes from `75dd54d4c5`, two updates
+changed neighboring Notes controls while the original offer was outstanding.
+Ask Alpha pressed the same **Notes options** button about 40 seconds after
+reading it. The menu opened, and Core confirmed the press.
 With Core and Photos from `d7b506`, Ask Alpha opened **Albums** and
 then described the owner-opened **Photos tools** menu, naming **New album**.
 **Press New album** opened a blank draft and **Fill Album name with Alpha
