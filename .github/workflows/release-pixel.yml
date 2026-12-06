@@ -215,6 +215,9 @@ jobs:
       ALPHA_OS_RELEASE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART1_B64 }}
       ALPHA_OS_RELEASE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART2_B64 }}
       ALPHA_OS_RELEASE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PASSPHRASE }}
+      ALPHA_OS_MODULE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART1_B64 }}
+      ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 }}
+      ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE }}
     with:
       source: ${{ needs.admit.outputs.source }}
       attempt: ${{ needs.admit.outputs.attempt }}

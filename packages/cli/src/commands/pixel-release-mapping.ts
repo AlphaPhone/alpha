@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 
+import keyManifest from "../../../../apps/app/aosp/signing/alpha-key-manifest.json" with { type: "json" };
+
 export type PixelReleaseMapping = {
   readonly keyMap: Readonly<Record<string, string>>;
   readonly apexKeys: Readonly<Record<string, { readonly container: string; readonly payload: string }>>;
@@ -18,9 +20,16 @@ const developmentKeys = {
   bluetooth: "bluetooth",
   nfc: "nfc",
 };
-const sourceKeys = new Map(["build/make/target/product/security", "build/target/product/security"].flatMap((directory) =>
-  Object.entries(developmentKeys).map(([source, key]) => [`${directory}/${source}`, key]),
+const sourceKeys = new Map<string, string>(["build/make/target/product/security", "build/target/product/security"].flatMap((directory) =>
+  Object.entries(developmentKeys).map(([source, key]): [string, string] => [`${directory}/${source}`, key]),
 ));
+const enrolledSources = keyManifest.keys.flatMap((key) =>
+  (key.apkSources ?? []).map((input) => ({ ...input, key: key.name })));
+const moduleSources = new Map(enrolledSources.flatMap((input) =>
+  "apk" in input && typeof input.apk === "string" ? [[input.apk, input.source] as const] : []));
+const pinnedSources = new Set(enrolledSources.map((input) => input.source));
+if (pinnedSources.size !== enrolledSources.length) throw new Error("A Pixel source certificate has multiple signing roles");
+for (const { source, key } of enrolledSources) sourceKeys.set(source, key);
 const apexReleaseKeys = { container: "apex", payload: "apex_payload" };
 const signingPathCharacters = /^[A-Za-z0-9._+/-]+$/;
 const archivePathCharacters = /^[A-Za-z0-9._+@[\]/-]+$/;
@@ -58,6 +67,8 @@ function ordered<T>(entries: Iterable<readonly [string, T]>): Record<string, T> 
 
 function apkKey(name: string, row: Readonly<Record<string, string>>) {
   const { certificate, private_key: privateKey } = row;
+  const moduleSource = moduleSources.get(name);
+  if (moduleSource !== undefined && certificate !== `${moduleSource}.x509.pem`) throw new Error(`APK ${name} differs from its enrolled module source`);
   if (certificate === "PRESIGNED" && (privateKey === "" || privateKey === "PRESIGNED")) return undefined;
   const source = certificate?.replace(/\.x509\.pem$/, "");
   const key = source === undefined ? undefined : sourceKeys.get(source);
@@ -105,6 +116,15 @@ export function pixelReleaseMapping(targetFiles: string): PixelReleaseMapping {
       if (row === undefined) throw new Error(`APEX ${name} is missing target-files metadata`);
       const found = apexKey(label, row);
       if (found !== undefined) apexKeys.set(label, found);
+    }
+  }
+  if (apexKeys.size > 0) {
+    for (const [name, row] of apk) {
+      const devicePartition = ["system", "system_ext", "product", "vendor"].includes(row.partition ?? "");
+      const source = row.certificate?.replace(/\.x509\.pem$/, "");
+      if (!moduleSources.has(name) && (!devicePartition || source === undefined || !pinnedSources.has(source))) continue;
+      const found = apkKey(name, row);
+      if (found !== undefined) keyMap.set(found.source, found.key);
     }
   }
   return { keyMap: ordered(keyMap), apexKeys: ordered(apexKeys) };

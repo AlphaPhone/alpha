@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, createPublicKey } from "node:crypto";
+import { X509Certificate, createPrivateKey, createHash, createPublicKey } from "node:crypto";
 import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -1591,7 +1591,7 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     const bits = committed.readUInt32BE(0);
     const n = committed.subarray(8, 8 + bits / 8).toString("base64url");
     const key = createPublicKey({ key: { kty: "RSA", n, e: "AQAB" }, format: "jwk" }).export({ type: "spki", format: "der" });
-    // spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"
+    // spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"
     expect(avbMetadata(key, bits).equals(committed)).toBe(true);
   });
 
@@ -1602,8 +1602,8 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     mkdirSync(keys);
     mkdirSync(committed);
     const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: ["ignore", "pipe", "pipe"] });
-    const certificate = (name: string) => {
-      openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(directory, `${name}.key`), "-out", join(keys, `${name}.x509.pem`), "-subj", `/CN=${name}`, "-days", "1");
+    const certificate = (name: string, bits = 2048) => {
+      openssl("req", "-x509", "-newkey", `rsa:${bits}`, "-nodes", "-keyout", join(directory, `${name}.key`), "-out", join(keys, `${name}.x509.pem`), "-subj", `/CN=${name}`, "-days", "1");
       return createHash("sha256").update(openssl("x509", "-in", join(keys, `${name}.x509.pem`), "-outform", "DER")).digest("hex");
     };
     const names = ["releasekey", "platform", "shared", "media", "networkstack", "sdk_sandbox", "bluetooth", "nfc", "apex"];
@@ -1635,19 +1635,36 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     execFileSync("tar", ["czf", join(directory, "keys.tgz"), "-C", keys, ...readdir(keys)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
     const archive = readFileSync(join(directory, "keys.tgz")).toString("base64");
     const half = Math.ceil(archive.length / 8) * 4;
+    const modules = join(directory, "modules");
+    mkdirSync(modules);
+    const moduleNames = Array.from({ length: 14 }, (_, index) => `module_${index}`);
+    for (const [index, name] of moduleNames.entries()) {
+      certificates[name] = certificate(name, index === 0 ? 4096 : 2048);
+      openssl("pkcs8", "-topk8", "-in", join(directory, `${name}.key`), "-outform", "DER", "-out", join(modules, `${name}.pk8.enc`),
+        "-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA256", "-iter", index === 0 ? "600000" : "2048", "-passout", "pass:module-secret");
+      copyFileSync(join(keys, `${name}.x509.pem`), join(committed, `${name}.x509.pem`));
+    }
+    const modulePacket = () => {
+      const bytes = execFileSync("tar", ["--format=ustar", "-czf", "-", "-C", modules, ...readdir(modules)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      const split = Math.floor(bytes.length / 2);
+      return { ALPHA_OS_MODULE_KEYS_PART1_B64: bytes.subarray(0, split).toString("base64"), ALPHA_OS_MODULE_KEYS_PART2_B64: bytes.subarray(split).toString("base64"),
+        ALPHA_OS_MODULE_KEYS_PASSPHRASE: "module-secret" };
+    };
     const secrets = {
+      ...modulePacket(),
       ALPHA_OS_RELEASE_KEYS_PART1_B64: archive.slice(0, half), ALPHA_OS_RELEASE_KEYS_PART2_B64: archive.slice(half), ALPHA_OS_RELEASE_KEYS_PASSPHRASE: "os-secret",
       ALPHA_APP_RELEASE_KEYSTORE_B64: readFileSync(join(directory, "app.p12")).toString("base64"), ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: "app-secret",
     };
     const bits = Object.fromEntries([...names, "apex_payload", "avb", "alphaphone_app"].map((name) => [name, 2048]));
+    for (const [index, name] of moduleNames.entries()) bits[name] = index === 0 ? 4096 : 2048;
     const enrolled = { certificates, avbSha256: digestOf(avb.avb), appSigner, bits, publicDirectory: committed };
-    // spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"
+    // spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"
     const existing = readdir(directory).sort();
     expect(() => withPixelSigningKeys({ secrets, enrolled, scratch: directory }, (material, proof) => {
-      expect(proof.custody).toEqual({ pairs: 12, matching: 12, distinct: true, testKeys: false });
+      expect(proof.custody).toEqual({ pairs: 26, matching: 26, distinct: true, testKeys: false });
       expect(statSync(material).mode & 0o777).toBe(0o700);
       expect(readdir(material).sort()).toEqual([
-        ...names.flatMap((name) => [`${name}.pk8`, `${name}.x509.pem`]),
+        ...[...names, ...moduleNames].flatMap((name) => [`${name}.pk8`, `${name}.x509.pem`]),
         ...["apex_payload", "avb"].flatMap((name) => [`${name}.avbpubkey`, `${name}.pem`, `${name}.pub.pem`]),
         "avb_pkmd.bin",
       ].sort());
@@ -1656,18 +1673,35 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
       expect(createPublicKey(key).export({ type: "spki", format: "der" })).toEqual(
         createPublicKey(readFileSync(join(committed, "platform.x509.pem"))).export({ type: "spki", format: "der" }),
       );
+      const moduleKey = createPrivateKey({ key: readFileSync(join(material, "module_0.pk8")), type: "pkcs8", format: "der" });
+      expect(new X509Certificate(readFileSync(join(committed, "module_0.x509.pem"))).checkPrivateKey(moduleKey)).toBe(true);
       expect(readFileSync(join(material, "avb_pkmd.bin"))).toEqual(avb.avb);
       throw new Error("signing stopped");
     })).toThrow("signing stopped");
     expect(readdir(directory).sort()).toEqual(existing);
+    writeFileSync(join(modules, "unexpected.pk8.enc"), "unexpected member");
+    expect(() => custodyProof({ secrets: { ...secrets, ...modulePacket() }, enrolled, scratch: directory })).toThrow("unexpected entry");
+    rmSync(join(modules, "unexpected.pk8.enc"));
+    const protectedFile = join(modules, "module_1.pk8.enc");
+    const encrypted = readFileSync(protectedFile);
+    openssl("pkcs8", "-topk8", "-nocrypt", "-in", join(directory, "module_1.key"), "-outform", "DER", "-out", protectedFile);
+    expect(() => custodyProof({ secrets: { ...secrets, ...modulePacket() }, enrolled, scratch: directory })).toThrow();
+    writeFileSync(protectedFile, encrypted);
+    const original = readFileSync(join(committed, "module_1.x509.pem"));
+    copyFileSync(join(committed, "shared.x509.pem"), join(committed, "module_1.x509.pem"));
+    expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 26, matching: 25, distinct: false, testKeys: false });
+    writeFileSync(join(committed, "module_1.x509.pem"), original);
     copyFileSync(join(committed, "media.x509.pem"), join(committed, "platform.x509.pem"));
-    expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
+    expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 26, matching: 25, distinct: true, testKeys: false });
     expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
 
   it('reads the signing key packet across EAGAIN gaps on a non-blocking stdin pipe and enforces wait and size limits (spec/release/index.md, "Story: Sign a release")', async () => {
     const directory = scratch();
     const expected = {
+      ALPHA_OS_MODULE_KEYS_PART1_B64: "synthetic-module-1",
+      ALPHA_OS_MODULE_KEYS_PART2_B64: "synthetic-module-2",
+      ALPHA_OS_MODULE_KEYS_PASSPHRASE: "synthetic-module-pass",
       ALPHA_OS_RELEASE_KEYS_PART1_B64: "synthetic-part-1",
       ALPHA_OS_RELEASE_KEYS_PART2_B64: "synthetic-part-2",
       ALPHA_OS_RELEASE_KEYS_PASSPHRASE: "synthetic-os-pass",
@@ -1937,6 +1971,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const admittedRequest = pixelSigningRequest(write(directory, "request.json", request));
     expect(admittedRequest).toEqual({ ...request, apksigner: "/usr/local/bin/apksigner" });
     expect(() => pixelSigningRequest(write(directory, "override.json", { ...request, apksigner: join(directory, "apksigner") }))).toThrow(/executable or policy overrides/);
+    expect(() => pixelSigningRequest(write(directory, "source-override.json", { ...request, apkSourceCertificateSha256: {} }))).toThrow(/executable or policy overrides/);
     await Effect.runPromise(admitPixelTargetFiles(admittedRequest.targetFiles));
     expect((await osBuildOf(enrolled, plan, pin, target)).build).toMatchObject({ abUpdate: true, hooks: false });
     for (const [name, entries] of [
