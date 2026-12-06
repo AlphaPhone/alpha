@@ -1,7 +1,8 @@
 import { readTurnContext } from "@elizaos/agent";
 import { afterEach, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { closeAll, coverLifted, only, open } from "./alpha.tsx";
+import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { scene } from "./fakes/scene.ts";
 import "../src/main.css";
 
@@ -48,6 +49,24 @@ it("Keep a message and its list on a wide phone canvas", async () => {
   await expect.poll(() => readerEl.contains(document.activeElement)).toBe(true);
   await reader.getByRole("button", { name: "Back to the list", exact: true }).click();
   await expect.element(rowAfter).toHaveFocus();
+  expect(world.inbox.changes).toEqual([]);
+
+  // spec/app/shell/layers.md, "Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable"
+  await page.getByRole("button", { name: "Sent", exact: true }).click();
+  await page.getByRole("button", { name: "Archive", exact: true }).click();
+  const options = page.getByRole("button", { name: "Mail options", exact: true });
+  await options.click();
+  const mail = page.getByRole("dialog", { name: "Mail options", exact: true });
+  await mail.getByRole("button", { name: "Open conversation" }).click();
+  const actions = mail.getByRole("button", { name: "Chat actions" });
+  await actions.click();
+  const chat = page.getByRole("dialog", { name: "Ask Alpha", exact: true });
+  await expect.element(chat.getByRole("menuitem", { name: "Attach media" })).toBeVisible();
+  expect(countClockSheets({ document })).toBe(0);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(chat).not.toBeInTheDocument();
+  await expect.element(actions).toHaveFocus();
+  await expect.element(mail.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
   expect(world.inbox.changes).toEqual([]);
 });
 

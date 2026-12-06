@@ -64,6 +64,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
 
   return (
     <Screen
+      data-alpha-clock-sheet=""
       title="New timer"
       detail
       className="in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))] in-data-[alpha-launcher]:[&>header]:min-h-14 in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:pr-4"
