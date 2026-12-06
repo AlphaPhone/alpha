@@ -8,7 +8,7 @@ export const meta: ComponentMeta<MapViewProps> = {
     label: "Map of Harbour Cafe",
     surface: 1,
     drawn: false,
-    style: { kind: "vector", url: "https://tiles.openfreemap.org/styles/bright" },
+    style: { kind: "vector", url: "https://tiles.openfreemap.org/styles/bright", darkUrl: "https://tiles.openfreemap.org/styles/dark" },
     pins: [{ key: "1", at: harbour, label: "Harbour Cafe", chosen: true }],
     camera: { kind: "centre", key: "1", at: harbour, zoom: 14 },
     compass: () => false,

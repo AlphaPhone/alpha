@@ -92,7 +92,9 @@ export interface CalendarScene {
   /** The phone's own calendars and their events, whether Android grants Calendar access, whether the owner denies its prompt, and how often it was asked. */
   readonly calendars: AndroidCalendarRow[];
   phoneEvents: AndroidCalendarEvent[];
+  phoneSaves: number;
   granted: boolean;
+  accessGate?: Promise<void>;
   denies: boolean;
   /** The phone's events, by id, that mark their time free or tentative rather than busy. */
   readonly marked: Map<string, "free" | "tentative">;
@@ -147,7 +149,7 @@ export interface CalendarScene {
 export function calendarScene(): CalendarScene {
   return {
     events: [], writes: [], keys: new Map(), down: false, stalled: false, queued: false,
-    calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
+    calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], phoneSaves: 0, granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
     creations: new Map(), acknowledgedCreations: new Set(), lost: false, lostWithoutInsert: false, refusesCreate: false, acknowledgeFails: false, handedOff: 0, handoffs: [],
     reviewed: [], review: "applied",
     control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [], heldInspectDeletion: [],
@@ -436,6 +438,21 @@ const sourceRevisionOf = (row: AndroidCalendarRow) => [...JSON.stringify([row.id
 const revisionOf = (event: AndroidCalendarEvent) => [...JSON.stringify([event.title, event.body, event.location, event.begin, event.end])]
   .reduce((digest, char) => BigInt.asUintN(256, digest * 1_000_003n + BigInt(char.codePointAt(0) ?? 0)), 1n).toString(16).padStart(64, "0");
 
+/** `SelectedCalendarReader.next`: the first timed event starting from `now` up to the phone's local midnight thirty days on, in this phone's zone. */
+function nextEvent(events: ReadonlyArray<AndroidCalendarEvent>, now: number) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const last = new Date(now);
+  last.setHours(0, 0, 0, 0);
+  last.setDate(last.getDate() + 30);
+  const end = last.getTime();
+  const [first] = events.filter((event) => !event.allDay && event.begin >= now && event.begin < end).sort((left, right) => left.begin - right.begin);
+  const instant = (at: number) => new Date(at).toISOString();
+  return {
+    version: 1, kind: "calendar_read_next", window: { start: instant(now), end: instant(end), timeZone },
+    event: first === undefined ? null : { title: first.title ?? "", start: instant(first.begin), end: instant(first.end), allDay: false, timing: "upcoming", timeZone },
+  };
+}
+
 /**
  * `CalendarPlugin.java`, the `ElizaCalendar` plugin: Android's one prompt for Calendar access, the phone's calendars
  * and events of a range, which it lists only once access is granted, a create journaled under its creation identity
@@ -467,10 +484,11 @@ export function elizaCalendar(scene: CalendarScene): Faked {
   }
   const calls: Native<PhoneCalendar> = {
     checkPermissions: () => Promise.resolve({ calendar: scene.granted ? "granted" : "prompt" }),
-    requestAccess() {
+    async requestAccess() {
       scene.asked += 1;
+      if (scene.accessGate) await scene.accessGate;
       scene.granted = !scene.denies;
-      return Promise.resolve({ status: scene.granted ? "granted" : "denied" });
+      return { status: scene.granted ? "granted" : "denied" };
     },
     list({ begin, end }): Promise<AndroidCalendarList> {
       scene.eventReads.push("list");
@@ -488,6 +506,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return Promise.resolve(event ? { status: "ready", revision: revisionOf(event), sourceRevision: revisionOf(event) } : { status: "conflict" });
     },
     save(input) {
+      scene.phoneSaves += 1;
       if (input.id === undefined || input.id === "") return create(input, input.creationId, false, false, Boolean(input.separateCreation));
       const event = find(input.id);
       if (!event || input.expected?.revision !== revisionOf(event)) return Promise.resolve({ status: "conflict" });
@@ -496,6 +515,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return Promise.resolve({ status: "saved", id: event.id, calendarId: idOf(event.calendarId) });
     },
     saveOptions({ event, creationId, separateCreation }) {
+      scene.phoneSaves += 1;
       if (event.allDay && (event.timeZone !== "UTC" || event.end <= event.begin || event.begin % 86_400_000 !== 0 || event.end % 86_400_000 !== 0)) return Promise.reject(rejection("Invalid all-day event"));
       return create(event, creationId, event.allDay, Boolean(event.rrule), separateCreation);
     },
@@ -535,9 +555,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       if (op.target !== undefined && (event === undefined || revisionOf(event) !== op.target.revision)) return Promise.resolve({ status: "conflict" });
       if (scene.holdReview) await new Promise<void>((release) => { scene.heldReview = release; });
       if (scene.review !== "applied") return Promise.resolve({ status: scene.review });
-      if (op.type === "calendar_read_next") {
-        return Promise.resolve({ status: "applied", result: { version: 1, kind: "calendar_read_next", window: { start: "2026-11-24T00:00:00.000Z", end: "2026-11-25T00:00:00.000Z", timeZone: "UTC" }, event: null } });
-      }
+      if (op.type === "calendar_read_next") return Promise.resolve({ status: "applied", result: nextEvent(scene.phoneEvents, Date.now()) });
       const target = op.target ?? { sourceId: idOf("local"), eventId: `p${scene.phoneEvents.length + 1}`, revision: "0".repeat(64) };
       const said = op.fields === undefined ? undefined
         : { title: op.fields.title, body: op.fields.description, location: op.fields.location, begin: Date.parse(op.fields.start), end: Date.parse(op.fields.end) };

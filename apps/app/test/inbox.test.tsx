@@ -281,7 +281,7 @@ it(`Delete the reviewed phone drafts (spec/app/inbox/drafts.md, "The owner can r
 }, 90_000);
 
 describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
-  it("See my mail (spec/app/inbox/index.md, \"Story: See my mail\"; spec/app/inbox/message.md, \"Story: Ask Alpha about a message\")", async () => {
+  it('See my mail (spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/message.md, "Story: Ask Alpha about a message"; spec/app/inbox/index.md, "Story: See my last list when offline"; spec/app/inbox/message.md, "Story: Read a saved message offline")', async () => {
     const world = { ...scene(), phone };
     if (phone) world.slots.add("inbox-saved-bodies");
     const attachmentText = '<strong data-attachment-fixture>Review agenda</strong>';
@@ -481,6 +481,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/inbox/sending.md, "Archive and Trash are held for the undo window, and only the owner's Undo before it ends sends nothing"
     await choose("Standup notes");
     await menu("Archive", "Mail options");
+    // spec/app/inbox/index.md, "Refresh reads the first page again, one read at a time, and keeps the list on screen until it answers": the minute's read waits while the owner reviews what was chosen
+    const readsBefore = world.inbox.pageReads.length;
+    await later(alpha, 61_000);
+    expect([(await runtime.runPromise(Effect.flatMap(Changes, (changes) => changes.get()))).review.showing, (await alpha.runtime.runPromise(List.use((list) => list.get()))).chosen.length, world.inbox.pageReads.length]).toEqual([true, 1, readsBefore]);
     await confirm("Yes");
     await until(alpha, runtime, Changes, (s) => s.undo.holding === "Held");
     expect([rows().includes("Standup notes"), (await alpha.runtime.runPromise(List.use((list) => list.get()))).chosen]).toEqual([false, []]);
@@ -955,7 +959,8 @@ it.each([false, true])('Opens Inbox from its unread card on desktop or landscape
   expect(card?.textContent).not.toContain("A private message body");
   expect(card?.closest("[inert]")).toBeNull();
   await press(/^Inbox, 1\+ unread/);
-  await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Inbox" && state.assistant === "Bar");
+  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Inbox" && state.assistant === (phone ? "Sheet" : "Bar"));
   await afterDraw(() => {
     expect(detail()).toBeNull();
     expect(rows()).toContain("A private subject");

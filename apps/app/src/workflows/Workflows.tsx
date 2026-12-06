@@ -150,7 +150,6 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const rowsSnapshot = useStore(runtime.runSync(Rows));
   const pendingApproval = useStore(runtime.runSync(ApprovalWords));
   const definitionSnapshot = useStore(runtime.runSync(DefinitionWords));
-  const [clockSurface, setClockSurface] = useState<HTMLDivElement | null>(null);
   const clockOpenerRef = useRef<HTMLButtonElement>(null);
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
@@ -206,11 +205,16 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const filter = { type: "openFilters" } as const;
   const add = { type: "openAdd" } as const;
   const listing = place?.tag === "ListingRows" || place === undefined;
+  const addLayer = more ? "workflows-add-more" : "workflows-add";
+  const layer = listing ? "workflows-list" : place?.tag === "ListingAdd" && !editingAutomation
+    ? editingWorkflow ? "workflows-step-draft" : addLayer : undefined;
+  const backLayer = layer === "workflows-step-draft" ? addLayer : layer === addLayer ? "workflows-list" : undefined;
   const screen = (
-    <Screen title={title} detail={!listing} inert={clock.state?.open === true} leading={<AppBack alpha={alpha} firstPage={listing} />}
+    <Screen title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
+      leading={<AppBack alpha={alpha} firstPage={listing} thinDestination={backLayer} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
-      {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
+      {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-thin-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
       {selected?.kind === "Prompt" && state && <AutomationPower runtime={runtime} row={selected} owner={state.owner} />}
       {selected?.kind === "Routine" && state && <WorkflowPower runtime={runtime} row={selected} owner={state.owner} />}
     </>} {...(selected?.kind === "Routine" ? { titleControl: <span className="grow" /> } : {})}>
@@ -218,7 +222,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       {state !== undefined && place?.tag === "ListingRows" && <>
         <div className="mx-2 flex min-h-12 items-center justify-between gap-3">
           <Button ref={filterOpenerRef} variant="ghost" className="h-12 min-w-0 gap-1.5 rounded-lg px-0 text-sm font-normal" aria-label="Filter workflows"
-            aria-haspopup="dialog" disabled={!can(filter)} onClick={() => dispatch(filter)}>
+            aria-haspopup="dialog" data-alpha-thin-control="workflows-filters" disabled={!can(filter)} onClick={() => dispatch(filter)}>
             {listLabel(state.kind, state.status)}<ChevronDown aria-hidden className="size-4" />
           </Button>
           {(state.list.status === "Loaded" || state.owner === 0) && <span aria-label={`${rows.length} ${rows.length === 1 ? "item" : "items"}`} className="shrink-0 text-label text-muted-foreground tabular-nums">{rows.length}</span>}
@@ -278,7 +282,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         {!editingAutomation && !editingWorkflow && <>
           {can(openDigests) && <WorkflowChoice label="Scheduled digest" icon={<Sun />} onClick={() => dispatch(openDigests)} />}
           {hasClock && <WorkflowChoice label="Alarm" icon={<ClockIcon />} aria-label="Clock alarms" aria-haspopup="dialog" onClick={showClock} />}
-          <button type="button" aria-expanded={more} onClick={() => setMore(!more)}
+          <button type="button" aria-expanded={more} data-alpha-thin-control={more ? "workflows-add" : "workflows-add-more"} onClick={() => setMore(!more)}
             className={cn(focusRing, "min-h-11 py-2.5 text-left text-lg text-muted-foreground")}>{more ? "Fewer options" : "More options"}</button>
         </>}
         {!editingAutomation && <Authoring runtime={runtime} owner={state.owner} offered={more} />}
@@ -304,9 +308,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     </Screen>
   );
   return (
-    <div ref={setClockSurface} className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {screen}
-      {clockSurface && clock.state?.open && <ClockPage runtime={runtime} container={clockSurface} restoreFocus={() => clockOpenerRef.current?.focus()} />}
+      {clock.state?.open && <ClockPage runtime={runtime} restoreFocus={() => clockOpenerRef.current?.focus()} />}
     </div>
   );
 }

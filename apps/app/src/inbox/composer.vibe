@@ -612,18 +612,20 @@ export const backFromDraft = effect {
     return true
   }
 
-  const aside = { type: "setAside" } as const
-  if (Drafts.canSetAside(state)) {
-    try ignore(exit(composer.send(aside, From.owner)))
-    return true
-  }
-  if (!Drafts.ready(state) || state.letter.sending !== 0 || (!state.pending && !state.unkept && state.write.status !== "Loading")) return true
-
-  const kept = try keepOpenDraft(state)
-  if (kept !== undefined && Drafts.canSetAside(kept)) {
-    try ignore(exit(composer.send(aside, From.owner, (next) => next.letter.id === kept.letter.id && next.session === kept.session)))
-  }
+  try setDraftAside(state)
   return true
+}
+
+// spec/app/inbox/drafts.md, "A draft is set aside only once it is wholly kept on the phone, and comes back exactly as it was set aside"
+/** Set the open draft aside, first writing its waiting edits to the phone; false when it stays open. */
+export effect function setDraftAside(state: Composer): boolean!!Drafts.Machine {
+  const composer = try Drafts.Machine
+  const aside = { type: "setAside" } as const
+  const sameDraft = (next: Composer) => next.open && next.letter.id === state.letter.id && next.session === state.session
+  if (Drafts.canSetAside(state)) return Exit.isSuccess(try exit(composer.send(aside, From.owner, sameDraft)))
+  if (!Drafts.ready(state) || state.letter.sending !== 0 || (!state.pending && !state.unkept && state.write.status !== "Loading")) return false
+  const kept = try keepOpenDraft(state)
+  return kept !== undefined && Drafts.canSetAside(kept) && Exit.isSuccess(try exit(composer.send(aside, From.owner, sameDraft)))
 }
 
 const fieldsOf = Schema.Record(Schema.String, Schema.Unknown)

@@ -8,12 +8,15 @@ import type { Action } from "../../gen/app__calendar__actions.ts"
 import * as View from "../../gen/app__calendar.effect.vibe"
 import { selectedEvent } from "../../gen/app__calendar.effect.vibe"
 import type { Action as Offer, Named } from "../../gen/app__calendar__sharing.ts"
-import { advertised, namedChangeAllowed, rangeAdmitted, rangeOutcome, said, shareOffered } from "../../gen/app__calendar__sharing.effect.vibe"
+import { advertised, namedChangeAllowed, namedTarget, rangeAdmitted, rangeOutcome, said, shareOffered } from "../../gen/app__calendar__sharing.effect.vibe"
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import type { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import { type Device, PhoneCalendar, type Reviewed, ownerAt } from "../platform/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { bindingNow, checkTime } from "./availability.vibe"
+import { openNamed } from "./editor.vibe"
+import { type EventEdit, pointedAt } from "./pointed.ts"
+import { civilDay } from "./time.ts"
 import { type CalendarObject, subjectNow } from "./selection.ts"
 import { shown } from "./shown.ts"
 
@@ -85,6 +88,18 @@ function changeWords({ event, change }: Extract<CalendarOperation, { type: "cale
   return [which, ...to, "You check and save it in Calendar."].filter((line) => line !== "").join("\n")
 }
 
+type NamedDelete = Extract<CalendarOperation, { readonly type: "calendar_named"; readonly action: "delete" }>
+
+/** The day and start of the event a named deletion is bound to, where the read it followed gave them. */
+function heldAt(op: NamedDelete): Pick<EventEdit["event"], "date" | "time"> {
+  return { ...(op.date === undefined ? {} : { date: op.date }), ...(op.time === undefined ? {} : { time: op.time }) }
+}
+
+/** The day and start a named deletion is bound to, as its card says them first. */
+function heldOn(op: NamedDelete): string {
+  return op.date === undefined ? "" : `${dayWords(op.date)}${op.time === undefined ? ", all day" : ` at ${op.time}`}.\n`
+}
+
 /** How the owner's card names one Calendar action. */
 export function calendarOperationWords(op: CalendarOperation): { readonly title: string; readonly detail: string } {
   switch (op.type) {
@@ -94,7 +109,7 @@ export function calendarOperationWords(op: CalendarOperation): { readonly title:
       title: "Share what is on your calendar",
       detail: `${op.days === undefined || op.days === 1 ? dayWords(op.date) : `${op.days} days from ${dayWords(op.date)}`}, from this phone's own calendar. Titles and times only, never places, notes or guests.`,
     }
-    case "calendar_read_next": return { title: "Share your next Calendar event", detail: "The phone reads its own calendar and shows you the event before it is shared." }
+    case "calendar_read_next": return { title: "Share your next Calendar event", detail: "The next event of the coming 30 days, from this phone's own calendar. Title and times only, never places, notes or guests." }
     case "calendar_create": return { title: "Add an event to the calendar you chose", detail: detailOf(op.fields, "chosen") }
     case "calendar_read_selected": return { title: "Share the event you have open", detail: "Only the open event is shared, after you review it." }
     case "calendar_update": return { title: "Change the event you have open", detail: detailOf(op.fields, "open") }
@@ -111,7 +126,7 @@ export function calendarOperationWords(op: CalendarOperation): { readonly title:
       ? { title: `Change “${op.name}”`, detail: detailOf(op.fields, "open") }
       : op.action === "read"
         ? { title: `Share “${op.name}”`, detail: "Open the matching event in Calendar, then review what to share. Nothing changes yet." }
-        : { title: `Delete “${op.name}”`, detail: "Open the matching event in Calendar to review this deletion." }
+        : { title: `Delete “${op.name}”`, detail: `${heldOn(op)}Calendar opens the event with this title for you to confirm its deletion. You can undo it for 10 seconds.` }
   }
 }
 
@@ -146,7 +161,6 @@ function sameTitle(title: string, name: string): boolean {
 function actOf(op: CalendarOperation): Action | undefined {
   switch (op.type) {
     case "calendar_create": return "CreateOnPhone"
-    case "calendar_read_next": return "ReadNext"
     case "calendar_read_selected": return "ReadOpen"
     case "calendar_update": return "ChangeOpen"
     case "calendar_delete": return "DeleteOpen"
@@ -172,16 +186,18 @@ function reviewEvent(status: string): Actions.Event {
     : { type: "unanswered" }
 }
 
-// spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen"; spec/app/calendar/actions.md, "Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"; spec/app/calendar/actions.md, "A deletion is only held, and what the agent is told is unknown while Undo can still win"
+// spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen"; spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"; spec/app/calendar/actions.md, "A deletion is only held, and what the agent is told is unknown while Undo can still win"
 /** One action the owner's card approved, run through the phone's own review once the screen it is bound to holds. */
-effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCall, record: (result: unknown) => unknown) {
+effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCall, current: () => Promise<boolean>, record: (result: unknown) => unknown) {
   const machine = try Actions.Machine
   const phone = try PhoneCalendar
-  const unbound = act === "CreateOnPhone" || act === "ReadNext"
+  const unbound = act === "CreateOnPhone"
+  const approved = effect { return tryPromise(current) catch () => false }
+  if (unbound && !(try approved)) return refused
   const open = try openNow()
   const target = "target" in exact ? exact.target : undefined
   const bound = unbound || (target !== undefined && sameTarget(open, target))
-  const access = unbound ? (act === "CreateOnPhone" ? phone.requestAccess() : phone.readAccess()) catch () => false : true
+  const access = unbound ? phone.requestAccess() catch () => false : true
   const { screen, hidden } = try bindingNow()
   effect function send(event: Actions.Event): (Actions.Actions | undefined)!! {
     return machine.send(event) catch () => undefined
@@ -190,6 +206,7 @@ effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCal
   if (hidden) try send({ type: "goAway" })
   if ((try send({ type: "propose", act })) === undefined) return refused
   if ((try send({ type: "approve" })) === undefined) return refused
+  if (unbound && access && !(try approved)) try send({ type: "goAway" })
   if ((try send({ type: "accessRefused" })) !== undefined) {
     try send({ type: "finish" })
     return refused
@@ -274,22 +291,28 @@ effect function rangeRead(op: Extract<CalendarOperation, { type: "read_calendar_
   }
 }
 
-// spec/app/calendar/sharing.md, "A change or deletion of an event the owner named is asked only for the open event, and only when its title is that name"
-/** An action of the agent's on the phone's calendar that its device journal approved; whatever the screen no longer holds is refused. */
-export effect function executeCalendar(op: CalendarOperation, call: ExecutorCall) {
+// spec/app/calendar/sharing.md, "A change or deletion of an event the owner named is asked only for the open event, and only when its title is that name"; spec/app/calendar/sharing.md, "An event the owner named with nothing open is the one event Calendar shows under that title, opened before it is changed or deleted"
+/** An action of the agent's on the phone's calendar that its device journal approved; an event named with nothing open is first found and opened, and whatever the screen no longer holds is refused. */
+export effect function executeCalendar(op: CalendarOperation, call: ExecutorCall, current: () => Promise<boolean>) {
   if (op.type === "read_calendar_range") return try rangeRead(op)
   if (op.type === "calendar_named" && op.action === "read") return try namedRead(op, call)
   if (op.type !== "calendar_named") {
     const act = actOf(op)
-    return act === undefined ? refused : try onPhone(op, act, call, (result) => result)
+    return act === undefined ? refused : try onPhone(op, act, call, current, (result) => result)
   }
+  const at: Pick<EventEdit["event"], "date" | "time"> = op.action === "delete" ? heldAt(op) : {}
+  const found = (try openNow()) === undefined ? try openNamed({ title: op.name, ...at }, current) : namedTarget(true, 0)
+  if (found === "NoneFound") return { kind: "applied", result: { version: 1, kind: "calendar_named", action: op.action, name: op.name, basis: "no-match" } }
+  if (found === "SeveralFound") return { kind: "refused", code: "several_match" }
   const open = try openNow()
   const target = targetOf(open)
   const row = open === undefined ? undefined : shown.find(selectedEvent(try (try View.Machine).get()))
-  if (target === undefined || !namedChangeAllowed(true, row !== undefined && sameTitle(row.title, op.name))) {
+  const today = civilDay(try (try Time).latest())
+  const onItsDay = row !== undefined && (at.date === undefined || pointedAt([row], at, today).length === 1)
+  if (target === undefined || !namedChangeAllowed(true, row !== undefined && sameTitle(row.title, op.name) && onItsDay)) {
     return { kind: "refused", code: target === undefined ? NOT_DISPATCHED : "name_differs" }
   }
   const exact = (op.action === "update" ? { type: "calendar_update", target, fields: op.fields } : { type: "calendar_delete", target }) as CalendarOperation
-  return try onPhone(exact, op.action === "update" ? "ChangeOpen" : "DeleteOpen", call,
+  return try onPhone(exact, op.action === "update" ? "ChangeOpen" : "DeleteOpen", call, current,
     (record) => ({ version: 1, kind: "calendar_named", action: op.action, name: op.name, basis: "owner-chosen", operation: exact, record }))
 }

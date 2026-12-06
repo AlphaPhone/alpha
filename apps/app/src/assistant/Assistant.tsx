@@ -284,7 +284,7 @@ const MailReviewDialogs = memo(function MailReviewDialogs({ runtime, board, open
   const source = review.question?.review.source;
   return (
     <>
-      <ConfirmDialog open={open && source !== undefined} title="Share this email with Alpha?" confirmLabel="Add to chat" withheld onConfirm={attach} onCancel={dismiss}>
+      <ConfirmDialog open={open && source !== undefined} title="Share this email with Alpha?" confirmLabel="Add to chat" screen="withheld" onConfirm={attach} onCancel={dismiss}>
         {source && <span className="block max-h-72 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
           {source.subject || "(no subject)"}{"\n"}{source.from}{"\n"}{source.to.join(", ")}{"\n\n"}{source.bodyText}
         </span>}

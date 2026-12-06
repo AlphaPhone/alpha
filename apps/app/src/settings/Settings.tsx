@@ -44,7 +44,7 @@ import {
 import type { ManagedRuntime } from "effect";
 import { ExternalLink, Smartphone } from "lucide-react";
 import type { MailBackgroundStatus } from "@elizaos/plugin-inbox-client";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, use, useCallback, useMemo, useState } from "react";
 import * as Records from "../../gen/app__account__records.ts";
 import { useMachine as useRecords } from "../../gen/app__account__records.react.ts";
 import type { Machine as RecordsMachine } from "../../gen/app__account__records.effect.vibe";
@@ -69,6 +69,8 @@ import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vib
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
+import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
+import { StandaloneView } from "../surface.ts";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
@@ -90,6 +92,7 @@ import { accountLayer } from "../account/profile.vibe";
 import { systemUpdaterShelf } from "../update/updates.vibe";
 import { CalendarAccount, type CalendarConnection } from "./calendar.vibe";
 import type { PasswordProviderShelf } from "./passwords.vibe";
+import { displayPreferencePress, type DisplayPreference } from "./preferences.vibe";
 import { PasswordEntries } from "./PasswordEntries.tsx";
 import { ProtonPass } from "./ProtonPass.tsx";
 import { InboxNotices } from "../inbox/notices.vibe";
@@ -127,6 +130,10 @@ const pageNames: Record<Exclude<Page, "BrowserPasswordsPage" | "CarrierInfoPage"
   About: "about", Activity: "activity", Licences: "licences", Developer: "developer", Problems: "problems",
 };
 const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name]) => [name, page])) as Record<SettingsPageName, Page>;
+const thinSettings: Readonly<Partial<Record<Page, string>>> = {
+  Top: "settings-top", General: "settings-general", Display: "settings-display", Sound: "settings-sound",
+  Battery: "settings-battery", Notifications: "settings-notifications", About: "settings-about",
+};
 
 const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
   AccountAndPlan: "account-and-plan", GoogleAndEmail: "google-and-email", CalendarAccount: "calendar-account",
@@ -276,7 +283,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
     onShareChange: (share: SettingsShare, on: boolean) => offer((value) => ({ type: "setShare", share: sharesNamed[share], on: value, at: untimed }))(on),
     onRecover: can(recover, "Owner") ? openDialog : undefined,
     recovery: (
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={asking && can(recover, "Owner")}
         title="Recover device settings?"
         confirmLabel="Recover"
@@ -375,6 +382,11 @@ function Display({ runtime, common }: PageProps) {
   const choose = (event: PrefsGen.Event) => {
     if (can(event, "Owner")) void send(event, From.owner);
   };
+  const choiceRef = (choice: DisplayPreference) => (element: HTMLButtonElement | null) => {
+    if (!element) return;
+    const witness = choice.type === "chooseTheme" ? choice.theme : String(choice.percent);
+    return thinScreenConfirmation(element, witness, (press, current) => runtime.runPromise(displayPreferencePress(choice, press, current)));
+  };
   return (
     <SettingsDisplayPage
       {...common}
@@ -382,11 +394,13 @@ function Display({ runtime, common }: PageProps) {
       theme={themeNames[state.theme]}
       keeping={loading(state.keeping)}
       onChooseTheme={(theme) => choose({ type: "chooseTheme", theme: themesNamed[theme], at: untimed })}
+      themeChoiceRef={(theme) => choiceRef({ type: "chooseTheme", theme: themesNamed[theme], at: untimed })}
       legible={state.legible}
       onLegibleChange={(legible) => choose({ type: "setLegible", legible, at: untimed })}
       size={size satisfies SettingsTextSizePickerProps["size"]}
       sizing={loading(state.sizing)}
       onChooseSize={(percent) => choose({ type: "chooseSize", percent, at: untimed })}
+      sizeChoiceRef={(percent) => choiceRef({ type: "chooseSize", percent, at: untimed })}
       notice={noticeNames[state.notice]}
     />
   );
@@ -519,11 +533,20 @@ function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPage
   );
 }
 
+function offersActivityNavigation(activity: ActivityGen.Activity | undefined, records: Records.Records | undefined): boolean {
+  return activity?.connection === "Ready" && !activity.recovering && records !== undefined
+    && !records.showing && records.attempt.outcome !== "Sent" && !Records.phoneMustRestart(records);
+}
+
 function About({ runtime, alpha, common }: PageProps) {
   const facts = useFacts(runtime).state;
   const phone = usePagesValue(runtime, phoneOf) ?? false;
+  const activity = useActivity(runtime).state;
+  const records = useRecords(runtime).state;
+  const standalone = use(StandaloneView) === "Settings";
   return (
-    <SettingsAboutPage {...common} onPhone={phone} alphaVersion={reading(facts, "Versions")} androidVersion={reading(facts, "AndroidVersion")}>
+    <SettingsAboutPage {...common} onPhone={phone} alphaVersion={reading(facts, "Versions")} androidVersion={reading(facts, "AndroidVersion")}
+      thinActivity={standalone && offersActivityNavigation(activity, records)}>
       {alpha.slot("settings/about")}
     </SettingsAboutPage>
   );
@@ -555,6 +578,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
   const send = (event: ActivityGen.Event) => sends(event, From.owner);
   const records = useRecords(runtime);
   const held = useLayersValue(runtime, heldUnder);
+  const standalone = use(StandaloneView) === "Settings";
   if (!state || !records.state || held === undefined) return null;
   const recovery = { type: "recover", how: state.connection === "NeedsRestart" ? "Restart" : "Retry", connection: state.connection } as const;
   const review = records.state;
@@ -571,6 +595,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
   return (
     <SettingsActivityPage
       onBack={common.onBack}
+      thinBack={standalone && !held && common.onBack !== undefined && offersActivityNavigation(state, review)}
       connection={connections[state.connection]}
       actions={state.rows.map((row) => ({ ...row, declinable: can(decline(row.proposal)), unsettled: can(settle(row.proposal, true)) }))}
       reading={state.connection === "Ready" && (state.journal.read.status === "Idle" || state.journal.read.status === "Loading")}
@@ -589,7 +614,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
           <Button variant="ghost" size="sm" onClick={dismiss}>Close review</Button>
         </Banner>
       ) : null}
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={review.showing && (canConfirm || archiving)}
         title="Restart Alpha?"
         confirmLabel="Archive and restart"
@@ -623,6 +648,7 @@ function Notifications({ runtime, alpha, common }: PageProps) {
   };
   return <SettingsNotificationsPage {...common} onPhone={phone} browserAlerts={browserAlerts}
     backLabel={page === "PrivacyNotifications" ? "Back to Privacy" : "Back to General"}
+    backLayer={page === "Notifications" ? "settings-general" : undefined}
     alerts={reading(facts, "Alerts")} doNotDisturb={reading(facts, "Sound")} collectionPolicy={phone ? alpha.slot("settings/notification-collection") : undefined} channels={facts?.alerts ?? []} />;
 }
 
@@ -678,6 +704,8 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const android = useTimed(runtime, useFrameAndroid);
   const facts = useTimed(runtime, useFrameFacts);
   const account = useLayers(runtime, accountAt);
+  const held = useLayersValue(runtime, heldUnder);
+  const standalone = use(StandaloneView) === "Settings";
   const [entered, setEntered] = useState<{ page?: Page; depth: number; opened: boolean; mounts: number; layers: Partial<Record<Page, Layer>> }>({ depth: 0, opened: false, mounts: 0, layers: {} });
   let currentMount = entered.mounts;
   if (state && entered.page !== state.page) {
@@ -745,6 +773,11 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       : <Over key={key} inert={!active} aria-hidden={!active || undefined} className={[rises ? "" : "motion-safe:animate-none", active ? "" : "invisible"].filter(Boolean).join(" ") || undefined}>{drawnPage}</Over>;
   };
   const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
+  const leavingForAndroid = start !== undefined && (page === "Sound" || page === "Battery" || page === "Notifications");
+  const describesPermissions = standalone && state.phone && page === "Permissions"
+    && held === false && account.state === undefined && android.state?.starting === false;
+  const visibleSettings = describesPermissions ? "settings-app-permissions"
+    : account.state === true || leavingForAndroid ? undefined : thinSettings[page];
   const watchEscape = (element: HTMLElement | null) => {
     if (!element || !escapeBack) return;
     const handle = (event: KeyboardEvent) => {
@@ -757,7 +790,8 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
     return () => element.ownerDocument.removeEventListener("keydown", handle);
   };
   return (
-    <section ref={watchEscape} aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
+    <section ref={watchEscape} aria-label="Settings" data-alpha-thin-layer={visibleSettings}
+      data-alpha-thin-describe={describesPermissions ? "" : undefined} className="relative flex h-full min-h-0 flex-col">
       {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />

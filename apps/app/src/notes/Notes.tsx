@@ -109,7 +109,7 @@ function sameButCount(before: Editor.Editor | undefined, after: Editor.Editor | 
 
 /** The title as it is typed: what a key typed in it draws again. */
 const TitleField = memo(function TitleField({ drafts, edit, locked }: FieldProps) {
-  return <NoteTitle value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
+  return <NoteTitle data-alpha-thin-control="" maxLength={240} value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
     const title = event.currentTarget.value.slice(0, 240);
     edit((draft) => ({ ...draft, title }));
   }} />;
@@ -117,7 +117,7 @@ const TitleField = memo(function TitleField({ drafts, edit, locked }: FieldProps
 
 /** A text note's words as they are typed: what a key typed in them draws again. */
 const BodyField = memo(function BodyField({ drafts, edit, locked }: FieldProps) {
-  return <NoteBody value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
+  return <NoteBody data-alpha-thin-control="" maxLength={20_000} value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
     const body = event.currentTarget.value.slice(0, 20_000);
     edit((draft) => ({ ...draft, body }));
   }} />;
@@ -208,6 +208,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const isFresh = current.fresh;
   const menuBound = !isFresh && sharing.saved && actionsState?.owner === current.owner && actionsState.note === current.note && actionsState.revision === current.draft.base;
   const reviewed = menuBound && actionsState.sharing;
+  const thinDraft = kind === "Text" && current.link.tie === "NoLink" && !current.gone && !current.deleting
+    && current.draft.sync !== "Conflicted" && !reviewed && !(menuBound ? actionsState.open : unboundMenu);
   const reviewShare = { type: "reviewShare" } as const;
   const closeShare = { type: "closeShare" } as const;
   const chooseDestination = (destination: Destination) => {
@@ -257,6 +259,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
     <NoteForm
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
+      data-alpha-thin-layer={thinDraft ? "notes-editor" : undefined}
+      backLayer={thinDraft && close ? "notes-list" : undefined}
       title={<TitleField drafts={content} edit={edit} locked={!editable} />}
       body={checklist ? <ChecklistField drafts={content} edit={edit} locked={!editable} creation={creation} pending={pending} onAddItem={flushPendingNext} /> : <BodyField drafts={content} edit={edit} locked={!editable} />}
       kind={checklist ? "list" : "text"}
@@ -556,7 +560,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const emptyActions = !selecting && state.filter === 0 && (canNewNote || canStartRecord) ? (
     <div className="flex flex-wrap items-center justify-center gap-2.5">
       {canNewNote && (
-        <Button onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered))}>
+        <Button data-alpha-thin-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered))}>
           <Plus aria-hidden className="size-5" />New note
         </Button>
       )}
@@ -676,7 +680,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const hasOptionsMenu = canSelect || canOpenTrash || canShowPrevious || canAddFolder || canRenameFolder || canRemoveFolder;
   return <Layers>
     <Under covered={over !== undefined}>
-    <section aria-label="Notes" data-alpha-subview="notes-list" className="flex min-h-0 flex-1 flex-col">
+    <section aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={!selecting && !form ? "notes-list" : undefined} className="flex min-h-0 flex-1 flex-col">
       {selecting ? <AppHeader detail className={launcherInnerHeader} title={selected === 0 ? "Select notes" : `${selected} selected`}>
         <Button size="icon" variant="ghost" aria-label="Delete selected notes" disabled={!can(reviewSelection)} onClick={() => listEvent(reviewSelection)}><Trash2 /></Button>
         <Button variant="ghost" className="h-11 px-3 font-semibold" disabled={busy} onClick={closeSelection}>Done</Button>
@@ -684,16 +688,16 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         {!shownEmptyActions && (canStartRecord || canNewNote) && (
           <div className="flex shrink-0 items-center gap-2">
             {canStartRecord && <Button size="icon" variant="secondary" aria-label="Record voice note" onClick={() => void runtime.runPromise(record)}><Mic aria-hidden className="size-5" /></Button>}
-            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
+            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" data-alpha-thin-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
           </div>
         )}
         {hasOptionsMenu && <Menu>
-          <MenuTrigger asChild><Button ref={optionsRef} size="icon" variant="ghost" aria-label="Notes options"><Ellipsis /></Button></MenuTrigger>
-          <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel}>
+          <MenuTrigger asChild><Button ref={optionsRef} size="icon" variant="ghost" aria-label="Notes options" data-alpha-thin-control="notes-options"><Ellipsis /></Button></MenuTrigger>
+          <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel} data-alpha-thin-layer="notes-options">
             {canSelect && <MenuItem className={notesOption} onSelect={() => listEvent(startSelection)}><ListChecks /> Select</MenuItem>}
             {canOpenTrash && <MenuItem className={notesOption} onSelect={() => void bin.send(openTrash, From.owner)}><Trash2 /> Recently deleted</MenuItem>}
             {canShowPrevious && <MenuItem className={notesOption} onSelect={() => void previous.send(showPrevious, From.owner)}><Folder /> Previous notes</MenuItem>}
-            {canAddFolder && <MenuItem className={notesOption} onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
+            {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
             {canRenameFolder && folder && <MenuItem className={notesOption} onSelect={() => { setForm({ op: "RenameFolder", folder }); setFolderName(folder.name); }}>Rename folder</MenuItem>}
             {canRemoveFolder && folder && <MenuItem className={notesOption} onSelect={() => listEvent(folderChange("RemoveFolder", folder.id, ""))}>Delete folder</MenuItem>}
           </MenuContent>
@@ -710,10 +714,10 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
             return <Chip key={item.id} disabled={!can(filterEvent)} onClick={() => listEvent(filterEvent)}>{item.name}</Chip>;
           })}
         </nav>}
-        {!selecting && form && <form onSubmit={submit} className="flex flex-wrap items-center gap-2 pb-2">
-          <Input aria-label="Folder name" placeholder="Folder name" className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => setFolderName(event.currentTarget.value)} autoFocus />
+        {!selecting && form && <form data-alpha-thin-layer={form.op === "AddFolder" ? "notes-folder-draft" : undefined} onSubmit={submit} className="flex flex-wrap items-center gap-2 pb-2">
+          <Input aria-label="Folder name" placeholder="Folder name" data-alpha-thin-control="" className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => setFolderName(event.currentTarget.value)} autoFocus />
           <Button type="submit" disabled={!canSubmitFolder}>Save</Button>
-          <Button type="button" variant="ghost" onClick={() => { setForm(undefined); optionsRef.current?.focus({ preventScroll: true }); }}>Cancel</Button>
+          <Button type="button" variant="ghost" data-alpha-thin-control="notes-list" onClick={() => { setForm(undefined); optionsRef.current?.focus({ preventScroll: true }); }}>Cancel</Button>
         </form>}
         {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2">
           <span className="mr-auto text-sm">{writing.unreadable ? "Draft unreadable" : `Unsaved ${waitingTitle?.trim() || "note"}`}</span>
@@ -737,7 +741,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         canStartRecord={canStartRecord}
         selecting={selecting}
       />
-      <ConfirmDialog open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
+      <ConfirmDialog screen="asks" open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
         destructive confirmLabel="Delete" onCancel={closeSelection} onConfirm={() => void runtime.runPromise(deleteSelection())} />
     </section>
     </Under>

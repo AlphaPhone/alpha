@@ -67,7 +67,7 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
   const at = (row: number) => placed({ place, onPlace }, row);
   const android = { starting, onAndroid };
   return (
-    <SettingsPage title="General" told={told} onBack={onBack} backLabel="Back to Settings" actions={actions}>
+    <SettingsPage title="General" told={told} onBack={onBack} backLabel="Back to Settings" backLayer="settings-top" actions={actions}>
       {said ? <SettingsResetNotice said={said} /> : null}
       {showCarrier ? (
         <ListGroup>
@@ -75,12 +75,14 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
         </ListGroup>
       ) : null}
       <ListGroup>
-        <SettingsNavRow title="Display" icon={<Sun />} value={theme ? <span className="mr-1.5">{themes[theme]}</span> : undefined} onOpen={onOpen && (() => onOpen("display"))} {...at(0)} />
-        <SettingsNavRow title="Notifications" icon={<Bell />} detail={alerts ? <SettingsReading reading={alerts} /> : undefined} onOpen={onOpen && (() => onOpen("notifications"))} {...at(2)} />
+        <SettingsNavRow title="Display" icon={<Sun />} data-alpha-thin-control="settings-display" data-screen-label="Display"
+          value={theme ? <span data-screen-value="" className="mr-1.5">{themes[theme]}</span> : undefined} onOpen={onOpen && (() => onOpen("display"))} {...at(0)} />
+        <SettingsNavRow title="Notifications" icon={<Bell />} data-alpha-thin-control="settings-notifications" data-screen-label="Notifications"
+          detail={alerts ? <SettingsReading reading={alerts} /> : undefined} onOpen={onOpen && (() => onOpen("notifications"))} {...at(2)} />
         {onPhone ? (
           <>
-            <SettingsNavRow title="Sound" icon={<Volume2 />} onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
-            <SettingsNavRow title="Battery" icon={<Battery />} onOpen={onOpen && (() => onOpen("battery"))} {...at(3)} />
+            <SettingsNavRow title="Sound" icon={<Volume2 />} data-alpha-thin-control="settings-sound" onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
+            <SettingsNavRow title="Battery" icon={<Battery />} data-alpha-thin-control="settings-battery" onOpen={onOpen && (() => onOpen("battery"))} {...at(3)} />
           </>
         ) : null}
       </ListGroup>

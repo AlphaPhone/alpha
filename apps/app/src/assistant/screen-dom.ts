@@ -25,6 +25,7 @@ const withheld = `[data-screen-withheld],${withheldView},[data-alpha-review],[da
 const beside = "[data-alpha-assistant-host],[data-alpha-top-alerts]";
 const outside = `${beside},${withheld}`;
 const away = "[inert]:not([data-screen-shown]),[aria-hidden='true'],[hidden]";
+const coveredPage = "[data-alpha-shell-page][data-screen-lowers]";
 const unseen = `${outside},${away},script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
 const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
@@ -141,14 +142,15 @@ function visibleSurface(root: Element) {
     if (node.nodeType === 3) return node.nodeValue ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as Element;
-    if (omitted(element) || (element !== selected && !rendered(element))) return "";
+    if (omitted(element) || leaves.has(element.tagName) || (element !== selected && !rendered(element))) return "";
     if (element === selected) {
       const style = selected.ownerDocument.defaultView?.getComputedStyle(selected);
       if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return "";
       if (selected.hasAttribute("label")) return selected.getAttribute("label") ?? "";
     }
     if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
-    return Array.from(element.childNodes, (child) => collect(child)).join(" ");
+    const parts = Array.from(element.childNodes, (child) => ({ text: collect(child), joined: child.nodeType === 3 && child.previousSibling?.nodeType === 3 }));
+    return parts.map(({ text, joined }, at) => (at === 0 || joined ? text : ` ${text}`)).join("");
   }
 
   function words(element: Element | null | undefined, selectedOption = false): string {
@@ -244,7 +246,15 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
   }
   if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
-  if (role !== "field" || element.hasAttribute("data-screen-value-withheld")) return undefined;
+  if (element.hasAttribute("data-screen-value-withheld")) return undefined;
+  if (element.tagName === "SUMMARY" && element.parentElement instanceof HTMLDetailsElement) {
+    return element.parentElement.open ? "expanded" : "collapsed";
+  }
+  if (role === "button" && element instanceof HTMLButtonElement && element.hasAttribute("data-screen-label")) {
+    const shown = plain(surface.words(element.querySelector("[data-screen-value]")));
+    if (shown !== "") return cut(shown, valueUnits);
+  }
+  if (role !== "field") return undefined;
   if (element instanceof HTMLSelectElement) {
     const selected = element.selectedOptions[0];
     return cut(plain(surface.words(selected, true)), valueUnits);
@@ -253,8 +263,14 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
   return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element)), valueUnits);
 }
 
+/** Whether `element` takes no tap only because Ask Alpha stands at full height over the whole page it is on, which a press or fill lowers first; a page Talk covers beside Home stays out of reach. @throws {never} */
+export function screenCovered(element: Element): boolean {
+  return element.closest("[inert]")?.matches(coveredPage) === true;
+}
+
 function disabledOf(element: Element): boolean {
-  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true'],[inert]") !== null;
+  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true']") !== null
+    || (element.closest("[inert]") !== null && !screenCovered(element));
 }
 
 function consequenceOf(element: Element, role: Role, label: string): ScreenControl["consequence"] {
@@ -268,7 +284,7 @@ function consequenceOf(element: Element, role: Role, label: string): ScreenContr
   return address !== null && !(/^https?:$/.test(address.protocol) && address.origin === element.ownerDocument.location?.origin) ? "outward" : undefined;
 }
 
-function controlOf(element: Element, surface: VisibleSurface): SeenControl | undefined {
+function controlOf(element: Element, surface: VisibleSurface, asks: boolean): SeenControl | undefined {
   const role = roleOf(element);
   if (role === undefined || !(element instanceof HTMLElement) || !rendered(element)) return undefined;
   const label = labelOf(element, role, surface);
@@ -282,12 +298,14 @@ function controlOf(element: Element, surface: VisibleSurface): SeenControl | und
       ...(value === undefined ? {} : { value }),
       ...(disabledOf(element) ? { disabled: true as const } : {}),
       ...(consequence === undefined ? {} : { consequence }),
+      ...(asks && role === "button" && consequence !== undefined ? { answers: true as const } : {}),
     },
   };
 }
 
 interface Reading {
   readonly controls?: SeenControl[];
+  readonly asks?: boolean;
   readonly lines: string[];
   line: string;
   heading?: string;
@@ -328,7 +346,7 @@ function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: bool
   if ((element !== surface.root && surface.omitted(element)) || secret(element) || !boxed(element)) return;
   const block = blocks.has(element.tagName);
   if (block && !quiet) breakLine(reading);
-  const control = reading.controls === undefined ? undefined : controlOf(element, surface);
+  const control = reading.controls === undefined ? undefined : controlOf(element, surface, reading.asks === true);
   if (control !== undefined) reading.controls?.push(control);
   const silent = quiet || control !== undefined || !rendered(element);
   if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(surface.words(element)), labelUnits);
@@ -364,8 +382,9 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const root = front ?? page;
+  const asks = front !== undefined && front.hasAttribute("data-screen-asks");
   const rawControls: SeenControl[] = [];
-  const reading: Reading = { controls: rawControls, lines: [], line: "", left: elementsMost };
+  const reading: Reading = { controls: rawControls, asks, lines: [], line: "", left: elementsMost };
   const surface = visibleSurface(root);
   read(root, surface, reading, false);
   breakLine(reading);
@@ -469,6 +488,26 @@ export function pressElement(element: HTMLElement): void {
 
 function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
+}
+
+interface OwnedScreenFill {
+  readonly apply: () => void;
+  readonly confirmed: () => boolean;
+}
+
+type PrepareScreenFill = (value: string) => OwnedScreenFill | undefined;
+const ownedFills = new WeakMap<HTMLElement, PrepareScreenFill>();
+
+/** Registers the mounted field's own input and readback. @throws {never} */
+export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill): () => void {
+  ownedFills.set(element, prepare);
+  return () => { if (ownedFills.get(element) === prepare) ownedFills.delete(element); };
+}
+
+/** Prepares a fill. Undefined selects the HTML path, and null records the mounted field's refusal. @throws {never} */
+export function prepareOwnedScreenFill(element: HTMLElement, value: string): OwnedScreenFill | null | undefined {
+  const prepare = ownedFills.get(element);
+  return prepare === undefined ? undefined : prepare(value) ?? null;
 }
 
 function fieldValue(element: HTMLElement, value: string): string | undefined {

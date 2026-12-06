@@ -16,6 +16,8 @@ export type InboxReviewDialogProps = {
   noLabel?: string;
   /** The words on the button that goes ahead. */
   yesLabel?: string;
+  /** Going ahead deletes, discards or moves to Trash rather than changing what is kept. */
+  destructive?: boolean;
   /** Goes ahead; left out, only backing out is offered. */
   onYes?: () => void;
   /** The work `onYes` started is in flight: nothing presses until it ends. */
@@ -34,7 +36,7 @@ const coversDock = pageMark("alpha-covers-dock");
  *
  * @model spec/app/inbox/sending.md
  */
-export function InboxReviewDialog({ open, title, children, noLabel = "No", yesLabel = "Yes", onYes, busy = false, onNo }: InboxReviewDialogProps) {
+export function InboxReviewDialog({ open, title, children, noLabel = "No", yesLabel = "Yes", destructive = false, onYes, busy = false, onNo }: InboxReviewDialogProps) {
   const defaultContainer = usePortalContainer();
   const layerRef = useLayerRef("DialogLayer");
   return (
@@ -43,15 +45,15 @@ export function InboxReviewDialog({ open, title, children, noLabel = "No", yesLa
         <AlertDialogPrimitive.Overlay ref={coversDock} className="fixed inset-0 z-alert overflow-hidden overscroll-contain bg-foreground/45 in-data-[alpha-portal-root]:absolute dark:bg-background/70" />
         <AlertDialogPrimitive.Content
           ref={layerRef}
-          data-screen-withheld=""
+          data-screen-asks=""
           {...(children ? {} : { "aria-describedby": undefined })}
           className="fixed inset-x-4 bottom-[max(--spacing(18),calc(var(--alpha-safe-bottom)+--spacing(4)))] z-alert mx-auto max-h-[calc(var(--alpha-viewport-height,100dvh)-5.5rem)] max-w-md overflow-auto overscroll-contain rounded-tile border border-border/60 bg-popover p-5 text-popover-foreground shadow-md outline-none in-data-[alpha-portal-root]:absolute in-data-[alpha-covered]:bottom-4 in-data-[alpha-native-keyboard=true]:bottom-4 dark:border-border"
         >
           <AlertDialogPrimitive.Title className="text-xl leading-tight font-bold">{title}</AlertDialogPrimitive.Title>
           {children ? <AlertDialogPrimitive.Description asChild><div className="mt-3 text-base">{children}</div></AlertDialogPrimitive.Description> : null}
           <div className="mt-4 flex gap-2">
-            <AlertDialogPrimitive.Cancel disabled={busy} className={cn(choice, "bg-secondary text-secondary-foreground")}>{noLabel}</AlertDialogPrimitive.Cancel>
-            {onYes ? <button type="button" disabled={busy} aria-busy={busy || undefined} onClick={onYes} className={cn(choice, "inline-flex items-center justify-center gap-2 bg-foreground text-background")}>{busy ? <Spinner size="sm" aria-hidden /> : null}{yesLabel}</button> : null}
+            <AlertDialogPrimitive.Cancel data-consequence="none" disabled={busy} className={cn(choice, "bg-secondary text-secondary-foreground")}>{noLabel}</AlertDialogPrimitive.Cancel>
+            {onYes ? <button type="button" data-consequence={destructive ? "destructive" : "outward"} disabled={busy} aria-busy={busy || undefined} onClick={onYes} className={cn(choice, "inline-flex items-center justify-center gap-2 bg-foreground text-background")}>{busy ? <Spinner size="sm" aria-hidden /> : null}{yesLabel}</button> : null}
           </div>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>

@@ -2,6 +2,8 @@ package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
+import ai.alphacompute.ipc.PfdStreams;
+import android.os.DeadObjectException;
 import android.os.RemoteException;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -9,17 +11,13 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONException;
 
 /** Drop-in Capacitor {@code ElizaSecureStore} proxy forwarding package-scoped slot calls to {@link IAlphaPlatformBroker}. */
 @CapacitorPlugin(name = "ElizaSecureStore")
 public final class RemoteSecureStorePlugin extends Plugin {
-    private final ExecutorService workers = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "AlphaRemoteSecureStore");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(1, 64, "AlphaRemoteSecureStore");
 
     private CoreServiceConnector<IAlphaPlatformBroker> connector;
 
@@ -30,7 +28,7 @@ public final class RemoteSecureStorePlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         if (connector != null) connector.close();
-        workers.shutdownNow();
+        PfdStreams.shutdownAndClosePending(workers);
         super.handleOnDestroy();
     }
 
@@ -51,37 +49,49 @@ public final class RemoteSecureStorePlugin extends Plugin {
     }
 
     @PluginMethod public void status(PluginCall call) {
-        workers.execute(() -> {
-            IAlphaPlatformBroker broker = connector.connect();
-            if (broker == null) {
-                call.resolve(unavailableStatus());
-                return;
-            }
-            try {
-                String raw = broker.secureStoreCall("status", "", null, null);
-                call.resolve(raw == null || raw.isBlank() ? unavailableStatus() : new JSObject(raw));
-            } catch (JSONException | RemoteException | SecurityException failed) {
-                call.resolve(unavailableStatus());
-            }
-        });
+        try {
+            workers.execute(() -> {
+                CoreServiceConnector<IAlphaPlatformBroker> current = connector;
+                IAlphaPlatformBroker broker = current == null ? null : current.connect();
+                if (broker == null) {
+                    call.resolve(unavailableStatus());
+                    return;
+                }
+                try {
+                    String raw = broker.secureStoreCall("status", "", null, null);
+                    call.resolve(raw == null || raw.isBlank() ? unavailableStatus() : new JSObject(raw));
+                } catch (JSONException | RemoteException | SecurityException failed) {
+                    if (failed instanceof DeadObjectException) current.invalidate(broker);
+                    call.resolve(unavailableStatus());
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+            call.resolve(unavailableStatus());
+        }
     }
 
     private void invoke(PluginCall call, String op, String key, String expected, String value) {
-        workers.execute(() -> {
-            IAlphaPlatformBroker broker = connector.connect();
-            if (broker == null) {
-                call.resolve(failure(AlphaIpcContract.SECURE_UNAVAILABLE));
-                return;
-            }
-            try {
-                String raw = broker.secureStoreCall(op, key, expected, value);
-                call.resolve(raw == null || raw.isBlank() ? failure(AlphaIpcContract.SECURE_UNAVAILABLE) : new JSObject(raw));
-            } catch (SecurityException denied) {
-                call.resolve(failure(AlphaIpcContract.SECURE_DENIED));
-            } catch (JSONException | RemoteException failed) {
-                call.resolve(failure(AlphaIpcContract.SECURE_UNAVAILABLE));
-            }
-        });
+        try {
+            workers.execute(() -> {
+                CoreServiceConnector<IAlphaPlatformBroker> current = connector;
+                IAlphaPlatformBroker broker = current == null ? null : current.connect();
+                if (broker == null) {
+                    call.resolve(failure(AlphaIpcContract.SECURE_UNAVAILABLE));
+                    return;
+                }
+                try {
+                    String raw = broker.secureStoreCall(op, key, expected, value);
+                    call.resolve(raw == null || raw.isBlank() ? failure(AlphaIpcContract.SECURE_UNAVAILABLE) : new JSObject(raw));
+                } catch (SecurityException denied) {
+                    call.resolve(failure(AlphaIpcContract.SECURE_DENIED));
+                } catch (JSONException | RemoteException failed) {
+                    if (failed instanceof DeadObjectException) current.invalidate(broker);
+                    call.resolve(failure(AlphaIpcContract.SECURE_UNAVAILABLE));
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+            call.resolve(failure(AlphaIpcContract.SECURE_UNAVAILABLE));
+        }
     }
 
     private static JSObject failure(String error) {

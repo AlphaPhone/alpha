@@ -8,6 +8,9 @@ sync with the resident agent.
 > As the owner, I want to add cities to my World Clock, reorder them, and
 > remove them without duplicates.
 
+In standalone Clock, Ask Alpha can press Clear beside a settled city query.
+The same open picker shows the empty search and full city catalog again.
+
 ### World Clock keeps an ordered list of unique positive city ids up to twenty-four
 
 ```quint

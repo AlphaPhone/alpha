@@ -21,7 +21,9 @@ blank screen.
 
 The list as last read, with its filter and filter chip, and whether the
 phone lets Alpha write contacts; the open contact as the phone holds it; the
-form; the one change being written; and whether what is showing was
+form, which adds a contact, holds only the new contact the agent proposed
+and the owner has not touched yet, or changes the open contact; the one
+change being written; and whether what is showing was
 brought from Messages, to hand back there. A sheet
 counts what a contact has: a name, phone numbers, email addresses and
 notes, and says whether its notes can be read and edited here.
@@ -32,7 +34,7 @@ import attempt as A from "../../kit/attempt"
 import permission as P from "../../kit/permission"
 
 type Chip = Everyone | Favourites
-type Form = Shut | Adding | Changing
+type Form = Shut | Adding | Proposed | Changing
 type Change = Create | Rewrite | Remove
 type Part = Names | Phones | Emails | Notes
 type Reach = Call | Message
@@ -159,6 +161,10 @@ Contacts has no owner search button or search field, and the closed Ask
 Alpha bar addresses Alpha without filtering the list. A filter Alpha
 applies or a filter chip narrows the list, and clearing it or pressing Back
 while filtered returns to All contacts before Back leaves Contacts.
+In the standalone loaded list, Ask Alpha can press Clear filter on the
+current filter. The offer names the button without the query or contact
+names. The press settles when the same list shows the accepted unfiltered
+read.
 
 ```quint
 pure def narrowed(s: Contacts): bool = s.sought or s.chip != Everyone
@@ -385,6 +391,10 @@ pure def shown(s: Contacts): bool = s.opened and s.card.status == R::Loaded
 
 ### Closing the contact returns to the list
 
+On the standalone loaded contact, Ask Alpha can press Back to contacts to
+return to the same list and filter. The offer covers a read-only contact too,
+keeps its details private, and is withheld during a change or review.
+
 ```quint
 pure def canCloseContact(s: Contacts): bool = s.opened
 
@@ -451,6 +461,20 @@ pure def sometimesNotesUnavailable(s: Contacts): bool = shown(s) and not(s.held.
 A contact is not opened for changes while a change to the address book is
 being written.
 
+In standalone Contacts, Ask Alpha can open the local Edit form of the
+current writable contact, fill First name and Last name, and fill the
+default Phone or Email field when that label names one field. Notes can be
+filled where the form offers it. A change by the owner ends the current
+offer. Cancel returns to the same contact. The offer withholds all contact
+and draft values and custom labels. A write still requires the owner's Save.
+
+In standalone Contacts, the New contact form also offers fills for the
+uniquely named default Phone and Email fields and its writable Notes field.
+These fills stay in the local draft and its offer withholds their values.
+The name-only Save review is available on a new contact without a number,
+address or notes. The owner can save a draft containing those fields, or
+Cancel to return to the unchanged list.
+
 ```quint
 pure def canCompose(s: Contacts): bool = readable(s) and s.editable and s.form == Shut and not(s.opened)
 
@@ -498,27 +522,46 @@ pure def sometimesANumberHandedOver(s: Contacts): bool = s.brought and s.form ==
 
 ### A new contact the agent proposed opens the form holding what the owner gave
 
-A new contact, not handed from Messages, can be open in the form already
-holding a name and at least one number before the owner saves it. That
-reach is all this model checks; it has no event for the agent opening the
-form.
+When the owner asked the agent for a new contact, Contacts comes to the front
+at once, with no card to approve in Ask Alpha, and the form opens on a new contact holding the name, numbers and addresses
+the owner gave the agent, any of them or none, for the owner to check,
+complete and save as any new contact. Nothing is saved until the owner saves
+it. Where the phone does not let Alpha write contacts, the phone's own contact
+editor opens on a new contact instead.
 
-The rest is the shell's and is not checked here. When the owner asked the
-agent for a new contact, the shell brings Contacts to the front at once, with
-no card to approve in Ask Alpha, and opens the form on a new contact holding
-the name, numbers and addresses the owner gave the agent, any of them or
-none. Where the phone does not let Alpha write contacts, it opens the phone's
-own contact editor on a new contact instead. The agent is told only that the
-form opened. As with any form, nothing is saved until the owner saves it.
+A new contact the agent proposed replaces one it proposed before that the
+owner has not touched, and a new contact the owner opened and left blank, so
+asking again with a number while the last one is still showing opens the
+new one. A form the owner typed in, a number Messages handed over and a
+change to a contact are never replaced: they stay as they are, in front, and
+the agent learns that another contact was open, so the owner is told to save
+or discard it first. Otherwise the agent learns only that the form opened,
+or that it could not open.
 
 ```quint
+pure def replaceable(s: Contacts): bool =
+  s.form == Proposed or (s.form == Adding and not(s.dirty) and not(s.brought))
+
+pure def formHeld(s: Contacts): bool = s.form != Shut and not(replaceable(s))
+
+pure def canPropose(s: Contacts, names: int, phones: int, emails: int): bool =
+  readable(s) and s.editable and not(s.opened) and not(pending(s)) and not(formHeld(s))
+  and fits({ ...blankSheet, names: names, phones: phones, emails: emails })
+
+pure def propose(s: Contacts, names: int, phones: int, emails: int): Contacts =
+  { ...s, form: Proposed, sheet: { ...blankSheet, names: names, phones: phones, emails: emails }, dirty: names + phones + emails > 0, brought: false }
+
+pure def stepAProposalNeverDropsWhatTheOwnerTyped(before: Contacts, via: str, after: Contacts, out: List[Effect]): bool =
+  via == "propose" implies not(formHeld(before))
+
 pure def sometimesANewContactOpensFilledIn(s: Contacts): bool =
-  s.form == Adding and not(s.brought) and s.dirty and s.sheet.names == 1 and s.sheet.phones >= 1
+  s.form == Proposed and not(s.brought) and s.dirty and s.sheet.names == 1 and s.sheet.phones >= 1
 ```
 
 ### The form takes a name, several numbers and addresses, and notes only where the contact's notes are available
 
-Nothing is typed while a change is being written.
+Nothing is typed while a change is being written. Once the owner types in a
+new contact the agent proposed, it is the owner's own.
 
 ```quint
 pure def pending(s: Contacts): bool = s.write.outcome == A::Sent
@@ -533,7 +576,7 @@ pure def fill(s: Contacts, part: Part, count: int): Contacts =
     else if (part == Phones) { ...s.sheet, phones: count }
     else if (part == Emails) { ...s.sheet, emails: count }
     else { ...s.sheet, notes: count }
-  { ...s, sheet: sheet, dirty: true }
+  { ...s, form: if (s.form == Proposed) Adding else s.form, sheet: sheet, dirty: true }
 ```
 
 ### Cancel closes the form and drops what was typed
@@ -570,7 +613,7 @@ refused as stale: nothing is written, and the form stays for another try.
 pure def canSave(s: Contacts, clear: bool): bool =
   s.form != Shut and s.dirty and s.sheet.names + s.sheet.phones + s.sheet.emails > 0 and writable(s, clear)
 
-pure def save(s: Contacts, clear: bool): Moved = written(if (s.form == Adding) Create else Rewrite, s)
+pure def save(s: Contacts, clear: bool): Moved = written(if (s.form == Changing) Rewrite else Create, s)
 ```
 
 ### The form is open only with access, fits a contact, and is clean when shut

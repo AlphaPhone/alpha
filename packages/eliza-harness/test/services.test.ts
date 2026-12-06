@@ -106,7 +106,7 @@ describe("eliza harness services", () => {
         `${gmailKey.mailBroker!.url}/api/v1/eliza/google/gmail/search?${new URLSearchParams({ side: "owner", grantId, query: "in:inbox newer_than:1d", maxResults: "25" })}`,
         { headers: { authorization: `Bearer ${gmailKey.mailBroker!.token}` } },
       );
-      expect(today.messages.map((m) => m.id)).toEqual(["qa-msg-contract", "qa-msg-invoice", "qa-msg-tacos"]);
+      expect(today.messages.map((m) => m.id)).toEqual(["qa-msg-contract", "qa-msg-invoice", "qa-msg-tacos", "qa-msg-dinner"]);
 
       const invoice = await said<{ bodyHtmlStatus: string; bodyHtml: string | null }>(
         `${new URL(gmailKey.mailBroker!.url).origin}/cloud/api/v1/eliza/google/gmail/read?${new URLSearchParams({ grantId, messageId: "qa-msg-invoice" })}`,

@@ -1,4 +1,4 @@
-// spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"
+// spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password"; spec/app/browser/index.md, "An open not asked for in a new tab loads in the normal tab the owner is looking at"; spec/app/browser/index.md, "The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"
 import type { DeviceOperation } from "@elizaos/agent"
 import type { BrowserPageBinding } from "@elizaos/os-bridges"
 import * as Tabs from "../../gen/app__browser.effect.vibe"
@@ -6,7 +6,7 @@ import * as Address from "../../gen/app__browser__address.effect.vibe"
 import { Machine as Shell, canAgentShowPage, showing } from "../../gen/app__shell.effect.vibe"
 import { Device, type AgentBrowserCommand, type AgentBrowserReply, type AgentPage, TabHost, hosted } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
-import { Pages, addressOf, idOf, inputOf, pageOf, tellPage, tellTabs } from "./browser.vibe"
+import { Pages, addressOf, idOf, inputOf, pageOf, settledTabs, tellPage, tellTabs } from "./browser.vibe"
 
 /** A page the agent asked for, with whether the owner's request that asked for it is still their latest. */
 export interface AskedPage extends AgentPage {
@@ -37,7 +37,6 @@ export const reviewing = Layer.sync(Reviewing, () => {
   }
 })
 
-const steadyWait = 5000
 
 /** Whether the agent may open `url` at all: HTTPS, with no user name or password, and an address the Browser opens. */
 function opens(url: string): boolean {
@@ -61,7 +60,7 @@ effect function shownTab(typed: string, address: string): (number | undefined)!!
   const secure = URL.parse(address)?.protocol === "https:"
   const shell = try Shell
   const tabs = try Tabs.Machine
-  const steady = try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(steadyWait), Option.none()))
+  const steady = try settledTabs()
   if (Option.isNone(steady) || !showing(try shell.get(), "Browser")) return undefined
   const before = try tabs.get()
   if (!Tabs.canAgentOpen(before, secure, input.userInfo) || !(try tellTabs({ type: "agentOpen", secure, userInfo: input.userInfo }))) return undefined
@@ -107,15 +106,30 @@ export const approve: boolean!!(Reviewing | Tabs.Machine | Pages | Shell | TabHo
 }
 
 /**
- * The owner approved the phone's `browser_navigate` proposal on Ask Alpha's card while it was still current: the Browser
- * comes to the front and the page opens as approved. The approval is checked before Browser comes forward, since bringing
- * it forward changes the screen the card was asked from.
+ * The owner approved the phone's `browser_navigate` proposal on Ask Alpha's card while it was still current, or their whole
+ * message asked for it: the Browser comes to the front and the page opens as approved, in the normal tab the owner was
+ * already looking at unless `newTab` asks for a tab of its own, as the owner's own address bar loads it, and else in a new
+ * tab of the agent's. The approval is checked before Browser comes forward, since bringing it forward changes the screen
+ * the card was asked from.
  */
-export effect function openApproved(url: string, current: () => Promise<boolean>): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
+export effect function openApproved(url: string, newTab: boolean, current: () => Promise<boolean>): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
   if (!(try promise(current))) return false
   const shell = try Shell
-  if (!showing(try shell.get(), "Browser") && !(try contained(shell.send({ type: "agentOpenView", view: "Browser" }), "opening Browser for the approved page"))) return false
-  return try opened(url, true)
+  const browserShowing = showing(try shell.get(), "Browser")
+  if (!browserShowing && !(try contained(shell.send({ type: "agentOpenView", view: "Browser" }), "opening Browser for the approved page"))) return false
+  if (!opens(url)) return false
+  const tabs = try Tabs.Machine
+  const steady = try settledTabs()
+  if (Option.isNone(steady) || !showing(try shell.get(), "Browser")) return false
+  const front = steady.value
+  if (!Tabs.opensInTabInFront(newTab, browserShowing, front.privates.includes(front.selected))) return (try shownTab(url, url)) !== undefined
+  const input = inputOf(url)
+  if (!Address.canSubmit(try pageOf(front.selected), input)) return false
+  try (try Pages).aim(front.selected, url)
+  if (!(try tellPage(front.selected, { type: "submit", i: input }))) return false
+  if (Tabs.canUncover(try tabs.get())) try tellTabs({ type: "uncover" })
+  try lowered
+  return true
 }
 
 /** The owner chose Cancel: nothing opens. */
@@ -175,8 +189,7 @@ export type BrowserControlOp = Extract<
 effect function bringBrowserFront(): boolean!!(Tabs.Machine | Shell) {
   const shell = try Shell
   if (!showing(try shell.get(), "Browser") && !(try contained(shell.send({ type: "agentOpenView", view: "Browser" }), "opening Browser for the approved command"))) return false
-  const tabs = try Tabs.Machine
-  const steady = try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(steadyWait), Option.none()))
+  const steady = try settledTabs()
   return Option.isSome(steady) && showing(try shell.get(), "Browser")
 }
 
@@ -282,7 +295,7 @@ effect function searchedSite(site: string, query: string): boolean!!(Tabs.Machin
 export effect function runBrowserControl(operation: BrowserControlOp, current: () => Promise<boolean>): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
   if (!(try promise(current))) return false
   if (operation.type === "browser_search") {
-    if (operation.site === undefined) return try openApproved(addressOf(operation.query, true), () => Promise.resolve(true))
+    if (operation.site === undefined) return try openApproved(addressOf(operation.query, true), true, () => Promise.resolve(true))
     return (try bringBrowserFront()) && (try searchedSite(operation.site, operation.query))
   }
   if (operation.type === "browser_tab_close" && "all" in operation && operation.all === true) return false

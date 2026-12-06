@@ -8,6 +8,15 @@ versions. It uses saved titles when their ordered addresses match the list. A pa
 history when it commits in a normal tab ([Address](./address.md)), and
 clearing all browsing data ([Browser](./index.md)) empties history too.
 
+In standalone Browser, Ask Alpha can press Menu on a committed, secure
+normal page and open Library, bookmarks and history from that menu. The
+library offers Bookmarks, History, and Back to page. Opening, switching
+sections and returning keep the same browser visit. The offer uses fixed
+controls and keeps record titles and addresses private. Besides Library,
+the menu offers Ask Alpha only Close menu ([Browser](./index.md)) and Find
+in page ([Address](./address.md)); its other actions and Clear history stay
+with the owner.
+
 ## Story: Keep bookmarks
 
 > As the owner, I want to bookmark a page and find it again, and never to
@@ -21,11 +30,12 @@ A damaged saved list cannot be read; Alpha offers once to replace it.
 import read as R from "../../kit/read"
 
 type Job = Idle | Adding | Removing | Repairing | Clearing
+type Section = Bookmarks | History
 type Notice = Quiet | NotSecure | Full | Unread | Failed | HistoryFailed
 type Effect = Load({ ticket: int }) | Write({ write: int, job: Job })
 type Library = {
   read: R::Read, damaged: bool, offered: bool, marks: int, history: int,
-  job: Job, write: int, kept: int, confirming: bool, notice: Notice,
+  job: Job, write: int, kept: int, confirming: bool, notice: Notice, section: Section,
 }
 type Step = { state: Library, out: List[Effect] }
 
@@ -34,7 +44,7 @@ pure val maxHistory = 100
 
 pure val initial: Library = {
   read: R::unread, damaged: false, offered: false, marks: 0, history: 0,
-  job: Idle, write: 0, kept: 0, confirming: false, notice: Quiet,
+  job: Idle, write: 0, kept: 0, confirming: false, notice: Quiet, section: Bookmarks,
 }
 
 pure def hydrated(s: Library): bool = s.read.status == R::Loaded
@@ -198,6 +208,23 @@ pure def canVisited(s: Library, count: int, remaining: int): bool =
 
 pure def visited(s: Library, count: int, remaining: int): Library =
   { ...s, history: count, kept: remaining }
+```
+
+### The Library shows Bookmarks or History, first Bookmarks, and its segments or an agent's view of one of them pick which
+
+The Library first opens on Bookmarks and opens again on the list it last
+showed. The owner's Bookmarks and History segments pick the list, and so
+does the agent's view of the bookmarks or of the browsing history
+(`spec/agent/index.md`, "The launch names Home and every Alpha app but
+Notes and Browser as a view the agent may show, by the id the phone opens
+it by"), which opens the Library over the page on that list, so "show my
+bookmarks" or "what sites did I visit today?" shows the list itself and
+the agent is never handed the pages in it.
+
+```quint
+pure def canShowSection(s: Library, section: Section): bool = s.section != section
+
+pure def showSection(s: Library, section: Section): Library = { ...s, section: section }
 ```
 
 ### The Library lists every bookmark and every page of history, one plain list each, with no search and no day headings

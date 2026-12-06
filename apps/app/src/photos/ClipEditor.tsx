@@ -3,6 +3,8 @@ import { Crop, Pause, Play, RotateCw } from "lucide-react";
 import { useRef, type PointerEvent } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import type { Edit } from "../../gen/app__photos__viewer.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
 
 interface Props {
   readonly duration: number;
@@ -11,10 +13,11 @@ interface Props {
   readonly playing: boolean;
   readonly onPreview?: () => void;
   readonly onTrim?: (start: number, end: number) => void;
-  readonly onRotate?: () => void;
+  readonly onRotate?: () => Promise<boolean>;
   readonly onCrop?: () => void;
   readonly onRetry?: () => void;
   readonly status?: string;
+  readonly thinRevision?: string;
 }
 
 const handles = ["start", "end"] as const;
@@ -26,8 +29,15 @@ function clock(tenths: number): string {
   return `${minutes}:${seconds}`;
 }
 
+function trimSeconds(text: string): number | undefined {
+  const decimal = /^(\d+)(?:\.(\d))?$/u.exec(text);
+  if (decimal === null) return undefined;
+  const tenths = Number(decimal[1]) * 10 + Number(decimal[2] ?? 0);
+  return Number.isSafeInteger(tenths) ? tenths : undefined;
+}
+
 /** Trim, preview, rotate and center crop the exact clip on screen. */
-export function ClipEditor({ duration, edit, position, playing, onPreview, onTrim, onRotate, onCrop, onRetry, status }: Props) {
+export function ClipEditor({ duration, edit, position, playing, onPreview, onTrim, onRotate, onCrop, onRetry, status, thinRevision }: Props) {
   const timelineRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<DOMRect | undefined>(undefined);
   const percent = (tenths: number) => `${tenths / Math.max(duration, 1) * 100}%`;
@@ -61,6 +71,15 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, onTri
           const min = start ? 0 : Math.min(duration, edit.start + 1);
           const max = start ? Math.max(0, edit.end - 1) : duration;
           return <div key={handle} role="slider" tabIndex={!canTrim ? -1 : 0} aria-label={start ? "Start seconds" : "End seconds"}
+            data-alpha-thin-control={thinRevision === undefined ? undefined : ""}
+            ref={(node) => node && canTrim ? bindScreenFill(node, (text) => {
+              const requested = trimSeconds(text);
+              if (requested === undefined || requested < min || requested > max) return undefined;
+              return {
+                apply: () => trim(handle, requested),
+                confirmed: () => node.getAttribute("aria-valuenow") === String(requested / 10),
+              };
+            }) : undefined}
             aria-valuenow={value / 10} aria-valuemin={min / 10} aria-valuemax={Math.max(min, max) / 10}
             aria-valuetext={`${(value / 10).toFixed(1)} seconds`} aria-disabled={!canTrim || undefined}
             className={cn(focusRing, "absolute top-0 z-10 flex h-14 w-11 -translate-x-1/2 touch-none cursor-ew-resize items-center justify-center rounded-md")}
@@ -92,7 +111,14 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, onTri
         <span>{clock(edit.start)}</span><span>{((edit.end - edit.start) / 10).toFixed(1)}s</span><span>{clock(edit.end)}</span>
       </div>
       <div className="flex justify-center gap-6 [@media(max-height:480px)]:gap-3">
-        <Button variant="ghost" aria-label="Rotate video" className={tool} disabled={onRotate === undefined} onClick={onRotate}><RotateCw />Rotate</Button>
+        <Button variant="ghost" aria-label="Rotate video" className={tool} disabled={onRotate === undefined}
+          data-alpha-thin-control={thinRevision === undefined ? undefined : ""}
+          ref={thinRevision === undefined || onRotate === undefined ? undefined : (node) => node ? thinScreenConfirmation(node, thinRevision, async (press) => {
+            let receipt: Promise<boolean> | undefined;
+            if (!press(() => { receipt = onRotate(); })) return false;
+            return (await receipt) === true;
+          }) : undefined}
+          onClick={onRotate === undefined ? undefined : () => { void onRotate(); }}><RotateCw />Rotate</Button>
         <Button variant="ghost" aria-label="Crop video" aria-pressed={edit.cropped} className={cn(tool, edit.cropped && "bg-foreground/[0.142857]")} disabled={onCrop === undefined} onClick={onCrop}><Crop />Center crop</Button>
       </div>
       {status && <p role="status" className="mt-3 text-sm text-foreground/[0.857143]">{status}</p>}

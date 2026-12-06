@@ -1,0 +1,79 @@
+package ai.alphacompute.alphaphone;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import java.util.List;
+import org.junit.Test;
+
+public final class AlphaSiblingAppResolutionTest {
+    @Test public void resolvesNativeFlagshipFirstThenThinFallbackForLogicalViews() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+
+        List<AlphaSuitePolicy.AppRule> notes = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "notes");
+        assertEquals(2, notes.size());
+        assertEquals("ai.alphacompute.native.notes", notes.get(0).applicationId());
+        assertEquals("ai.alphacompute.notes", notes.get(1).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> messages = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "Messages");
+        assertEquals(2, messages.size());
+        assertEquals("ai.alphacompute.native.messages", messages.get(0).applicationId());
+        assertEquals("ai.alphacompute.messages", messages.get(1).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> phone = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "phone");
+        assertEquals(2, phone.size());
+        assertEquals("ai.alphacompute.native.phone", phone.get(0).applicationId());
+        assertEquals("ai.alphacompute.phone", phone.get(1).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> assistant = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "assistant");
+        assertEquals(1, assistant.size());
+        assertEquals("ai.alphacompute.native.assistant", assistant.get(0).applicationId());
+    }
+
+    @Test public void preservesExactPackageIdsThinOnlyViewsAndRejectsUnknown() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+
+        List<AlphaSuitePolicy.AppRule> explicitThin = AlphaCorePluginDispatch.resolveLaunchCandidates(
+            policy,
+            "ai.alphacompute.notes"
+        );
+        assertEquals(1, explicitThin.size());
+        assertEquals("ai.alphacompute.notes", explicitThin.get(0).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> explicitNative = AlphaCorePluginDispatch.resolveLaunchCandidates(
+            policy,
+            "ai.alphacompute.native.notes"
+        );
+        assertEquals(1, explicitNative.size());
+        assertEquals("ai.alphacompute.native.notes", explicitNative.get(0).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> calendar = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "calendar");
+        assertEquals(1, calendar.size());
+        assertEquals("ai.alphacompute.calendar", calendar.get(0).applicationId());
+
+        assertTrue(AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "unknown-view").isEmpty());
+        assertTrue(AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "   ").isEmpty());
+        assertTrue(AlphaCorePluginDispatch.resolveLaunchCandidates(null, "notes").isEmpty());
+    }
+
+    @Test public void authorizesOnlyOwnViewForPureNativeContextPublishers() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        AlphaSuitePolicy.AppRule nativeNotes = policy.ruleForPackage("ai.alphacompute.native.notes");
+        AlphaSuitePolicy.AppRule nativeMessages = policy.ruleForPackage("ai.alphacompute.native.messages");
+        AlphaSuitePolicy.AppRule thinNotes = policy.ruleForPackage("ai.alphacompute.notes");
+        AlphaSuitePolicy.AppRule core = policy.ruleForPackage("ai.alphacompute.alphaphone");
+
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "notes"));
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "Notes"));
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "native_notes"));
+        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "messages"));
+        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeMessages, "notes"));
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(thinNotes, "Notes"));
+        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(thinNotes, "Messages"));
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(core, "notes"));
+        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, ""));
+    }
+}

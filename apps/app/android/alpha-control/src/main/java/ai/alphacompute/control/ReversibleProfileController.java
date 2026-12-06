@@ -509,6 +509,7 @@ public final class ReversibleProfileController {
         public final long appliedAtMs;
         public final long expiresAtMs;
         public final Map<SettingKey, ReceiptEntry> entries;
+        public final List<SettingKey> failedKeys;
         public final boolean restored;
 
         public ProfileReceipt(
@@ -517,6 +518,7 @@ public final class ReversibleProfileController {
             long appliedAtMs,
             long expiresAtMs,
             Map<SettingKey, ReceiptEntry> entries,
+            List<SettingKey> failedKeys,
             boolean restored
         ) {
             this.receiptId = receiptId;
@@ -526,7 +528,13 @@ public final class ReversibleProfileController {
             Map<SettingKey, ReceiptEntry> copy = new EnumMap<>(SettingKey.class);
             copy.putAll(entries);
             this.entries = Collections.unmodifiableMap(copy);
+            this.failedKeys = Collections.unmodifiableList(new ArrayList<>(failedKeys));
             this.restored = restored;
+        }
+
+        /** True when every write the profile needed was denied, so no receipt was stored. */
+        public boolean writeDenied() {
+            return entries.isEmpty() && !failedKeys.isEmpty();
         }
 
         /** Convert receipt to JSON for the resident agent. */
@@ -546,11 +554,16 @@ public final class ReversibleProfileController {
                 applied.put(row);
             }
             obj.put("entries", applied);
+            JSONArray failed = new JSONArray();
+            for (SettingKey key : failedKeys) {
+                failed.put(key.wireName);
+            }
+            obj.put("failedKeys", failed);
             return obj;
         }
     }
 
-    /** Result returned by {@link #restore(String)}, detailing restored vs preserved manual edits. */
+    /** Result returned by {@link #restore(String)}, detailing restored, failed, and preserved manual edits. */
     public static final class RestoreResult {
         public final boolean ok;
         public final String receiptId;
@@ -558,6 +571,7 @@ public final class ReversibleProfileController {
         public final boolean alreadyRestored;
         public final List<SettingKey> restoredKeys;
         public final List<PreservedManualEdit> preservedManualEdits;
+        public final List<SettingKey> failedKeys;
 
         public RestoreResult(
             boolean ok,
@@ -567,12 +581,27 @@ public final class ReversibleProfileController {
             List<SettingKey> restoredKeys,
             List<PreservedManualEdit> preservedManualEdits
         ) {
+            this(ok, receiptId, profileId, alreadyRestored, restoredKeys, preservedManualEdits, Collections.emptyList());
+        }
+
+        public RestoreResult(
+            boolean ok,
+            String receiptId,
+            String profileId,
+            boolean alreadyRestored,
+            List<SettingKey> restoredKeys,
+            List<PreservedManualEdit> preservedManualEdits,
+            List<SettingKey> failedKeys
+        ) {
             this.ok = ok;
             this.receiptId = receiptId;
             this.profileId = profileId;
             this.alreadyRestored = alreadyRestored;
             this.restoredKeys = Collections.unmodifiableList(new ArrayList<>(restoredKeys));
             this.preservedManualEdits = Collections.unmodifiableList(new ArrayList<>(preservedManualEdits));
+            this.failedKeys = failedKeys == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(failedKeys));
         }
 
         /** Convert restore outcome into JSON for receipts and audit logs. */
@@ -597,6 +626,11 @@ public final class ReversibleProfileController {
                 preserved.put(item);
             }
             obj.put("preservedManualEdits", preserved);
+            JSONArray failed = new JSONArray();
+            for (SettingKey key : failedKeys) {
+                failed.put(key.wireName);
+            }
+            obj.put("failedKeys", failed);
             return obj;
         }
     }
@@ -679,21 +713,33 @@ public final class ReversibleProfileController {
         return new ProfilePreview(spec.profileId, spec.displayName, changes, unchanged);
     }
 
-    /** Stage 3 (Apply): Write only changed settings and record an immutable attribution receipt. */
+    /**
+     * Stage 3 (Apply): Write only changed settings and record an immutable attribution receipt.
+     * When every needed write is denied, nothing is recorded and the returned receipt has an empty id.
+     */
     public ProfileReceipt apply(ProfileSpec spec, long nowMs, long ttlMs) {
         if (spec == null) {
             throw new IllegalArgumentException("ProfileSpec is required");
         }
-        long expiresAtMs = ttlMs > 0L ? nowMs + ttlMs : 0L;
+        long expiresAtMs = ttlMs > 0L
+            ? (nowMs > 0L && ttlMs > Long.MAX_VALUE - nowMs ? Long.MAX_VALUE : nowMs + ttlMs)
+            : 0L;
         synchronized (lock) {
             Map<SettingKey, ReceiptEntry> entries = new EnumMap<>(SettingKey.class);
+            List<SettingKey> failedKeys = new ArrayList<>();
             for (Map.Entry<SettingKey, String> target : spec.targetValues.entrySet()) {
                 SettingKey key = target.getKey();
                 String baseline = store.read(key);
                 String desired = target.getValue();
-                if (!Objects.equals(baseline, desired) && store.write(key, desired)) {
+                if (Objects.equals(baseline, desired)) continue;
+                if (store.write(key, desired)) {
                     entries.put(key, new ReceiptEntry(key, baseline, desired));
+                } else {
+                    failedKeys.add(key);
                 }
+            }
+            if (entries.isEmpty() && !failedKeys.isEmpty()) {
+                return new ProfileReceipt("", spec.profileId, nowMs, expiresAtMs, entries, failedKeys, false);
             }
             String receiptId = "profile-" + nextReceiptSeq.incrementAndGet();
             ProfileReceipt receipt = new ProfileReceipt(
@@ -702,6 +748,7 @@ public final class ReversibleProfileController {
                 nowMs,
                 expiresAtMs,
                 entries,
+                failedKeys,
                 false
             );
             receipts.put(receiptId, receipt);
@@ -736,11 +783,16 @@ public final class ReversibleProfileController {
             }
             List<SettingKey> restoredKeys = new ArrayList<>();
             List<PreservedManualEdit> preservedEdits = new ArrayList<>();
+            List<SettingKey> failedRestoreKeys = new ArrayList<>();
+            Map<SettingKey, ReceiptEntry> remainingEntries = new EnumMap<>(SettingKey.class);
             for (ReceiptEntry entry : receipt.entries.values()) {
                 String liveValue = store.read(entry.key);
                 if (Objects.equals(liveValue, entry.appliedValue)) {
                     if (store.write(entry.key, entry.baselineValue)) {
                         restoredKeys.add(entry.key);
+                    } else {
+                        failedRestoreKeys.add(entry.key);
+                        remainingEntries.put(entry.key, entry);
                     }
                 } else {
                     preservedEdits.add(new PreservedManualEdit(
@@ -751,12 +803,34 @@ public final class ReversibleProfileController {
                     ));
                 }
             }
+            if (!failedRestoreKeys.isEmpty()) {
+                ProfileReceipt partial = new ProfileReceipt(
+                    receipt.receiptId,
+                    receipt.profileId,
+                    receipt.appliedAtMs,
+                    receipt.expiresAtMs,
+                    remainingEntries,
+                    receipt.failedKeys,
+                    false
+                );
+                receipts.put(id, partial);
+                return new RestoreResult(
+                    false,
+                    id,
+                    receipt.profileId,
+                    false,
+                    restoredKeys,
+                    preservedEdits,
+                    failedRestoreKeys
+                );
+            }
             ProfileReceipt closed = new ProfileReceipt(
                 receipt.receiptId,
                 receipt.profileId,
                 receipt.appliedAtMs,
                 receipt.expiresAtMs,
                 receipt.entries,
+                receipt.failedKeys,
                 true
             );
             receipts.put(id, closed);
@@ -766,7 +840,8 @@ public final class ReversibleProfileController {
                 receipt.profileId,
                 false,
                 restoredKeys,
-                preservedEdits
+                preservedEdits,
+                Collections.emptyList()
             );
             restoreHistory.put(id, result);
             return result;

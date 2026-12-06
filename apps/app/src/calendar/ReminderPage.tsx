@@ -3,10 +3,13 @@ import type { ReminderCompletion, ReminderItemRecord } from "@repo/launcher-reco
 import { Button, CalendarEventMenu, CalendarEventPage, CalendarEventRow, CalendarEventRows, cn } from "@repo/ui";
 import { Effect } from "effect";
 import { Bell, Repeat } from "lucide-react";
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 import { Machine as Calendar } from "../../gen/app__calendar.effect.vibe";
 import { useMachine as useCalendar } from "../../gen/app__calendar.react.ts";
+import type { Calendar as CalendarState } from "../../gen/app__calendar.ts";
+import { Machine as Reopen } from "../../gen/app__calendar__reminderReopen.effect.vibe";
 import { useMachine as useReopen } from "../../gen/app__calendar__reminderReopen.react.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { snoozeSelectedReminder } from "../reminders/alerts.vibe";
 import { deleteReminderItem, toggleReminderComplete } from "../reminders/reminders.vibe";
 import { RemindersShelf } from "../reminders/shelf.vibe";
@@ -36,19 +39,48 @@ function alertCaption(minutes: number): string {
   return `Alert ${minutes} min before`;
 }
 
-export function ReminderPage({ alpha, runtime, row, onBack }: { alpha: Alpha; runtime: CalendarProps["runtime"]; row: DatedReminder; onBack: () => void }) {
+export function ReminderPage({ alpha, runtime, row, returnDay }: { alpha: Alpha; runtime: CalendarProps["runtime"]; row: DatedReminder; returnDay?: string }) {
   const { record, begin } = row;
   const review = useReopen(runtime);
-  const owner = useCalendar(runtime).state?.owner;
+  const calendar = useCalendar(runtime).state;
+  const owner = calendar?.owner;
+  const anchor = calendar?.anchor;
+  const today = calendar?.today;
+  const layout = calendar?.layout;
   const reviewTriggerRef = useRef<HTMLButtonElement>(null);
   const reviewing = review.state?.showing === true && review.state.reminderKey === record.id;
   const sending = review.state?.sending === true;
-  const doCurrent = (change: (item: ReminderItemRecord) => void) => () => {
-    const view = runtime.runSync(Effect.flatMap(Calendar, (calendar) => calendar.get()));
+  const calendarNow = useCallback(() => runtime.runSync(Effect.flatMap(Calendar, (machine) => machine.get())), [runtime]);
+  const sameDay = useCallback((view: CalendarState) => view.front && view.owner === owner && view.anchor === anchor
+    && view.today === today && view.layout === layout && view.overlay === "NoOverlay", [owner, anchor, today, layout]);
+  const selected = useCallback(() => {
+    const view = calendarNow();
     const still = runtime.runSync(Effect.map(RemindersShelf, (found) => found.store.snapshot()));
     const item = still.snapshot.items.find(({ id }) => id === record.id);
-    if (!view.front || view.reminder !== row.id || still.hiddenIds.has(record.id) || item?.revision !== record.revision) return;
-    change(item);
+    return view.front && view.reminder === row.id && !still.hiddenIds.has(record.id) && item?.revision === record.revision ? { view, item } : undefined;
+  }, [calendarNow, runtime, row.id, record.id, record.revision]);
+  const detailReady = returnDay !== undefined && calendar?.reminder === row.id && review.state !== undefined && !review.state.showing && !sending
+    ? JSON.stringify([owner, row.id, record.id, record.revision]) : undefined;
+  const backRef = useCallback((element: HTMLButtonElement | null) => {
+    if (!element || detailReady === undefined || returnDay === undefined) return;
+    return thinScreenDestination(element, () => {
+      const detail = element.closest("[data-alpha-thin-layer='calendar-reminder-detail']");
+      const day = detail?.closest("[data-alpha-calendar-root]");
+      const source = selected();
+      const reopening = runtime.runSync(Effect.flatMap(Reopen, (machine) => machine.get()));
+      if (!detail || !day || detail.getAttribute("data-alpha-thin-ready") !== detailReady || day.getAttribute("data-alpha-thin-ready") !== returnDay
+        || !source || !sameDay(source.view) || source.view.form !== "NoFormShown" || source.view.review || reopening.showing || reopening.sending) return undefined;
+      return (arrived) => {
+        const view = calendarNow();
+        return arrived === day && day.getAttribute("data-alpha-thin-ready") === returnDay && !day.contains(detail) && sameDay(view) && view.reminder === 0;
+      };
+    });
+  }, [calendarNow, detailReady, returnDay, runtime, sameDay, selected]);
+  const onBack = () => void runtime.runPromiseExit(Effect.flatMap(Calendar, (machine) => machine.send({ type: "closeReminder" },
+    (view) => view.reminder === row.id && sameDay(view))));
+  const doCurrent = (change: (item: ReminderItemRecord) => void) => () => {
+    const source = selected();
+    if (source) change(source.item);
   };
   const edit = doCurrent((item) => { void runtime.runPromise(startReminderEdit(row.id, item, begin)); });
   const remove = doCurrent((item) => { void alpha.runtime.runPromise(deleteReminderItem(item.id, item.revision)); });
@@ -73,6 +105,8 @@ export function ReminderPage({ alpha, runtime, row, onBack }: { alpha: Alpha; ru
   const words = [record.notes, snoozed, repeats, noteFor(record)].filter(Boolean).join("\n");
   return (
     <CalendarEventPage className={launcherTop} title={record.title} when={`Due ${hour.format(begin)}`} day={date.format(begin)} source="Reminders" notes={words} onBack={onBack}
+      data-alpha-thin-layer={detailReady === undefined ? undefined : "calendar-reminder-detail"} data-alpha-thin-ready={detailReady}
+      backLayer={detailReady === undefined ? undefined : "calendar-day"} backRef={detailReady === undefined ? undefined : backRef}
       actions={<CalendarEventMenu items={[{ label: "Edit", name: "Edit event", onSelect: edit }, { label: "Delete", name: "Delete event", onSelect: remove }]} />}>
       {owner !== undefined && <SourceNote runtime={runtime} account={owner} selection={row.id} target="Reminder" record={record.id} />}
       <div className={record.alertMinutes === null ? "mt-5 pb-5" : "mt-5"}>

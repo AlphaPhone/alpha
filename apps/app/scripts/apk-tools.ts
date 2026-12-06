@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 const UNSAFE_ZIP_ENTRY = /[*?[\]\\]|\0/;
 
@@ -31,4 +32,19 @@ export function deployDisabled(file: string, env: NodeJS.ProcessEnv): boolean {
   );
   return preference !== undefined && duplicate === undefined
     && /^[ \t]*A: value=(?:"true"|\(type 0x12\)0xffffffff)(?: \(Raw: "true"\))?$/m.test(preference);
+}
+
+/**
+ * The Android Gradle plugin's asset merge gunzips every asset named `*.gz` once and drops the extension.
+ * Wrapping staged `*.gz` page assets (such as `public/ocr/eng.traineddata.gz`) in one extra gzip layer as
+ * `<name>.gz` lets AGP unwrap them back to the exact bytes and filename.
+ */
+export function keepGzipAssets(assets: string): void {
+  if (!existsSync(assets)) return;
+  for (const name of readdirSync(assets, { recursive: true }).map(String)) {
+    const file = join(assets, name);
+    if (!name.endsWith(".gz") || name.endsWith(".gz.gz") || !lstatSync(file).isFile()) continue;
+    writeFileSync(`${file}.gz`, gzipSync(readFileSync(file)));
+    rmSync(file);
+  }
 }

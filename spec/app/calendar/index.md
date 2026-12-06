@@ -149,7 +149,8 @@ pure def refresh(s: Calendar): Viewed = readFor(s.anchor, s)
 ### Only the newest answer for each source is shown, and only while it may still be read
 
 An answer the phone sends after its permission was withdrawn, or Google
-after the account was disconnected, is refused. A failed read shows no rows,
+after the account was disconnected, is refused. A late answer that says access
+was lost cannot disconnect a newer read. A failed read shows no rows,
 never older ones. A feed the agent gives for another window or for another
 agent than the one asked is no answer: the read failed.
 
@@ -194,12 +195,13 @@ pure def alwaysRowsAreForTheAnchoredDay(s: Calendar): bool =
 
 Every move of the anchor asks again, and so does gaining the permission or
 an account, so a late answer for another date is refused rather than shown
-under this one. Discovered by the proof: without it, an answer could arrive
+under this one. Only a source Calendar still has access to can have a read in flight. Discovered by the proof: without it, an answer could arrive
 for a read asked before the anchor moved.
 
 ```quint
 pure def alwaysAReadableSourceWasAskedForTheAnchoredDay(s: Calendar): bool =
   (P::allows(s.access) implies s.phoneDay == s.anchor) and (s.connected implies s.googleDay == s.anchor)
+    and (s.phone.status == R::Loading implies P::allows(s.access)) and (s.google.status == R::Loading implies s.connected)
 ```
 
 ### Row and reminder counts are never negative
@@ -236,6 +238,13 @@ pure def sometimesAReadFailed(s: Calendar): bool = s.phone.status == R::Failed a
 > As the owner, I want to step to any day from the week strip or the month
 > dialog, come back with Today, and see the agenda always start today, even
 > when the screen stays on past midnight.
+
+Ask Alpha is available inside the open month dialog. It can fill Calendar
+month or Calendar year and press a named day. In the standalone app it can
+also press Previous month or Next month. The press confirms the exact month
+drawn in the same chooser and keeps the selected day. The days and their
+controls behind the dialog stay outside that turn. Closing and reopening
+the dialog retires a turn's earlier choice of control.
 
 ### The agenda always starts today
 
@@ -275,6 +284,9 @@ pure def alwaysNoOverlayUnderAFormOrAReview(s: Calendar): bool = s.overlay != No
 
 Several days side by side are offered only on a wide screen, and no
 layout is chosen while a form or a delete review is open.
+In the wide standalone month dialog, Ask Alpha can choose the available Day
+or Schedule layout. The press confirms the same Calendar has drawn the chosen
+layout and date. Schedule starts on today.
 
 ```quint
 pure def canChooseLayout(s: Calendar, layout: Layout): bool =
@@ -288,6 +300,9 @@ pure def chooseLayout(s: Calendar, layout: Layout): Viewed =
 ### Picking a day in the week strip or the month dialog shows that day's timeline
 
 The month dialog closes; from the agenda, the timeline shows the day picked.
+On the standalone day view, Ask Alpha can press an enabled week-strip button
+by its full date, including the year. It confirms the selected date in the same
+week strip. The event titles and busy indicators stay out of that turn.
 
 ```quint
 pure def canPickDay(s: Calendar, day: int): bool = s.open == 0 and s.reminder == 0 and s.overlay != LayoutMenu and uncovered(s) and day != s.anchor
@@ -297,6 +312,10 @@ pure def pickDay(s: Calendar, day: int): Viewed =
 ```
 
 ### Today comes back to today
+
+On the standalone Calendar's day view, Ask Alpha can press Today when the
+button is available. The press confirms that the same Calendar shows today's
+selected day. Event titles and controls are kept on the phone during this turn.
 
 ```quint
 pure def canGoToday(s: Calendar): bool = s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and uncovered(s) and s.anchor != s.today
@@ -416,13 +435,13 @@ pure def askAccess(s: Calendar): Viewed = { state: { ...s, access: P::ask(s.acce
 ### What Android answers replaces what Calendar believed; granted, the day is read, withdrawn, the phone's rows go
 
 Calendar reads the current grant when it comes into view or the phone
-returns to it. That read asks for no permission. Losing the grant closes
-an open phone event.
+returns to it. That read asks for no permission. Losing the grant drops
+the phone’s day read and closes an open phone event. Google’s read continues.
 
 ```quint
 pure def accessAnswered(s: Calendar, grant: P::Grant): Viewed =
   val observed = P::observe(s.access, grant)
-  val seen = { ...s, access: observed,
+  val seen = { ...s, access: observed, phone: if (P::allows(observed)) s.phone else R::drop(s.phone),
     inspection: if (P::allows(observed) == P::allows(s.access)) s.inspection else retiredInspection(s.inspection) }
   val told = if (not(P::allows(seen.access)) and s.local) closeEvent(seen) else seen
   if (P::allows(told.access) and not(P::allows(s.access))) readFor(s.anchor, told)
@@ -453,14 +472,23 @@ pure def sometimesSettingsWhileGoogleShows(s: Calendar): bool = P::needsSettings
 The account belongs to the accounts area, which says when it changes; only
 an owner who is signed in has one. The agent saying it has no Google
 account, or refusing access to it, is a disconnect: the copy Calendar kept
-of that account's events is dropped with its rows.
+of that account's events and its day read are dropped together. An open
+Google event closes. The phone's own rows and outstanding read stay current.
 
 ```quint
 pure def canGoogleChanged(s: Calendar, connected: bool): bool = connected != s.connected and (not(connected) or s.owner > 0)
 
 pure def googleChanged(s: Calendar, connected: bool): Viewed =
   val told = { ...s, connected: connected }
-  if (connected) readFor(s.anchor, told) else { state: { ...told, googleRows: 0, googleLimited: false }, out: List() }
+  val left = if (not(connected) and s.open != 0 and not(s.local)) closeEvent(told) else told
+  if (connected) readFor(s.anchor, told)
+  else { state: { ...left, google: R::drop(s.google), googleRows: 0, googleLimited: false }, out: List() }
+
+pure def canSourceUnavailable(s: Calendar, source: Source, ticket: int): bool =
+  if (source == Phone) canPhoneAnswered(s, ticket) else canGoogleAnswered(s, ticket)
+
+pure def sourceUnavailable(s: Calendar, source: Source, ticket: int): Viewed =
+  if (source == Phone) accessAnswered(s, P::Denied) else googleChanged(s, false)
 ```
 
 ### Without an account the phone's calendar still shows
@@ -527,6 +555,9 @@ pure def sometimesRemindersAmongEvents(s: Calendar): bool = s.reminders > 0 and 
 The screen offers the Reminders area's actual dated rows. Selecting one
 shows its own detail without opening a calendar event or giving that day's
 events to Ask Alpha. Back and leaving Calendar retire the selection.
+On an open standalone reminder, Ask Alpha can press Back to calendar and
+confirms the return to the same day. Reminder details and changes stay out of
+the offer, and a review withholds the Back action until it closes.
 
 ```quint
 pure def canOpenReminder(s: Calendar, id: int): bool =
@@ -556,6 +587,11 @@ its page only where that is a plain HTTPS address without credentials. The
 event shows its people other than the owner, whose own answer it offers
 instead, the organizer named as such and each other's reply in Alpha's
 words.
+
+After the owner opens an event in packaged Calendar, Ask Alpha can use
+Back and open Event actions where the event offers an ordinary local edit.
+The fixed labels name the navigation. The event's title and contents
+stay with Calendar.
 
 ```quint
 pure def canOpenEvent(s: Calendar, id: int, local: bool, web: bool): bool =
@@ -826,15 +862,17 @@ pure def sometimesSearching(s: Calendar): bool = s.overlay == Search and s.phone
 
 ### A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars
 
-The phone's calendar is the phone's and stays. The new owner's account is
+The phone's calendar and its current read stay. The former owner's Google
+read is dropped with its rows. The new owner's account is
 told afterwards, and only then is Google read for it, so an answer read for
-the owner before is refused.
+the owner before is refused. A list returned by the agent can name or connect
+calendars only while the requesting account is still signed in.
 
 ```quint
 pure def canOwnerChanged(s: Calendar, owner: int, hidden: Set[int]): bool = owner != s.owner and owner >= 0
 
 pure def ownerChanged(s: Calendar, owner: int, hidden: Set[int]): Calendar =
-  { ...s, owner: owner, hidden: hidden, connected: false, googleRows: 0, googleLimited: false,
+  { ...s, owner: owner, hidden: hidden, connected: false, google: R::drop(s.google), googleRows: 0, googleLimited: false,
     open: 0, reminder: 0, local: false, web: false, place: false, video: false, detail: Showing, inspection: retiredInspection(s.inspection),
     overlay: if (s.overlay == CalendarsSheet) NoOverlay else s.overlay }
 ```

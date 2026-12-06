@@ -3,7 +3,10 @@ package ai.alphacompute.runtime;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
+import ai.alphacompute.ipc.PfdStreams;
+import android.os.DeadObjectException;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.webkit.WebView;
@@ -13,22 +16,20 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Drop-in Capacitor {@code ElizaSignIn} proxy delegating sign-in queries, lease upgrades, and {@code signInSettled} broadcasts to {@link IAlphaPlatformBroker}. */
 @CapacitorPlugin(name = "ElizaSignIn")
 public final class RemoteSignInPlugin extends Plugin {
-    private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "AlphaRemoteSignIn");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final int MAX_WORKERS = 4;
+    private static final int MAX_QUEUED_WORK = 64;
+
+    private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(MAX_WORKERS, MAX_QUEUED_WORK, "AlphaRemoteSignIn");
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final AtomicBoolean observerRegistered = new AtomicBoolean(false);
+    private final AtomicReference<IBinder> registeredBrokerBinder = new AtomicReference<>();
     private volatile boolean destroyed;
     private CoreServiceConnector<IAlphaPlatformBroker> connector;
 
@@ -64,12 +65,13 @@ public final class RemoteSignInPlugin extends Plugin {
         }
 
         @Override public void onEnd(String subId, String kind, String failCode) {
-            observerRegistered.set(false);
+            registeredBrokerBinder.set(null);
         }
     };
 
     @Override public void load() {
         super.load();
+        destroyed = false;
         connector = new CoreServiceConnector<>(getContext(), AlphaIpcContract.ACTION_PLATFORM_BROKER, IAlphaPlatformBroker.Stub::asInterface);
         connector.warmUp();
         registerObserverAsync();
@@ -77,8 +79,10 @@ public final class RemoteSignInPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         destroyed = true;
-        if (observerRegistered.compareAndSet(true, false) && connector != null) {
-            IAlphaPlatformBroker broker = connector.connect(300L);
+        mainHandler.removeCallbacksAndMessages(null);
+        IBinder previouslyRegistered = registeredBrokerBinder.getAndSet(null);
+        if (previouslyRegistered != null && connector != null) {
+            IAlphaPlatformBroker broker = connector.peekConnected();
             if (broker != null) {
                 try {
                     broker.unregisterSignInObserver(signInObserver);
@@ -87,7 +91,7 @@ public final class RemoteSignInPlugin extends Plugin {
             }
         }
         if (connector != null) connector.close();
-        workers.shutdownNow();
+        PfdStreams.shutdownAndClosePending(workers);
         super.handleOnDestroy();
     }
 
@@ -106,11 +110,12 @@ public final class RemoteSignInPlugin extends Plugin {
     @PluginMethod public void serviceInfo(PluginCall call) { forward(call, "serviceInfo"); }
 
     private void registerObserverAsync() {
-        if (destroyed || observerRegistered.get()) return;
+        if (destroyed) return;
         try {
             workers.execute(() -> {
-                if (destroyed || observerRegistered.get()) return;
-                IAlphaPlatformBroker broker = connector == null ? null : connector.connect();
+                if (destroyed) return;
+                CoreServiceConnector<IAlphaPlatformBroker> current = connector;
+                IAlphaPlatformBroker broker = current == null ? null : current.connect();
                 if (broker == null) return;
                 ensureObserverRegistered(broker);
             });
@@ -119,11 +124,26 @@ public final class RemoteSignInPlugin extends Plugin {
     }
 
     private void ensureObserverRegistered(IAlphaPlatformBroker broker) {
-        if (destroyed || !observerRegistered.compareAndSet(false, true)) return;
+        if (destroyed || broker == null) return;
+        IBinder remote = broker.asBinder();
+        if (remote == null) return;
+        IBinder previous = registeredBrokerBinder.get();
+        if (previous == remote) return;
+        if (!registeredBrokerBinder.compareAndSet(previous, remote)) return;
         try {
             broker.registerSignInObserver(signInObserver);
+            if (destroyed) {
+                registeredBrokerBinder.compareAndSet(remote, null);
+                try {
+                    broker.unregisterSignInObserver(signInObserver);
+                } catch (RemoteException | SecurityException ignored) {
+                }
+            }
         } catch (RemoteException | SecurityException failed) {
-            observerRegistered.set(false);
+            registeredBrokerBinder.compareAndSet(remote, null);
+            if (failed instanceof DeadObjectException && connector != null) {
+                connector.invalidate(broker);
+            }
         }
     }
 
@@ -132,7 +152,8 @@ public final class RemoteSignInPlugin extends Plugin {
         try {
             workers.execute(() -> {
                 boolean statusQuery = "status".equals(method);
-                IAlphaPlatformBroker broker = connector == null ? null : connector.connect();
+                CoreServiceConnector<IAlphaPlatformBroker> current = connector;
+                IAlphaPlatformBroker broker = current == null ? null : current.connect();
                 if (broker == null) {
                     if (statusQuery) {
                         call.resolve(signedOutStatus());
@@ -175,6 +196,10 @@ public final class RemoteSignInPlugin extends Plugin {
                         call.reject("Malformed sign-in reply", "unavailable");
                     }
                 } catch (RemoteException | SecurityException refused) {
+                    if (refused instanceof DeadObjectException) {
+                        registeredBrokerBinder.set(null);
+                        current.invalidate(broker);
+                    }
                     if (statusQuery && refused instanceof RemoteException) {
                         call.resolve(signedOutStatus());
                         return;

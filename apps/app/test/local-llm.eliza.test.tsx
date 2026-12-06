@@ -7,7 +7,9 @@ import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { Effect } from "effect";
+import { Readable } from "node:stream";
+import { capabilitiesHeader, encodeTurnContext, readReplyStream } from "@elizaos/agent";
+import { Effect, Schema } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 interface UdsCallAnswer {
@@ -46,6 +48,7 @@ function writeOfflineLaunchDocument(stateDir: string, environment: Record<string
       embeddings: "none",
       persistMemory: true,
       callerRole: "owner",
+      hostContextRevision: host.hostContextRevision,
       views: host.views,
       privacy: host.privacy,
       google: host.google,
@@ -116,7 +119,9 @@ function exchangeSocket(socket: string, frame: object, onLine: (line: Record<str
   });
 }
 
-async function agentCall(agent: RunningLocalAgent, method: string, route: string, body?: unknown): Promise<UdsCallAnswer> {
+async function agentCall(
+  agent: RunningLocalAgent, method: string, route: string, body?: unknown, headers?: Readonly<Record<string, string>>,
+): Promise<UdsCallAnswer> {
   let answer: UdsCallAnswer = { status: 0, body: undefined };
   await exchangeSocket(
     agent.socket,
@@ -126,7 +131,7 @@ async function agentCall(agent: RunningLocalAgent, method: string, route: string
       payload: {
         path: route,
         method,
-        headers: { authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
+        headers: { ...headers, authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
     },
@@ -149,7 +154,9 @@ async function agentCall(agent: RunningLocalAgent, method: string, route: string
   return answer;
 }
 
-async function agentStream(agent: RunningLocalAgent, route: string, body: unknown): Promise<{ readonly status: number; readonly sseText: string }> {
+async function agentStream(
+  agent: RunningLocalAgent, route: string, body: unknown, headers?: Readonly<Record<string, string>>,
+): Promise<{ readonly status: number; readonly sseText: string }> {
   let status = 0;
   let sseText = "";
   await exchangeSocket(
@@ -160,7 +167,7 @@ async function agentStream(agent: RunningLocalAgent, route: string, body: unknow
       payload: {
         path: route,
         method: "POST",
-        headers: { authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
+        headers: { ...headers, authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
         body: JSON.stringify(body),
       },
     },
@@ -203,10 +210,42 @@ afterAll(() => {
 
 describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-  it("boots agent.mjs with zero cloud sign-in, streams Gemma 4 UDS replies, dispatches DEVICE_CONTROL, and serves local-llm routes with zero outbound cloud traffic", async () => {
+  it('boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
+    const phone = "+1 415 555 0102";
+    const email = "ada@example.com";
+    const exactScreenRequests = [
+      {
+        text: "Press 20m", view: "clock", layer: "Snooze duration",
+        controls: [{ role: "option", label: "10m" }, { role: "option", label: "20m" }, { role: "option", label: "30m" }],
+        operation: { type: "screen_press", label: "20m" },
+      },
+      {
+        text: "Fill Search your notes with Tokyo + Paris", view: "notes", layer: "notes-list",
+        controls: [{ role: "field", label: "Search your notes" }],
+        operation: { type: "screen_fill", label: "Search your notes", value: "Tokyo + Paris" },
+      },
+      {
+        text: `Fill Phone with ${phone}`, view: "phone", layer: "phone-new-contact",
+        controls: [{ role: "field", label: "Name" }, { role: "field", label: "Phone" }, { role: "button", label: "Cancel" }],
+        operation: { type: "screen_fill", label: "Phone", value: phone },
+      },
+      {
+        text: `Fill Search your notes with ${email}`, view: "notes", layer: "notes-list",
+        controls: [{ role: "field", label: "Search your notes" }],
+        operation: { type: "screen_fill", label: "Search your notes", value: email },
+      },
+    ] as const;
+    const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
+    const contactWitnesses: string[] = [];
+    const menuQuestion = "What menu is in front of this Files preview";
+    const browserMenuQuestion = "What menu is in front of this Browser screen";
+    const controlsQuestion = "What controls are visible?";
+    const visibleQuestion = "What can you see on this screen?";
+    const inferredScreenAnswers: string[] = [];
+    let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
 
     const mockUdsServer = net.createServer((conn) => {
@@ -239,7 +278,23 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             continue;
           }
           if (op === "generate" || op === "generate_stream") {
+            const subject = req.messages?.findLast(({ role }) => role === "user")?.content ?? "";
+            const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
+            if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
+            const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
+            if (repeating !== undefined && (op === "generate_stream" || canPropose)) {
+              inferredExactRequests.push({ text: repeating.text, op });
+              if (canPropose) {
+                conn.write(`${JSON.stringify({
+                  id, event: "done", ok: true, text: "",
+                  toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: { cue: "", operation: repeating.operation } }],
+                  finishReason: "tool_calls",
+                })}\n`);
+                continue;
+              }
+            }
             const joined = (req.messages ?? []).map((m) => `${m.role ?? ""}:${m.content ?? ""}`).join("\n");
+            if (joined.includes("What contact formats are")) contactWitnesses.push(joined);
             const wantsControl = joined.includes("Click More information in Firefox") && !joined.includes("role=tool") && !toolDispatched;
             if (wantsControl) {
               toolDispatched = true;
@@ -272,6 +327,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       ALPHA_AI_MODE: "local",
       ALPHA_LOCAL_MODEL: "gemma-4-e2b-it-q4",
       ALPHA_LOCAL_LLM_SOCKET: localLlmSocket,
+      ELIZA_SECRET_SWAP_ENABLED: "true",
     });
     const agent = startOfflineLocalAgent(stateDir, launchFile);
 
@@ -318,6 +374,178 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       });
       expect(streamed.status).toBe(200);
       expect(streamed.sseText).toContain("Hello from on-device Gemma 4 without any cloud sign-in.");
+
+      const menuAnswer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+        text: menuQuestion,
+        metadata: encodeTurnContext({
+          observation: { view: "files", revision: 1, sensitive: false },
+          screen: { view: "files", layer: "files-preview-options", revision: 1, controls: [], text: "File actions", truncated: false },
+        }, { optionalFields: true }),
+      });
+      expect(menuAnswer.status).toBe(200);
+      expect(menuAnswer.sseText).toContain("File actions is open.");
+      expect(inferredScreenAnswers).toEqual([]);
+
+      const offered = await agentCall(agent, "GET", "/api/client-devices/capabilities");
+      expect(offered.status).toBe(200);
+      const { agentId, deviceActions } = Schema.decodeUnknownSync(Schema.Struct({
+        agentId: Schema.NonEmptyString,
+        deviceActions: Schema.Struct({ capabilities: Schema.Array(Schema.String) }),
+      }))(offered.body);
+      const capability = "screen.control.v1";
+      expect(deviceActions.capabilities).toContain(capability);
+      const deviceHeaders = {
+        "x-eliza-device-id": agentId, "x-eliza-device-key": randomBytes(32).toString("hex"),
+        [capabilitiesHeader]: capability,
+      };
+      const registration = await agentCall(agent, "POST", "/api/client-devices/register", {
+        label: "Test phone", capabilities: [capability],
+      }, deviceHeaders);
+      expect(registration.status).toBe(200);
+      const identity = await agentCall(agent, "GET", "/api/client-devices/context", undefined, deviceHeaders);
+      expect(identity.status).toBe(200);
+      const { enrollmentId } = Schema.decodeUnknownSync(Schema.Struct({ enrollmentId: Schema.NonEmptyString }))(identity.body);
+      const controlsAnswer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+        text: controlsQuestion,
+        metadata: encodeTurnContext({
+          observation: { view: "notes", revision: 2, sensitive: false },
+          screen: { view: "notes", layer: "notes-list", revision: 2, controls: [
+            { role: "button", label: "New note" }, { role: "field", label: "Search your notes", value: "Private fixture value" },
+          ], text: "", truncated: false },
+        }, { optionalFields: true }),
+      }, deviceHeaders);
+      expect(controlsAnswer.status).toBe(200);
+      expect(controlsAnswer.sseText).toContain("In Notes, I can see New note and Search your notes.");
+      expect(controlsAnswer.sseText).not.toContain("Private fixture value");
+
+      const panelConversation = await agentCall(agent, "POST", "/api/conversations", { title: "Foreground panels" }, deviceHeaders);
+      expect(panelConversation.status).toBe(201);
+      const { conversation: panels } = Schema.decodeUnknownSync(Schema.Struct({
+        conversation: Schema.Struct({ id: Schema.NonEmptyString }),
+      }))(panelConversation.body);
+      const visibleScreens = [
+        { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu",
+          reply: "Browser menu is open in Browser. I can see Close menu." },
+        { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu", question: browserMenuQuestion,
+          reply: "Browser menu is open." },
+        { view: "browser", layer: "browser-menu", title: "Private browser title", button: "Close menu", question: browserMenuQuestion,
+          reply: "The current view is Browser. The menu title is unavailable." },
+        { view: "browser", layer: "browser-address", title: "Edit address", button: "Cancel editing",
+          reply: "Edit address is open in Browser. I can see Cancel editing." },
+        { view: "browser", layer: "browser-loaded-address", title: "Edit address", button: "Cancel editing",
+          reply: "Edit address is open in Browser. I can see Cancel editing." },
+        { view: "browser", layer: "browser-switcher", title: "Tabs", button: "Back to page",
+          reply: "Tabs is open in Browser. I can see Back to page." },
+        { view: "browser", layer: "browser-find", title: "Find in page", button: "Close find in page",
+          reply: "Find in page is open in Browser. I can see Close find in page." },
+        { view: "browser", layer: "browser-loaded", title: "Find in page",
+          reply: "The current view is Browser." },
+        { view: "browser", layer: "browser-find", title: "Private browser page title", button: "Close find in page",
+          reply: "In Browser, I can see Close find in page." },
+        { view: "files", layer: "browser-menu", title: "Browser menu",
+          reply: "The current view is Files." },
+        { view: "files", layer: "files-preview-details", title: "File details", button: "Close details",
+          reply: "File details is open in Files. I can see Close details." },
+        { view: "files", layer: "files-filter", title: "Filter files", button: "Apply filter",
+          reply: "Filter files is open in Files. I can see Apply filter." },
+        { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",
+          reply: "Message details is open in Inbox. I can see Back to the list." },
+        { view: "maps", layer: "maps-place", title: "Place details", button: "Close place",
+          reply: "Place details is open in Maps. I can see Close place." },
+        { view: "maps", layer: "maps-place-name", title: "Rename place", button: "Cancel",
+          reply: "Rename place is open in Maps. I can see Cancel." },
+        { view: "photos", layer: "photos-photo-info", title: "Photo info", button: "Close photo info",
+          reply: "Photo info is open in Photos. I can see Close photo info." },
+        { view: "photos", layer: "photos-video-info", title: "Video info", button: "Close video info",
+          reply: "Video info is open in Photos. I can see Close video info." },
+        { view: "settings", layer: "settings-activity", title: "Agent activity", button: "Back to About",
+          reply: "Agent activity is open in Settings. I can see Back to About." },
+        { view: "clock", layer: "clock-alarm-edit", title: "Edit alarm", button: "Cancel",
+          reply: "Edit alarm is open in Clock. I can see Cancel." },
+        { view: "workflows", layer: "workflows-run-details", title: "Run details", button: "Done",
+          reply: "Run details is open in Workflows. I can see Done." },
+        { view: "workflows", layer: "workflows-run-history", title: "Run history",
+          reply: "Run history is open in Workflows." },
+        { view: "workflows", layer: "workflows-run-details", title: "Private run title", button: "Done",
+          reply: "In Workflows, I can see Done." },
+        { view: "workflows", layer: "workflows-list", title: "Run history",
+          reply: "The current view is Workflows." },
+        { view: "notes", layer: "workflows-run-history", title: "Run history",
+          reply: "The current view is Notes." },
+        { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
+          reply: "Sound is open in Settings. I can see Back to General." },
+        { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",
+          reply: "Battery is open in Settings. I can see Back to General." },
+        { view: "settings", layer: "settings-notifications", title: "Notifications", button: "Back to General",
+          reply: "Notifications is open in Settings. I can see Back to General." },
+        { view: "settings", layer: "settings-privacy-notifications", title: "Notifications", button: "Back to Privacy",
+          reply: "In Settings, I can see Back to Privacy." },
+        { view: "settings", layer: "settings-notifications", title: "Fixture private channel", button: "Back to General",
+          reply: "In Settings, I can see Back to General." },
+        { view: "photos", layer: "photos-albums-tools", title: "Photos tools", button: "New album",
+          question: "What menu is open?", reply: "Photos tools is open." },
+        { view: "photos", layer: "photos-new-album", title: "New album", button: "Cancel",
+          reply: "New album is open in Photos. I can see Cancel." },
+        { view: "photos", layer: "photos-crop", title: "Crop photo", button: "Cancel crop",
+          reply: "Crop photo is open in Photos. I can see Cancel crop." },
+        { view: "photos", layer: "photos-album-grid", title: "Photo album",
+          reply: "A photo album is open in Photos." },
+      ];
+      for (const [index, { view, layer, title, button, reply, question }] of visibleScreens.entries()) {
+        const revision = index + 3;
+        const answer = await agentStream(agent, `/api/conversations/${panels.id}/messages/stream`, {
+          text: question ?? visibleQuestion,
+          metadata: encodeTurnContext({
+            observation: { view, revision, sensitive: false },
+            screen: { view, layer, revision, controls: button === undefined ? [] : [{ role: "button", label: button }],
+              text: title, truncated: false },
+          }, { optionalFields: true }),
+        }, deviceHeaders);
+        expect(answer.status).toBe(200);
+        const result = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
+        expect(result).toMatchObject({ kind: "Done", text: reply });
+      }
+      expect(inferredScreenAnswers).toEqual([]);
+
+      const witness = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+        text: `What contact formats are ${phone} and ${email}?`,
+      }, deviceHeaders);
+      expect(witness.status).toBe(200);
+      expect(contactWitnesses.join("\n")).toMatch(/What contact formats are __ELIZA_CONTACT_[\da-f]+_\d+__ and __ELIZA_CONTACT_[\da-f]+_\d+__\?/u);
+      expect(contactWitnesses.join("\n")).not.toContain(phone);
+      expect(contactWitnesses.join("\n")).not.toContain(email);
+      const requestMessageIds: string[] = [];
+      for (const [index, request] of exactScreenRequests.entries()) {
+        const revision = index + 1;
+        repeating = request;
+        const answer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+          text: request.text,
+          metadata: encodeTurnContext({
+            observation: { view: request.view, revision, sensitive: false },
+            screen: { view: request.view, layer: request.layer, revision, truncated: false, text: "", controls: request.controls },
+          }, { optionalFields: true }),
+        }, deviceHeaders);
+        repeating = undefined;
+        expect(answer.status).toBe(200);
+        const reply = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
+        expect(reply.kind).toBe("Done");
+        if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
+        expect(reply.text).toBe("I’ve prepared that action.");
+        expect(reply.actionResults).toMatchObject([{
+          action: "PROPOSE_DEVICE_ACTION",
+          data: { proposalId: expect.any(String) as unknown, state: "pending", executed: false, awaitingDeviceExecution: true },
+        }]);
+        requestMessageIds.push(reply.userMessageId);
+      }
+      expect(inferredExactRequests).toEqual([]);
+      const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
+      expect(listed.status).toBe(200);
+      const { proposals } = Schema.decodeUnknownSync(Schema.Struct({ proposals: Schema.Array(Schema.Unknown) }))(listed.body);
+      expect(proposals).toHaveLength(exactScreenRequests.length);
+      expect(proposals).toEqual(expect.arrayContaining(exactScreenRequests.map(({ operation }, index) => expect.objectContaining({
+        state: "pending", id: expect.any(String) as unknown, digest: expect.any(String) as unknown,
+        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }) as unknown,
+      }) as unknown)) as unknown);
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>
         agentCall(agent, "POST", "/api/alpha-control/observe", {

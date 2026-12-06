@@ -1,5 +1,9 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,14 +15,30 @@ class MessagesLogicTest {
 
     private class FakeSmsSystemProvider(
         private val perms: SmsPermissionsSnapshot,
-        private val systemThreads: List<MessageThread> = emptyList(),
+        var systemThreads: List<MessageThread> = emptyList(),
+        private val contactNames: Map<String, String> = emptyMap(),
+        var forceCarrierError: Boolean = false,
     ) : SmsSystemProvider {
         val carrierSent = mutableListOf<Pair<String, String>>()
+        val markedReadThreads = mutableListOf<String>()
 
         override fun permissionsSnapshot(): SmsPermissionsSnapshot = perms
 
         override fun readSystemThreads(): List<MessageThread>? {
             return if (perms.readSms) systemThreads else null
+        }
+
+        override fun resolveContactName(address: String): String? {
+            val digits = address.filter(Char::isDigit)
+            return contactNames.entries.firstOrNull { (k, _) ->
+                val kd = k.filter(Char::isDigit)
+                kd.isNotEmpty() && digits.endsWith(kd)
+            }?.value
+        }
+
+        override fun markThreadRead(threadId: String): Boolean {
+            markedReadThreads += threadId
+            return true
         }
 
         override fun sendUserInitiatedSms(
@@ -34,8 +54,12 @@ class MessagesLogicTest {
             )
             return when (decision) {
                 SmsSendGateDecision.ALLOW_CARRIER_SEND -> {
-                    carrierSent += destinationAddress to body
-                    SmsDispatchOutcome.SENT_VIA_CARRIER
+                    if (forceCarrierError) {
+                        SmsDispatchOutcome.FAILED_CARRIER_ERROR
+                    } else {
+                        carrierSent += destinationAddress to body
+                        SmsDispatchOutcome.SENT_VIA_CARRIER
+                    }
                 }
                 SmsSendGateDecision.BLOCKED_NO_PERMISSION -> SmsDispatchOutcome.SAVED_LOCAL_ONLY
                 else -> SmsDispatchOutcome.BLOCKED_SAFETY_GATE
@@ -43,9 +67,181 @@ class MessagesLogicTest {
         }
     }
 
+    private fun fixtureThreads(): List<MessageThread> = listOf(
+        MessageThread(
+            id = "msg-maya",
+            senderName = "Maya Lin",
+            phoneNumber = "(415) 555-0142",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_708_840L,
+            timeLabel = "2:14 PM",
+            unreadCount = 2,
+            isPinned = true,
+            notificationDigestHint = "confirmed 4:30 PM sync",
+            messages = listOf(
+                MessageBubble("m-1", false, "4:30 works for me.", "2:14 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-sam",
+            senderName = "Sam Patel",
+            phoneNumber = "(415) 555-0188",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_707_100L,
+            timeLabel = "1:45 PM",
+            unreadCount = 1,
+            notificationDigestHint = "shared gate access",
+            messages = listOf(
+                MessageBubble("s-1", false, "Lobby door is unlocked until 6.", "1:45 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-elena",
+            senderName = "Elena Rostova",
+            phoneNumber = "(650) 555-0131",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_701_200L,
+            timeLabel = "12:06 PM",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("e-1", false, "Battery stayed under 1.2%/hr idle.", "12:06 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-david",
+            senderName = "David Chen",
+            phoneNumber = "(415) 555-0167",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_640_000L,
+            timeLabel = "Yesterday",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("d-1", false, "Are we still doing ramen on Saturday?", "Yesterday"),
+            ),
+        ),
+    )
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() {
+        val otpThread = MessageThread(
+            id = "msg-otp",
+            senderName = "Bank Alert",
+            phoneNumber = "88421",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_000L,
+            timeLabel = "2:16 PM",
+            unreadCount = 1,
+            isVerificationOtp = true,
+            messages = listOf(
+                MessageBubble("otp-1", false, "Your verification code is 482910.", "2:16 PM"),
+            ),
+        )
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
+            systemThreads = fixtureThreads() + otpThread,
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.refreshFromSystemTelephony()
+        val originalThreads = store.uiState.value.threads
+        val assistant = Any()
+        val actions = ScreenActions<Any, MessagesUiState>(store::messagesScreenSurface)
+        fun offer() = actions.offer(assistant, store.uiState.value)
+        fun perform(id: String, input: ScreenInput) = actions.perform(assistant, store.uiState.value, id, input)
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+
+        val list = requireNotNull(offer())
+        assertEquals("messages-list", list.layer)
+        assertEquals(setOf("Search messages" to "field", "Start chat" to "button"), list.targets.map { it.label to it.role }.toSet())
+        assertTrue(perform(list.id("Search messages"), ScreenInput.Fill("Maya")))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        assertFalse(perform(list.id("Start chat"), ScreenInput.Press))
+
+        val filtered = requireNotNull(offer())
+        assertTrue(perform(filtered.id("Start chat"), ScreenInput.Press))
+        val draft = requireNotNull(offer())
+        assertEquals("messages-new-conversation", draft.layer)
+        assertEquals(
+            setOf("Recipient" to "field", "Phone number" to "field", "Cancel" to "button"),
+            draft.targets.map { it.label to it.role }.toSet(),
+        )
+        assertTrue(perform(draft.id("Recipient"), ScreenInput.Fill("QA Contact")))
+        assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Phone number"), ScreenInput.Fill("2025550100")))
+        assertEquals(NewChatDraft(recipient = "QA Contact", phoneNumber = "2025550100"), store.uiState.value.newChatDraft)
+
+        val beforeOwnerTyped = requireNotNull(offer())
+        store.updateNewChatDraft(NewChatField.MESSAGE, "Local private draft")
+        assertFalse(perform(beforeOwnerTyped.id("Cancel"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
+        assertNull(store.uiState.value.newChatDraft)
+        assertFalse(perform(draft.id("Recipient"), ScreenInput.Fill("replay")))
+        assertEquals(originalThreads, store.uiState.value.threads)
+        assertTrue(provider.carrierSent.isEmpty())
+
+        val rcs = originalThreads.first { it.transport == MessageTransportKind.RCS && !it.isVerificationOtp }
+        store.openThread(rcs.id)
+        val thread = requireNotNull(offer())
+        assertEquals("messages-thread", thread.layer)
+        assertEquals(listOf("Back" to "button", "RCS message" to "field"), thread.targets.map { it.label to it.role })
+        store.updateComposer("An unsent owner draft")
+        assertFalse(perform(thread.id("Back"), ScreenInput.Press))
+        assertFalse(perform(thread.id("RCS message"), ScreenInput.Fill("Old request")))
+        val current = requireNotNull(offer())
+        assertFalse(perform(current.id("RCS message"), ScreenInput.Press))
+        val written = "  An exact replacement 🚀 "
+        assertTrue(perform(current.id("RCS message"), ScreenInput.Fill(written)))
+        assertEquals(rcs.id to written, store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertFalse(perform(current.id("RCS message"), ScreenInput.Fill("Replay")))
+
+        val beforeAttachment = requireNotNull(offer())
+        store.setAttachSheetOpen(true)
+        assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Behind attachment")))
+        assertNull(offer())
+        store.setAttachSheetOpen(false)
+        assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Closed attachment")))
+        store.setNewChatDialogOpen(true)
+        assertNull(offer())
+        store.setNewChatDialogOpen(false)
+        assertEquals(written, store.uiState.value.composerText)
+        assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
+        assertNull(store.uiState.value.activeThread)
+
+        val sms = originalThreads.first { it.transport == MessageTransportKind.SMS && !it.isVerificationOtp }
+        store.openThread(sms.id)
+        val text = requireNotNull(offer())
+        assertEquals(listOf("Back" to "button", "Text message" to "field"), text.targets.map { it.label to it.role })
+        assertTrue(perform(text.id("Text message"), ScreenInput.Fill("A local SMS draft")))
+        assertEquals(sms.id to "A local SMS draft", store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertEquals(originalThreads.map { it.messages }, store.uiState.value.threads.map { it.messages })
+        assertTrue(provider.carrierSent.isEmpty())
+
+        store.openThread(originalThreads.first { it.isVerificationOtp }.id)
+        assertNull(offer())
+        assertFalse(perform(text.id("Text message"), ScreenInput.Fill("No verification draft")))
+    }
+
+    @Test
+    fun startsEmptyWithoutFakeThreadsOnFreshDevice() {
+        val ungranted = MessagesStore()
+        ungranted.refreshFromSystemTelephony()
+        assertTrue(ungranted.uiState.value.threads.isEmpty())
+        assertEquals(MessagesDataSource.PERMISSION_REQUIRED, ungranted.uiState.value.dataSource)
+
+        val grantedEmpty = MessagesStore(
+            smsProvider = FakeSmsSystemProvider(
+                perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+                systemThreads = emptyList(),
+            ),
+        )
+        grantedEmpty.refreshFromSystemTelephony()
+        assertTrue(grantedEmpty.uiState.value.threads.isEmpty())
+        assertEquals(MessagesDataSource.SYSTEM_TELEPHONY, grantedEmpty.uiState.value.dataSource)
+    }
+
     @Test
     fun sortsPinnedThenNewestTimestampAndComputesTotalUnread() {
-        val threads = defaultMessageThreads().reversed()
+        val threads = fixtureThreads().reversed()
         val sorted = MessagesOrganizer.sortThreads(threads)
 
         assertEquals("msg-maya", sorted.first().id)
@@ -115,7 +311,7 @@ class MessagesLogicTest {
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
         )
-        val store = MessagesStore(smsProvider = provider)
+        val store = MessagesStore(smsProvider = provider, initialThreads = fixtureThreads())
         store.openThread("msg-maya")
 
         // Programmatic non-user-initiated send MUST be blocked and never hit SmsManager
@@ -136,7 +332,7 @@ class MessagesLogicTest {
 
     @Test
     fun openingThreadClearsUnreadAndSendingPromotesThreadToTopOfUnpinned() {
-        val store = MessagesStore()
+        val store = MessagesStore(initialThreads = fixtureThreads())
         store.openThread("msg-elena")
         assertEquals("msg-elena", store.uiState.value.activeThreadId)
 
@@ -175,7 +371,7 @@ class MessagesLogicTest {
             ),
         )
         val summary = MessagesOrganizer.buildGroupedNotificationSummary(
-            defaultMessageThreads() + unreadOtp,
+            fixtureThreads() + unreadOtp,
         )
         assertNotNull(summary)
         assertTrue(summary!!.startsWith("4 unread"))
@@ -185,12 +381,243 @@ class MessagesLogicTest {
 
     @Test
     fun searchFiltersBySenderAndBodyAndDigestDisappearsWhenAllRead() {
-        val store = MessagesStore()
+        val store = MessagesStore(initialThreads = fixtureThreads())
         val ramenMatches = MessagesOrganizer.filterThreads(store.uiState.value.threads, "ramen")
         assertEquals("msg-david", ramenMatches.single().id)
 
         store.openThread("msg-maya")
         store.openThread("msg-sam")
         assertNull(MessagesOrganizer.buildGroupedNotificationSummary(store.uiState.value.threads))
+    }
+
+    @Test
+    fun contextBuilderRedactsOtpThreadsAndAgentOpenNeverAutoSends() {
+        val otpThread = MessageThread(
+            id = "msg-otp",
+            senderName = "Bank Alert",
+            phoneNumber = "33221",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_999L,
+            timeLabel = "Now",
+            unreadCount = 1,
+            isVerificationOtp = true,
+            messages = listOf(
+                MessageBubble("otp-1", false, "Your 2FA verification code is 847291.", "Now"),
+            ),
+        )
+        val unsavedThread = MessageThread(
+            id = "msg-unsaved",
+            senderName = "+1 (415) 555-7788",
+            phoneNumber = "+14155557788",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_998L,
+            timeLabel = "Now",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("u-1", false, "See you outside", "Now"),
+            ),
+        )
+        val store = MessagesStore(initialThreads = fixtureThreads() + otpThread + unsavedThread)
+        store.openThread("msg-otp")
+        val otpSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val otpWire = otpSnapshot.toBoundedSnapshotJson()
+        assertEquals("messages", otpSnapshot.view)
+        assertEquals("/messages/thread/redacted", otpSnapshot.route)
+        assertTrue(otpSnapshot.sensitive)
+        assertNull(otpSnapshot.focusedEntityId)
+        assertEquals("Verification thread (redacted)", otpSnapshot.summary)
+        assertFalse(otpWire.contains("847291"))
+
+        store.openThread("msg-unsaved")
+        val unsavedSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val unsavedWire = unsavedSnapshot.toBoundedSnapshotJson()
+        assertEquals("Conversation", unsavedSnapshot.summary)
+        assertFalse(unsavedWire.contains("7788"))
+
+        store.openThread("msg-maya")
+        val clearSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val clearWire = clearSnapshot.toBoundedSnapshotJson()
+        assertFalse(clearSnapshot.sensitive)
+        assertEquals("msg-maya", clearSnapshot.focusedEntityId)
+        assertFalse(clearWire.contains(store.uiState.value.activeThread!!.latestBody))
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val composeOpen = VerifiedAgentOpen(
+            uri = "alpha://messages/compose?to=4155550199&name=Alex&body=On+my+way",
+            claimId = "m-1",
+            ticket = 1,
+            nonce = "nm-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(MessagesAgentOpenHandler.apply(store, composeOpen))
+        assertEquals("On my way", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.activeThread!!.messages.isEmpty())
+        assertEquals(true to null, replies.last())
+    }
+
+    @Test
+    fun smsIntentParserHandlesEncodedViewSendToQueryBodyAndShareText() {
+        val viewIntent = requireNotNull(
+            SmsIntentParser.parse(
+                action = "android.intent.action.VIEW",
+                dataUri = "sms:%2B14155550142?body=See%20you+at+5",
+                smsBodyExtra = null,
+                extraText = null,
+            ),
+        )
+        assertEquals(listOf("+14155550142"), viewIntent.recipients)
+        assertEquals("+14155550142", viewIntent.primaryRecipient)
+        assertEquals("See you at 5", viewIntent.body)
+
+        val multiRecipient = requireNotNull(
+            SmsIntentParser.parse(
+                action = "android.intent.action.SENDTO",
+                dataUri = "smsto:4155550142;4155550188",
+                smsBodyExtra = "Dinner?",
+                extraText = null,
+            ),
+        )
+        assertEquals(listOf("4155550142", "4155550188"), multiRecipient.recipients)
+        assertEquals("Dinner?", multiRecipient.body)
+
+        val plainShare = requireNotNull(
+            SmsIntentParser.parse(
+                action = "android.intent.action.SEND",
+                dataUri = null,
+                smsBodyExtra = null,
+                extraText = "Shared note excerpt",
+            ),
+        )
+        assertTrue(plainShare.recipients.isEmpty())
+        assertNull(plainShare.primaryRecipient)
+        assertEquals("Shared note excerpt", plainShare.body)
+
+        assertNull(
+            SmsIntentParser.parse(
+                action = "android.intent.action.MAIN",
+                dataUri = "sms:4155550142",
+                smsBodyExtra = "Hi",
+                extraText = null,
+            ),
+        )
+    }
+
+    @Test
+    fun startChatResolvesContactNamePreservesLocalDraftAcrossRefreshAndMarksThreadRead() {
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+            systemThreads = emptyList(),
+            contactNames = mapOf("4155550199" to "Alex Rivera"),
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.refreshFromSystemTelephony()
+
+        store.startOrOpenChat(
+            recipientName = "",
+            phoneNumber = "+14155550199",
+            initialMessage = "On my way",
+            userInitiatedSend = false,
+        )
+        assertTrue(provider.carrierSent.isEmpty())
+        assertEquals("Alex Rivera", store.uiState.value.activeThread!!.senderName)
+        assertEquals("On my way", store.uiState.value.composerText)
+
+        store.refreshFromSystemTelephony()
+        assertNotNull(store.uiState.value.activeThread)
+        assertEquals("Alex Rivera", store.uiState.value.activeThread!!.senderName)
+        assertEquals("On my way", store.uiState.value.composerText)
+
+        val syncedThread = MessageThread(
+            id = "sys-thread-42",
+            senderName = "Alex Rivera",
+            phoneNumber = "+14155550199",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_710_000L,
+            timeLabel = "Now",
+            unreadCount = 0,
+            messages = listOf(MessageBubble("sms-1", true, "On my way", "Now")),
+        )
+        provider.systemThreads = listOf(syncedThread)
+        store.refreshFromSystemTelephony()
+        assertEquals("sys-thread-42", store.uiState.value.activeThreadId)
+
+        store.openThread("sys-thread-42")
+        assertTrue(provider.markedReadThreads.contains("sys-thread-42"))
+    }
+
+    @Test
+    fun carrierSendFailurePreservesDraftSurfacesErrorAndSupportsRetryAndShareDraft() {
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
+            systemThreads = fixtureThreads(),
+            forceCarrierError = true,
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.refreshFromSystemTelephony()
+        store.openThread("msg-david")
+        val beforeCount = store.uiState.value.activeThread!!.messages.size
+
+        store.updateComposer("Running five minutes late")
+        val failed = store.sendMessage(userInitiatedTap = true)
+        assertEquals(SmsDispatchOutcome.FAILED_CARRIER_ERROR, failed)
+        assertEquals("Running five minutes late", store.uiState.value.composerText)
+        assertEquals(beforeCount, store.uiState.value.activeThread!!.messages.size)
+        assertNotNull(store.uiState.value.lastSendError)
+
+        provider.forceCarrierError = false
+        val retried = store.sendMessage(userInitiatedTap = true)
+        assertEquals(SmsDispatchOutcome.SENT_VIA_CARRIER, retried)
+        assertEquals("", store.uiState.value.composerText)
+        assertNull(store.uiState.value.lastSendError)
+        assertEquals(beforeCount + 1, store.uiState.value.activeThread!!.messages.size)
+
+        store.openNewChatWithDraft(message = "Shared text")
+        assertNull(store.uiState.value.activeThreadId)
+        assertEquals("Shared text", store.uiState.value.newChatDraft?.message)
+        assertEquals(1, provider.carrierSent.size)
+    }
+
+    @Test
+    fun respondViaMessageParsesDraftOnlyAndIncomingSmsAssemblerJoinsMultipartPdus() {
+        val respondIntent = requireNotNull(
+            SmsIntentParser.parse(
+                action = "android.intent.action.RESPOND_VIA_MESSAGE",
+                dataUri = "smsto:%2B14155550142",
+                smsBodyExtra = null,
+                extraText = "In a meeting, calling back soon.",
+            ),
+        )
+        assertEquals("+14155550142", respondIntent.primaryRecipient)
+        assertEquals("In a meeting, calling back soon.", respondIntent.body)
+
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+            contactNames = mapOf("4155550142" to "Maya Lin"),
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.startOrOpenChat(
+            recipientName = "",
+            phoneNumber = respondIntent.primaryRecipient!!,
+            initialMessage = respondIntent.body,
+            userInitiatedSend = false,
+        )
+        assertTrue(provider.carrierSent.isEmpty())
+        assertEquals("Maya Lin", store.uiState.value.activeThread!!.senderName)
+        assertEquals("In a meeting, calling back soon.", store.uiState.value.composerText)
+
+        val assembled = IncomingSmsAssembler.assemble(
+            listOf(
+                IncomingSmsPart("+14155550142", "Part one ", 1_764_750_000_000L),
+                IncomingSmsPart("+14155550142", "part two.", 1_764_750_000_000L),
+                IncomingSmsPart("   ", "ignored", 1_764_750_000_000L),
+                IncomingSmsPart("+14155550188", "Second sender", 1_764_750_001_000L),
+            ),
+        )
+        assertEquals(2, assembled.size)
+        assertEquals("+14155550142", assembled[0].address)
+        assertEquals("Part one part two.", assembled[0].body)
+        assertEquals("+14155550188", assembled[1].address)
+        assertEquals("Second sender", assembled[1].body)
     }
 }

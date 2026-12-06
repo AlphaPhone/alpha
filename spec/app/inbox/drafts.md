@@ -112,10 +112,21 @@ any or none of recipients, subject and text. A person the owner named in
 place of an address is looked up in the phone's contacts and joins the To
 line only when the phone returns one exact matching contact with one
 usable email address. The card under the reply names anyone left out.
-A lookup that returns after the owner left the view or changed accounts
-opens nothing. Where Inbox cannot take a draft
-(signed out, Gmail not connected, another draft open), nothing opens and
-the card says why and offers Inbox. Nothing is sent either way.
+A draft already open is a different message: it is set aside first, as
+the owner's Back sets it aside, and stays in Drafts. A lookup that
+returns after the owner left the view or changed accounts opens nothing.
+Where Inbox cannot take a draft (signed out, Gmail not connected, or an
+open draft that cannot be set aside: one the owner is asked to discard,
+one handed to a send, one the phone could not keep, or a full shelf),
+nothing opens and the card says why and offers Inbox. Nothing is sent
+either way.
+
+On standalone Inbox's readable list, Ask Alpha can use Compose and fill
+Subject and Message in the open local new-message draft. The offer gives
+these control labels without draft text or account, contact and file
+details. Choosing people or files and reviewing a Gmail action stay with
+the owner. The composer withdraws the offer during those steps and when
+the draft has a Gmail copy, conflict or send outcome.
 
 ```quint
 pure def canCompose(s: Composer, kind: L::Kind, account: int, others: int, files: int, mib: int): bool =
@@ -755,6 +766,10 @@ pure def sometimesASavedDraftIsTooComplex(s: Composer): bool = s.notice == NotEd
 ### A draft is set aside only once it is wholly kept on the phone, and comes back exactly as it was set aside
 
 A clash comes back with it, still to be chosen.
+
+Ask Alpha can use Back from draft where it returns to the Inbox list. That
+control uses the owner's existing phone-storage path and settles only
+after the list is visible again.
 
 ```quint
 pure def canSetAside(s: Composer): bool =

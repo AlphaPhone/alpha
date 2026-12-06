@@ -304,11 +304,12 @@ const backFromAccount = started(effect {
   try Stream.runDrain(Stream.switchMap(closedOverInbox, () => Stream.fromEffectDrain(recheck())))
 }, "the cloud session after Account")
 
-// spec/app/inbox/index.md, "Story: See my mail"
+// spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/index.md, "Refresh reads the first page again, one read at a time, and keeps the list on screen until it answers"
 const liveRefresh = started(effect {
   const shell = try Shell
   const device = try Device
   const list = try Inbox.Machine
+  const operations = try Sending.Machine
   const active = Stream.changes(Stream.map(
     Stream.zipLatest(
       Stream.map(shell.changes, (state) => showing(state, "Inbox")),
@@ -320,7 +321,8 @@ const liveRefresh = started(effect {
     live
       ? Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("60 seconds")), effect () => {
           const state = try list.get()
-          if (state.list.status === "Loaded" && !state.saved && state.selected.query === "" && Inbox.canRefresh(state)) {
+          const reviewing = (try operations.get()).review.showing
+          if (state.list.status === "Loaded" && !state.saved && state.selected.query === "" && state.chosen.length === 0 && !reviewing && Inbox.canRefresh(state)) {
             try contained(list.send({ type: "refresh" }), "auto-refreshing Inbox")
           }
         })
@@ -358,8 +360,8 @@ const home = started(effect {
   const sending = try Sending.Machine
   const time = try Time
   let previous = ""
-  try Stream.runForEach(Stream.zipLatest(list.changes, sending.changes), effect ([state, changing]) => {
-    try ledger.accept(state)
+  const acceptedLists = Stream.tap(list.changes, (state) => ledger.accept(state))
+  try Stream.runForEach(Stream.zipLatest(acceptedLists, sending.changes), effect ([state, changing]) => {
     const unread = Inbox.attention(ledger.ownerConfirmed() ? state : Inbox.initial)
     waiting.tell("Inbox", waitingOf(unread))
     const connected = Inbox.readable(state) && (unread.standing === "Ready" || unread.standing === "Stale")

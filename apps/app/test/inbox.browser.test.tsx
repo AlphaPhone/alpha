@@ -1,8 +1,14 @@
 import { readTurnContext } from "@elizaos/agent";
 import { afterEach, expect, it } from "vitest";
-import { page } from "vitest/browser";
-import { closeAll, coverLifted, only, open } from "./alpha.tsx";
+import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
+import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { scene } from "./fakes/scene.ts";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -13,13 +19,100 @@ async function openInboxFromHome(world: Parameters<typeof open>[0], ...extraPlac
   // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": the tile's name is its app's, with what waits there said after it
   await page.getByRole("navigation", { name: "Apps on Home" })
     .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  return alpha;
 }
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/drafts.md, "Story: Write a message"
+it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add files and people to my draft")', async () => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true, image: true };
+  const file = "Private contract notes.txt";
+  const text = "A local document for the owner to review.";
+  const path = `Download/${file}`;
+  world.files.stored.push({ volume: "primary", path, directory: false, mimeType: "text/plain", size: text.length, modified: 12 });
+  world.files.texts[path] = text;
+  const review = textReview(world.notes.owner, "open-inbox-address-lines", { type: "screen_press", label: "Cc and Bcc" });
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const alpha = await openInboxFromHome(world, "view:Files", "notice");
+  const asking = assistant.runtime(alpha);
+  await setAskFirst(alpha, false);
+  const compose = page.getByRole("button", { name: "Compose", exact: true });
+  await expect.element(compose).toBeEnabled();
+  await page.getByRole("button", { name: "Back to apps", exact: true }).click();
+  await page.getByRole("navigation", { name: "Apps on Home" }).getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+  await page.getByRole("button", { name: /^Download\b/u }).click();
+  await page.getByRole("button", { name: file, exact: true }).click();
+  const preview = page.getByRole("dialog", { name: "Preview", exact: true });
+  await expect.element(preview.getByText(text, { exact: true })).toBeVisible();
+  await preview.getByRole("button", { name: "File actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Use in email", exact: true }).click();
+
+  const handoff = page.getByRole("dialog", { name: "Start a new email with this file?", exact: true });
+  await expect.element(handoff.getByText(file, { exact: true })).toBeVisible();
+  await expect.element(handoff.getByRole("button", { name: "New email", exact: true })).toBeEnabled();
+  expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+  await handoff.getByRole("button", { name: "Leave out", exact: true }).click();
+  await expect.element(handoff).not.toBeInTheDocument();
+  await expect.element(compose).toBeEnabled();
+  expect(world.inbox.changes).toEqual([]);
+
+  await compose.click();
+  const draft = page.getByRole("main", { name: "New email", exact: true });
+  const subject = draft.getByRole("textbox", { name: "Subject", exact: true });
+  const cc = draft.getByRole("textbox", { name: "Cc", exact: true });
+  const bcc = draft.getByRole("textbox", { name: "Bcc", exact: true });
+  await expect.element(subject).toHaveValue("");
+  await expect.element(cc).not.toBeInTheDocument();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Inbox");
+
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const send = async (prompt: string, next: () => readonly unknown[]) => {
+    const openConversation = dock.getByRole("button", { name: "Open conversation", exact: true });
+    if (openConversation.query() !== null) await openConversation.click();
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
+    world.ask.nextReplyChunks = ["Working in the open draft."];
+    world.ask.nextActions = next;
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  };
+  await send("Press Cc and Bcc", () => bindDirect(world, review));
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "open-inbox-address-lines", outcome: "applied" }) as unknown]);
+  await expect.element(cc).toHaveValue("");
+  await expect.element(bcc).toHaveValue("");
+  const title = "Site visit";
+  await send(`Fill Subject with ${title}`, () => {
+    alsoPending(review, "fill-inbox-subject", { type: "screen_fill", label: "Subject", value: title }, lastOwnerTurn(world).messageId);
+    return [directProposal("fill-inbox-subject")];
+  });
+  const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
+  expect(screen).toMatchObject({ view: "inbox", controls: expect.arrayContaining([
+    expect.objectContaining({ role: "field", label: "Cc" }) as unknown,
+    expect.objectContaining({ role: "field", label: "Bcc" }) as unknown,
+    expect.objectContaining({ role: "field", label: "Subject" }) as unknown,
+  ]) as unknown });
+  expect(JSON.stringify(screen ?? {})).not.toContain(file);
+  expect(screen?.controls.some(({ label }) => label === "Send email" || label === "Leave out")).toBe(false);
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-subject", outcome: "applied" }) as unknown]) as unknown);
+  await expect.element(subject).toHaveValue(title);
+  const body = "Tuesday morning works.\n\tPlease bring the plans.";
+  await send(`Fill Message with ${body}`, () => {
+    alsoPending(review, "fill-inbox-body", { type: "screen_fill", label: "Message", value: body }, lastOwnerTurn(world).messageId);
+    return [directProposal("fill-inbox-body")];
+  });
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-body", outcome: "applied" }) as unknown]) as unknown);
+  await expect.element(draft.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(body);
+  expect([world.inbox.changes, world.inbox.attached]).toEqual([[], []]);
+}, 30_000);
 
 // spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"; spec/app/inbox/message.md, "Story: Read a message"
 it("Keep a message and its list on a wide phone canvas", async () => {
   await page.viewport(1280, 800);
   const world = { ...scene(), phone: true };
-  await openInboxFromHome(world);
+  world.clock.timers.push({ id: "tea", label: "Tea", status: "running", durationMs: 300_000, remainingMs: 300_000,
+    startedAtMs: world.now, endAtMs: world.now + 300_000, ringStartedAtMs: null, revision: 1, updatedAtMs: world.now });
+  await openInboxFromHome(world, "home/cards");
   const subviewElement = async (name: string) => {
     const selector = `[data-alpha-subview="${name}"]`;
     await expect.poll(() => document.querySelector(selector), { timeout: 10_000 }).toBeInstanceOf(HTMLElement);
@@ -48,6 +141,25 @@ it("Keep a message and its list on a wide phone canvas", async () => {
   await expect.poll(() => readerEl.contains(document.activeElement)).toBe(true);
   await reader.getByRole("button", { name: "Back to the list", exact: true }).click();
   await expect.element(rowAfter).toHaveFocus();
+  expect(world.inbox.changes).toEqual([]);
+
+  // spec/app/shell/layers.md, "Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable"
+  await page.getByRole("button", { name: "Sent", exact: true }).click();
+  await page.getByRole("button", { name: "Archive", exact: true }).click();
+  const options = page.getByRole("button", { name: "Mail options", exact: true });
+  await options.click();
+  const mail = page.getByRole("dialog", { name: "Mail options", exact: true });
+  await mail.getByRole("button", { name: "Open conversation" }).click();
+  const actions = mail.getByRole("button", { name: "Chat actions" });
+  await actions.click();
+  const chat = page.getByRole("dialog", { name: "Ask Alpha", exact: true });
+  await expect.element(chat.getByRole("menuitem", { name: "Attach media" })).toBeVisible();
+  expect(document.querySelector('[data-alpha-home-layer][inert] [role="img"][aria-label="Clock"]')).toBeInTheDocument();
+  expect(countClockSheets({ document })).toBe(0);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(chat).not.toBeInTheDocument();
+  await expect.element(actions).toHaveFocus();
+  await expect.element(mail.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
   expect(world.inbox.changes).toEqual([]);
 });
 
@@ -148,15 +260,15 @@ it("Review an attachment and save the copy in Files", async () => {
   await page.getByRole("button", { name: /^Open Meeting notes\.pdf/ }).click();
   await opening.getByRole("button", { name: "Open", exact: true }).click();
   const pdfReview = page.getByRole("dialog", { name: "Meeting notes.pdf" });
-  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u));
+  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u) as unknown);
   await pdfReview.getByRole("button", { name: "Next page" }).click();
   const second = pdfReview.getByRole("img", { name: "Page 2 of 2" });
-  await expect.element(second).toHaveAttribute("src", expect.stringMatching(/^blob:/u));
+  await expect.element(second).toHaveAttribute("src", expect.stringMatching(/^blob:/u) as unknown);
   const secondUrl = second.element().getAttribute("src");
   expect(secondUrl).toBeTruthy();
   await expect.element(pdfReview.getByRole("button", { name: "Next page" })).toBeDisabled();
   await pdfReview.getByRole("button", { name: "Previous page" }).click();
-  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u));
+  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u) as unknown);
   await pdfReview.getByRole("button", { name: "Close", exact: true }).click();
   expect(secondUrl && await fetch(secondUrl).then(() => false, () => true)).toBe(true);
 

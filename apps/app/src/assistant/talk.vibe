@@ -246,6 +246,8 @@ export interface Board {
   /** The number of the conversation the agent names `record`, given the first time it is seen; its title where one is given. */
   numberOf(record: ConversationRecord, title?: string): number
   known(conversation: number): Known | undefined
+  /** The number given to the conversation the agent names `id`, or 0 for one never seen. */
+  conversationNamed(id: string): number
   /** The number of the message the agent names `id`, given the first time it is seen. */
   messageNumber(id: string): number
   /** The number given to the message the agent names `id`, or 0 for one never seen. */
@@ -266,6 +268,7 @@ export interface Board {
 
 export service Talk {
   readonly board: Board
+  readonly initialDraftOwner: Deferred.Deferred<void>
   readonly attachmentLock: Semaphore.Semaphore
   readonly writer: Semaphore.Semaphore
   /** Seal the previous seat, or open the verified conversation catalogue and say if it was selected before. */
@@ -462,6 +465,7 @@ export const talk = Layer.effect(Talk, effect {
       return records.length
     },
     known: (conversation) => records[conversation - 1],
+    conversationNamed: (id) => records.findIndex((one) => one.record.id === id) + 1,
     messageNumber: (id) => {
       const number = numbers.get(id)
       if (number !== undefined) return number
@@ -608,5 +612,5 @@ export const talk = Layer.effect(Talk, effect {
       return true
     } catch () => false
   }
-  return { board, attachmentLock: try Semaphore.make(1), writer: try Semaphore.make(1), seat, markSeat }
+  return { board, initialDraftOwner: try Deferred.make<void>(), attachmentLock: try Semaphore.make(1), writer: try Semaphore.make(1), seat, markSeat }
 })

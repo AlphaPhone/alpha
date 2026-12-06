@@ -194,4 +194,248 @@ public final class VirtualDisplaySessionManagerTest {
             "normal clear screen triggers NONE"
         );
     }
+
+    @Test
+    public void testExecutorPauseSessionForTakeoverReleasesDisplayAndPostsTakeoverInterrupt() throws Exception {
+        FakeBridgeHost host = new FakeBridgeHost();
+        VirtualDisplaySessionManager manager = new VirtualDisplaySessionManager(host, null);
+        List<String> postedBodies = new ArrayList<>();
+        List<String> postedPaths = new ArrayList<>();
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                postedPaths.add(method + " " + path);
+                postedBodies.add(body == null ? "" : new String(body, java.nio.charset.StandardCharsets.UTF_8));
+                return java.util.concurrent.CompletableFuture.completedFuture(
+                    new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                );
+            },
+            null,
+            null,
+            () -> true,
+            0L,
+            null,
+            manager,
+            null
+        );
+
+        AlphaUiControlExecutor.StepOutcome created = executor.executeOperation(
+            new org.json.JSONObject()
+                .put("type", "virtual_display_create")
+                .put("packageName", "org.mozilla.firefox")
+                .put("allowForegroundFallback", false),
+            0,
+            "org.mozilla.firefox"
+        );
+        check("done".equals(created.outcome), "executor created virtual display session");
+        check(!host.activeDisplays.isEmpty(), "virtual display active before takeover");
+
+        VirtualDisplaySessionManager.SessionSnapshot paused = executor.pauseSessionForTakeover(
+            VirtualDisplaySessionManager.TakeoverReason.PAYMENT,
+            "Checkout screen"
+        );
+        check(paused.state == VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER, "session paused for takeover");
+        check(host.activeDisplays.isEmpty(), "virtual display released on takeover");
+        check(postedPaths.contains("POST /api/alpha-control/interrupt"), "takeover posted to native interrupt route");
+        org.json.JSONObject sent = new org.json.JSONObject(postedBodies.get(postedBodies.size() - 1));
+        check("TakeoverPayment".equals(sent.optString("takeoverReason")), "wire takeoverReason matches TakeoverPayment");
+        check("org.mozilla.firefox".equals(sent.optString("packageName")), "packageName preserved in takeover report");
+
+        AlphaUiControlExecutor.StepOutcome blockedWhilePaused = executor.executeOperation(
+            new org.json.JSONObject().put("type", "app_open_url").put("url", "https://example.org"),
+            0,
+            "org.mozilla.firefox"
+        );
+        check(
+            "refused".equals(blockedWhilePaused.outcome) && "TAKEOVER_PAUSED".equals(blockedWhilePaused.refusalCode),
+            "actuation refused while session is PAUSED_FOR_TAKEOVER"
+        );
+
+        VirtualDisplaySessionManager.SessionSnapshot resumedDirectly = executor.resumeSessionAfterTakeover();
+        check(
+            resumedDirectly.state == VirtualDisplaySessionManager.SessionState.RUNNING
+                && resumedDirectly.mode == VirtualDisplaySessionManager.ExecutionMode.FOREGROUND
+                && resumedDirectly.displayId == Display.DEFAULT_DISPLAY
+                && resumedDirectly.takeoverReason == VirtualDisplaySessionManager.TakeoverReason.NONE,
+            "resumeSessionAfterTakeover transitions PAUSED_FOR_TAKEOVER to foreground RUNNING"
+        );
+
+        AlphaUiControlExecutor.StepOutcome recreated = executor.executeOperation(
+            new org.json.JSONObject()
+                .put("type", "virtual_display_create")
+                .put("packageName", "org.mozilla.firefox")
+                .put("allowForegroundFallback", false),
+            0,
+            "org.mozilla.firefox"
+        );
+        check("done".equals(recreated.outcome) && !host.activeDisplays.isEmpty(), "recreated virtual display session");
+        executor.onServiceStateChanged(false);
+        check(host.activeDisplays.isEmpty(), "disabling accessibility service releases active virtual display");
+    }
+
+    @Test
+    public void testPollOnceReconcilesTakeoverResumeOverNativeRoutesOnly() throws Exception {
+        check(
+            !AlphaUiControlExecutor.shouldResumeTakeoverOnNextOp(
+                VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER,
+                false,
+                31,
+                30,
+                0,
+                10
+            ),
+            "unacknowledged takeover interrupt must fail closed"
+        );
+        check(
+            !AlphaUiControlExecutor.shouldResumeTakeoverOnNextOp(
+                VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER,
+                true,
+                30,
+                30,
+                11,
+                10
+            ),
+            "stale pre-pause opId must not clear takeover pause"
+        );
+        check(
+            !AlphaUiControlExecutor.shouldResumeTakeoverOnNextOp(
+                VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER,
+                true,
+                31,
+                30,
+                10,
+                10
+            ),
+            "stale pre-pause boundSnapId must not clear takeover pause"
+        );
+        check(
+            AlphaUiControlExecutor.shouldResumeTakeoverOnNextOp(
+                VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER,
+                true,
+                31,
+                30,
+                11,
+                10
+            ),
+            "post-ack opId with fresh boundSnapId clears takeover pause"
+        );
+
+        FakeBridgeHost host = new FakeBridgeHost();
+        VirtualDisplaySessionManager manager = new VirtualDisplaySessionManager(host, null);
+        java.util.concurrent.atomic.AtomicReference<String> nextBody = new java.util.concurrent.atomic.AtomicReference<>("");
+        java.util.concurrent.atomic.AtomicInteger interruptStatus = new java.util.concurrent.atomic.AtomicInteger(503);
+        java.util.concurrent.atomic.AtomicReference<String> interruptBody = new java.util.concurrent.atomic.AtomicReference<>("");
+        List<String> requestedPaths = new ArrayList<>();
+        List<org.json.JSONObject> receipts = new ArrayList<>();
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                requestedPaths.add(method + " " + path);
+                if ("GET".equals(method) && "/api/alpha-control/next".equals(path)) {
+                    return java.util.concurrent.CompletableFuture.completedFuture(
+                        new AlphaUiControlExecutor.TransportResponse(
+                            200,
+                            nextBody.get().getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                        )
+                    );
+                }
+                if ("POST".equals(method) && "/api/alpha-control/interrupt".equals(path)) {
+                    return java.util.concurrent.CompletableFuture.completedFuture(
+                        new AlphaUiControlExecutor.TransportResponse(
+                            interruptStatus.get(),
+                            interruptBody.get().getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                        )
+                    );
+                }
+                if ("POST".equals(method) && "/api/alpha-control/receipt".equals(path) && body != null) {
+                    try {
+                        receipts.add(new org.json.JSONObject(new String(body, java.nio.charset.StandardCharsets.UTF_8)));
+                    } catch (Exception failed) {
+                        throw new RuntimeException(failed);
+                    }
+                }
+                return java.util.concurrent.CompletableFuture.completedFuture(
+                    new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                );
+            },
+            null,
+            null,
+            () -> true,
+            0L,
+            null,
+            manager,
+            null
+        );
+
+        manager.startSession(
+            "org.mozilla.firefox",
+            ".HomeActivity",
+            VirtualDisplaySessionManager.ExecutionMode.VIRTUAL_DISPLAY,
+            1080,
+            2400,
+            420,
+            false
+        );
+        nextBody.set(
+            "{\"op\":{\"opId\":30,\"boundSnapId\":0,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"app_open_url\",\"url\":\"https://example.org\"}}}"
+        );
+        executor.pollOnce();
+
+        executor.pauseSessionForTakeover(VirtualDisplaySessionManager.TakeoverReason.PAYMENT, "Checkout");
+        check(
+            manager.currentSnapshot().state == VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER,
+            "session enters PAUSED_FOR_TAKEOVER even if interrupt delivery fails"
+        );
+        nextBody.set(
+            "{\"op\":{\"opId\":31,\"boundSnapId\":0,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"app_open_url\",\"url\":\"https://example.org\"}}}"
+        );
+        executor.pollOnce();
+        check(
+            manager.currentSnapshot().state == VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER,
+            "unacknowledged interrupt keeps PAUSED_FOR_TAKEOVER fail-closed"
+        );
+        check(
+            receipts.size() == 2 && "TAKEOVER_PAUSED".equals(receipts.get(1).optString("refusalCode")),
+            "op refused with TAKEOVER_PAUSED when interrupt delivery failed"
+        );
+
+        interruptStatus.set(200);
+        interruptBody.set("{\"takeover\":\"TakeoverPayment\",\"foreground\":{\"snapId\":10}}");
+        executor.pauseSessionForTakeover(VirtualDisplaySessionManager.TakeoverReason.PAYMENT, "Checkout");
+        nextBody.set(
+            "{\"op\":{\"opId\":32,\"boundSnapId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"ui_click\",\"nodeId\":\"n1\"}}}"
+        );
+        executor.pollOnce();
+        check(
+            manager.currentSnapshot().state == VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER,
+            "stale pre-pause snapshot op keeps PAUSED_FOR_TAKEOVER"
+        );
+        check(
+            receipts.size() == 3 && "TAKEOVER_PAUSED".equals(receipts.get(2).optString("refusalCode")),
+            "stale pre-pause snapshot op refused with TAKEOVER_PAUSED"
+        );
+
+        nextBody.set(
+            "{\"op\":{\"opId\":33,\"boundSnapId\":0,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"app_open_url\",\"url\":\"https://example.org\"}}}"
+        );
+        executor.pollOnce();
+        VirtualDisplaySessionManager.SessionSnapshot resumed = manager.currentSnapshot();
+        check(
+            resumed.state == VirtualDisplaySessionManager.SessionState.RUNNING
+                && resumed.mode == VirtualDisplaySessionManager.ExecutionMode.FOREGROUND
+                && resumed.displayId == Display.DEFAULT_DISPLAY
+                && resumed.takeoverReason == VirtualDisplaySessionManager.TakeoverReason.NONE,
+            "post-ack coordinator op reconciles local session to foreground RUNNING"
+        );
+        check(
+            receipts.size() == 4 && !"TAKEOVER_PAUSED".equals(receipts.get(3).optString("refusalCode")),
+            "resumed op proceeds past TAKEOVER_PAUSED gate"
+        );
+        for (String call : requestedPaths) {
+            check(
+                call.contains("/api/alpha-control/"),
+                "executor must stay strictly within CallerKind.NATIVE /api/alpha-control/* routes: " + call
+            );
+        }
+    }
 }

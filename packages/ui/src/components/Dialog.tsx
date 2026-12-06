@@ -61,7 +61,7 @@ export function DialogContent({ closeLabel, container, overlayClassName, classNa
         {children}
         {closeLabel ? (
           <DialogPrimitive.Close asChild>
-            <Button variant="ghost" size="icon" aria-label={closeLabel} className="absolute top-1.5 right-1.5 text-muted-foreground">
+            <Button variant="ghost" size="icon" aria-label={closeLabel} data-consequence="none" className="absolute top-1.5 right-1.5 text-muted-foreground">
               <X aria-hidden />
             </Button>
           </DialogPrimitive.Close>

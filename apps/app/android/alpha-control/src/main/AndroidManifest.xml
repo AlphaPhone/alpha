@@ -3,6 +3,7 @@
     <queries>
         <package android:name="ai.alphacompute.controlbridge" />
         <package android:name="org.mozilla.firefox" />
+        <package android:name="com.android.virtualization.terminal" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

@@ -46,13 +46,21 @@ public final class AlphaApplication extends Application {
   });
   if (main) AlphaNotificationOwner.observe(this, reader, null);
   if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);
+  if (main && BuildConfig.ALPHA_CORE_HEADLESS) {
+   ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController.shared(this);
+  }
   AlphaNotificationChannels.describe(this);
  }
 
  @Override public void onTrimMemory(int level) {
   super.onTrimMemory(level);
-  if (!android.os.Process.isIsolated() && getPackageName().equals(getProcessName())) {
-   AlphaLocalInferenceHost.shared(this).onTrimMemory(level);
+  String processName = getProcessName();
+  if (!android.os.Process.isIsolated()
+   && !AlphaResetPlugin.RESET.isRecoveryProcess(this, processName)
+   && (processName == null || processName.isEmpty() || getPackageName().equals(processName))) {
+   if (AlphaLocalInferenceHost.shared(this).onTrimMemory(level)) {
+    AlphaAgentService.releaseSpeechForMemoryPressure("trim_memory_" + level);
+   }
   }
  }
 }

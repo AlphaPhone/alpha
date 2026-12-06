@@ -1,9 +1,12 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
 import ai.alphacompute.os.settings.screens.HubScreen
+import ai.alphacompute.os.settings.screens.LinuxTerminalScreen
+import ai.alphacompute.os.settings.screens.LocalAiScreen
 import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
@@ -11,7 +14,6 @@ import ai.alphacompute.os.settings.screens.ThemesScreen
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,10 +22,17 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -34,7 +43,7 @@ import androidx.navigation.compose.rememberNavController
  * Registered for stock Android Settings homepage injection (`com.android.settings.action.IA_SETTINGS`,
  * category `com.android.settings.category.ia.homepage`) and direct launcher access (`Alpha Settings`).
  */
-class AlphaSettingsHubActivity : ComponentActivity() {
+class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     companion object {
         const val EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val EXTRA_THEME = "ai.alphacompute.os.settings.EXTRA_THEME"
@@ -43,6 +52,7 @@ class AlphaSettingsHubActivity : ComponentActivity() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableStateOf(0)
+    private var screenVisit: (() -> SettingsScreenFrame?)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,6 +88,11 @@ class AlphaSettingsHubActivity : ComponentActivity() {
                     viewModel = viewModel,
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
+                    onRouteRendered = ::routeRendered,
+                    onRouteChanged = {
+                        screenVisit = null
+                        screenRendered(null)
+                    },
                 )
             }
         }
@@ -87,6 +102,15 @@ class AlphaSettingsHubActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyLaunchIntent(intent)
+    }
+
+    override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
+
+    override fun describeScreen(state: SettingsScreenFrame) = state.describe()
+
+    private fun routeRendered(visit: () -> SettingsScreenFrame?) {
+        screenVisit = visit
+        screenRendered(visit())
     }
 
     private fun applyLaunchIntent(launchIntent: Intent?) {
@@ -107,9 +131,18 @@ private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     requestedRoute: String?,
     routeRequestNonce: Int,
+    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
+    onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
+
+    DisposableEffect(navController) {
+        val listener = NavController.OnDestinationChangedListener { _, _, _ -> onRouteChanged() }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
 
     LaunchedEffect(requestedRoute, routeRequestNonce) {
         val target = requestedRoute ?: return@LaunchedEffect
@@ -125,58 +158,159 @@ private fun AlphaSettingsNavApp(
         navController = navController,
         startDestination = AlphaSettingsRoute.HUB,
     ) {
-        composable(AlphaSettingsRoute.HUB) {
+        composable(AlphaSettingsRoute.HUB) { entry ->
+            val navigate = remember(navController) {
+                { section: SettingsHubSection ->
+                    navController.navigate(section.route) { launchSingleTop = true }
+                    navController.currentDestination?.route == section.route
+                }
+            }
+            val visit = remember(entry, navigate) {
+                SettingsHubVisit(
+                    current = {
+                        navController.currentBackStackEntry === entry &&
+                            entry.lifecycle.currentState == Lifecycle.State.RESUMED
+                    },
+                    navigate = navigate,
+                )
+            }
             HubScreen(
                 state = state,
-                onNavigate = { route ->
-                    navController.navigate(route) {
-                        launchSingleTop = true
-                    }
+                onNavigate = { navigate(it) },
+                onSectionPlaced = { section, coordinates ->
+                    visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
+                    if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+                },
+                onOpenLinuxTerminal = {
+                    navController.navigate(AlphaSettingsRoute.LINUX_TERMINAL) { launchSingleTop = true }
                 },
             )
+            SideEffect {
+                if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+            }
         }
 
-        composable(AlphaSettingsRoute.PHONE_USE) {
-            PhoneUseScreen(
-                state = state.phoneUse,
-                onBack = { navController.popBackStack() },
-                onExecutionModeChange = viewModel::setExecutionMode,
-                onAccessibilityToggle = viewModel::setAccessibilityEnabled,
-                onPreviewProfile = viewModel::previewProfile,
-                onDismissPreview = viewModel::dismissProfilePreview,
-                onApplyProfile = viewModel::applyProfile,
-                onSimulateManualEdit = viewModel::simulateManualProfileEdit,
-                onRestoreProfile = viewModel::restoreActiveProfile,
-            )
+        composable(AlphaSettingsRoute.LOCAL_AI) { entry ->
+            LaunchedEffect(state.localAi.brokerConnected) {
+                if (state.localAi.brokerConnected && !state.localAi.loaded) {
+                    viewModel.refreshLocalAiStatus()
+                }
+            }
+            SettingsDetail(SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered) { back ->
+                LocalAiScreen(
+                    state = state.localAi,
+                    onBack = back,
+                    onRefresh = viewModel::refreshLocalAiStatus,
+                    onSelectMode = { mode -> viewModel.setLocalAiMode(mode) },
+                    onDownloadModel = viewModel::downloadLocalAiModel,
+                    onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
+                    onCancelDownload = viewModel::cancelLocalAiDownload,
+                    onActivateModel = viewModel::activateLocalAiModel,
+                    onDeleteModel = viewModel::deleteLocalAiModel,
+                    onUnload = viewModel::unloadLocalAiModels,
+                    onAdoptPreStaged = viewModel::adoptPreStagedLocalAiModels,
+                )
+            }
         }
 
-        composable(AlphaSettingsRoute.NOTIFICATIONS) {
-            NotificationsScreen(
-                state = state.notifications,
-                onBack = { navController.popBackStack() },
-                onShadeSummariesToggle = viewModel::setShadeSummariesEnabled,
-                onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
-                onModeChange = viewModel::setNotificationSummaryMode,
-                onAppToggle = viewModel::setAppNotificationSummarize,
-            )
+        composable(AlphaSettingsRoute.PHONE_USE) { entry ->
+            SettingsDetail(SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered, covered = state.phoneUse.previewingProfile != null) { back ->
+                PhoneUseScreen(
+                    state = state.phoneUse,
+                    onBack = back,
+                    onExecutionModeChange = viewModel::setExecutionMode,
+                    onAccessibilityToggle = viewModel::setAccessibilityEnabled,
+                    onPreviewProfile = viewModel::previewProfile,
+                    onDismissPreview = viewModel::dismissProfilePreview,
+                    onApplyProfile = viewModel::applyProfile,
+                    onSimulateManualEdit = viewModel::simulateManualProfileEdit,
+                    onRestoreProfile = viewModel::restoreActiveProfile,
+                )
+            }
         }
 
-        composable(AlphaSettingsRoute.SANDBOXED_PLAY) {
-            SandboxedPlayScreen(
-                state = state.sandboxedPlay,
-                onBack = { navController.popBackStack() },
-                onInstall = viewModel::startSandboxedPlayInstall,
-                onUninstall = viewModel::uninstallSandboxedPlay,
-            )
+        composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
+            SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered) { back ->
+                NotificationsScreen(
+                    state = state.notifications,
+                    onBack = back,
+                    onShadeSummariesToggle = viewModel::setShadeSummariesEnabled,
+                    onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
+                    onModeChange = viewModel::setNotificationSummaryMode,
+                    onAppToggle = viewModel::setAppNotificationSummarize,
+                )
+            }
         }
 
-        composable(AlphaSettingsRoute.THEMES) {
-            ThemesScreen(
-                state = state.themes,
+        composable(AlphaSettingsRoute.SANDBOXED_PLAY) { entry ->
+            SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered) { back ->
+                SandboxedPlayScreen(
+                    state = state.sandboxedPlay,
+                    onBack = back,
+                    onInstall = viewModel::startSandboxedPlayInstall,
+                    onUninstall = viewModel::uninstallSandboxedPlay,
+                )
+            }
+        }
+
+        composable(AlphaSettingsRoute.THEMES) { entry ->
+            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered) { back ->
+                ThemesScreen(
+                    state = state.themes,
+                    onBack = back,
+                    onSelectTheme = viewModel::selectThemeMode,
+                    onSelectNavMode = viewModel::selectNavPolicyMode,
+                )
+            }
+        }
+
+        composable(AlphaSettingsRoute.LINUX_TERMINAL) {
+            LaunchedEffect(Unit) {
+                if (state.linuxBridge.brokerConnected) {
+                    viewModel.refreshLinuxBridgeStatus()
+                }
+            }
+            LinuxTerminalScreen(
+                avfState = state.avfTerminal,
+                bridgeState = state.linuxBridge,
+                clipboardFeedback = linuxClipboardFeedback,
                 onBack = { navController.popBackStack() },
-                onSelectTheme = viewModel::selectThemeMode,
-                onSelectNavMode = viewModel::selectNavPolicyMode,
+                onRefresh = {
+                    viewModel.refreshAvfTerminal()
+                    viewModel.refreshLinuxBridgeStatus()
+                },
+                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
+                onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
+                onRotateToken = viewModel::rotateLinuxBridgeToken,
+                onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsDetail(
+    section: SettingsHubSection,
+    entry: NavBackStackEntry,
+    navController: NavController,
+    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
+    covered: Boolean = false,
+    content: @Composable (onBack: () -> Unit) -> Unit,
+) {
+    val isCovered by rememberUpdatedState(covered)
+    val back = remember(navController) { { navController.popBackStack() } }
+    val visit = remember(entry, navController) {
+        SettingsDetailVisit(
+            section,
+            current = {
+                navController.currentBackStackEntry === entry &&
+                    entry.lifecycle.currentState == Lifecycle.State.RESUMED && !isCovered
+            },
+            back = back,
+        )
+    }
+    content { back() }
+    SideEffect {
+        if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
     }
 }

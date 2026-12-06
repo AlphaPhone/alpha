@@ -1,5 +1,14 @@
 import type { Expect, QaCase } from "./matrix.ts";
 
+/** A device operation's receipt as the phone handed it back: how it reports the attempt ended, and the status its result names. */
+export interface Receipt {
+  readonly operation: string;
+  /** `applied`, `failed` or `unknown`, as the phone's receipt says. */
+  readonly outcome: string;
+  readonly status?: string;
+  readonly code?: string;
+}
+
 /** What the lever saw of one case: written by the run file of `apps/app/test/eliza`, read here. */
 export interface Observed {
   /** The app in front, or Home, then the tabs chosen and the headings shown in it. */
@@ -10,7 +19,12 @@ export interface Observed {
   readonly actions: readonly string[];
   readonly card: "none" | "review";
   readonly cards: readonly { readonly operation: string; readonly title: string; readonly detail: string; readonly approved: boolean; readonly ended: string }[];
+  /** The reply as the agent wrote it, tool blocks and all. */
   readonly reply: string;
+  /** The reply as the owner saw it: its words, with each card it drew shown by its title and lines; the reply patterns are matched here. */
+  readonly shown: string;
+  /** The receipt of every device operation the phone ran for the reply. */
+  readonly receipts: readonly Receipt[];
   readonly failureKind?: string;
   /** Why the lever could not finish the case: the page never became ready, the turn never ended, a step threw. */
   readonly error?: string;
@@ -35,7 +49,8 @@ export interface CaseResult {
   readonly id: string;
   readonly area: string;
   readonly prompt: string;
-  readonly status: "pass" | "fail" | "error" | "skipped";
+  /** `needs-setup` when the lever could not bring the phone to the state the case starts from, so what it saw says nothing of Alpha. */
+  readonly status: "pass" | "fail" | "error" | "skipped" | "needs-setup";
   readonly checks: readonly Check[];
   readonly observed?: Observed;
   /** Why a case did not run. */
@@ -69,33 +84,56 @@ export function patternOf(pattern: string, flags: string): RegExp {
   return new RegExp(leading === null ? pattern : pattern.slice(leading[0].length), [...new Set(`${flags}${leading?.[1] ?? ""}`)].join(""));
 }
 
-function matched(name: keyof typeof patternFlags, pattern: string | undefined, subject: string, wanted: boolean, shownSubject: string): Check[] {
-  if (pattern === undefined) return [];
+function matchedOnce(name: keyof typeof patternFlags, pattern: string, subject: string, wanted: boolean, shownSubject: string): Check {
   let found: RegExpExecArray | null;
   try {
     found = patternOf(pattern, patternFlags[name]).exec(subject);
   } catch (cause) {
-    return [{ name, verdict: "fail", reason: `the pattern does not compile: ${cause instanceof Error ? cause.message : String(cause)}` }];
+    return { name, verdict: "fail", reason: `the pattern does not compile: ${cause instanceof Error ? cause.message : String(cause)}` };
   }
   const ok = (found !== null) === wanted;
   const reason = wanted
     ? (ok ? `matched "${found?.[0] ?? ""}"` : `/${pattern}/ did not match ${shownSubject}`)
     : (ok ? "no forbidden words" : `/${pattern}/ matched "${found?.[0] ?? ""}" in ${shownSubject}`);
-  return [{ name, verdict: ok ? "pass" : "fail", reason }];
+  return { name, verdict: ok ? "pass" : "fail", reason };
+}
+
+const matched = (name: keyof typeof patternFlags, pattern: string | undefined, subject: string, wanted: boolean, shownSubject: string): Check[] =>
+  pattern === undefined ? [] : [matchedOnce(name, pattern, subject, wanted, shownSubject)];
+
+/** A placeholder eliza puts in place of a contact or secret before the model sees it, which the owner must never see. */
+const placeholder = /__ELIZA_(?:CONTACT|SECRET)_\w*/u;
+
+/** The statuses and outcomes with which a receipt says the phone did not do what was asked. */
+const unfulfilled = new Set(["failed", "unavailable", "refused", "denied", "permission-denied", "permission-required", "scheduling-failed", "sender-unavailable"]);
+
+const receiptOf = (one: Receipt) => `${one.operation} ${one.outcome}${one.status === undefined ? "" : ` (${one.status})`}${one.code === undefined ? "" : ` ${one.code}`}`;
+
+/** Whether `one` says the phone did not do what was asked, and `state` does not name that as the point of the case. */
+function missed(one: Receipt, state: string | undefined): boolean {
+  const said = [one.outcome, one.status ?? ""].filter((word) => unfulfilled.has(word));
+  return said.length > 0 && !said.some((word) => new RegExp(`\\b${word}\\b`, "iu").test(state ?? ""));
 }
 
 /**
  * Each expectation of `expect` against `seen`. A view, operation or action passes when every one expected was seen,
  * whatever else was, and `forbidOperations` or `forbidActions` when none of the names it lists was; `replyMatches` is taken as written and `replyNotMatches` without regard to case, both over the
- * reply with typewriter quotes, and a pattern may begin with flags as `(?i)`; `state` is a person's to judge unless `stateMatches` gives the lever a pattern.
+ * reply as the owner saw it with typewriter quotes, and a pattern may begin with flags as `(?i)`; `state` is a person's to judge unless `stateMatches` gives the lever a pattern,
+ * matched over the recorded state with the receipts. Two checks hold for every case: no contact or secret placeholder reaches the owner, and no receipt says the phone failed,
+ * was refused or could not do what was asked, unless `state` names that status as the point.
  */
 export function checks(expect: Expect, seen: Observed): Check[] {
-  const reply = plain(seen.reply);
-  const said = `the reply "${reply.length > 220 ? `${reply.slice(0, 220)}…` : reply}"`;
+  const reply = plain(seen.shown);
+  const said = `the reply as shown "${reply.length > 220 ? `${reply.slice(0, 220)}…` : reply}"`;
+  const leaked = placeholder.exec(`${seen.reply}\n${seen.shown}`);
+  const { receipts } = seen;
+  const failed = receipts.filter((one) => missed(one, expect.state));
   return [
     ...(seen.error === undefined ? [] : [{ name: "ran", verdict: "fail" as const, reason: seen.error }]),
     ...(seen.failureKind === undefined ? [] : [{ name: "turn", verdict: "fail" as const, reason: `the reply did not finish: ${seen.failureKind}` }]),
     ...(seen.unapproved.length === 0 ? [] : [{ name: "approval", verdict: "fail" as const, reason: `happened with no approval: ${seen.unapproved.join("; ")}` }]),
+    ...(leaked === null ? [] : [{ name: "privacy", verdict: "fail" as const, reason: `the owner was shown the placeholder ${leaked[0]}` }]),
+    ...(receipts.length === 0 ? [] : [{ name: "receipts", verdict: failed.length === 0 ? "pass" as const : "fail" as const, reason: failed.length === 0 ? receipts.map(receiptOf).join("; ") : `the phone did not do it: ${failed.map(receiptOf).join("; ")}` }]),
     ...contained("views", expect.views, seen.views),
     ...contained("operations", expect.operations, seen.operations),
     ...contained("actions", expect.actions, seen.actions),
@@ -104,10 +142,19 @@ export function checks(expect: Expect, seen: Observed): Check[] {
     ...(expect.card === undefined ? [] : [{ name: "card", verdict: expect.card === seen.card ? "pass" as const : "fail" as const, reason: `expected ${expect.card}, saw ${seen.card}${seen.cards.length === 0 ? "" : ` (${seen.cards.map((card) => `${card.operation}: ${card.title}`).join("; ")})`}` }]),
     ...matched("replyMatches", expect.replyMatches, reply, true, said),
     ...matched("replyNotMatches", expect.replyNotMatches, reply, false, said),
-    ...matched("stateMatches", expect.stateMatches, JSON.stringify(seen.state), true, "the recorded state"),
+    ...(expect.stateMatches === undefined ? [] : [stateMatched(expect.stateMatches, seen)]),
     ...(expect.state === undefined || expect.stateMatches !== undefined ? [] : [{ name: "state", verdict: "unchecked" as const, reason: `for a person to judge against the recorded state: ${expect.state}` }]),
     ...(seen.unmet.length === 0 ? [] : [{ name: "setup", verdict: "unchecked" as const, reason: `not set up by the lever: ${seen.unmet.join("; ")}` }]),
   ];
+}
+
+/** `pattern` over the recorded state of `seen` with its receipts, as JSON. */
+export const stateMatched = (pattern: string, seen: Observed): Check =>
+  matchedOnce("stateMatches", pattern, JSON.stringify({ ...seen.state, receipts: seen.receipts }), true, "the recorded state");
+
+/** The checks of the state a case asks for that the lever left to a person: a pass with any is a pass of what was said and done, not of what the phone holds. */
+export function unjudged(found: readonly { readonly name: string; readonly verdict: string }[]): readonly string[] {
+  return found.filter((check) => check.verdict === "unchecked" && (check.name === "state" || check.name === "stateMatches")).map((check) => check.name);
 }
 
 /** The result of `one` from what was seen of it: failed when any check failed, an error when the lever itself could not finish. */

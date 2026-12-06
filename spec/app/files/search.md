@@ -61,6 +61,12 @@ keeping only what is of its kind and within its dates. Files keeps only what mat
 The phone says whether its search reached every file; a search that did
 not is never said to have found nothing.
 
+In a named folder on Internal storage, a file search reads that folder and
+its visible descendant folders, including files absent from Android's index.
+Downloads uses the files directly in Download, as its listing does. Files
+reports a partial search if a child folder could not be read or some files
+were beyond the read or result limit.
+
 ```quint
 type Finding = NoFilter | Looking | Nothing | Found | Unfinished | Trouble
 

@@ -25,6 +25,7 @@ import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
 import { refresh } from "../src/workflows/list.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import home from "../src/home/index.tsx";
@@ -550,6 +551,8 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Builder, (state) => state.steps.length === 1 && state.name > 0 && state.draft.sync === "Kept");
     await press("Review workflow");
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Runs only when you start it. It starts turned off.");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": saving a workflow is withheld from the agent.
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
     await pressOnTop("Cancel");
     await until(alpha, area, Builder, (state) => !state.review.showing);
     expect(world.workflows.created).toEqual([]);

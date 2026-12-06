@@ -219,6 +219,12 @@ that has the phone on ADB. Set `ANDROID_SERIAL` to that Pixel's serial from
 `adb devices -l`. After the one-time Settings update on v1174, capture a baseline
 while the phone still runs the earlier version. Keep the receipts private.
 
+If this checkout sends the release command to a remote builder or lacks local project dependencies, use the
+[portable USB verifier and download checksum](https://github.com/AlphaPhone/alpha/issues/889#issuecomment-7442001631)
+on the workstation with the phone. It needs Node 26 and Android Platform Tools.
+The archive includes the commands for both captures and the reboot check.
+On a workstation that runs the project's release command locally, use the commands below.
+
 ```sh
 evidence=$(mktemp -d)
 pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended --record "$evidence/before.json"
@@ -226,7 +232,9 @@ pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended --reco
 
 Leave the phone on unmetered Wi-Fi and use Home normally. Leave the Update
 control untouched. Once the installed version advances, collect Android's
-completed installer session on the same phone and Android user.
+completed installer session on the same phone and Android user before rebooting.
+For a reboot check, use the [physical operator procedure](https://github.com/AlphaPhone/alpha/issues/889#issuecomment-7442001631)
+from this point. It captures a boot ID immediately before and after each observation.
 
 ```sh
 pnpm -C apps/app release readback --serial "$ANDROID_SERIAL" --unattended \
@@ -237,8 +245,11 @@ jq -e '.observed.installerWindow.deviceClass == "Device" and .passed == true
 ```
 
 The second receipt checks the signed public APK and the install session's
-record of an automatic Alpha request with zero user confirmation. The
-[physical recovery procedure](#os-updater-enrollment-on-gcp) covers system updates.
+record of an automatic Alpha request with zero user confirmation. After a normal
+reboot, the physical verifier checks that the boot ID changed on the same device
+and Android user. It compares the original installation UID and time, installed
+version, APK digest, signer and Home role. Keep all receipts and boot IDs private.
+The [physical recovery procedure](#os-updater-enrollment-on-gcp) covers system updates.
 
 `emulator-e2e` needs two debuggable builds signed with one key, the newer with the higher version
 code; it serves them from a local HTTPS channel and checks four paths on an emulator: a silent
@@ -250,9 +261,11 @@ builds, not a release-signed update on a phone.
 
 ### Cut a Pixel release from GitHub
 
-Successful CI on a push to `main` starts the launcher release. Publishing the APK starts
-[the Pixel workflow](../.github/workflows/release-pixel.yml). It checks that the public
-launcher channel still names that APK and records the build input. The next launcher can
+To cut a routine release, merge the reviewed change into `main`. When CI and the
+Android checks pass for that commit, GitHub builds, signs, and publishes the launcher
+automatically. Follow the [launcher release runs](https://github.com/AlphaPhone/alpha/actions/workflows/release.yml)
+for its version. Publishing the APK starts [the Pixel workflow](../.github/workflows/release-pixel.yml).
+It checks that the public launcher channel still names that APK and records the build input. The next launcher can
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the production OS channel and opens the versioned downloads. The
@@ -307,8 +320,10 @@ requests. A quota-project override on Google's identity endpoint can leave that
 contact empty and cause Google to reject the increase. Runtime authentication uses
 GitHub OIDC. The protected GitHub `release` environment holds the existing five
 launcher and OS secrets and three secrets for the APKs inside Android system modules.
-The Pixel dispatch forwards all eight names to the compute workflow and the pinned
-signer reads them in the release environment. A normal release needs no key setup.
+The Pixel dispatch passes the five launcher and OS secret names to the compute
+workflow. Keep both workflow calls wired so the pinned signer can read the
+secrets it needs in the `release` environment. The module signer reads its three
+additional secrets from that environment after the reviewed signer is enrolled.
 
 For module-key recovery only, the release administrator uses the generation-pinned,
 GCP KMS-wrapped backup and read-only verification procedure in the
@@ -550,8 +565,12 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    locations.
 4. **release-downloads** queues the OS publication with the Pixel run, admission
    attempt and signing attempt. It verifies the signed OTA's digest and release
-   key, publishes it to `os-stable`, reads the public manifest and ZIP back, and
-   finalizes `alpha-v<version>` with the signed release record. The production
+   key, publishes the durable whole OTA archive on its versioned release
+   (`alpha-v<version>`, or `alpha-os-<buildNumber>` for a subsequent OS build of
+   an already-published launcher) alongside the signed APK, fastboot image, AVB
+   public key, signed release record and `alpha-release-bundle.json`, advances
+   the small `alpha-os-update.json` pointer on `os-stable`, and reads both the
+   public manifest and whole OTA ZIP back. The production
    publisher compares each candidate's security patch level and rollback
    locations to the preceding protected signed record. On first publication it
    checks the enrolled trust profile and verifies that no predecessor exists. No recovery drill holds
@@ -579,14 +598,15 @@ the launcher floor and queues the Pixel workflow. Its `release-ledger-<attempt>`
 the recorded signer file and the IDs and digests of both original GitHub artifacts.
 Use the successful **reconcile** run ID and attempt for subsequent Pixel builds.
 
-**Download a completed version.** The protected OS publication verifies the
-single OTA at the production OS URL before the combined GitHub release
-opens. The launcher's stable feed advances as soon as its publication
-succeeds, while its Pixel download page is still a draft. All public OTA
-downloads stay on GitHub. A signed whole OTA at or above 2 GiB holds both
-publication paths before any public OS upload or manifest change. The
-handset's general limit for reading an OS update manifest remains 12 GiB
-for the archive it describes.
+**Download a completed version.** Phones can receive the signed launcher while
+its Pixel download page is still a draft. The OS publisher attaches the signed
+APK, factory image (in parts when needed), whole OTA, AVB public key, release
+record, and index to that draft. It publishes the versioned release, downloads
+its files anonymously to check their sizes and SHA-256 digests, then advances
+the stable OS manifest that enrolled phones read. All public OTA downloads stay on GitHub. A signed whole
+OTA at or above 2 GiB holds OS publication before any public OS upload or
+manifest change. The handset's general limit for the archive described by an OS
+update manifest is 12 GiB.
 
 Open `alpha-v<version>` in GitHub Releases, or download its assets to an empty
 directory. Set `VERSION` to the launcher version printed by the release.
@@ -604,10 +624,10 @@ that reuses the same launcher has its own
 `alpha-os-<buildNumber>` release if that launcher version already has a
 completed bundle. Use that tag in the same download command.
 
-Verify the files from the download directory. This also downloads the whole OTA
-for this release, even after a newer OTA reaches the channel. When GitHub holds
-the factory image in parts, the command assembles them in index order and checks
-the complete image. Each file is checked against its indexed size and SHA-256.
+Verify the files from the download directory. If the whole OTA is missing, the
+command fetches it from the release index's URL, even after a newer OTA reaches
+the channel. When GitHub holds the factory image in parts, the command assembles
+them in index order and checks the complete image. Each file is checked against its indexed size and SHA-256.
 
 ```sh
 (
@@ -639,7 +659,7 @@ the complete image. Each file is checked against its indexed size and SHA-256.
     check_file "$joined" "$bytes" "$digest"
     mv "$joined" "./$image"
   fi
-  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/os-stable/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
+  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/(os-stable|alpha-v[1-9][0-9]*|alpha-os-alpha[.][1-9][0-9]*[.][1-9][0-9]*)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
   ota=${ota_url##*/}
   bytes=$(jq -er .ota.bytes "$index")
   digest=$(jq -er .ota.sha256 "$index")
@@ -654,7 +674,7 @@ the complete image. Each file is checked against its indexed size and SHA-256.
 )
 ```
 
-A production Pixel with the updater enabled fetches this whole archive from the `os-stable` manifest.
+A production Pixel with the updater enabled discovers this durable whole archive from `os-stable/alpha-os-update.json`.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
 A Pixel build for an existing launcher publication can be dispatched with
@@ -783,8 +803,11 @@ package versions, package digests and platform certificate digest. Record
 them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
 they are reviewed. Record development Cuttlefish boots as smoke evidence.
 
-On the controlled signing host, review the [signing request schema](https://github.com/elizaOS/eliza/blob/1db50f5b7e908cbab56dae6740683da3c346eab2/packages/os/src/image/signing.vibe#L125-L140).
-Alpha supplies its descriptor, product, channel and key manifest. Bind the
+On the controlled signing host, use the signing request schema from the SDK in
+`eliza.lock.json`. Alpha supplies its descriptor, product, channel and key manifest.
+For Pixel 10a, set `source.factory` to the Google factory ZIP used for staging.
+The signer checks its SHA-256 against the Pixel channel and uses its verified-boot
+metadata to authenticate the compiler's partition layout and firmware. Bind the
 admitted source, exact target-files hash, executable releasetools, APK signer
 map and APEX container/payload maps.
 
@@ -864,8 +887,10 @@ gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
    suitable C has not been cut yet.
 5. Exercise withdrawal of applied B and supersession by C separately on the spare.
    For each, record B's digest, the update engine state, the active and next-boot
-   slots, whether automatic reboot stayed on hold, and the fingerprint after an
-   ordinary reboot. Keep device-bound challenges private. Use the [protected owner
+   slots and whether automatic reboot stayed on hold. While an applied B is held,
+   an ordinary power cycle can still boot B. Keep the spare powered until the
+   owner decision takes effect, then record the next boot's fingerprint and slot.
+   Keep device-bound challenges private. Use the [protected owner
    decision workflow](#authorize-a-held-os-update) for each case. After withdrawal,
    verify recovery retains the source and refuses the same applied artifact. After
    supersession, verify the owner can finish the exact applied build B.
@@ -1020,8 +1045,86 @@ holds provisioning until there is a compatible image. Android continues to repor
 Alpha release-key base. A launcher update changes only the app.
 Install this first signed, enabled image once on the backed-up, release-key pilot under the
 physical operator's control. Build, sign and publish a newer compatible OS release through
-the same workflow, then verify that the enrolled pilot downloads, installs and boots that
-release unattended before expanding deployment.
+the same workflow, then verify its unattended installation on the enrolled pilot before expanding deployment.
+
+### Observe a production OS update on the Pixel
+
+Use the USB workstation with Android Platform Tools and `jq`. Set `ANDROID_SERIAL` to the
+approved physical Pixel 10a and `A_RECORD` to the verified baseline `release-record.json`.
+Start before the successor is offered. Unlock the system user once, connect validated
+unmetered Wi-Fi, and let the display sleep with the phone idle and charging. Leave Update,
+the job scheduler, sideload and reboot controls untouched throughout this observation.
+The cable recovery drill has its own `aosp ota apply` journal. The launcher has a separate
+[PackageInstaller receipt](#check-the-update-channels-and-a-phone).
+
+In one Bash session, capture the source boot and start collecting the two Android log tags.
+The files contain private device identifiers. The updater is `ai.eliza.systemupdater`.
+
+```bash
+set -euo pipefail
+umask 077
+evidence=$(mktemp -d)
+phone() { adb -s "${ANDROID_SERIAL:?select the enrolled Pixel}" "$@"; }
+snapshot() {
+  local dir="$1"
+  mkdir "$dir"
+  phone shell cat /proc/sys/kernel/random/boot_id > "$dir/boot"
+  phone get-serialno > "$dir/serial"
+  phone shell getprop ro.product.device > "$dir/device"
+  phone shell getprop ro.build.fingerprint > "$dir/fingerprint"
+  phone shell getprop ro.boot.slot_suffix > "$dir/slot"
+  phone shell settings get global boot_count > "$dir/count"
+  phone shell getprop sys.boot.reason > "$dir/reason"
+  test "$(cat "$dir/device")" = stallion && test "$(phone shell getprop sys.boot_completed)" = 1 || return 1
+  test -n "$(cat "$dir/boot")" && test "$(cat "$dir/boot")" = "$(phone shell cat /proc/sys/kernel/random/boot_id)" || return 1
+}
+snapshot "$evidence/before"
+test "$(cat "$evidence/before/fingerprint")" = "$(jq -er '.build.fingerprint' "$A_RECORD")"
+case "$(cat "$evidence/before/slot")" in _a) expected=_b ;; _b) expected=_a ;; *) exit 1 ;; esac
+uid=$(phone shell cmd package list packages -U --user 0 ai.eliza.systemupdater |
+  sed -n 's/^package:ai\.eliza\.systemupdater uid:\([0-9][0-9]*\)$/\1/p')
+test -n "$uid"
+uid_name=$(phone shell id -nu "$uid")
+printf '%s %s\n' "$uid" "$uid_name" > "$evidence/updater.uid"
+since=$(phone shell date +%s.%N)
+phone logcat -b main -b system --uid="$uid,1000" -v threadtime -v epoch -v uid -T "$since" \
+  -s ElizaSystemUpdater:I ShutdownThread:I > "$evidence/source-boot.log" 2> "$evidence/logcat.stderr" &
+capture=$!
+test "$(cat "$evidence/before/boot")" = "$(phone shell cat /proc/sys/kernel/random/boot_id)"
+```
+
+Retain the public `os-stable/alpha-os-update.json` offer, the verified whole OTA digest
+and its matching `release-record.json` as `B_RECORD`. After the phone restarts itself,
+wait for the original log stream to end and Android to finish booting. Keep the same
+serial and Bash session.
+
+```bash
+wait "$capture" || true
+phone wait-for-device
+until test "$(phone shell getprop sys.boot_completed)" = 1; do sleep 3; done
+snapshot "$evidence/after"
+cmp "$evidence/before/serial" "$evidence/after/serial"
+test "$(cat "$evidence/after/slot")" = "$expected"
+test "$(cat "$evidence/after/fingerprint")" = "$(jq -er '.build.fingerprint' "$B_RECORD")"
+test "$(cat "$evidence/before/fingerprint")" != "$(cat "$evidence/after/fingerprint")"
+test "$(cat "$evidence/before/boot")" != "$(cat "$evidence/after/boot")"
+jq -es 'length == 2 and all(.[]; type == "number") and .[1] == (.[0] + 1)' \
+  "$evidence/before/count" "$evidence/after/count" >/dev/null
+awk -v uid="$uid" -v name="$uid_name" '
+  ($2 == uid || $2 == name) && $6 == "ElizaSystemUpdater:" && /: Installing system update$/ { stage = 1 }
+  stage == 1 && ($2 == uid || $2 == name) && $6 == "ElizaSystemUpdater:" && /: Restarting to finish the system update$/ { stage = 2 }
+  stage == 2 && $2 == 1000 && $6 == "ShutdownThread:" && /: Rebooting, reason: system-update$/ { stage = 3 }
+  END { print (stage == 3 ? "Native apply and restart observed" : "Unattended attribution unverified") }
+' "$evidence/source-boot.log" | tee "$evidence/native-path.txt"
+```
+
+For an unattended result, keep both snapshots, the uninterrupted source-boot log, its
+`Native apply and restart observed` result and the operator's record that nobody requested
+an update, owner resolution or restart. If a marker is unavailable, the cable dropped
+early or an operator intervened, record the observed slot and build with unattended
+attribution **unverified**. The recorded boot reason adds context when a device supplies
+it. A manual check and an authorized owner decision can also reach the updater's restart
+path. [Native apply and reboot](https://github.com/elizaOS/eliza/blob/d697f55270056ac7660c938306e8b1022f317caf/packages/os/aosp/system-updater/host/ai/eliza/systemupdater/UpdateRunner.java#L326-L426) · [Pixel platform shutdown log](https://android.googlesource.com/platform/frameworks/base/+/94b4c163b7dfe5ce3607f7bb8456f9573f7de57d/services/core/java/com/android/server/power/ShutdownThread.java#761)
 
 ### Evidence boundaries
 

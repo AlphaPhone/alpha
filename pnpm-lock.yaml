@@ -307,9 +307,9 @@ importers:
       '@elizaos/plugin-notes-client':
         specifier: link:../../.eliza/packages/plugin-notes-client
         version: link:../../.eliza/packages/plugin-notes-client
-      '@elizaos/plugin-telegram-client':
-        specifier: link:../../.eliza/packages/plugin-telegram-client
-        version: link:../../.eliza/packages/plugin-telegram-client
+      '@elizaos/plugin-workflow-worker':
+        specifier: link:../../.eliza/packages/plugin-workflow-worker
+        version: link:../../.eliza/packages/plugin-workflow-worker
       '@repo/deployment':
         specifier: workspace:*
         version: link:../../packages/deployment

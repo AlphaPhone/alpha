@@ -55,49 +55,77 @@ public final class AlphaControlBridgeClient {
     private static final int MAX_CAPTURE_BYTES = 1_400_000;
 
     private final Context appContext;
+    private final Object bindLock = new Object();
     private final AtomicReference<IAlphaControlBridge> binderRef = new AtomicReference<>();
     private final AtomicReference<Integer> capabilitiesRef = new AtomicReference<>(0);
     private final AtomicReference<Integer> protocolVersionRef = new AtomicReference<>(0);
-    private volatile boolean bound;
-    private volatile CountDownLatch connectLatch = new CountDownLatch(1);
+    private boolean bound;
+    private CountDownLatch connectLatch = new CountDownLatch(1);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             IAlphaControlBridge proxy = IAlphaControlBridge.Stub.asInterface(service);
+            int version = 0;
+            int caps = 0;
+            boolean valid = false;
             try {
-                int version = proxy == null ? 0 : proxy.getProtocolVersion();
+                version = proxy == null ? 0 : proxy.getProtocolVersion();
                 if (proxy != null && version >= MIN_PROTOCOL_VERSION && version <= EXPECTED_PROTOCOL_VERSION) {
+                    caps = proxy.getCapabilities();
+                    valid = true;
+                }
+            } catch (RemoteException | SecurityException unavailable) {
+                valid = false;
+            }
+            CountDownLatch latch;
+            synchronized (bindLock) {
+                if (valid && bound) {
                     protocolVersionRef.set(version);
-                    capabilitiesRef.set(proxy.getCapabilities());
+                    capabilitiesRef.set(caps);
                     binderRef.set(proxy);
                 } else {
                     clearBindingState();
                 }
-            } catch (RemoteException | SecurityException unavailable) {
-                clearBindingState();
-            } finally {
-                connectLatch.countDown();
+                latch = connectLatch;
             }
+            latch.countDown();
         }
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
-            clearBindingState();
+            synchronized (bindLock) {
+                clearBindingState();
+            }
         }
 
         @Override
         public void onBindingDied(ComponentName name) {
-            clearBindingState();
-            connectLatch.countDown();
+            releaseDeadBinding();
         }
 
         @Override
         public void onNullBinding(ComponentName name) {
-            clearBindingState();
-            connectLatch.countDown();
+            releaseDeadBinding();
         }
     };
+
+    private void releaseDeadBinding() {
+        CountDownLatch latch;
+        synchronized (bindLock) {
+            if (bound) {
+                try {
+                    appContext.unbindService(connection);
+                } catch (IllegalArgumentException ignored) {
+                    bound = false;
+                }
+                bound = false;
+            }
+            clearBindingState();
+            latch = connectLatch;
+        }
+        latch.countDown();
+    }
 
     /** Create a bridge client scoped to the application context. */
     public AlphaControlBridgeClient(Context context) {
@@ -126,24 +154,29 @@ public final class AlphaControlBridgeClient {
     }
 
     /** Attempt to verify and bind the Tier-2 bridge, skipping blocking await if called on the main thread. */
-    public synchronized boolean connect(long timeoutMs) {
+    public boolean connect(long timeoutMs) {
         if (isConnected()) return true;
         if (!isVerifiedPlatformBridgeInstalled(appContext.getPackageManager())) return false;
-        if (!bound) {
-            connectLatch = new CountDownLatch(1);
-            Intent intent = new Intent();
-            intent.setComponent(new ComponentName(BRIDGE_PACKAGE, BRIDGE_CLASS));
-            try {
-                bound = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE);
-            } catch (SecurityException refused) {
-                bound = false;
-                return false;
+        CountDownLatch latch;
+        synchronized (bindLock) {
+            if (isConnected()) return true;
+            if (!bound) {
+                connectLatch = new CountDownLatch(1);
+                Intent intent = new Intent();
+                intent.setComponent(new ComponentName(BRIDGE_PACKAGE, BRIDGE_CLASS));
+                try {
+                    bound = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE);
+                } catch (SecurityException refused) {
+                    bound = false;
+                    return false;
+                }
+                if (!bound) return false;
             }
-            if (!bound) return false;
+            latch = connectLatch;
         }
         if (isMainThread()) return isConnected();
         try {
-            connectLatch.await(Math.max(50L, timeoutMs), TimeUnit.MILLISECONDS);
+            latch.await(Math.max(50L, timeoutMs), TimeUnit.MILLISECONDS);
             return isConnected();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -157,16 +190,21 @@ public final class AlphaControlBridgeClient {
     }
 
     /** Disconnect from the bridge if bound. */
-    public synchronized void disconnect() {
-        if (bound) {
-            try {
-                appContext.unbindService(connection);
-            } catch (IllegalArgumentException ignored) {
+    public void disconnect() {
+        CountDownLatch latch;
+        synchronized (bindLock) {
+            if (bound) {
+                try {
+                    appContext.unbindService(connection);
+                } catch (IllegalArgumentException ignored) {
+                    bound = false;
+                }
                 bound = false;
             }
-            bound = false;
+            clearBindingState();
+            latch = connectLatch;
         }
-        clearBindingState();
+        latch.countDown();
     }
 
     /** Whether a protocol-verified platform bridge is currently connected. */

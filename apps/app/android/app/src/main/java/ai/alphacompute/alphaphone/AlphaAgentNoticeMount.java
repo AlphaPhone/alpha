@@ -1,4 +1,4 @@
-// spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's and Telegram's"
+// spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's"
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.plugins.notifications.NativeNotificationRoute;
@@ -9,8 +9,8 @@ import java.util.function.Consumer;
 
 /** Brings the shade to the agent's notices of one account: what another account left comes down first, and a step that failed is tried again at the next settle. */
 final class AlphaAgentNoticeMount {
- /** The apps here that open what a tap on the agent's notice is about. */
- static final Set<String> APPS = Set.of("slack", "telegram");
+ /** The apps here that open what a tap on the agent's notice is about: Slack, Telegram and Ask Alpha's chat. */
+ static final Set<String> APPS = Set.of("slack", "telegram", "chat");
 
  interface Mounted {
   void resume() throws Exception;
@@ -37,8 +37,9 @@ final class AlphaAgentNoticeMount {
  /** Whether the shade shows a notice with this link: only one that names a view of an app here. */
  static boolean shows(String deepLink) {
   String view = NativeNotificationRoute.view(deepLink);
-  int app = view == null ? -1 : view.indexOf('/');
-  return app > 0 && APPS.contains(view.substring(0, app));
+  if (view == null) return false;
+  int app = view.indexOf('/');
+  return app != 0 && APPS.contains(app < 0 ? view : view.substring(0, app));
  }
 
  /** Shows `wanted`'s notices, or none for null, once every other account's are down; called from one thread at a time. */

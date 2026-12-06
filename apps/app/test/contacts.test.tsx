@@ -427,7 +427,7 @@ describe("Contacts on an Alpha image", () => {
     let drafted: unknown;
     await drawn(async () => { drafted = await alpha.runtime.runPromise(draftContact({ type: "contact_create", contact: { displayName: "Maya Chen", phoneNumbers: ["+14155550177"] } }, () => Promise.resolve(true))); });
     expect(drafted).toEqual({ kind: "applied", result: { kind: "contact-draft", status: "opened" } });
-    await until(alpha, alpha.runtime, Contacts, (s) => s.form === "Adding" && s.dirty && s.sheet.names === 1 && s.sheet.phones === 1);
+    await until(alpha, alpha.runtime, Contacts, (s) => s.form === "Proposed" && s.dirty && s.sheet.names === 1 && s.sheet.phones === 1);
     await press("Save");
     await until(alpha, alpha.runtime, Contacts, (s) => s.form === "Shut");
     expect(world.telephony.people.filter((one) => one.displayName === "Maya Chen").length).toBe(2);
@@ -611,9 +611,9 @@ describe("Contacts on an Alpha image", () => {
   });
 });
 
-// spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/voice/index.md, "Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it"
+// spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
 describe("Talk on an Alpha image", () => {
-  it("Talk keeps listening as the agent opens the keypad, Contacts and Messages, and stops when the owner opens one himself", async () => {
+  it("Talk keeps listening as the agent opens the keypad, Contacts and Messages, and when the owner opens one himself", async () => {
     const world = { ...image(), signedIn: false };
     const { alpha } = await open(world);
     await until(alpha, alpha.runtime, Shell, (s) => s.image);
@@ -643,6 +643,7 @@ describe("Talk on an Alpha image", () => {
     }
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "openView", view: "Phone" }))));
-    await until(alpha, area, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off" && !s.engineHeld);
+    await until(alpha, alpha.runtime, Phone, (s) => s.front);
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && s.engineHeld && s.followed === placeOf("Messages"));
   });
 });

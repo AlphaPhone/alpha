@@ -1,10 +1,20 @@
+import { NOT_DISPATCHED } from "@elizaos/agent";
+import { Effect } from "effect";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
+import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import photosArea from "../src/photos/index.tsx";
-import { button, closeAll, coverLifted, only, open, press, until } from "./alpha.tsx";
+import { renderBrowserPhoto } from "../src/platform/index.vibe";
+import { button, closeAll, coverLifted, only, open, openOver, press, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
+import { bindDirect, deviceReceipts, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -29,18 +39,14 @@ function seenOf(element: Element | null | undefined) {
 
 const viewer = () => document.querySelector("[data-alpha-subview=photos-viewer]");
 
-/** Alpha at 412 by 915 with Photos open on `name`, from the launcher or as an app of its own, with a video in the place of the first photo. */
-async function viewing(name: string, launcher: boolean) {
-  await page.viewport(412, 915);
-  const world = { ...scene(), phone: true };
-  if (launcher) world.settings.roles = world.settings.roles.map((r) => ({ ...r, held: r.role === "home" ? true : r.held }));
+function clipIn(world: ReturnType<typeof scene>, clip: string) {
   const poster = world.photos.rows[0]?.image ?? "";
   world.photos.rows[0] = {
     id: "m:external_primary:v:9",
     name: "Clip.mp4",
     kind: "video",
     owned: true,
-    path: "https://localhost/_alpha_video_/clip.mp4",
+    path: clip,
     image: poster,
     width: 1280,
     height: 720,
@@ -49,11 +55,22 @@ async function viewing(name: string, launcher: boolean) {
     date: 1795400500000,
     revision: "rev-video-9",
   };
-  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+}
+
+/** Alpha at 412 by 915 with Photos open on `name`, from the launcher or as an app of its own, with a video in the place of the first photo. */
+async function viewing(name: string, launcher: boolean, world = { ...scene(), phone: true }, clip = "https://localhost/_alpha_video_/clip.mp4") {
+  await page.viewport(412, 915);
+  if (launcher) world.settings.roles = world.settings.roles.map((r) => ({ ...r, held: r.role === "home" ? true : r.held }));
+  clipIn(world, clip);
+  const { alpha } = launcher
+    ? await open(world, world.image ? only("home", "view:Photos", "notice", "assistant") : only("home", "view:Photos", "notice"))
+    : await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
   const runtime = photosArea.runtime(alpha);
-  await coverLifted(alpha);
-  await expect.poll(() => button("Photos")).toBeDefined();
-  await press("Photos");
+  if (launcher) {
+    await coverLifted(alpha);
+    await expect.poll(() => button("Photos")).toBeDefined();
+    await press("Photos");
+  }
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
   await expect.poll(() => button("Allow access")).toBeDefined();
   await press("Allow access");
@@ -102,7 +119,634 @@ it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look 
 });
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"
+// spec/app/photos/index.md, "An album opens from the albums listed, and closes back to them"
+// spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {
-  await viewing("Camera.jpg", false);
+  const world = { ...scene(), phone: true };
+  const albumId = "album-outdoors";
+  const clipId = "m:external_primary:v:9";
+  world.photos.albums.push(
+    { id: albumId, name: "Outdoor walks", revision: "1", count: 1, memberIds: [clipId] },
+    { id: "album-empty", name: "Private empty album", revision: "1", count: 0, memberIds: [] },
+  );
+  world.photos.albumMembers = (id) => id === albumId ? [clipId] : [];
+  const originalCanvas = Object.assign(document.createElement("canvas"), { width: 16, height: 10 });
+  const originalPixels = originalCanvas.getContext("2d");
+  if (!originalPixels) throw new Error("The test photo needs a canvas");
+  // eslint-disable-next-line design-system/no-literal-colors -- canvas pixel color for image edit test fixture
+  originalPixels.fillStyle = "#3682bf";
+  originalPixels.fillRect(0, 0, originalCanvas.width, originalCanvas.height);
+  // eslint-disable-next-line design-system/no-literal-colors -- canvas pixel color for image edit test fixture
+  originalPixels.fillStyle = "#e93b26";
+  originalPixels.fillRect(0, 0, 4, 4);
+  const original = originalCanvas.toDataURL("image/png");
+  for (const row of world.photos.rows) {
+    if (row.name === "Camera.jpg") Object.assign(row, { image: original, width: originalCanvas.width, height: originalCanvas.height });
+  }
+  const opening = Promise.withResolvers<void>();
+  const filtering = Promise.withResolvers<void>();
+  let waiting = opening.promise;
+  const previews = { mono: "", warm: "" };
+  world.photos.editPreview = { image: original, width: originalCanvas.width, height: originalCanvas.height };
+  world.photos.previewGate = () => waiting;
+  world.photos.drawsEdit = async (picture, { filter, rotation }) => {
+    const turns = (rotation ?? 0) / 90;
+    const look = filter === "mono" || filter === "warm" ? filter : "none";
+    if (turns === 0 && look === "none") return picture;
+    const frame = await renderBrowserPhoto(await (await fetch(picture.image)).blob(), { turns, look });
+    const bytes = Array.from(new Uint8Array(await frame.file.arrayBuffer()), (byte) => String.fromCharCode(byte)).join("");
+    const image = `data:${frame.file.type};base64,${btoa(bytes)}`;
+    if (turns === 0 && look !== "none") previews[look] = image;
+    return { image, width: frame.width, height: frame.height };
+  };
+  const clip = new URL("./fakes/img/clip.webm", import.meta.url).href;
+  const { alpha, runtime } = await viewing("Camera.jpg", false, world, clip);
+  const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  const originals = [...world.photos.rows];
   expect([document.querySelector("main")?.hasAttribute("data-alpha-launcher"), ...backAndTitle()]).toEqual([false, { top: 0, left: 8, width: 52, height: 52 }, 62]);
+  await page.viewport(560, 915);
+  await expect.element(page.getByRole("button", { name: "Edit photo", exact: true })).toBeEnabled();
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  const bridge = host.alphaThinScreen;
+  const offer = () => bridge?.read()?.offer;
+  const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id ?? "";
+  const pressOffered = async (label: string) => {
+    const handle = id(label);
+    expect(handle).not.toBe("");
+    const outcome = bridge?.perform(handle);
+    await expect.poll(() => outcome === "pending" ? bridge?.status(handle) : outcome).toBe("applied");
+  };
+  const mono = page.getByRole("button", { name: "Mono", exact: true });
+  const previewLoaded = () => viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']")?.naturalWidth ?? 0;
+  await expect.poll(() => previewLoaded()).toBeGreaterThan(0);
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-viewer", controls: [
+    expect.objectContaining({ label: "Back from photo", role: "button", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "Edit photo", role: "button", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "Photo info", role: "button", id: expect.any(String) as unknown }) as unknown,
+  ] });
+  const edit = id("Edit photo");
+  try {
+    expect(bridge?.perform(edit)).toBe("pending");
+    await expect.element(mono).toBeVisible();
+    expect(bridge?.status(edit)).toBe("pending");
+  } finally {
+    opening.resolve();
+  }
+  await expect.poll(() => bridge?.status(edit)).toBe("applied");
+  await expect.element(page.getByRole("button", { name: "Rotate", exact: true })).toBeEnabled();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-editor", controls: [
+    expect.objectContaining({ label: "Cancel edit", role: "button", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "Rotate", role: "button", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "Crop", role: "toggle" }) as unknown,
+    ...["Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"].map((label) =>
+      expect.objectContaining({ label, role: "toggle", id: expect.any(String) as unknown }) as unknown),
+  ] });
+  await expect.element(page.getByRole("button", { name: "Original", exact: true })).toHaveAttribute("aria-pressed", "true");
+  expect(bridge?.read()?.reviewOffer).toBeUndefined();
+
+  waiting = filtering.promise;
+  let decoded: HTMLImageElement | undefined;
+  const holdLoad = (event: Event) => {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement) || image.currentSrc !== previews.mono || image.alt !== "Camera.jpg") return;
+    event.stopPropagation();
+    decoded = image;
+  };
+  document.addEventListener("load", holdLoad, true);
+  const filter = id("Mono");
+  try {
+    expect(bridge?.perform(filter)).toBe("pending");
+    await expect.element(mono).toHaveAttribute("aria-pressed", "true");
+    expect(bridge?.status(filter)).toBe("pending");
+    filtering.resolve();
+    await expect.poll(() => decoded?.naturalWidth).toBeGreaterThan(0);
+    expect(bridge?.status(filter)).toBe("pending");
+  } finally {
+    filtering.resolve();
+    document.removeEventListener("load", holdLoad, true);
+    decoded?.dispatchEvent(new Event("load"));
+  }
+  await expect.poll(() => bridge?.status(filter)).toBe("applied");
+  const mainImage = document.querySelector<HTMLImageElement>("[data-alpha-subview=photos-editor] img[alt='Camera.jpg']");
+  const sample = document.createElement("canvas").getContext("2d");
+  expect(mainImage?.currentSrc).toBe(previews.mono);
+  if (sample && mainImage) sample.drawImage(mainImage, 0, 0, 1, 1);
+  const pixel = sample?.getImageData(0, 0, 1, 1).data;
+  expect(pixel && [pixel[1], pixel[2], pixel[3]]).toEqual([pixel?.[0], pixel?.[0], 255]);
+  expect([id("Mono"), id("Original")]).toEqual(["", expect.any(String) as unknown]);
+
+  const warm = id("Warm");
+  expect(bridge?.perform(warm)).toBe("pending");
+  await expect.poll(() => bridge?.status(warm)).toBe("applied");
+  expect(mainImage?.currentSrc).toBe(previews.warm);
+  if (sample && mainImage) sample.drawImage(mainImage, 0, 0, 1, 1);
+  const warmPixel = sample?.getImageData(0, 0, 1, 1).data;
+  expect(warmPixel?.[3]).toBe(255);
+  expect(warmPixel?.[0]).not.toBe(warmPixel?.[2]);
+  expect(id("Warm")).toBe("");
+
+  expect(id("Save copy")).toBe("");
+  const staleRotation = id("Rotate");
+  expect(staleRotation).not.toBe("");
+  await page.getByRole("button", { name: "Original", exact: true }).click();
+  await expect.poll(() => mainImage?.complete && mainImage.currentSrc === original).toBe(true);
+  expect(bridge?.perform(staleRotation)).toBe("refused");
+  await expect.poll(() => id("Rotate")).not.toBe("");
+  const rotating = Promise.withResolvers<void>();
+  waiting = rotating.promise;
+  const rotate = id("Rotate");
+  try {
+    expect(bridge?.perform(rotate)).toBe("pending");
+    expect(bridge?.status(rotate)).toBe("pending");
+  } finally {
+    rotating.resolve();
+  }
+  await expect.poll(() => bridge?.status(rotate)).toBe("applied");
+  expect([mainImage?.naturalWidth, mainImage?.naturalHeight]).toEqual([originalCanvas.height, originalCanvas.width]);
+  const turned = Object.assign(document.createElement("canvas"), { width: originalCanvas.height, height: originalCanvas.width }).getContext("2d");
+  if (!turned || !mainImage) throw new Error("The rotated preview did not draw");
+  turned.drawImage(mainImage, 0, 0);
+  const clockwise = turned.getImageData(8, 1, 1, 1).data;
+  const untouched = turned.getImageData(1, 1, 1, 1).data;
+  expect([clockwise[0] > clockwise[2], untouched[0] < untouched[2]]).toEqual([true, true]);
+
+  const cropButton = page.getByRole("button", { name: "Crop", exact: true });
+  await expect.element(cropButton).toBeEnabled();
+  const cropRead = Promise.withResolvers<void>();
+  const previousEditImage = mainImage.currentSrc;
+  const cropFrame = () => document.querySelector<HTMLElement>("[data-alpha-subview='photos-crop']");
+  const cropImage = () => cropFrame()?.querySelector<HTMLImageElement>("img");
+  const holdCropImage = (event: Event) => {
+    if (event.target === cropImage()) event.stopPropagation();
+  };
+  waiting = cropRead.promise;
+  document.addEventListener("load", holdCropImage, true);
+  const crop = id("Crop");
+  try {
+    expect(bridge?.perform(crop)).toBe("pending");
+    await expect.element(page.getByLabelText("Preparing photo", { exact: true })).toBeVisible();
+    expect(bridge?.status(crop)).toBe("pending");
+    cropRead.resolve();
+    await expect.poll(() => cropImage()?.naturalWidth).toBe(originalCanvas.height);
+    expect(bridge?.status(crop)).toBe("pending");
+  } finally {
+    cropRead.resolve();
+    document.removeEventListener("load", holdCropImage, true);
+    cropImage()?.dispatchEvent(new Event("load"));
+  }
+  await expect.poll(() => bridge?.status(crop)).toBe("applied");
+  expect([cropImage()?.currentSrc, cropImage()?.naturalWidth, cropImage()?.naturalHeight])
+    .toEqual([previousEditImage, originalCanvas.height, originalCanvas.width]);
+  const cropArea = page.getByRole("group", { name: "Crop area", exact: true });
+  const square = page.getByRole("button", { name: "Square crop", exact: true });
+  const cropRect = () => cropFrame()?.querySelector<HTMLElement>("[aria-label='Crop area']");
+  const drawnBounds = () => {
+    const style = cropRect()?.style;
+    return [style?.left, style?.top, style?.width, style?.height];
+  };
+  await expect.element(square).toBeEnabled();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-crop" });
+  expect(JSON.stringify(offer())).not.toContain("Camera.jpg");
+  expect([id("Apply crop"), id("Reset crop"), id("Free crop")]).toEqual(["", "", ""]);
+  await pressOffered("Square crop");
+  expect(drawnBounds()).toEqual(["0%", "18.75%", "100%", "62.5%"]);
+  await expect.element(square).toHaveAttribute("aria-pressed", "true");
+  expect(id("Square crop")).toBe("");
+
+  const resetBeforeDrag = id("Reset crop");
+  let duringPointer: ReturnType<ThinWebScreenBridge["perform"]> | undefined;
+  let activeCropControls: string[] | undefined;
+  const tryResetDuringDrag = (event: PointerEvent) => {
+    if (event.target === cropRect() && event.isTrusted) duringPointer = bridge?.perform(resetBeforeDrag);
+  };
+  const seeDuringDrag = (event: PointerEvent) => {
+    if (event.target === cropRect() && event.isTrusted && event.buttons === 1) activeCropControls = offer()?.controls.map(({ label }) => label);
+  };
+  document.addEventListener("gotpointercapture", tryResetDuringDrag);
+  document.addEventListener("pointermove", seeDuringDrag);
+  try {
+    await userEvent.dragAndDrop(cropArea, cropArea, { sourcePosition: { x: 45, y: 40 }, targetPosition: { x: 45, y: 68 } });
+  } finally {
+    document.removeEventListener("gotpointercapture", tryResetDuringDrag);
+    document.removeEventListener("pointermove", seeDuringDrag);
+  }
+  expect(duringPointer).toBe("refused");
+  expect(activeCropControls).toBeDefined();
+  expect(activeCropControls).not.toContain("Reset crop");
+  expect(drawnBounds()[1]).not.toBe("18.75%");
+  expect(bridge?.perform(resetBeforeDrag)).toBe("refused");
+  await pressOffered("Square crop");
+  expect(drawnBounds()).toEqual(["0%", "18.75%", "100%", "62.5%"]);
+
+  await pressOffered("4:3 crop");
+  expect(drawnBounds()).toEqual(["0%", "8.33%", "100%", "83.33%"]);
+  await pressOffered("16:9 crop");
+  expect(drawnBounds()).toEqual(["5%", "0%", "90%", "100%"]);
+  await pressOffered("Free crop");
+  expect(drawnBounds()).toEqual(["5%", "0%", "90%", "100%"]);
+  await pressOffered("Reset crop");
+  expect(drawnBounds()).toEqual(["0%", "0%", "100%", "100%"]);
+  await expect.element(page.getByRole("button", { name: "Free crop", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  const oldCancelCrop = id("Cancel crop");
+  const cancelCropRead = Promise.withResolvers<void>();
+  waiting = cancelCropRead.promise;
+  try {
+    expect(bridge?.perform(oldCancelCrop)).toBe("pending");
+    expect(bridge?.status(oldCancelCrop)).toBe("pending");
+  } finally {
+    cancelCropRead.resolve();
+  }
+  await expect.poll(() => bridge?.status(oldCancelCrop)).toBe("applied");
+  expect(cropFrame()).toBeNull();
+  expect(document.querySelector<HTMLImageElement>("[data-alpha-subview=photos-editor] img[alt='Camera.jpg']")?.currentSrc).toBe(previousEditImage);
+
+  await cropButton.click();
+  await expect.poll(() => cropImage()?.naturalWidth).toBeGreaterThan(0);
+  expect(bridge?.perform(oldCancelCrop)).toBe("refused");
+  await expect.poll(() => id("Cancel crop")).not.toBe("");
+  await pressOffered("Cancel crop");
+  expect(cropFrame()).toBeNull();
+
+  const cancel = id("Cancel edit");
+  const closed = bridge?.perform(cancel);
+  await expect.poll(() => closed === "pending" ? bridge?.status(cancel) : closed).toBe("applied");
+  await expect.poll(() => {
+    const restored = viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']");
+    return [restored?.currentSrc, restored?.naturalWidth, restored?.naturalHeight];
+  }).toEqual([original, originalCanvas.width, originalCanvas.height]);
+  const after = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  expect([after.open, after.read.ticket, world.photos.saves, world.photos.rows]).toEqual([before.open, before.read.ticket, [], originals]);
+
+  const readInfo = async (label: "Photo info" | "Video info", filename: string, layer: string) => {
+    const showing = viewer();
+    const item = await runtime.runPromise(Effect.flatMap(Viewer, (machine) => machine.get()));
+    const providerReads = world.photos.readCount;
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+    await pressOffered(label);
+    const dialog = page.getByRole("dialog", { name: label, exact: true });
+    await expect.element(dialog.getByText(filename, { exact: true })).toBeVisible();
+    const close = `Close ${label.toLowerCase()}`;
+    expect(offer()).toMatchObject({ view: "photos", layer, controls: [{ label: close, role: "button", id: expect.any(String) as unknown }] });
+    expect(seeScreen(document)).toMatchObject({ layer: label, text: "", controls: [expect.objectContaining({ control: { role: "button", label: close } }) as unknown] });
+    await pressOffered(close);
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    const restored = await runtime.runPromise(Effect.flatMap(Viewer, (machine) => machine.get()));
+    expect([viewer(), restored.open, restored.read.ticket, world.photos.readCount]).toEqual([showing, item.open, item.read.ticket, providerReads]);
+  };
+  await readInfo("Photo info", "Camera.jpg", "photos-photo-info");
+
+  const grid = () => document.querySelector("[data-alpha-subview=photos-list]");
+  const goBack = async () => {
+    const parent = grid();
+    await expect.element(page.getByRole("button", { name: "Back from photo", exact: true })).toBeEnabled();
+    await pressOffered("Back from photo");
+    expect(grid()).toBe(parent);
+    expect(grid()?.hasAttribute("inert")).toBe(false);
+    expect(viewer()).toBeNull();
+  };
+  await goBack();
+  await expect.element(page.getByRole("tab", { name: "Library", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Albums", exact: true }).click();
+  const album = page.getByRole("button", { name: "Outdoor walks", exact: true });
+  await expect.element(album).toBeVisible();
+  await album.click();
+  await until(alpha, runtime, Library, (state) => state.album !== 0 && state.library.status === "Loaded");
+  const origin = await runtime.runPromise(Library.use((machine) => machine.get()));
+  await press("Clip.mp4");
+  await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.kind === "Clip");
+  await readInfo("Video info", "Clip.mp4", "photos-video-info");
+  await goBack();
+  const returned = await runtime.runPromise(Library.use((machine) => machine.get()));
+  expect([returned.tab, returned.album, world.photos.saves, world.photos.rows]).toEqual(["Albums", origin.album, [], originals]);
+  await expect.element(page.getByRole("button", { name: "Clip.mp4", exact: true })).toBeVisible();
+  const albumRead = bridge?.read();
+  const albumBack = { label: "Back to albums", role: "button", id: expect.any(String) as unknown };
+  await expect.element(page.getByRole("button", { name: albumBack.label, exact: true })).toBeEnabled();
+  expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [albumBack] });
+  expect(JSON.stringify(albumRead)).not.toMatch(/Outdoor walks|Clip\.mp4|Camera\.jpg/u);
+  expect(albumRead?.reviewOffer).toBeUndefined();
+  const retired = id(albumBack.label);
+  const loadingAlbums = Promise.withResolvers<void>();
+  world.photos.albumList = async () => {
+    await loadingAlbums.promise;
+    return { items: world.photos.albums };
+  };
+  try {
+    expect(bridge?.perform(retired)).toBe("pending");
+    await until(alpha, runtime, Library, (state) => state.album === 0 && state.library.status === "Loading");
+    expect(bridge?.status(retired)).toBe("pending");
+  } finally {
+    loadingAlbums.resolve();
+    world.photos.albumList = undefined;
+  }
+  await expect.poll(() => bridge?.status(retired)).toBe("applied");
+  await expect.element(album).toBeVisible();
+  await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
+  await press("Private empty album");
+  await expect.element(page.getByText("No photos", { exact: true })).toBeVisible();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [albumBack] });
+  expect(JSON.stringify(offer())).not.toContain("Private empty album");
+  expect(bridge?.perform(retired)).toBe("refused");
+  await pressOffered(albumBack.label);
+  await expect.element(album).toBeVisible();
+  const albums = await runtime.runPromise(Library.use((machine) => machine.get()));
+  expect([albums.tab, albums.album, albums.library.status, world.photos.saves, world.photos.rows]).toEqual(["Albums", 0, "Loaded", [], originals]);
+
+  const albumList = grid();
+  const tools = page.getByRole("button", { name: "Photos tools", exact: true });
+  const newAlbum = page.getByRole("menuitem", { name: "New album", exact: true });
+  const albumDraft = page.getByRole("dialog", { name: "New album", exact: true });
+  const albumName = albumDraft.getByRole("textbox", { name: "Album name", exact: true });
+  const providerBefore = structuredClone(world.photos.albums);
+  await expect.element(tools).toBeEnabled();
+  await pressOffered("Photos tools");
+  await expect.element(newAlbum).toBeVisible();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-albums-tools", controls: [{ label: "New album", role: "button" }] });
+  await pressOffered("New album");
+  await expect.element(albumName).toBeVisible();
+  const nameHandle = id("Album name");
+  expect(bridge?.perform(nameHandle, "Weekend walks & tea")).toBe("applied");
+  await expect.element(albumName).toHaveValue("Weekend walks & tea");
+  const filled = offer();
+  expect(filled).toMatchObject({ view: "photos", layer: "photos-new-album" });
+  expect(filled?.controls.map(({ label, role }) => [label, role]).toSorted()).toEqual([["Album name", "field"], ["Cancel", "button"]]);
+  expect(JSON.stringify(filled)).not.toMatch(/Weekend walks|Outdoor walks|Private empty album/u);
+  const editedName = id("Album name");
+  await albumName.fill("Owner collection");
+  expect(bridge?.perform(editedName, "Superseded name")).toBe("refused");
+  expect(bridge?.perform(id("Album name"), "A".repeat(81))).toBe("refused");
+  expect(bridge?.perform(id("Album name"), "Line one\nLine two")).toBe("refused");
+  await expect.element(albumName).toHaveValue("Owner collection");
+  const staleName = id("Album name");
+  await pressOffered("Cancel");
+  await expect.element(albumDraft).not.toBeInTheDocument();
+  await expect.element(album).toBeVisible();
+  expect(grid()).toBe(albumList);
+
+  await tools.click();
+  await newAlbum.click();
+  await expect.element(albumName).toHaveValue("");
+  expect(bridge?.perform(staleName, "Old draft")).toBe("refused");
+  await pressOffered("Cancel");
+  const afterDraft = await runtime.runPromise(Library.use((machine) => machine.get()));
+  expect([grid(), afterDraft.tab, afterDraft.album, afterDraft.library.ticket, world.photos.albums, world.photos.saves])
+    .toEqual([albumList, "Albums", 0, albums.library.ticket, providerBefore, []]);
+  await album.click();
+  await until(alpha, runtime, Library, (state) => state.album !== 0 && state.library.status === "Loaded");
+  await tools.click();
+  const rename = page.getByRole("menuitem", { name: "Rename album", exact: true });
+  await expect.element(rename).toBeVisible();
+  expect(id("Rename album")).toBe("");
+  await rename.click();
+  const renameDraft = page.getByRole("dialog", { name: "Rename album", exact: true });
+  await expect.element(renameDraft.getByRole("textbox", { name: "Album name", exact: true })).toHaveValue("Outdoor walks");
+  expect(id("Album name")).toBe("");
+  await renameDraft.getByRole("button", { name: "Cancel", exact: true }).click();
+});
+
+async function openPhotoAssistant(
+  world: ReturnType<typeof scene>,
+  id: string,
+  operation: Parameters<typeof textReview>[2],
+  item = "Camera.jpg",
+  clip?: string,
+) {
+  const review = textReview(world.notes.owner, id, operation);
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const { alpha, runtime } = await viewing(item, true, world, clip);
+  const asking = assistant.runtime(alpha);
+  await setAskFirst(alpha, false);
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Photos");
+  return { alpha, runtime, asking, review };
+}
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha inside Photo info (spec/app/photos/viewer.md, "The info sheet opens over the item showing")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const { alpha, review } = await openPhotoAssistant(world, "close-photo-info", { type: "screen_press", label: "Close photo info" });
+
+  const info = page.getByRole("button", { name: "Photo info", exact: true });
+  await info.click();
+  const sheet = page.getByRole("dialog", { name: "Photo info", exact: true });
+  await expect.element(sheet.getByText("Camera.jpg", { exact: true })).toBeVisible();
+  const openConversation = sheet.getByRole("button", { name: "Open conversation", exact: true });
+  await expect.element(openConversation, { timeout: 3_000 }).toBeVisible();
+  await openConversation.click();
+  await sheet.getByRole("textbox", { name: "Message Alpha" }).fill("Press Close photo info");
+  world.ask.nextReplyChunks = ["Closing the photo details."];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await sheet.getByRole("button", { name: "Send", exact: true }).click();
+
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "close-photo-info", outcome: "applied" }) as unknown]);
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Photo info", text: expect.stringContaining("Camera.jpg") as unknown, controls: [
+    expect.objectContaining({ label: "Close photo info", role: "button" }) as unknown,
+  ] } });
+  await expect.element(sheet).not.toBeInTheDocument();
+  await expect.element(info).toHaveFocus();
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha to name an album from the viewer (spec/app/photos/index.md, "Story: Change albums from what I am looking at")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  world.photos.albums.push({ id: "album-outdoors", name: "Outdoor walks", revision: "1", count: 0, memberIds: [] });
+  const albumName = "Weekend photos";
+  const { alpha, asking, review } = await openPhotoAssistant(world, "open-album-name", { type: "screen_press", label: "New album" });
+
+  await page.getByRole("button", { name: "Photo actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Add to album", exact: true }).click();
+  const chooser = page.getByRole("dialog", { name: "Add to album", exact: true });
+  const draft = page.getByRole("dialog", { name: "New album", exact: true });
+  const name = draft.getByRole("textbox", { name: "Album name", exact: true });
+  const send = async (label: "Add to album" | "New album", prompt: string, action: () => readonly unknown[]) => {
+    const layer = page.getByRole("dialog", { name: label, exact: true });
+    const openConversation = layer.getByRole("button", { name: "Open conversation", exact: true });
+    if (openConversation.query() !== null) await openConversation.click();
+    await layer.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
+    world.ask.nextReplyChunks = ["I can help with this album."];
+    world.ask.nextActions = action;
+    await layer.getByRole("button", { name: "Send", exact: true }).click();
+  };
+  const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
+  await expect.element(chooser.getByRole("button", { name: "Outdoor walks", exact: true })).toBeVisible();
+  await send("Add to album", "Press New album", () => bindDirect(world, review));
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-album-name" }) as unknown]);
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Add to album", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Outdoor walks", role: "button", consequence: "outward" }) as unknown,
+    expect.objectContaining({ label: "New album", role: "button" }) as unknown,
+  ]) as unknown } });
+
+  await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  await expect.element(name).toHaveValue("");
+  await send("New album", `Fill Album name with ${albumName}`, propose("fill-album-name", { type: "screen_fill", label: "Album name", value: albumName }));
+  await deviceReceipts(alpha, review).toEqual([
+    expect.objectContaining({ outcome: "applied", operationId: "open-album-name" }) as unknown,
+    expect.objectContaining({ outcome: "applied", operationId: "fill-album-name" }) as unknown,
+  ]);
+  await expect.element(name).toHaveValue(albumName);
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", layer: "New album", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Album name", role: "field" }) as unknown,
+    expect.objectContaining({ label: "Save", role: "button", consequence: "outward" }) as unknown,
+  ]) as unknown } });
+  expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Outdoor walks" }) as unknown]) as unknown);
+
+  await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  await send("New album", "Press Save", propose("review-new-album", { type: "screen_press", label: "Save" }));
+  const approve = draft.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(draft.getByText(`Album name: ${albumName}`, { exact: false })).toBeVisible();
+  await draft.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect.element(approve).not.toBeInTheDocument();
+  await expect.element(name).toHaveValue(albumName);
+  expect(world.photos.albums.map(({ name, count }) => [name, count])).toEqual([["Outdoor walks", 0]]);
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  world.photos.beginVideoEdit = () => Promise.resolve({ sessionId: "clip-editor", operationId: "clip-editor", duration: 5, width: 480, height: 320 });
+  let saved = 0;
+  world.photos.saveVideoEdit = () => { saved += 1; return Promise.reject(new Error("The clip should wait for approval")); };
+  const clip = new URL("./fakes/img/clip.webm", import.meta.url).href;
+  const { alpha, runtime, asking, review } = await openPhotoAssistant(world, "rotate-visible-clip", { type: "screen_press", label: "Rotate video" }, "Clip.mp4", clip);
+  await page.getByRole("button", { name: "Edit video", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Rotate video", exact: true })).toBeEnabled();
+  const start = page.getByRole("slider", { name: "Start seconds", exact: true });
+  const end = page.getByRole("slider", { name: "End seconds", exact: true });
+  start.element().focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(start).toHaveAttribute("aria-valuenow", "0.1");
+
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+  const send = async (prompt: string, action: () => readonly unknown[]) => {
+    world.ask.nextReplyChunks = ["I can work on the open clip."];
+    world.ask.nextActions = action;
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  };
+  const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
+  const fills = async (label: string, value: string, id: string, applied: boolean) => {
+    await send(`Fill ${label} with ${value}`, propose(id, { type: "screen_fill", label, value }));
+    await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({
+      operationId: id, ...(applied ? { outcome: "applied" } : { outcome: "failed", code: NOT_DISPATCHED }),
+    }) as unknown]) as unknown);
+  };
+
+  await send("Press Rotate video", () => bindDirect(world, review));
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "rotate-visible-clip", outcome: "applied" }) as unknown]);
+  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", text: expect.stringContaining("Edit video") as unknown, controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Start seconds", role: "field" }) as unknown,
+    expect.objectContaining({ label: "End seconds", role: "field" }) as unknown,
+    expect.objectContaining({ label: "Rotate video", role: "button" }) as unknown,
+  ]) as unknown } });
+  expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Photo actions" }) as unknown]) as unknown);
+
+  await fills("Start seconds", "1.2", "trim-clip-start", true);
+  await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  await fills("End seconds", "0.5", "refuse-crossed-trim", false);
+  await expect.element(end).toHaveAttribute("aria-valuenow", "5");
+  await fills("End seconds", "3.7", "trim-clip-end", true);
+  await expect.element(end).toHaveAttribute("aria-valuenow", "3.7");
+
+  await send("Press Save video copy", propose("review-save-clip", { type: "screen_press", label: "Save video copy" }));
+  const approve = dock.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(dock.getByText("Start seconds: 1.2 seconds", { exact: false })).toBeVisible();
+  await dock.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect.element(approve).not.toBeInTheDocument();
+  expect(saved).toBe(0);
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true };
+  clipIn(world, new URL("./fakes/img/clip.webm", import.meta.url).href);
+  const editing = Promise.withResolvers<void>();
+  let opening = editing.promise;
+  world.photos.beginVideoEdit = async () => {
+    await opening;
+    return { sessionId: "thin-clip", operationId: "thin-clip", duration: 5, width: 480, height: 320 };
+  };
+  let saved = 0;
+  world.photos.saveVideoEdit = () => { saved += 1; return Promise.reject(new Error("The editor has no Ask Alpha save route")); };
+  const { alpha } = await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const runtime = photosArea.runtime(alpha);
+  await page.getByRole("button", { name: "Allow access", exact: true }).click();
+  await page.getByRole("button", { name: "Clip.mp4", exact: true }).click();
+  const edit = page.getByRole("button", { name: "Edit video", exact: true });
+  await expect.element(edit).toBeEnabled();
+
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  const bridge = host.alphaThinScreen;
+  const offer = () => bridge?.read()?.offer;
+  const offeredId = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
+  const apply = async (label: string, value?: string) => {
+    await expect.poll(() => offeredId(label)).toBeDefined();
+    const id = offeredId(label) ?? "";
+    const outcome = bridge?.perform(id, value);
+    await expect.poll(() => outcome === "pending" ? bridge?.status(id) : outcome).toBe("applied");
+  };
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [
+    { label: "Back from photo", role: "button", id: expect.any(String) as unknown },
+    { label: "Edit video", role: "button", id: expect.any(String) as unknown },
+    { label: "Video info", role: "button", id: expect.any(String) as unknown },
+  ] });
+  const openEditor = offeredId("Edit video") ?? "";
+  expect(bridge?.perform(openEditor)).toBe("pending");
+  expect(bridge?.perform(openEditor)).toBe("refused");
+  const start = page.getByRole("slider", { name: "Start seconds", exact: true });
+  const end = page.getByRole("slider", { name: "End seconds", exact: true });
+  const rotate = page.getByRole("button", { name: "Rotate video", exact: true });
+  await expect.element(rotate).toBeVisible();
+  expect(bridge?.status(openEditor)).toBe("pending");
+  editing.resolve();
+  await expect.element(rotate).toBeEnabled();
+  await expect.poll(() => bridge?.status(openEditor)).toBe("applied");
+  await expect.poll(() => offer()).toMatchObject({ view: "photos", layer: "photos-clip-editor", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Rotate video", role: "button", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "Start seconds", role: "field", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "End seconds", role: "field", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "Save video copy", role: "button", consequence: "outward" }) as unknown,
+  ]) as unknown });
+  const observed = offer();
+  expect(observed?.controls.some(({ label }) => label === "Edit video" || label === "Library")).toBe(false);
+  expect(observed?.controls.find(({ label }) => label === "Save video copy")?.id).toBeUndefined();
+  expect(bridge?.read()?.reviewOffer).toBeUndefined();
+
+  await apply("Rotate video");
+  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
+  await expect.poll(() => document.querySelector("video")?.style.transform).toContain("rotate(90deg)");
+  await apply("Start seconds", "1.2");
+  await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  expect(bridge?.perform(offeredId("End seconds") ?? "", "0.5")).toBe("refused");
+  await expect.element(end).toHaveAttribute("aria-valuenow", "5");
+  await apply("End seconds", "3.7");
+  await expect.element(end).toHaveAttribute("aria-valuenow", "3.7");
+
+  const obsolete = offeredId("Rotate video") ?? "";
+  await page.getByRole("button", { name: "Close video editor", exact: true }).click();
+  await edit.click();
+  await expect.element(rotate).toBeEnabled();
+  expect(bridge?.perform(obsolete)).toBe("refused");
+  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 0 && state.edit.start === 0 && state.edit.end === 50);
+  await apply("Close video editor");
+  await expect.element(edit).toBeVisible();
+
+  const refused = Promise.withResolvers<void>();
+  opening = refused.promise;
+  const refusedEditor = offeredId("Edit video") ?? "";
+  expect(bridge?.perform(refusedEditor)).toBe("pending");
+  await expect.element(rotate).toBeVisible();
+  refused.reject(new Error("The clip changed"));
+  await expect.element(edit).toBeEnabled();
+  opening = Promise.resolve();
+  await edit.click();
+  await expect.element(rotate).toBeEnabled();
+  expect(bridge?.status(refusedEditor)).not.toBe("applied");
+  expect(saved).toBe(0);
 });

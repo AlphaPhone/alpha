@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/calendar/writing.md, "A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone"; spec/app/calendar/sharing.md, "The days the owner asked about are read from the phone's own calendar, with titles and times alone"; spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+// spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/calendar/writing.md, "A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone"; spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"; spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
 import { type DeviceOperation, readResult } from "@elizaos/agent";
 import { owned } from "@repo/eliza-harness";
 import { Effect, Schema } from "effect";
@@ -25,7 +25,7 @@ underAct();
 beforeAll(async () => { mine = await owned("calendar"); }, 600_000);
 afterEach(closeAll);
 
-it('Open Calendar, save two drafts, read what landed on each date and move one event twice (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async ({ onTestFinished }) => {
+it('Open Calendar, save two drafts, read what landed on each date beside the agent’s calendar and move one event twice (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async ({ onTestFinished }) => {
   vi.stubEnv("TZ", timeZone);
   onTestFinished(() => {
     vi.unstubAllEnvs();
@@ -116,7 +116,8 @@ it('Open Calendar, save two drafts, read what landed on each date and move one e
   });
   const target = await draft('Create a new event for 5pm "test event" today', "test event", todayAt(17));
   const later = await draft('Create a new event for 5pm on December 15 "new test event"', "new test event", december);
-  await read("What’s on my calendar today?", today, "read", ["test event"]);
+  await mine.agentSays("/api/lifeops/calendar/events", { title: "Team lunch", startAt: todayAt(13).toISOString(), endAt: todayAt(14).toISOString(), idempotencyKey: "journey-team-lunch" });
+  await read("What’s on my calendar today?", today, "read", ["Team lunch", "test event"]);
   await read("Whats on my calendar for December 15?", december, "read", ["new test event"]);
   await move("Change the 5pm calendar event today to be at 6pm", { title: "Lunch", date: dayOf(today), time: "17:00" }, target, todayAt(17), todayAt(18));
   await move('Change the "test event" time to be at 7pm', { title: "test event" }, target, todayAt(18), todayAt(19));

@@ -78,10 +78,11 @@ public final class NotificationPrivacyFilter {
 
     private static final Set<String> CREDENTIAL_PACKAGE_TOKENS = Set.of(
             "1password", "onepassword", "bitwarden", "keepass", "proton.android.pass",
-            "dashlane", "lastpass", "enpass", "nordpass", "roboform", "keychain",
-            "authenticator", "authy", "duomobile", "yubico", "aegis", "2fas",
+            "protonpass", "dashlane", "lastpass", "enpass", "nordpass", "roboform",
+            "keychain", "authenticator", "authy", "duomobile", "yubico", "aegis", "2fas",
             "freeotp", "ente.auth", "permissioncontroller", "packageinstaller",
-            "com.android.settings");
+            "credentialmanager", "vpndialogs", "certinstaller", "managedprovisioning",
+            "samsungpass", "okta.android", "pingid", "com.android.settings");
 
     private static final Set<String> FINANCIAL_PACKAGE_TOKENS = Set.of(
             "wallet", "bank", "chase", "wellsfargo", "bofa", "bankofamerica",
@@ -89,30 +90,52 @@ public final class NotificationPrivacyFilter {
             "paypal", "venmo", "cashapp", "squareup.cash", "coinbase", "robinhood",
             "schwab", "fidelity", "vanguard", "stripe", "wise", "transferwise",
             "revolut", "monzo", "chime", "zelle", "metamask", "phantom",
-            "ai.alphacompute.wallet");
+            "ai.alphacompute.wallet", "com.google.android.apps.nbu.paisa",
+            "com.usbank.", "com.pnc.", "com.discover.", "com.tdbank", "com.truist",
+            "com.ally.", "com.sofi.", "com.etrade.", "com.kraken.", "com.binance.",
+            "com.ledger.", "com.trezor.", "com.trustwallet", "com.exodus",
+            "com.barclays.", "com.hsbc.", "com.santander.", "com.nubank",
+            "com.klarna.", "com.affirm.", "com.creditkarma.", "com.mercury.",
+            "com.brex.", "com.wealthfront", "com.betterment");
 
     private static final Pattern OTP_DIGITS_PATTERN = Pattern.compile(
             "(?:^|[^0-9A-Za-z])(?:[A-Za-z]-)?\\d{4,8}(?:$|[^0-9A-Za-z])|"
-                    + "(?:^|[^0-9])\\d{3}[-\\s]\\d{3}(?:$|[^0-9])");
+                    + "(?:^|[^0-9])\\d{3}[-\\s]\\d{3}(?:$|[^0-9])|"
+                    + "(?:^|[^0-9])\\d{4}[-\\s]\\d{4}(?:$|[^0-9])");
 
     private static final Pattern OTP_CONTEXT_PATTERN = Pattern.compile(
             "(?i)\\b(otp|2fa|mfa|totp|one[-\\s]?time|passcode|verification\\s+code|"
                     + "security\\s+code|login\\s+code|sign[-\\s]?in\\s+code|auth(?:entication)?\\s+code|"
-                    + "confirm(?:ation)?\\s+code|do\\s+not\\s+share\\s+this\\s+code|"
-                    + "enter\\s+(?:this\\s+)?code|verify\\s+your\\s+(?:account|login|identity))\\b");
+                    + "confirm(?:ation)?\\s+code|access\\s+code|recovery\\s+code|backup\\s+code|"
+                    + "do\\s+not\\s+share\\s+(?:this|your)\\s+code|"
+                    + "enter\\s+(?:this|the)\\s+code|verify\\s+your\\s+(?:account|login|identity|phone|email|number|device))\\b");
+
+    private static final Pattern OTP_DIRECT_PHRASE_PATTERN = Pattern.compile(
+            "(?i)(?:(?-i:\\bG-\\d{6}\\b)|"
+                    + "<#>\\s+.*?(?:(?:[A-Za-z]-)?\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})|"
+                    + "\\byour\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\s*(?:is\\s*:?|[:])\\s*(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\b|"
+                    + "(?:^|[^0-9a-z])(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+is\\s+your\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\b|"
+                    + "\\b(?:use|enter)\\s+(?:code\\s+)?(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+(?:to\\s+(?:sign[-\\s]?in|log[-\\s]?in|verify|confirm|authenticate)|as\\s+your\\b)|"
+                    + "\\b(?:one[-\\s]?time\\s+pin|(?:your\\s+)?pin\\s*(?:is\\s*:?|[:])\\s*\\d{4,8})\\b)");
 
     private static final Pattern CREDENTIAL_CONTENT_PATTERN = Pattern.compile(
             "(?i)\\b(password\\s+reset|reset\\s+your\\s+password|temporary\\s+password|"
-                    + "recovery\\s+(?:code|phrase|key)|seed\\s+phrase|private\\s+key|passkey|"
-                    + "magic\\s+link|approve\\s+(?:this\\s+)?sign[-\\s]?in|login\\s+request|"
-                    + "two[-\\s]?factor|credential\\s+manager)\\b");
+                    + "password\\s+changed|your\\s+password\\s+is|one[-\\s]?time\\s+password|"
+                    + "recovery\\s+(?:code|phrase|key)|account\\s+recovery|backup\\s+codes?|"
+                    + "seed\\s+phrase|private\\s+key|secret\\s+key|api\\s+key|access\\s+token|"
+                    + "passkey|passphrase|authenticator\\s+code|magic\\s+link|"
+                    + "approve\\s+(?:this\\s+)?(?:sign[-\\s]?in|log[-\\s]?in)|"
+                    + "(?:login|sign[-\\s]?in)\\s+request|two[-\\s]?factor|credential\\s+manager)\\b");
 
     private static final Pattern FINANCIAL_CONTENT_PATTERN = Pattern.compile(
             "(?i)\\b(wire\\s+transfer|direct\\s+deposit|bank\\s+account|routing\\s+number|"
-                    + "account\\s+balance|card\\s+ending\\s+in|credit\\s+card|debit\\s+card|"
-                    + "cvv|pin\\s+number|ssn|social\\s+security|fraud\\s+alert|suspicious\\s+charge|"
+                    + "account\\s+number|account\\s+balance|low\\s+balance|overdraft|"
+                    + "card\\s+ending\\s+in|card\\s+number|credit\\s+card|debit\\s+card|"
+                    + "cvv|cvc|iban|pin\\s+(?:number|changed)|ssn|social\\s+security|"
+                    + "fraud\\s+alert|suspicious\\s+charge|atm\\s+withdrawal|"
                     + "payment\\s+(?:sent|received|declined|authorized)|withdrawal|ach\\s+transfer|"
-                    + "transaction\\s+alert|charge\\s+of\\s+\\$?\\d)\\b");
+                    + "transaction\\s+alert|(?:charge|transfer)\\s+of\\s+\\$?\\d|"
+                    + "(?:balance\\s+is|deposited|withdrawn|spent|charged)\\s+\\$?\\d)\\b");
 
     private NotificationPrivacyFilter() {}
 
@@ -129,13 +152,13 @@ public final class NotificationPrivacyFilter {
         if (!input.userUnlocked) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "user_locked");
         }
-        if (input.visibility == VISIBILITY_SECRET) {
+        if (input.visibility <= VISIBILITY_SECRET) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "visibility_secret");
         }
-        if (input.deviceLocked && input.visibility == VISIBILITY_PRIVATE) {
+        if (input.deviceLocked && input.visibility != VISIBILITY_PUBLIC) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "lockscreen_private");
         }
-        if (optedOutPackages != null && optedOutPackages.contains(input.packageName)) {
+        if (isPackageOptedOut(input.packageName, optedOutPackages)) {
             return new FilterDecision(false, Sensitivity.OPTED_OUT, "package_opted_out");
         }
         final Sensitivity packageSensitivity = classifyPackage(input.packageName);
@@ -155,11 +178,14 @@ public final class NotificationPrivacyFilter {
         if (packageName == null || packageName.trim().isEmpty()) {
             return Sensitivity.LOCKSCREEN_PRIVATE;
         }
-        final String lower = packageName.toLowerCase(Locale.ROOT);
-        if (containsAnyToken(lower, CREDENTIAL_PACKAGE_TOKENS)) {
+        final String normalized = normalizeText(packageName, false).toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            return Sensitivity.LOCKSCREEN_PRIVATE;
+        }
+        if (containsAnyToken(normalized, CREDENTIAL_PACKAGE_TOKENS)) {
             return Sensitivity.CREDENTIAL;
         }
-        if (containsAnyToken(lower, FINANCIAL_PACKAGE_TOKENS)) {
+        if (containsAnyToken(normalized, FINANCIAL_PACKAGE_TOKENS)) {
             return Sensitivity.FINANCIAL;
         }
         return Sensitivity.CLEAR;
@@ -170,13 +196,26 @@ public final class NotificationPrivacyFilter {
         if (text == null || text.trim().isEmpty()) {
             return Sensitivity.CLEAR;
         }
-        if (OTP_CONTEXT_PATTERN.matcher(text).find() && OTP_DIGITS_PATTERN.matcher(text).find()) {
+        final String stripped = normalizeText(text, false);
+        final String spaced = normalizeText(text, true);
+        if (stripped.isEmpty() && spaced.isEmpty()) {
+            return Sensitivity.CLEAR;
+        }
+        final boolean hasOtpContext = OTP_CONTEXT_PATTERN.matcher(stripped).find()
+                || OTP_CONTEXT_PATTERN.matcher(spaced).find();
+        final boolean hasOtpDigits = OTP_DIGITS_PATTERN.matcher(stripped).find()
+                || OTP_DIGITS_PATTERN.matcher(spaced).find();
+        if ((hasOtpContext && hasOtpDigits)
+                || OTP_DIRECT_PHRASE_PATTERN.matcher(stripped).find()
+                || OTP_DIRECT_PHRASE_PATTERN.matcher(spaced).find()) {
             return Sensitivity.OTP_CODE;
         }
-        if (CREDENTIAL_CONTENT_PATTERN.matcher(text).find()) {
+        if (CREDENTIAL_CONTENT_PATTERN.matcher(stripped).find()
+                || CREDENTIAL_CONTENT_PATTERN.matcher(spaced).find()) {
             return Sensitivity.CREDENTIAL;
         }
-        if (FINANCIAL_CONTENT_PATTERN.matcher(text).find()) {
+        if (FINANCIAL_CONTENT_PATTERN.matcher(stripped).find()
+                || FINANCIAL_CONTENT_PATTERN.matcher(spaced).find()) {
             return Sensitivity.FINANCIAL;
         }
         return Sensitivity.CLEAR;
@@ -190,6 +229,56 @@ public final class NotificationPrivacyFilter {
     /** Returns true when {@code packageName} belongs to a protected credential or financial app. */
     public static boolean isSensitivePackage(String packageName) {
         return classifyPackage(packageName) != Sensitivity.CLEAR;
+    }
+
+    private static boolean isPackageOptedOut(String packageName, Set<String> optedOutPackages) {
+        if (optedOutPackages == null || optedOutPackages.isEmpty()) {
+            return false;
+        }
+        if (optedOutPackages.contains(packageName)) {
+            return true;
+        }
+        final String normalizedTarget = normalizeText(packageName, false);
+        for (String entry : optedOutPackages) {
+            if (entry != null && normalizedTarget.equals(normalizeText(entry, false))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeText(String raw, boolean replaceHiddenWithSpace) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        final StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            final char ch = raw.charAt(i);
+            final int type = Character.getType(ch);
+            if (type == Character.FORMAT || type == Character.CONTROL || ch == '\u00AD') {
+                if (replaceHiddenWithSpace || ch == '\n' || ch == '\r' || ch == '\t') {
+                    sb.append(' ');
+                }
+                continue;
+            }
+            if (type == Character.DASH_PUNCTUATION || ch == '\u2212') {
+                sb.append('-');
+                continue;
+            }
+            if (Character.isWhitespace(ch) || Character.isSpaceChar(ch)) {
+                sb.append(' ');
+                continue;
+            }
+            if (ch > 127 && Character.isDigit(ch)) {
+                final int digit = Character.digit(ch, 10);
+                if (digit >= 0 && digit <= 9) {
+                    sb.append((char) ('0' + digit));
+                    continue;
+                }
+            }
+            sb.append(ch);
+        }
+        return sb.toString().trim();
     }
 
     private static boolean containsAnyToken(String haystack, Set<String> tokens) {

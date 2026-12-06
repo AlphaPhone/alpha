@@ -1,7 +1,7 @@
 // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 import {
   SlackScreenMachine, slackAgent, slackScreenEnabled, slackScreenInitial, slackScreenMachine,
-  type SlackAccountView, type SlackAgent, type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEffect,
+  type SlackAccountView, type SlackAgent, type SlackCommandCatalogEntry, type SlackCommandResult, type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEffect,
   type SlackScreenEvent, type SlackSearchPage, type SlackSection, type SlackSectionName, type SlackSendOutcome, type SlackUserView,
 } from "@elizaos/plugin-slack-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
@@ -13,7 +13,7 @@ import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Re
 import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
-import { formatSlackTitle, slackMentionedMembers } from "./format.ts"
+import { formatSlackTitle, slackMentionedMembers, slackMessageMentionedMembers } from "./format.ts"
 
 /** What the agent's directory of a workspace answered about one member: the person it found, or that it does not know them. */
 export type SlackPerson = { readonly kind: "found"; readonly user: SlackUserView } | { readonly kind: "unknown" }
@@ -32,10 +32,17 @@ export type SlackUploadOutcome =
   | { readonly outcome: "unconfirmed" }
   | { readonly outcome: "failed"; readonly reason: string }
 
+/** Outcome shown after running a built-in Slack slash command in the active conversation. */
+export type SlackCommandFeedback =
+  | { readonly kind: "ok"; readonly text: string }
+  | { readonly kind: "error"; readonly text: string }
+
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
   readonly screen: SlackScreen
   readonly signIn: "available" | "unconfigured" | "unknown"
+  /** Whether the last workspace lookup failed because the resident agent could not be reached. */
+  readonly unreachable: boolean
   readonly accounts: readonly SlackAccountView[]
   readonly joining: boolean
   readonly trouble: string | undefined
@@ -48,6 +55,9 @@ export interface SlackShown {
   readonly replies: readonly SlackMessageView[]
   readonly drafts: readonly SlackDraftView[]
   readonly people: readonly SlackUserView[]
+  readonly commands: readonly SlackCommandCatalogEntry[]
+  readonly commandSending: boolean
+  readonly commandFeedback: SlackCommandFeedback | undefined
   /** What the directory answered about the members shown messages mention, by the agent's account id and then the member's id. */
   readonly directory: Readonly<Record<string, Readonly<Record<string, SlackPerson>>>>
   readonly told: SlackSendOutcome | undefined
@@ -58,12 +68,12 @@ export interface SlackShown {
 }
 
 const emptyWorkspace: Partial<SlackShown> = {
-  conversations: [], more: undefined, matches: [], open: undefined, messages: [], older: undefined, replies: [], people: [], told: undefined,
+  conversations: [], more: undefined, matches: [], open: undefined, messages: [], older: undefined, replies: [], people: [], commands: [], commandSending: false, commandFeedback: undefined, told: undefined,
 }
 
 const nothingShown: SlackShown = {
-  screen: slackScreenInitial, signIn: "unknown", accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
-  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], directory: {}, told: undefined, unreadIn: {},
+  screen: slackScreenInitial, signIn: "unknown", unreachable: false, accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
+  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], commands: [], commandSending: false, commandFeedback: undefined, directory: {}, told: undefined, unreadIn: {},
   card: { connected: false, unread: 0, mentions: 0, rows: [], current: false },
 }
 
@@ -81,7 +91,11 @@ const sectionHolds: Readonly<Record<SlackSection, (conversation: SlackConversati
 
 /** The members the shown conversation, thread and search results mention, each once. */
 function mentionsShown(shown: SlackShown): readonly string[] {
-  return [...new Set([...shown.messages, ...shown.replies, ...shown.matches].flatMap((one) => slackMentionedMembers(one.text)))]
+  return [...new Set([
+    ...shown.messages.flatMap((one) => slackMessageMentionedMembers(one)),
+    ...shown.replies.flatMap((one) => slackMessageMentionedMembers(one)),
+    ...shown.matches.flatMap((one) => slackMentionedMembers(one.text)),
+  ])]
 }
 
 /** How many conversations with something unread each section of the workspace `accountId` holds. */
@@ -98,7 +112,7 @@ export function sectionCounts(shown: SlackShown, accountId: string | undefined):
 export service SlackDesk {
   readonly shown: Shelf<SlackShown>
   can(event: SlackScreenEvent): boolean
-  act(event: SlackScreenEvent): void!!
+  act(event: SlackScreenEvent, stillOpen?: () => boolean): void!!
   /** The screen's number for the workspace, conversation or thread the agent names `id`, given it now if it has none. */
   numberOf(kind: "workspace" | "channel" | "thread", id: string): number
   /** The screen's number for a workspace, conversation or thread already shown, which every one is numbered as it is: what a screen draws with. */
@@ -113,6 +127,8 @@ export service SlackDesk {
   loadMore(): void!!
   loadOlder(): void!!
   write(text: string, broadcast: boolean): void!!
+  runCommand(command: string, text?: string): void!!
+  clearCommandFeedback(): void!!
   uploadFile(input: SlackUploadFileInput): SlackUploadOutcome!!
   edit(ts: string, text: string): void!!
   remove(ts: string): void!!
@@ -291,11 +307,11 @@ function transitionPatch(
     case "workspaceGone": return next.workspace === 0 ? emptyWorkspace : {}
     case "openConversation": {
       const id = channelId(event.channel)
-      return { open: id === undefined ? undefined : now.conversations.find((one) => one.id === id), messages: [], older: undefined, replies: [], told: undefined }
+      return { open: id === undefined ? undefined : now.conversations.find((one) => one.id === id), messages: [], older: undefined, replies: [], commandSending: false, commandFeedback: undefined, told: undefined }
     }
-    case "closeConversation": return { open: undefined, messages: [], older: undefined, replies: [], told: undefined }
+    case "closeConversation": return { open: undefined, messages: [], older: undefined, replies: [], commandSending: false, commandFeedback: undefined, told: undefined }
     case "openThread":
-    case "closeThread": return { replies: [], told: undefined }
+    case "closeThread": return { replies: [], commandSending: false, commandFeedback: undefined, told: undefined }
     case "chooseSection": return { matches: [] }
     case "search": return event.query === "" ? { matches: [] } : {}
     default: return {}
@@ -386,7 +402,10 @@ type SyncedAccounts = { readonly accounts: readonly SlackAccountView[]; readonly
 
 effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined)!! {
   const listed = ctx.client.accounts() catch () => undefined
-  if (listed === undefined) return undefined
+  if (listed === undefined) {
+    try ctx.show({ unreachable: true })
+    return undefined
+  }
   const before = ctx.shown.get().accounts
   const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
   const directory = Object.fromEntries(Object.entries(ctx.shown.get().directory).filter(([id]) => listedId(id)))
@@ -403,7 +422,7 @@ effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined
     const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: ctx.workspaces.of(fallback.accountId) }
     if (slackScreenEnabled(ctx.shown.get().screen, choose)) effects.push(...(try ctx.sent(choose)))
   }
-  try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory })
+  try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory, unreachable: false })
   return { accounts: listed.accounts, effects }
 }
 
@@ -481,6 +500,183 @@ effect function uploadSlackFile(
   return outcome
 }
 
+interface CommandContext {
+  readonly client: SlackAgent
+  readonly shown: Shelf<SlackShown>
+  readonly threads: ReturnType<typeof numbering>
+  readonly shownAccount: () => SlackAccountView | undefined
+  readonly openChannel: () => string | undefined
+  readonly nextTicket: () => number
+  readonly currentTicket: () => number
+  readonly show: (patch: Partial<SlackShown>) => void!!
+  readonly acted: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!
+  readonly sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!
+  readonly carry: (out: readonly SlackScreenEffect[]) => void!!
+  readonly reload: () => void!!
+  readonly reread: () => void!!
+  readonly refreshChannelInfo: (accountId: string, channel: string) => void!!
+}
+
+effect function runSlackCommand(ctx: CommandContext, command: string, text: string): void!! {
+  if (ctx.shown.get().commandSending) return
+  const account = ctx.shownAccount()
+  const channel = ctx.openChannel()
+  if (account === undefined || channel === undefined) {
+    try ctx.show({ commandFeedback: { kind: "error", text: "Open a Slack conversation before running a command." } })
+    return
+  }
+  const normalized = command.trim().replace(/^\/+/u, "").toLowerCase()
+  const trimmed = text.trim()
+  const thread = ctx.shown.get().screen.thread > 0 ? ctx.threads.id(ctx.shown.get().screen.thread) : undefined
+  const catalog = ctx.shown.get().commands
+  if (catalog.length > 0) {
+    const entry = catalog.find((one) => one.name === normalized)
+    if (entry === undefined) {
+      try ctx.show({ commandFeedback: { kind: "error", text: `Unknown command /${normalized}.` } })
+      return
+    }
+    if (entry.usage.includes("<") && trimmed === "") {
+      try ctx.show({ commandFeedback: { kind: "error", text: `/${entry.name} requires text (${entry.usage}).` } })
+      return
+    }
+  }
+  if (thread !== undefined && normalized === "me") {
+    try ctx.show({ commandFeedback: { kind: "error", text: "Slack /me messages cannot be posted inside a thread." } })
+    return
+  }
+  const ticket = ctx.nextTicket()
+  try ctx.show({ commandSending: true, commandFeedback: undefined })
+  const outcome: { readonly ok: true; readonly result: SlackCommandResult } | { readonly ok: false; readonly reason: string } = effect {
+    const result = try ctx.client.runCommand(account.accountId, {
+      channel,
+      command: normalized,
+      ...(trimmed === "" ? {} : { text: trimmed }),
+      ...(thread === undefined ? {} : { threadTs: thread }),
+    })
+    return { ok: true as const, result }
+  } catch (failure) => ({
+    ok: false as const,
+    reason: failure.message !== "" && failure.message !== "Runtime refused the request" ? failure.message : "Could not run Slack command.",
+  })
+  if (ticket !== ctx.currentTicket()) return
+  if (!outcome.ok) {
+    try ctx.show({ commandSending: false, commandFeedback: { kind: "error", text: outcome.reason } })
+    return
+  }
+  if (outcome.result.kind === "left") {
+    try ctx.show({
+      commandSending: false,
+      commandFeedback: undefined,
+      conversations: ctx.shown.get().conversations.filter((one) => one.id !== channel),
+    })
+    const closing: SlackScreenEvent = { type: "closeConversation" }
+    if (slackScreenEnabled(ctx.shown.get().screen, closing)) try ctx.carry(try ctx.acted(closing))
+    const refreshing: SlackScreenEvent = { type: "refresh" }
+    if (slackScreenEnabled(ctx.shown.get().screen, refreshing)) try ctx.carry(try ctx.sent(refreshing))
+    try ctx.reload()
+    return
+  }
+  try ctx.show({ commandSending: false, commandFeedback: { kind: "ok", text: outcome.result.message } })
+  if (outcome.result.kind === "posted") try ctx.reread()
+  else if (outcome.result.kind === "updated" || outcome.result.kind === "muted") try ctx.refreshChannelInfo(account.accountId, channel)
+}
+
+interface DirectoryContext {
+  readonly client: SlackAgent
+  readonly shown: Shelf<SlackShown>
+  readonly asked: Set<string>
+  readonly shownAccount: () => SlackAccountView | undefined
+  readonly show: (patch: Partial<SlackShown>) => void!!
+}
+
+// spec/app/slack/index.md, "The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer"
+effect function meetSlackDirectory(ctx: DirectoryContext): void!! {
+  const account = ctx.shownAccount()
+  if (account === undefined) return
+  const known = ctx.shown.get().directory[account.accountId] ?? {}
+  const wanted = mentionsShown(ctx.shown.get()).filter((member) => known[member] === undefined && slackAsksDirectory(ctx.asked.has(`${account.accountId}:${member}`)))
+  if (wanted.length === 0) return
+  for (const member of wanted) ctx.asked.add(`${account.accountId}:${member}`)
+  const answers = try Effect.forEach(wanted, effect (member) => {
+    const found = ctx.client.users(account.accountId, member) catch () => undefined
+    return { member, found }
+  })
+  const answered: Record<string, SlackPerson> = {}
+  for (const { member, found } of answers) {
+    if (!slackAskedAfter(true, found !== undefined)) ctx.asked.delete(`${account.accountId}:${member}`)
+    if (found === undefined) continue
+    const user = found.find((one) => one.id === member)
+    answered[member] = user === undefined ? { kind: "unknown" } : { kind: "found", user }
+  }
+  if (!ctx.shown.get().accounts.some((one) => one.accountId === account.accountId)) return
+  const directory = ctx.shown.get().directory
+  try ctx.show({ directory: { ...directory, [account.accountId]: { ...directory[account.accountId], ...answered } } })
+}
+
+effect function approveSlackDraft(
+  client: SlackAgent,
+  shown: Shelf<SlackShown>,
+  show: (patch: Partial<SlackShown>) => void!!,
+  reread: () => void!!,
+  draftId: string,
+  revision: number,
+  text: string,
+): void!! {
+  const held = shown.get().drafts.find((one) => one.id === draftId)
+  const revised = held === undefined || held.text === text ? undefined : client.revise(draftId, text) catch () => undefined
+  if (held !== undefined && held.text !== text && revised === undefined) return
+  const draft = client.approve(draftId, revised?.revision ?? revision) catch () => undefined
+  const settled = draft ?? revised
+  if (settled !== undefined) try show({ drafts: shown.get().drafts.map((one) => one.id === settled.id ? settled : one) })
+  if (draft === undefined) {
+    const latest = client.drafts() catch () => undefined
+    if (latest !== undefined) try show({ drafts: latest })
+  }
+  try reread()
+}
+
+effect function rereadSlackView(
+  client: SlackAgent,
+  shown: Shelf<SlackShown>,
+  threads: ReturnType<typeof numbering>,
+  shownAccount: () => SlackAccountView | undefined,
+  openChannel: () => string | undefined,
+  show: (patch: Partial<SlackShown>) => void!!,
+): void!! {
+  const account = shownAccount()
+  const channel = openChannel()
+  if (account === undefined || channel === undefined) return
+  const history = client.history(account.accountId, channel) catch () => undefined
+  if (history !== undefined && openChannel() === channel) try show({ messages: history.messages, older: history.nextCursor })
+  const thread = threads.id(shown.get().screen.thread)
+  if (thread === undefined) return
+  const replies = client.replies(account.accountId, channel, thread) catch () => undefined
+  if (replies !== undefined && threads.id(shown.get().screen.thread) === thread) try show({ replies: replies.messages })
+}
+
+effect function connectSlackWorkspace(
+  client: SlackAgent,
+  shown: Shelf<SlackShown>,
+  workspaces: ReturnType<typeof numbering>,
+  signIns: ReturnType<typeof signInOpenings>,
+  show: (patch: Partial<SlackShown>) => void!!,
+  reload: () => void!!,
+  sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!,
+  carry: (out: readonly SlackScreenEffect[]) => void!!,
+): void!! {
+  if (shown.get().joining) return
+  const mine = signIns.begin()
+  try show({ joining: true, trouble: undefined })
+  const outcome = try signIn(client, mine, signIns.activeTicket)
+  if (mine.ticket !== signIns.activeTicket() || outcome.kind === "abandoned") return
+  try show({ joining: false, trouble: outcome.kind === "failed" ? outcome.trouble : undefined })
+  if (outcome.kind === "connected") {
+    try reload()
+    const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: workspaces.of(outcome.account.accountId) }
+    if (slackScreenEnabled(shown.get().screen, choose)) try carry(try sent(choose))
+  }
+}
+
 const made = effect {
   const time = try Time
   const screen = try SlackScreenMachine
@@ -493,8 +689,31 @@ const made = effect {
   let seen = 0
   let looked = false
   let peopleTicket = 0
+  let commandTicket = 0
   const asked = new Set<string>()
+  const cachedCommands = new Map<string, readonly SlackCommandCatalogEntry[]>()
   const signIns = signInOpenings()
+
+  effect function ensureCommands(accountId: string): void!! {
+    const held = cachedCommands.get(accountId)
+    if (held !== undefined) {
+      if (shownAccount()?.accountId === accountId && shown.get().commands !== held) try show({ commands: held })
+      return
+    }
+    const listed = client.commands(accountId) catch () => undefined
+    if (listed === undefined) return
+    cachedCommands.set(accountId, listed)
+    if (shownAccount()?.accountId === accountId) try show({ commands: listed })
+  }
+
+  effect function refreshChannelInfo(accountId: string, channel: string): void!! {
+    const info = client.info(accountId, channel) catch () => undefined
+    if (info === undefined) return
+    try show({
+      conversations: shown.get().conversations.map((conversation) => conversation.id === channel ? info : conversation),
+      ...(openChannel() === channel ? { open: info } : {}),
+    })
+  }
 
   const accountOf = (workspace: number) => workspaces.id(workspace)
   const shownAccount = (): SlackAccountView | undefined => {
@@ -511,6 +730,7 @@ const made = effect {
     const step = screen.send(event) catch () => undefined
     if (step === undefined) return []
     if (event.type === "chooseWorkspace" || (event.type === "workspaceGone" && step.state.workspace === 0)) peopleTicket += 1
+    if (event.type === "chooseWorkspace" || event.type === "workspaceGone" || event.type === "openConversation" || event.type === "closeConversation" || event.type === "openThread" || event.type === "closeThread") commandTicket += 1
     try show({ screen: step.state, ...transitionPatch(event, step.state, shown.get(), channels.id) })
     return step.out
   }
@@ -532,22 +752,14 @@ const made = effect {
     const synced = try syncAccounts()
     if (synced === undefined) return
     try carry(synced.effects)
+    const active = shownAccount()
+    if (active !== undefined) try ensureCommands(active.accountId)
     const drafts = client.drafts() catch () => undefined
     if (drafts !== undefined) try show({ drafts })
     try counted(synced.accounts)
   }
 
-  effect function reread(): void!! {
-    const account = shownAccount()
-    const channel = openChannel()
-    if (account === undefined || channel === undefined) return
-    const history = client.history(account.accountId, channel) catch () => undefined
-    if (history !== undefined && openChannel() === channel) try show({ messages: history.messages, older: history.nextCursor })
-    const thread = threads.id(shown.get().screen.thread)
-    if (thread === undefined) return
-    const replies = client.replies(account.accountId, channel, thread) catch () => undefined
-    if (replies !== undefined && threads.id(shown.get().screen.thread) === thread) try show({ replies: replies.messages })
-  }
+  const reread = () => rereadSlackView(client, shown, threads, shownAccount, openChannel, show)
 
   effect function carry(out: readonly SlackScreenEffect[], text = "", broadcast = false): void!! {
     const ctx: CarryContext = { time, client, shown, channels, threads, accountOf, show, sent, carry, reread }
@@ -555,19 +767,7 @@ const made = effect {
   }
 
   // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
-  effect function connect(): void!! {
-    if (shown.get().joining) return
-    const mine = signIns.begin()
-    try show({ joining: true, trouble: undefined })
-    const outcome = try signIn(client, mine, signIns.activeTicket)
-    if (mine.ticket !== signIns.activeTicket() || outcome.kind === "abandoned") return
-    try show({ joining: false, trouble: outcome.kind === "failed" ? outcome.trouble : undefined })
-    if (outcome.kind === "connected") {
-      try reload()
-      const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: workspaces.of(outcome.account.accountId) }
-      if (slackScreenEnabled(shown.get().screen, choose)) try carry(try sent(choose))
-    }
-  }
+  const connect = () => connectSlackWorkspace(client, shown, workspaces, signIns, show, reload, sent, carry)
 
   // spec/app/slack/index.md, "While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back"
   effect function look(): void!! {
@@ -594,17 +794,28 @@ const made = effect {
 
   const retired: MessagingSlot = "messaging-sessions:slack:v2"
   if (retired === retiredSlackSignIn) (try Vault).remove(retired) catch () => undefined
-  effect function acted(event: SlackScreenEvent): readonly SlackScreenEffect[]!! {
+  effect function acted(event: SlackScreenEvent, stillOpen?: () => boolean): readonly SlackScreenEffect[]!! {
     if (shown.get().trouble !== undefined) try show({ trouble: undefined })
-    if (event.type === "closeConversation") client.front() catch () => undefined
+    if (event.type === "closeConversation") {
+      const before = shown.get().screen
+      if (stillOpen?.() === false) return []
+      client.front() catch () => undefined
+      const after = shown.get().screen
+      if (after.workspace !== before.workspace || after.channel !== before.channel || after.thread !== before.thread
+        || after.historyTicket !== before.historyTicket || stillOpen?.() === false) return []
+    }
     return try sent(event)
   }
 
   const desk: SlackDesk.Shape = {
     shown,
     can: (event) => slackScreenEnabled(shown.get().screen, event),
-    effect act(event) {
-      try carry(try acted(event))
+    effect act(event, stillOpen) {
+      try carry(try acted(event, stillOpen))
+      if (event.type === "chooseWorkspace") {
+        const active = shownAccount()
+        if (active !== undefined) try ensureCommands(active.accountId)
+      }
     },
     numberOf: (kind, id) => numbers[kind].of(id),
     numberShown: (kind, id) => numbers[kind].known(id),
@@ -619,6 +830,7 @@ const made = effect {
     },
     effect signOut(accountId) {
       if (shown.get().trouble !== undefined) try show({ trouble: undefined })
+      cachedCommands.delete(accountId)
       client.signOut(accountId) catch () => false
       try reload()
     },
@@ -640,8 +852,18 @@ const made = effect {
     },
     effect write(text, broadcast) {
       if (text.trim() === "") return
+      if (shown.get().commandFeedback !== undefined) try show({ commandFeedback: undefined })
       try carry(try sent({ type: "send" }), text, broadcast)
     },
+    effect clearCommandFeedback() {
+      if (shown.get().commandFeedback !== undefined) try show({ commandFeedback: undefined })
+    },
+    runCommand: (command, text = "") => runSlackCommand({
+      client, shown, threads, shownAccount, openChannel,
+      nextTicket: () => ++commandTicket,
+      currentTicket: () => commandTicket,
+      show, acted, sent, carry, reload, reread, refreshChannelInfo,
+    }, command, text),
     uploadFile: (input) => uploadSlackFile(agent, shownAccount(), openChannel(), shown.get().screen.thread > 0 ? threads.id(shown.get().screen.thread) : undefined, input, reread),
     edit: (ts, text) => afterChange(effect {
       const account = shownAccount()
@@ -662,12 +884,7 @@ const made = effect {
       const account = shownAccount()
       if (account === undefined) return
       client.mute(account.accountId, channel, muted) catch () => undefined
-      const info = client.info(account.accountId, channel) catch () => undefined
-      if (info === undefined) return
-      try show({
-        conversations: shown.get().conversations.map((conversation) => conversation.id === channel ? info : conversation),
-        ...(openChannel() === channel ? { open: info } : {}),
-      })
+      try refreshChannelInfo(account.accountId, channel)
     },
     effect findPeople(query) {
       const ticket = ++peopleTicket
@@ -681,29 +898,7 @@ const made = effect {
       if (ticket !== peopleTicket || shownAccount()?.accountId !== account.accountId) return
       try show({ people })
     },
-    // spec/app/slack/index.md, "The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer"
-    effect meet() {
-      const account = shownAccount()
-      if (account === undefined) return
-      const known = shown.get().directory[account.accountId] ?? {}
-      const wanted = mentionsShown(shown.get()).filter((member) => known[member] === undefined && slackAsksDirectory(asked.has(`${account.accountId}:${member}`)))
-      if (wanted.length === 0) return
-      for (const member of wanted) asked.add(`${account.accountId}:${member}`)
-      const answers = try Effect.forEach(wanted, effect (member) => {
-        const found = client.users(account.accountId, member) catch () => undefined
-        return { member, found }
-      })
-      const answered: Record<string, SlackPerson> = {}
-      for (const { member, found } of answers) {
-        if (!slackAskedAfter(true, found !== undefined)) asked.delete(`${account.accountId}:${member}`)
-        if (found === undefined) continue
-        const user = found.find((one) => one.id === member)
-        answered[member] = user === undefined ? { kind: "unknown" } : { kind: "found", user }
-      }
-      if (!shown.get().accounts.some((one) => one.accountId === account.accountId)) return
-      const directory = shown.get().directory
-      try show({ directory: { ...directory, [account.accountId]: { ...directory[account.accountId], ...answered } } })
-    },
+    meet: () => meetSlackDirectory({ client, shown, asked, shownAccount, show }),
     effect openDirect(user) {
       const account = shownAccount()
       if (account === undefined) return
@@ -715,26 +910,18 @@ const made = effect {
       const number = channels.of(channel)
       if (slackScreenEnabled(shown.get().screen, { type: "openConversation", channel: number })) try carry(try sent({ type: "openConversation", channel: number }))
     },
-    effect approve(draftId, revision, text) {
-      const held = shown.get().drafts.find((one) => one.id === draftId)
-      const revised = held === undefined || held.text === text ? undefined : client.revise(draftId, text) catch () => undefined
-      if (held !== undefined && held.text !== text && revised === undefined) return
-      const draft = client.approve(draftId, revised?.revision ?? revision) catch () => undefined
-      const settled = draft ?? revised
-      if (settled !== undefined) try show({ drafts: shown.get().drafts.map((one) => one.id === settled.id ? settled : one) })
-      if (draft === undefined) {
-        const latest = client.drafts() catch () => undefined
-        if (latest !== undefined) try show({ drafts: latest })
-      }
-      try reread()
-    },
+    approve: (draftId, revision, text) => approveSlackDraft(client, shown, show, reread, draftId, revision, text),
     effect decline(draftId) {
       const draft = client.decline(draftId) catch () => undefined
       if (draft !== undefined) try show({ drafts: shown.get().drafts.map((one) => one.id === draft.id ? draft : one) })
     },
     look,
     reload,
-    openNotice: (link) => openSlackNotice(desk, syncAccounts, acted, carry, link),
+    effect openNotice(link) {
+      try openSlackNotice(desk, syncAccounts, acted, carry, link)
+      const active = shownAccount()
+      if (active !== undefined) try ensureCommands(active.accountId)
+    },
     leave: () => Effect.ignore(client.front()),
   }
   return desk

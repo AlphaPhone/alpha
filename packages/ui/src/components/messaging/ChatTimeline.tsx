@@ -29,8 +29,14 @@ export type ChatTimelineMessage = {
   status?: MessageDeliveryStatus | undefined;
   /** Message body: text, or structured mentions and formatted spans. */
   body: string | readonly MessageBodyPart[];
+  /** Optional rich formatted body rendered in place of `body` while `body` supplies plain excerpts. */
+  richBody?: ReactNode;
   /** Optional media or attachment content shown above the body. */
   media?: ReactNode;
+  /** Optional rich attachment or link preview shown inside the message below the body. */
+  afterBody?: ReactNode;
+  /** Optional interactive controls (such as inline bot buttons) shown directly beneath the bubble. */
+  belowBubble?: ReactNode;
   /** Bleeds inline photo media edge-to-edge against the bubble or channel card frame. */
   mediaBleed?: boolean;
   /** Marks the message as edited after sending. */
@@ -150,7 +156,10 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   time,
   status,
   body,
+  richBody,
   media,
+  afterBody,
+  belowBubble,
   mediaBleed,
   edited,
   pinned,
@@ -200,7 +209,10 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       time={time}
       status={status}
       body={body}
+      richBody={richBody}
       media={media}
+      afterBody={afterBody}
+      belowBubble={belowBubble}
       mediaBleed={mediaBleed}
       edited={edited}
       pinned={pinned ?? false}

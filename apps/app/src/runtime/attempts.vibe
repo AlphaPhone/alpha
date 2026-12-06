@@ -1,5 +1,6 @@
 // spec/kit/attempt.md, "A retry keeps the number of the attempt it retries"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { isStandaloneAppSurface } from "../surface.ts"
 
 module web {
   /** @throws {never} */
@@ -37,7 +38,7 @@ export const install = Layer.effect(Install, effect {
   const store = try KeyValueStore.KeyValueStore
   const found = store.get(key) catch () => null
   const id = found ?? fresh()
-  if (found === undefined) try ignore(store.set(key, id))
+  if (found === undefined && !isStandaloneAppSurface()) try ignore(store.set(key, id))
   return { id, launch: fresh() }
 })
 

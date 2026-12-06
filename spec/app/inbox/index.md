@@ -236,7 +236,11 @@ pure def sometimesAnEmptySearchIsOpen(s: Mailbox): bool = s.searching and s.sele
 
 ### Refresh reads the first page again, one read at a time, and keeps the list on screen until it answers
 
-Retry after a failed read is the same.
+Retry after a failed read is the same. While Inbox is in front and the
+phone's screen is on, the first page of its folder, with no search, is
+read again each minute, but never while messages are chosen or a review
+is open: a fresh first page forgets the messages chosen and puts their
+review out of date, which only the owner's own Refresh may do.
 
 ```quint
 pure def canRefresh(s: Mailbox): bool =
@@ -770,6 +774,11 @@ pure def sometimesACheckIsAskedAgainBeforeItAnswers(s: Mailbox): bool =
 > As the owner, I want the list I last saw while Alpha cannot reach Gmail,
 > marked as saved, replaced as soon as a fresh one arrives, and gone once
 > the account it was read under is known to be withdrawn.
+
+When the account check has failed after an offline restart and standalone
+Inbox shows the owner's saved message list, Ask Alpha can describe it as
+Message list.
+The description carries the fixed title and an empty list of controls.
 
 ### A restart keeps the selection, the list kept for it and its credential, whether Spam and Trash can be searched, and the count as no longer fresh, and forgets the rest
 

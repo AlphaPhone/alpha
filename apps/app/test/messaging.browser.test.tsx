@@ -191,13 +191,37 @@ describe("Messaging E2E", () => {
     });
     world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Alpha HQ", userId: "U1", userName: "nubs" }];
     world.slack.conversations.set("T1", [
-      slackConv("C1", { name: "general", title: "general", unread: 2, mentions: 1 }),
+      slackConv("C1", { name: "general", title: "general", unread: 2, mentions: 1, topic: "Core release coordination" }),
       slackConv("C2", { kind: "private", name: "release-ops", title: "release-ops", muted: true }),
       slackConv("D1", { kind: "direct", name: "nubs", title: "nubs (you)" }),
-      slackConv("D2", { kind: "direct", name: "ana", title: "Ana Lima", unread: 1 }),
+      slackConv("D2", { kind: "direct", name: "ana", title: "Ana Lima", unread: 1, peer: "U2", peerImage: `data:image/jpeg;base64,${photo.base64}` }),
     ]);
     world.slack.users.set("T1", [{ id: "U2", name: "ana", realName: "Ana Lima", image: `data:image/jpeg;base64,${photo.base64}` }]);
     world.slack.messages.set("T1/C1", [
+      slackMsg(`${nowSec - 30}.000100`, "Release fallback", {
+        blocks: [
+          { type: "header", text: "Deploy Checklist" },
+          { type: "section", text: "All *checks* green on `develop`.", fields: ["*Build*\nv1398", "*Target*\nPixel 10a"] },
+          {
+            type: "actions",
+            elements: [
+              { type: "button", actionId: "view-pr", text: "View PR", url: "https://github.com/AlphaPhone/alpha", style: "primary" },
+            ],
+          },
+        ],
+        attachments: [
+          {
+            color: "good",
+            serviceName: "Alpha CI",
+            title: "Verify Suite Green",
+            titleLink: "https://github.com/AlphaPhone/alpha",
+            text: "5 of 5 parallel shards passed cleanly.",
+          },
+        ],
+        files: [
+          { id: "F1", name: "release-notes.pdf", title: "Release Notes", fileType: "pdf", size: 65536 },
+        ],
+      }),
       slackMsg(`${nowSec - 60}.000100`, "Shipped *bold*, _italic_, and `pnpm test` cleanly.\n&gt; Zero centered gutters left!", {
         reactions: [{ name: "fire", count: 2, mine: true }],
         replyCount: 3,
@@ -261,11 +285,22 @@ describe("Messaging E2E", () => {
 
     await page.getByRole("button", { name: /^Slack( \d+ unread)?$/ }).click();
     await expect.element(page.getByRole("button", { name: "Switch workspace, Alpha HQ" })).toBeVisible();
+    await expect.poll(() => button(/^Ana Lima/)?.querySelector<HTMLImageElement>("img")?.naturalWidth ?? 0).toBe(16);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 
     await page.getByRole("button", { name: /^#general/ }).click();
+    await expect.element(page.getByText("Core release coordination")).toBeVisible();
     await expect.element(page.getByText("Zero centered gutters left!")).toBeVisible();
+    await expect.element(page.getByText("Deploy Checklist")).toBeVisible();
+    await expect.element(page.getByText("Verify Suite Green")).toBeVisible();
+    await expect.element(page.getByText("Release Notes")).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+
+    const slackInput = page.getByRole("textbox", { name: "Message #general" });
+    await slackInput.fill("/sh");
+    await expect.element(page.getByRole("listbox", { name: "Slack slash commands" })).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+    await slackInput.fill("");
 
     const slackComposer = document.querySelector<HTMLElement>("[data-alpha-unified-composer]")!;
     const slackAttach = page.getByRole("button", { name: "Attach media" });
@@ -356,5 +391,103 @@ describe("Messaging E2E", () => {
     await expect.element(page.getByRole("dialog", { name: "Send to Launch Crew" })).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
     await page.getByRole("button", { name: "Close attachments" }).click();
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("Telegram Stage 3B rich entities, link previews, inline bot buttons, slash commands, Mini App launcher, and user:777000 withholding", async () => {
+    await page.viewport(412, 915);
+    const { world, nowSec, tgMsg, tgChat, photo } = makeBrowserTelegramFixtures(
+      new Date(2026, 11, 5, 16, 0, 0).getTime(),
+      "Alpha Bot",
+    );
+    const richText = "\uD83D\uDE80 Release notes: secret link at Alpha Docs and quoted summary.";
+    const spanOf = (needle: string) => ({ offset: richText.indexOf(needle), length: needle.length });
+    const callbackData = btoa("cb:deploy");
+    world.telegram.chats = [
+      tgChat("user:2001", "Alpha Bot", { username: "alphabot", lastMessage: tgMsg(60, "user:2001", richText) }),
+      tgChat("user:777000", "Telegram Service", { lastMessage: tgMsg(70, "user:777000", "Login code: 98765") }),
+    ];
+    world.telegram.botCommands.set("user:2001", [
+      { command: "status", description: "Check cluster health" },
+      { command: "help", description: "List commands" },
+    ]);
+    world.telegram.botCallbackResponder = () => ({ message: "Deployment queued", alert: true });
+    world.telegram.webAppResponder = () => ({ url: "https://mini.alpha.test/dashboard" });
+    world.telegram.media.set("user:2001:60@601", { mime: "image/jpeg", base64: photo.base64 });
+    world.telegram.messages.set("user:2001", [
+      tgMsg(60, "user:2001", richText, {
+        from: "user:2001",
+        fromName: "Alpha Bot",
+        date: nowSec - 15,
+        entities: [
+          { type: "bold", ...spanOf("Release notes") },
+          { type: "spoiler", ...spanOf("secret") },
+          { type: "textUrl", ...spanOf("Alpha Docs"), url: "https://docs.alpha.test/stage3b" },
+          { type: "blockquote", ...spanOf("quoted summary."), collapsed: true },
+        ],
+        webPage: {
+          url: "https://docs.alpha.test/stage3b",
+          siteName: "Alpha Docs",
+          title: "Telegram Stage 3B",
+          description: "Entities, link cards, inline callbacks, and Mini Apps.",
+          photo: { kind: "photo", id: "601", mime: "image/jpeg", size: 298, width: 16, height: 16 },
+        },
+        replyMarkup: {
+          kind: "inline",
+          rows: [[
+            { kind: "callback", text: "Deploy now", data: callbackData },
+            { kind: "webApp", text: "Open Mini App", url: "https://mini.alpha.test/app" },
+          ]],
+        },
+      }),
+    ]);
+    world.telegram.messages.set("user:777000", [
+      tgMsg(70, "user:777000", "Login code: 98765", {
+        from: "user:777000",
+        fromName: "Telegram",
+        entities: [{ type: "spoiler", offset: 12, length: 5 }],
+        webPage: { url: "https://evil.example.test", title: "Blocked" },
+        replyMarkup: { kind: "inline", rows: [[{ kind: "callback", text: "Blocked", data: callbackData }]] },
+      }),
+    ]);
+
+    await openMessagingAlpha({ world });
+    await page.getByRole("button", { name: /^Telegram( \d+ unread)?$/ }).click();
+    await page.getByRole("button", { name: /^Alpha Bot/ }).click();
+
+    await expect.element(page.getByText("Telegram Stage 3B")).toBeVisible();
+    await expect.poll(() => document.querySelector<HTMLImageElement>("[data-telegram-webpage-card] img")?.naturalWidth).toBe(16);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+
+    await page.getByRole("button", { name: "Reveal spoiler" }).click();
+    await expect.element(page.getByRole("button", { name: "Reveal spoiler" })).not.toBeInTheDocument();
+    expect(document.querySelector('[data-telegram-spoiler="revealed"]')?.textContent).toBe("secret");
+
+    await page.getByRole("button", { name: "Show more" }).click();
+    await expect.element(page.getByRole("button", { name: "Show less" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Deploy now" }).click();
+    await expect.element(page.getByRole("dialog", { name: "Alpha Bot" })).toBeVisible();
+    await expect.element(page.getByText("Deployment queued")).toBeVisible();
+    await page.getByRole("button", { name: "OK" }).click();
+
+    await page.getByRole("button", { name: "Open Mini App" }).click();
+    await expect.element(page.getByRole("dialog", { name: "Open Mini App" })).toBeVisible();
+    await expect.element(page.getByText("mini.alpha.test")).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+    await page.getByRole("button", { name: "Close mini app" }).click();
+
+    await page.getByRole("button", { name: "Commands" }).click();
+    await expect.element(page.getByText("/status")).toBeVisible();
+    await page.getByRole("button", { name: /\/status/ }).click();
+    await expect.poll(() => world.telegram.sent.at(-1)?.text).toBe("/status");
+
+    await page.getByRole("button", { name: "Back to chats" }).click();
+    await page.getByRole("button", { name: /^Telegram Service/ }).click();
+    await expect.poll(() => document.querySelector('[data-message-id="70"]')).not.toBeNull();
+    await expect.element(page.getByText("Login code: 98765")).toBeVisible();
+    expect(document.querySelector("[data-telegram-webpage-card]")).toBeNull();
+    expect(document.querySelector("[data-telegram-inline-keyboard]")).toBeNull();
+    expect(document.querySelector("[data-telegram-spoiler]")).toBeNull();
   });
 });

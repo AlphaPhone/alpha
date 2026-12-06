@@ -272,7 +272,7 @@ describe("Files on a phone", () => {
     await until(alpha, runtime, Browser, (s) => s.picked.length === 0);
     await choose("Filter files");
     await fill("Filter", "beach");
-    await press("Filter");
+    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded");
     await hardware("back");
     await until(alpha, runtime, Browser, (s) => !s.search.searching);
@@ -351,14 +351,39 @@ describe("Files on a phone", () => {
     await choose("Smallest first");
     expect(listed()).toEqual(["lease.pdf", "beach.jpg"]);
     // spec/app/files/index.md, "The owner sets a filter of a kind and a text for the place showing, as a chip the owner sees and clears; only what matches both is shown"
+    const nested = "Download/Archive";
+    const search = () => runtime.runSync(Effect.flatMap(Browser, (m) => m.get())).search;
+    world.files.stored.push(
+      { volume: "primary", path: nested, directory: true, mimeType: "", size: 0, modified: 9 },
+      { volume: "primary", path: `${nested}/lease appendix.pdf`, directory: false, mimeType: "application/pdf", size: 1, modified: 9, indexed: false },
+    );
     await choose("Filter files");
     await fill("Filter", "LEASE");
-    await press("Filter");
-    await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded");
-    expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["lease.pdf"]);
+    await press("Apply filter");
+    await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.complete);
+    expect(search().hits.map((hit) => hit.name)).toEqual(["lease appendix.pdf", "lease.pdf"]);
+
+    const ticket = search().query.ticket;
+    world.files.refusing.push(`storageList:${nested}:lost`);
+    await choose("Refresh");
+    await until(alpha, runtime, Browser, (s) => s.search.query.ticket > ticket && s.search.query.status === "Loaded");
+    expect([search().complete, search().hits.map((hit) => hit.name)]).toEqual([false, ["lease.pdf"]]);
+    await drawn(() => expect(document.body.textContent).toContain("Partial results"));
+    world.files.refusing.pop();
+    world.files.stored.splice(-2, 2);
+
+    const listingLimit = world.files.listMost;
+    world.files.listMost = 1;
+    await fill("Filter", "absent filename");
+    await press("Apply filter");
+    await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.filter.text === "absent filename");
+    expect([search().complete, search().hits]).toEqual([false, []]);
+    await drawn(() => expect(document.body.textContent).toContain("No matches (partial)"));
+    world.files.listMost = listingLimit;
+
     await fill("Filter", "");
     await press("Images");
-    await press("Filter");
+    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && !s.search.filter.anyKind);
     expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["beach.jpg"]);
     // spec/app/files/index.md, "A refresh asks the filter on again for the place showing, so what it found is never older than what the place lists"
@@ -381,9 +406,23 @@ describe("Files on a phone", () => {
     await choose("Filter files");
     await fill("Filter", "song");
     await press("Any kind");
-    await press("Filter");
+    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.hits.length === 1);
     expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["song.mp3"]);
+    await press("Clear the filter");
+    await until(alpha, runtime, Browser, (s) => !s.search.searching);
+    await hardware("back");
+    await until(alpha, runtime, Browser, (s) => s.trail.length === 0 && !s.inCategory);
+    world.files.stored.push({ volume: "primary", path: "Download/category-only.txt", directory: false, mimeType: "text/plain", size: 1, modified: 11, indexed: false });
+    await press("Downloads");
+    await until(alpha, runtime, Browser, (s) => s.inCategory && s.category === "Download" && s.listing.status === "Loaded");
+    expect(listed()).toContain("category-only.txt");
+    await choose("Filter files");
+    await fill("Filter", "CATEGORY-ONLY");
+    await press("Documents");
+    await press("Apply filter");
+    await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.complete);
+    expect(search().hits.map(({ name, kind }) => [name, kind])).toEqual([["category-only.txt", "Document"]]);
   });
 
   it("Change my files (spec/app/files/index.md, \"Story: Change my files\"; spec/app/files/change.md, \"Story: Change my files\"; spec/app/files/destination.md, \"Story: Choose a destination\"; spec/app/files/change.md, \"Story: Share what I selected\")", async () => {
@@ -721,7 +760,7 @@ describe("Files on a phone", () => {
 
     const dated = Date.parse("2026-03-04T12:00:00Z");
     world.files.stored.push(
-      { volume: "primary", path: "Download/during.pdf", directory: false, mimeType: "application/pdf", size: 10, modified: dated },
+      { volume: "primary", path: "Download/during.pdf", directory: false, mimeType: "application/pdf", size: 10, modified: dated, indexed: false },
       { volume: "primary", path: "Download/earlier.pdf", directory: false, mimeType: "application/pdf", size: 10, modified: dated - 86_400_000 },
       { volume: "primary", path: "Download/plain.pdf", directory: false, mimeType: "text/plain", size: 10, modified: dated },
     );
@@ -933,8 +972,8 @@ describe("Files on a phone", () => {
 
     const panel = () => until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
     const fromHome = async () => {
-      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0 && s.assistant === "Bar");
-      await press("Open conversation");
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+      if (alpha.runtime.runSync(Effect.flatMap(Shell, (m) => m.get())).assistant !== "Sheet") await press("Open conversation");
       await panel();
     };
     const send = async (id: string, text: string, operation: typeof filter | typeof allPdfs | typeof openNotes | typeof firstShown) => {
@@ -1354,7 +1393,11 @@ describe("Files on a phone", () => {
     await fill("Name", "renamed-file.txt");
     const rename = seeScreen(document);
     if (rename === undefined) throw new Error("The rename card has no screen reading");
-    expect(JSON.stringify(describeScreen(rename, "files", 1)).includes("renamed-file.txt")).toBe(!secret);
+    const namedControls = describeScreen(rename, "files", 1).controls;
+    expect(namedControls).toEqual(secret ? [] : expect.arrayContaining([
+      expect.objectContaining({ label: "Name", role: "field", value: "renamed-file.txt" }),
+      expect.objectContaining({ label: "Rename", role: "button", consequence: "outward" }),
+    ]));
   });
 
   it('Navigates directly between Downloads, All files, Documents, and Trash via showPlace (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/files/index.md, "The top offers the Trash, which shows until the owner goes back or anywhere else")', async () => {

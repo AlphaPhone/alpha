@@ -6,6 +6,8 @@ import { Menu, MenuContent, MenuItem, MenuTrigger, type MenuContentProps, type M
 export type WorkflowActionsProps = Pick<MenuContentProps, "align" | "className"> & {
   /** The name of the round button that opens the menu, such as `Workflow actions`. */
   label: string;
+  /** The standalone app's screen scope for this menu. */
+  thinLayer?: string;
   /** The menu's `WorkflowAction`s. */
   children: ReactNode;
 };
@@ -16,7 +18,7 @@ export type WorkflowActionProps = MenuItemProps & {
 };
 
 /** A workflow's further actions, behind a round "…" button beside its run button; choosing one closes the menu. */
-export function WorkflowActions({ label, align = "start", className, children }: WorkflowActionsProps) {
+export function WorkflowActions({ label, align = "start", className, children, thinLayer }: WorkflowActionsProps) {
   return (
     <Menu modal={false}>
       <MenuTrigger asChild>
@@ -24,7 +26,7 @@ export function WorkflowActions({ label, align = "start", className, children }:
           <Ellipsis aria-hidden className="size-5.5" />
         </button>
       </MenuTrigger>
-      <MenuContent align={align} aria-label={label} className={className}>
+      <MenuContent align={align} aria-label={label} className={className} data-alpha-thin-layer={thinLayer}>
         {children}
       </MenuContent>
     </Menu>

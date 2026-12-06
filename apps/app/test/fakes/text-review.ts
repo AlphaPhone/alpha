@@ -34,6 +34,7 @@ export function textReview(agentId: string, id: string, operation: ReviewOperati
     readOrigin: undefined as ReadOrigin | undefined,
     senderReads: [] as boolean[],
     completions: [] as unknown[],
+    completionReply: "The reviewed read answered the original request.",
     journal: new Map<string, JournalEntry>(),
     confirmations: [] as Confirmation[],
     decisions: [] as string[],
@@ -114,6 +115,7 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
     calendar_availability: ["calendar.availability-read.v1"],
     calendar_read_day: ["calendar.day-read.v1"],
     calendar_edit_local: ["calendar.edit-draft.v1"],
+    calendar_create_local: ["calendar.draft.v1"],
     create_note: files,
     post_notification: files,
     speak_text: files,
@@ -125,7 +127,6 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
     notes_move: notes,
     notes_folder_create: notes,
     notes_restore: notes,
-    calendar_create_local: calendar,
     calendar_read_next: calendar,
     calendar_create: calendar,
     calendar_read_selected: calendar,
@@ -206,7 +207,7 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
         && body.conversationId === origin.conversationId && body.inReplyTo === origin.inReplyTo
         && review.journal.get(target.id)?.acknowledged === true) {
         review.completions.push(body);
-        return Response.json({ reply: { ...origin, messageId: `${target.id}-answer`, text: "The reviewed read answered the original request." } });
+        return Response.json({ reply: { ...origin, messageId: `${target.id}-answer`, text: review.completionReply } });
       }
       return reject(409);
     });

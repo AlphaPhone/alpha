@@ -31,6 +31,55 @@ env:
   TURBO_TELEMETRY_DISABLED: "1"
 
 jobs:
+  native-suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name != 'push' }}
+          cache-cleanup: on-success
+          gradle-home-cache-excludes: |
+            caches/transforms-3
+            caches/transforms-4
+            caches/*/transforms
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Install pinned Android 36 SDK for pure-native suite
+        run: |
+          missing=()
+          [[ -r "$ANDROID_HOME/platforms/android-36/android.jar" ]] || missing+=('platforms;android-36')
+          [[ -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]] || missing+=('build-tools;36.0.0')
+          if (( ${#missing[@]} )); then
+            sdkmanager "${missing[@]}"
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify AOSP native-suite staging plan
+        run: python3 -m unittest apps/app/aosp/native-suite/test_native_suite_plan.py -v
+      - name: Build and test pure-native Alpha suite APKs
+        working-directory: apps/app/android/alpha-native
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
+        run: ./gradlew --no-daemon --build-cache assembleDebug testDebugUnitTest
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: alpha-native-test-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/app/android/alpha-native/**/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 3
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -130,7 +179,7 @@ jobs:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           ELIZA_DEV_ALLOW_TEST_MOCKS: ""
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
-        run: pnpm --filter @repo/app android build --release
+        run: pnpm --filter @repo/app android build --release --without-telegram
       - name: Save cached native voice libraries and models
         if: >-
           steps.restore-voice.outputs.cache-hit != 'true' &&

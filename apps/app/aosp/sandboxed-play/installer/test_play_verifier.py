@@ -44,7 +44,16 @@ class SandboxedPlayVerifierTest(unittest.TestCase):
         self.assertIn('name: "AlphaWebViewConfigOverlay"', bp)
         self.assertIn('name: "AlphaPlayInstallerPrivappPermissions"', bp)
         self.assertIn('name: "AlphaPlayInstaller"', bp)
-        self.assertIn('product_specific: true', bp)
+        self.assertEqual(bp.count('product_specific: true'), 3)
+        self.assertNotIn('system_ext_specific: true', bp)
+
+        android_ns = '{http://schemas.android.com/apk/res/android}'
+        installer_manifest = ET.fromstring((INSTALLER_ROOT / 'AndroidManifest.xml').read_text())
+        queries = installer_manifest.find('queries')
+        self.assertIsNotNone(queries)
+        queried_packages = {node.attrib[android_ns + 'name'] for node in queries.findall('package')}
+        self.assertIn('ai.alphacompute.alphaphone', queried_packages)
+        self.assertIn('ai.alphacompute.os.settings', queried_packages)
 
         privapp = ET.fromstring((ROOT / 'privapp-permissions-alpha-play.xml').read_text())
         blocks = privapp.findall('privapp-permissions')
@@ -263,6 +272,22 @@ public final class PlayVerifierUnitTest {
                 "userdebug build accepts debug signer");
         check(!AlphaPlayInstallerService.isAuthorizedSigner(true, false, false),
                 "userdebug build rejects unknown signer");
+        check(AlphaPlayInstallerService.isAuthorizedCallerPackage("ai.alphacompute.alphaphone"),
+                "core package authorized to invoke play installer");
+        check(AlphaPlayInstallerService.isAuthorizedCallerPackage("ai.alphacompute.os.settings"),
+                "native OS settings authorized to invoke play installer");
+        check(!AlphaPlayInstallerService.isAuthorizedCallerPackage("ai.alphacompute.os.overlay"),
+                "overlay package rejected by play installer");
+        check(!AlphaPlayInstallerService.isAuthorizedCallerPackage("ai.alphacompute.native.assistant"),
+                "assistant package rejected by play installer");
+        check(!AlphaPlayInstallerService.isAuthorizedCallerPackage("com.google.android.gms"),
+                "Google Play services rejected by play installer");
+        check(!AlphaPlayInstallerService.isAuthorizedCallerPackage("com.android.vending"),
+                "Play Store rejected by play installer");
+        check(!AlphaPlayInstallerService.isAuthorizedCallerPackage(""),
+                "empty package rejected by play installer");
+        check(!AlphaPlayInstallerService.isAuthorizedCallerPackage(null),
+                "null package rejected by play installer");
         check("ai.alphacompute.playinstaller.IAlphaPlayInstaller".equals(
                 AlphaPlayInstallerService.BINDER_DESCRIPTOR),
                 "binder IPC descriptor matches AlphaPlayBridge");

@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.nativeipc.AlphaOsUiState
+import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -8,7 +9,7 @@ import ai.alphacompute.nativeui.components.SettingsCardGroup
 import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
-import ai.alphacompute.os.settings.AlphaSettingsRoute
+import ai.alphacompute.os.settings.SettingsHubSection
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
@@ -17,11 +18,14 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SettingsSuggest
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 
 /**
@@ -29,9 +33,11 @@ import androidx.compose.ui.unit.dp
  * the Resident Agent status and the 4 core OS subsystem entries.
  */
 @Composable
-fun HubScreen(
+internal fun HubScreen(
     state: AlphaOsUiState,
-    onNavigate: (String) -> Unit,
+    onNavigate: (SettingsHubSection) -> Unit,
+    onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
+    onOpenLinuxTerminal: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -59,6 +65,22 @@ fun HubScreen(
 
     val themesSummary = "${state.themes.activeThemeMode.displayName} · ${state.themes.activeNavMode.title}"
 
+    val localAiTone = when {
+        !state.localAi.brokerConnected -> StatusTone.Warn
+        state.localAi.loaded && state.localAi.mode == LocalAiMode.LOCAL && state.localAi.activeStatus == "ready" -> StatusTone.Ok
+        state.localAi.loaded -> StatusTone.Active
+        else -> StatusTone.Neutral
+    }
+    val localAiPill = when {
+        !state.localAi.brokerConnected -> "Offline"
+        !state.localAi.loaded && state.localAi.busy -> "Loading"
+        !state.localAi.loaded -> "Retry"
+        state.localAi.mode == LocalAiMode.LOCAL -> "Local"
+        state.localAi.mode == LocalAiMode.CLOUD -> "Cloud"
+        state.localAi.mode == LocalAiMode.OWN_KEY -> "Your key"
+        else -> "Standby"
+    }
+
     AndroidSettingsScaffold(title = "Alpha OS") {
         item(key = "agent_card") {
             SettingsCardGroup {
@@ -70,6 +92,8 @@ fun HubScreen(
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
                         trailingContent = {
                             StatusPill(
                                 label = state.agent.runtimeStatusLabel,
@@ -89,50 +113,73 @@ fun HubScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Phone Use & APK Control",
+                        title = SettingsHubSection.LOCAL_AI.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.LOCAL_AI, it) },
+                        summary = state.localAi.summaryLine,
+                        leadingIcon = Icons.Rounded.Memory,
+                        useTonalIconBadge = true,
+                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
+                        trailingContent = {
+                            StatusPill(
+                                label = localAiPill,
+                                tone = localAiTone,
+                            )
+                        },
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubSection.PHONE_USE.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.PHONE_USE, it) },
                         summary = phoneUseSummary,
                         leadingIcon = Icons.Rounded.TouchApp,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.PHONE_USE) },
+                        onClick = { onNavigate(SettingsHubSection.PHONE_USE) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = "Notification summaries",
+                        title = SettingsHubSection.NOTIFICATIONS.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.NOTIFICATIONS, it) },
                         summary = notificationsSummary,
                         leadingIcon = Icons.Rounded.NotificationsActive,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.NOTIFICATIONS) },
+                        onClick = { onNavigate(SettingsHubSection.NOTIFICATIONS) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = "Sandboxed Google Play",
+                        title = SettingsHubSection.SANDBOXED_PLAY.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.SANDBOXED_PLAY, it) },
                         summary = playSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.SANDBOXED_PLAY) },
+                        onClick = { onNavigate(SettingsHubSection.SANDBOXED_PLAY) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = "Themes & navigation",
+                        title = SettingsHubSection.THEMES.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.THEMES, it) },
                         summary = themesSummary,
                         leadingIcon = Icons.Rounded.Palette,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.THEMES) },
+                        onClick = { onNavigate(SettingsHubSection.THEMES) },
                     )
                 }
             }
@@ -163,6 +210,38 @@ fun HubScreen(
                             StatusPill(
                                 label = if (state.agent.meetsLocalRamGuardrail) "Local ready" else "Hybrid",
                                 tone = if (state.agent.meetsLocalRamGuardrail) StatusTone.Ok else StatusTone.Active,
+                            )
+                        },
+                    )
+                }
+                item {
+                    val bridgeRunning = state.linuxBridge.running && state.linuxBridge.port > 0
+                    val avfTone = when {
+                        bridgeRunning -> StatusTone.Ok
+                        state.avfTerminal.availability == "ready" -> StatusTone.Ok
+                        state.avfTerminal.availability == "needs_enable" -> StatusTone.Active
+                        else -> StatusTone.Neutral
+                    }
+                    val avfPill = if (bridgeRunning) {
+                        "CLI :${state.linuxBridge.port}"
+                    } else {
+                        state.avfTerminal.statusLabel
+                    }
+                    val avfSummary = if (bridgeRunning) {
+                        "${state.avfTerminal.statusLabel} - alpha CLI bridge on 127.0.0.1:${state.linuxBridge.port}"
+                    } else {
+                        state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine
+                    }
+                    SettingsActionRow(
+                        title = "Linux Terminal (AVF)",
+                        summary = avfSummary,
+                        leadingIcon = Icons.Rounded.Terminal,
+                        showChevron = true,
+                        onClick = onOpenLinuxTerminal,
+                        trailingContent = {
+                            StatusPill(
+                                label = avfPill,
+                                tone = avfTone,
                             )
                         },
                     )

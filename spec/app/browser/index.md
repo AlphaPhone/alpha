@@ -169,6 +169,25 @@ drawn behind it; any other layer hides the page. The find bar, page history
 and leaving the Browser come after, in [Address](./address.md) and the
 [Shell](../shell/).
 
+For a normal Android tab that has committed a secure page, Ask Alpha can
+press Tabs and return with Back to page while the same tab and page visit
+remain current. The switcher offers New tab when a normal tab can be
+opened. It opens the new tab's blank address editor and keeps the existing
+tabs and their pages. Those controls have fixed labels. The offer
+withholds the tab count, card titles, addresses and page content.
+
+On the same secure loaded page the Browser menu offers its Close menu
+button. It dismisses the menu and returns to the current page visit.
+
+On that same loaded tab the standalone Browser offers Edit address. The
+owner's address editor offers Address, Clear address and Cancel editing for
+the current draft and original page visit. Filling changes the draft
+through the editor's usual input. Clear address acts on a nonempty draft
+and completes when the same field shows an empty value. Cancel editing
+returns to the original visit.
+The offer contains the fixed labels, while the page address, draft value
+and suggestions stay on the phone. The owner submits the draft.
+
 ```quint
 pure def canCover(s: Browser, layer: Layer): bool = layer != Uncovered and layer != s.layer
 
@@ -499,15 +518,15 @@ pure def sometimesPrivateTabsOutliveAClearing(s: Browser): bool =
 
 ## Story: Let the agent open a page
 
-> As the owner, I want the agent to open a page I asked for or approved in
-> a tab of its own, and to close it whenever I like.
+> As the owner, I want the agent to open a page I asked for or approved
+> where I would have opened it myself: in the tab I am looking at, or in a
+> tab of its own when I ask for a new tab, and to close it whenever I like.
 
-### The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time
+### When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password
 
-The owner's request or approval comes from the approvals area, or from the
-Browser's own card for a page the agent handed to this screen (next rule).
-The tab gets its native tab at once and does not take the place of the tab
-the owner is on.
+When a request needs a new tab, it opens one normal tab for the agent. The
+request or approval comes from the approvals area or from the Browser's own
+card. The native tab is created at once and leaves the owner's tab in place.
 
 ```quint
 pure def canAgentOpen(s: Browser, secure: bool, userInfo: bool): bool =
@@ -517,6 +536,26 @@ pure def agentOpen(s: Browser, secure: bool, userInfo: bool): Step =
   val tab = s.issued + 1
   { state: { ...s, open: s.open.union(Set(tab)), native: s.native.union(Set(tab)), issued: tab, agent: tab, untouched: false, stale: true },
     out: List(Create({ tab: tab, kind: Normal })) }
+```
+
+### An open not asked for in a new tab loads in the normal tab the owner is looking at
+
+Where Browser already shows a normal tab when an open from the approvals
+area runs, an address the agent did not ask to put in a new tab (eliza's
+`newTab`) loads in that tab as the owner's own address bar would load it,
+so "go to google.com" stays in the tab in front and only "make a new tab
+and go to google.com" adds one. Where Browser was not showing, so the owner
+is not looking at any tab, where the tab in front is private, where the
+agent asked for a new tab, or for a page from the Browser's own card, the
+page opens in a new normal tab of the agent's (previous rule).
+
+```quint
+pure def opensInTabInFront(newTab: bool, browserShowing: bool, frontPrivate: bool): bool =
+  not(newTab) and browserShowing and not(frontPrivate)
+pure def lawANewTabNeverLoadsInTheTabInFront(browserShowing: bool, frontPrivate: bool): bool =
+  not(opensInTabInFront(true, browserShowing, frontPrivate))
+pure def lawTheAgentNeverLoadsInAPrivateTab(newTab: bool, browserShowing: bool): bool =
+  not(opensInTabInFront(newTab, browserShowing, true))
 ```
 
 ### A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open
@@ -559,35 +598,38 @@ The phone declares eliza's Browser controls
 (`spec/browser/control.md`): a web search, tabs, the tab list, history
 moves and an open in a tab of its own. Each runs through the events the
 owner's own taps send. A search loads in a new normal tab of the agent's, as
-a page the agent opens does. A search of a site opens that site in such a
+a page the agent opens in a new tab does. A search of a site opens that site in such a
 tab and, once its page shows, submits the words in the page's own search
 field; where the page has none, or did not show in time, the same tab
 searches the web for the words and the site. A new tab is an empty tab. A
 switch picks the one open tab whose title or address holds the words the
 owner said, leaving out filler such as "the" or "tab" and the parts every
 address shares such as "www" or "com", so "wikipedia.com" names a tab on
-en.wikipedia.org, and shows the tab switcher for the owner to pick where several
-do. The tab list is the tab switcher. A history move is the shown tab's own
-Back, Forward, Reload or Stop. Closing closes the tab shown, or the one tab
+en.wikipedia.org, and otherwise shows the tab switcher, so the owner picks
+where several do and sees the open tabs where none does. The tab list is
+the tab switcher. A history move is the shown tab's own Back, Forward,
+Reload or Stop. Closing closes the tab shown, or the one tab
 the words name.
 
 A control the agent offered as asked by the owner's own words runs at once
 only while a page the whole message asked for would (previous rule), so
 "Ask before Alpha acts" keeps each for its card; closing a tab always waits
 for the owner's approval on its card. A control the Browser cannot carry
-out, because no tab matches, eight tabs are open, or the tab has no page to
-go back to, is refused: nothing changes and nothing is reported as done.
+out, because eight tabs are open or the tab has no page to go back to, is
+refused: nothing changes and nothing is reported as done. A switch no open
+tab matches changes no tab either: it shows the open tabs, never another
+page.
 
 ```quint
 type AgentControl = AgentSearch | AgentNewTab | AgentSwitch | AgentClose | AgentTabList | AgentHistory
 type TabMatch = NoTabMatches | OneTabMatches | SeveralTabsMatch
-type Switched = SwitchRefused | TabPicked | SwitcherShown
+type Switched = TabPicked | SwitcherShown
 pure val agentControlCapabilities: List[str] =
   List("browser.search.v1", "browser.tabs.v1", "browser.tabs.show.v1", "browser.history.v1", "browser.open-new-tab.v1")
 pure def controlRunsAtOnce(control: AgentControl, askedAsTyped: bool, asksFirst: bool): bool =
   control != AgentClose and askedAsTyped and not(asksFirst)
 pure def switched(found: TabMatch): Switched =
-  if (found == OneTabMatches) TabPicked else if (found == SeveralTabsMatch) SwitcherShown else SwitchRefused
+  if (found == OneTabMatches) TabPicked else SwitcherShown
 pure def lawClosingATabAlwaysWaitsForTheOwner(askedAsTyped: bool, asksFirst: bool): bool =
   not(controlRunsAtOnce(AgentClose, askedAsTyped, asksFirst))
 pure def lawAskingFirstKeepsEveryControlForTheOwner(control: AgentControl, askedAsTyped: bool): bool =

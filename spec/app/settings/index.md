@@ -176,6 +176,10 @@ This replaces App permissions with the same Notifications settings found in
 General. Back returns to Privacy at the row the owner left there. A notice
 or Ask Alpha opening Notifications still goes back to General.
 
+While the standalone phone shows App permissions, Ask Alpha can describe
+its fixed title. The permission reports and Android shortcuts stay in
+Settings. The description ends during an Android handoff or access review.
+
 ```quint
 pure def canOpenPrivacyNotifications(s: Settings): bool =
   s.page == Permissions and admitted(s, PrivacyNotifications)
@@ -198,16 +202,17 @@ open the first page, General, Display, Sound, Notifications, Battery, Privacy, P
 the Inbox and Calendar pages, or About. Account, Billing, AI and Google
 open the corresponding tab owned by the account area. From Android's Ask
 Alpha overlay, Settings acknowledges the exact tab it opened before the
-handoff is reported as successful. The developer pages, the Phone page,
-Network, Carrier & SIM setup, Passwords, Agent activity and the licences
-are never opened this way. At the owner's request, Ask Alpha can change
+handoff is reported as successful. Ask Alpha may also open Agent activity,
+only as the owner's chats, with the [conversations](../assistant/chats.md)
+listed. The developer pages, the Phone page, Network, Carrier & SIM setup,
+Passwords and the licences are never opened this way. At the owner's request, Ask Alpha can change
 [the appearance or text size](./preferences.md) and [Android's media,
 ring or alarm volume](./facts.md). The owner chooses the other preferences.
 
 ```quint
 pure def addressable(page: Page): bool =
   page == Top or page == General or page == Display or page == Sound or page == Notifications or page == Battery
-    or page == Privacy or page == Permissions or page == InboxApp or page == CalendarApp or page == About
+    or page == Privacy or page == Permissions or page == InboxApp or page == CalendarApp or page == About or page == Activity
 
 pure def canOpenSection(s: Settings, page: Page): bool = addressable(page)
 
@@ -222,6 +227,22 @@ pure val focusedValues = Set(-1, 0, 2)
 pure def canFocus(s: Settings, focused: int): bool = focused >= 0
 
 pure def focus(s: Settings, focused: int): Settings = { ...s, places: refocused(s.places, focused) }
+```
+
+### Ask Alpha's check for updates opens General with its place on the update rows
+
+General draws the update rows below its other rows, out of view on a
+phone. Opening General for Ask Alpha's check for updates
+([Updates](../update/index.md), "Check for updates checks at once, takes
+over a check Alpha started on its own, and waits during an install or its
+own check") then puts the place on them, as the owner's own focus there
+would, so the rows and the check's answer show without scrolling.
+
+```quint
+pure val updatesRow = 15
+
+pure def lawTheUpdateRowsArePlacedOnGeneral(s: Settings): bool =
+  row(focus(openSection(s, General), updatesRow), General) == updatesRow
 ```
 
 ### Back shows the parent and forgets the page it closed

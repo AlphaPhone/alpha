@@ -1,19 +1,15 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports -- ConversationRecord is the schema `schema Created` decodes with, a value the projection ESLint reads does not show
 import { ConversationRecord, TurnController, createRuntimeJsonClient, defineRoutes } from "@elizaos/agent"
-import type { LocalRoute } from "@elizaos/agent-host"
-import { AgentRuntime, canActionRun } from "@elizaos/core"
 import { describe, expect, it } from "@effect/vitest"
 import { CleanupReceipt } from "@elizaos/plugin-notes-client"
-import { telegramAccountRoot, type ChatPage, type MessagePage, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client"
-import { vi } from "vitest"
-import { withTelegramActions } from "../src/plugins/telegram.vibe"
-import { type RecordedRequest, type Reply, packagedWorkflowWorker, said, startSlackProvider } from "@repo/eliza-harness"
+import { verifyWorkerArtifact } from "@elizaos/plugin-workflow-worker"
+import { type RecordedRequest, type Reply, consentToSlack, packagedWorkflowWorker, said, slackNetwork, startSlackProvider } from "@repo/eliza-harness"
 import {
   calendarEdits, configurationExit, coreActions, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
   serviceAvailable, pageBodyLimits, viewsAdmitted, workerAdmitted,
 } from "../gen/agent.effect.vibe"
-import { type Running, call, consentToSlack, hostFile, launchFor, listed, manifest, pinnedWorker, policy, ready, slackNetwork, socketBridge, startInboxBroker, startPhoneAgent, startRun, taskStorageKey } from "./phone.ts"
+import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, ready, socketBridge, startInboxBroker, startPhoneAgent, startRun, taskStorageKey } from "./phone.ts"
 
 type Run = Awaited<ReturnType<typeof startRun>>
 
@@ -115,7 +111,7 @@ describe("Build the pack only from the pinned eliza", () => {
   // spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
   // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
-  it("Build the pack only from the pinned eliza", () => {
+  it("Build the pack only from the pinned eliza", async () => {
     const built = manifest()
     const registered = built.actions.map(({ name }) => name)
     const { actions, plugins } = policy()
@@ -152,7 +148,8 @@ describe("Build the pack only from the pinned eliza", () => {
     ])
     expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
     expect(plugins.product).toBe(productPluginName)
-    expect(registered).toEqual(expect.arrayContaining(["TELEGRAM_MESSAGES_TODAY", "TELEGRAM_READ_DAY"]))
+    expect(registered).toContain("TELEGRAM_READ_DAY")
+    expect(registered).not.toContain("TELEGRAM_MESSAGES_TODAY")
     expect(entryCarried(built.packages.map(({ name }) => name))).toBe(true)
     expect(built.packages.filter(({ name }) => name.startsWith("@repo/") || name.startsWith("@alphacompute/") || name === productPluginName).map(({ name }) => name).sort())
       .toEqual(["@repo/agent-pack-entry", productPluginName].sort())
@@ -174,10 +171,14 @@ describe("Build the pack only from the pinned eliza", () => {
       ["battery", "/settings/battery"],
       ["privacy", "/settings/privacy"],
       ["permissions", "/settings/permissions"],
+      ["chats", "/settings/chats"],
     ])
     expect(coreActions.every((name) => actions.allowed.includes(name))).toBe(true)
     expect(Object.values(actions.refused).every((reason) => reason.trim() !== "")).toBe(true)
-    expect(workerAdmitted(packagedWorkflowWorker().sha256, built.workflowWorkerSha256 ?? "")).toBe(true)
+    const worker = packagedWorkflowWorker()
+    const closure = await runPromise(verifyWorkerArtifact(worker.runtimeDir))
+    expect(workerAdmitted(worker.sha256, built.workflowWorkerSha256 ?? "")).toBe(true)
+    expect(closure.manifest.files[worker.executable]).toBe(worker.sha256)
     const admitted = (target: string) => gate.admit({ method: "GET", target, streamed: false, body: undefined }).tag === "Admitted"
     expect([
       "/api/notifications?nativeTransport=true",
@@ -329,7 +330,7 @@ describe("Run Alpha's agent on the phone", () => {
       expect(keptReminders.body).toContain("Buy heron seed")
     })
     const refused = try Effect.try(() => run.place("refused"))
-    const worker = { workflowWorker: { ...(try promise(() => pinnedWorker())), sha256: "0".repeat(64) } }
+    const worker = { workflowWorker: { ...(try Effect.try(() => pinnedWorker())), sha256: "0".repeat(64) } }
     const launch = try promise(() => launchFor(run.cloud, run.key, refused, worker))
     const code = try promise(() => startPhoneAgent(launch, refused, run.cloud, run.key).exited)
     try Effect.try(() => expect(code).toBe(configurationExit))
@@ -355,7 +356,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const agent = try acquireRelease(
       promise(async () => {
         const launch = await launchFor(run.cloud, run.key, phone, {
-          workflowWorker: await pinnedWorker(), character: { name: "Alpha", system, bio: [] }, timeZone: "UTC",
+          workflowWorker: pinnedWorker(), character: { name: "Alpha", system, bio: [] }, timeZone: "UTC",
         })
         const running = startPhoneAgent(launch, phone, run.cloud, run.key, taskStorageKey(), { preload: slackNetwork(slack.origin) })
         await ready(running)
@@ -581,177 +582,6 @@ describe("Give the plugins the phone's device services, and say plainly which it
   }), 300_000)
 })
 
-it('Find who sent Telegram messages today after replying and in archived chats (spec/agent/index.md, "Ask Alpha reports Telegram senders from the current local day and says when the read is partial")', async () => {
-  const now = Date.parse("2026-11-02T02:01:00Z")
-  vi.setSystemTime(now)
-  try {
-    const message = (id: number, chat: string, date: string, out: boolean, fromName: string): TelegramMessage => ({
-      id, chat, date: Date.parse(date) / 1_000, out, from: out ? "user:1" : chat, fromName,
-      text: "Private message text", mentioned: false, reactions: [],
-    })
-    const chat = (lastMessage: TelegramMessage, title: string, archived = false): TelegramChat => ({
-      chat: lastMessage.chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived,
-      muteUntil: 0, canPost: true, readInboxMaxId: lastMessage.id, lastMessage,
-    })
-    const sentByOwner = message(3, "user:2", "2026-11-02T01:00:00Z", true, "Alpha Owner")
-    const todayFromShaw = message(2, "user:2", "2026-11-01T04:00:00Z", false, "Shaw")
-    const previousDay = message(1, "user:4", "2026-11-01T03:59:59Z", false, "Yesterday")
-    const archivedMessage = message(4, "user:5", "2026-11-01T15:00:00Z", false, "Mina")
-    const loginCode = message(5, "user:777000", "2026-11-01T15:00:00Z", false, "Telegram Login")
-    let configured = true
-    const status = (revision: number, stage: Status["auth"]["stage"] = "Authenticated"): Status => ({
-      configured, now: now / 1_000, user: { id: 1, firstName: "Alpha Owner" },
-      auth: { stage, work: "Idle", ticket: 1, account: 1, credentialRev: revision, floodUntil: 0, resendAt: 0, qrExpiresAt: 0, clock: 0, trouble: "Fine" },
-    })
-    const pageOf = (chats: TelegramChat[], cursor: string): ChatPage => ({
-      chats, cursor, folders: [], found: chats.length, unread: 0, mentions: 0, now: now / 1_000,
-    })
-    let reads = 0
-    let signedIn = true
-    let changed = false
-    let incomplete = false
-    const visited: string[] = []
-    const routes: LocalRoute[] = [
-      { method: "GET", path: `${telegramAccountRoot}/status`, handler: () => ({ status: 200, body: status(changed && reads++ > 0 ? 2 : 1, signedIn ? "Authenticated" : "SignedOut") }) },
-      { method: "GET", path: `${telegramAccountRoot}/chats`, handler: ({ query }) => {
-        const filter = query.get("filter")
-        visited.push(filter ?? "")
-        return { status: 200, body: filter === "archived"
-          ? pageOf([chat(archivedMessage, "Mina", true)], incomplete ? "more" : "")
-          : pageOf([chat(sentByOwner, "Shaw"), chat(loginCode, "Telegram Login"), chat(previousDay, "Yesterday")], "has older pages") }
-      } },
-      { method: "GET", path: `${telegramAccountRoot}/history`, handler: ({ query }) => {
-        visited.push(query.get("chat") ?? "")
-        const body: MessagePage = { messages: [sentByOwner, todayFromShaw], cursor: "", unread: 0, readUpTo: 3 }
-        return { status: 200, body }
-      } },
-    ]
-    const module = withTelegramActions({
-      name: "telegram", plugin: { name: "telegram", description: "Telegram connector", routes, actions: [
-        { name: "TELEGRAM_LIST_CHATS", description: "List Telegram chats", validate: async () => true, handler: async () => ({ success: true }) },
-      ] },
-    }, "America/New_York")
-    const action = module.plugin.actions?.find(({ name }) => name === "TELEGRAM_MESSAGES_TODAY")
-    if (action === undefined) throw new Error("The resident did not register the Telegram day action")
-    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
-    const turn = { entityId: runtime.agentId, roomId: runtime.agentId, content: { text: "Did anyone send me any messages on telegram today?" } }
-    const ask = () => action.handler(runtime, turn)
-    expect(action.contexts).toContain("general")
-    expect(canActionRun(action, { message: turn, activeContexts: ["general"], userRoles: ["OWNER"] })).toBe(false)
-    expect(await action.validate(runtime, turn)).toBe(true)
-    expect(await ask()).toEqual({
-      success: true, verifiedUserFacing: true,
-      text: "You received Telegram messages today from Mina and Shaw.",
-      userFacingText: "You received Telegram messages today from Mina and Shaw.",
-      data: { date: "2026-11-01", timeZone: "America/New_York", senders: ["Mina", "Shaw"], complete: true },
-    })
-    expect(visited.sort()).toEqual(["all", "archived", "user:2"])
-    incomplete = true
-    expect(await ask()).toMatchObject({ userFacingText: expect.stringContaining("I could only check part of your Telegram history."), data: { complete: false } })
-    changed = true
-    expect(await ask()).toEqual({ success: false, text: "Your Telegram account changed before I could finish checking. Try again.", userFacingText: "Your Telegram account changed before I could finish checking. Try again.", verifiedUserFacing: true })
-    signedIn = false
-    expect(await action.validate(runtime, turn)).toBe(true)
-    expect(await ask()).toMatchObject({ success: false, text: "Open Telegram on your phone and sign in, then ask again." })
-    configured = false
-    expect(await ask()).toMatchObject({ success: false, text: "Telegram sign-in is not available on this phone." })
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
-it('Find an exact Telegram username for a reviewed send and a two-way history read (spec/agent/index.md, "The agent may run the actions the old phone\'s agent ran plus Alpha\'s Clock, Reminders and Device Control actions and the owner\'s Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason")', async () => {
-  const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
-  const valid = async () => true
-  const handle = "shawmakesmagic"
-  const seen: unknown[] = []
-  const lookups: string[] = []
-  let signedIn = true
-  let configured = true
-  const routes: LocalRoute[] = [
-    { method: "GET", path: `${telegramAccountRoot}/status`, handler: () => ({
-      status: 200,
-      body: { configured, now: 0, auth: { stage: signedIn ? "Authenticated" : "SignedOut", work: "Idle", ticket: 0, account: 0, credentialRev: 0, floodUntil: 0, resendAt: 0, qrExpiresAt: 0, clock: 0, trouble: "Fine" } } satisfies Status,
-    }) },
-    { method: "GET", path: `${telegramAccountRoot}/resolve`, handler: ({ query }) => {
-      if (!signedIn) return { status: 409, body: { error: { code: "TELEGRAM_SIGNED_OUT", message: "The Telegram account is not signed in." } } }
-      const username = query.get("name") ?? ""
-      lookups.push(username)
-      if (username === "@projectteam") return { status: 404, body: {} }
-      if (username === "@shawmakesmagic") return { status: 200, body: { id: 2, firstName: "Shaw", username: handle } }
-      return { status: 200, body: { id: 9, firstName: "Similar name", username: "shawmakesmagician" } }
-    } },
-    { method: "GET", path: `${telegramAccountRoot}/chats`, handler: ({ query }) => {
-      const name = query.get("query")?.toLowerCase()
-      const group = name === "projectteam" && query.get("filter") === "archived"
-      const match: TelegramChat = {
-        chat: group ? "channel:7" : "user:9", title: group ? "Project team" : "Similar name", username: group ? "projectteam" : "shawmakesmagician",
-        kind: group ? "Supergroup" : "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: group,
-        muteUntil: 0, canPost: true, readInboxMaxId: 0,
-      }
-      const chats = name === "ambiguous" ? [{ ...match, title: "Ambiguous" }, { ...match, chat: "user:10", title: "Ambiguous" }] : [match]
-      return { status: 200, body: { chats, cursor: "", found: chats.length, folders: [], unread: 0, mentions: 0, now: 0 } }
-    } },
-  ]
-  const module = withTelegramActions({ name: "telegram", plugin: {
-    name: "telegram", description: "Telegram connector", routes,
-    actions: [
-      { name: "TELEGRAM_LIST_CHATS", description: "List chats", validate: valid, handler: async () => ({ success: true }) },
-      { name: "TELEGRAM_SEND_MESSAGE", description: "Propose a send", validate: valid, contexts: ["telegram"], roleGate: { minRole: "OWNER" },
-        handler: async (_runtime, _message, _state, options) => {
-          const params = options?.parameters
-          seen.push(params)
-          if (params && typeof params === "object" && "to" in params && (params.to === "user:2" || params.to === handle)) {
-            return { success: true, text: "The message is waiting for approval. Nothing has been sent." }
-          }
-          return { success: false, data: { refusal: "no-chat" } }
-        },
-      },
-      { name: "TELEGRAM_READ_MESSAGES", description: "Read the chat", validate: valid, contexts: ["telegram"], roleGate: { minRole: "OWNER" },
-        handler: async (_runtime, _message, _state, options) => {
-          const params = options?.parameters
-          seen.push(params)
-          return params && typeof params === "object" && "chat" in params && (params.chat === "user:2" || params.chat === "channel:7")
-            ? { success: true, data: { messages: [{ out: false, text: "Dinner at seven?" }, { out: true, text: "I’ll bring dessert." }] } }
-            : { success: false, data: { refusal: "no-chat" } }
-        },
-      },
-    ],
-  } })
-  const send = module.plugin.actions?.find(({ name }) => name === "TELEGRAM_SEND_MESSAGE")
-  const read = module.plugin.actions?.find(({ name }) => name === "TELEGRAM_READ_MESSAGES")
-  if (send === undefined || read === undefined) throw new Error("The Telegram account did not register its send and history actions")
-  const turn = (text: string) => ({ entityId: runtime.agentId, roomId: runtime.agentId, content: { text } })
-  const sendTurn = turn("Send a message to shawmakesmagic, titled “hello”")
-  expect({
-    ownerFromHome: canActionRun(send, { message: sendTurn, activeContexts: ["general"], userRoles: ["OWNER"] }),
-    ownerInTelegram: canActionRun(read, { message: sendTurn, activeContexts: ["telegram"], userRoles: ["OWNER"] }),
-    guestFromHome: canActionRun(read, { message: sendTurn, activeContexts: ["general"], userRoles: ["USER"] }),
-  }).toEqual({ ownerFromHome: true, ownerInTelegram: true, guestFromHome: false })
-  expect(await send.handler(runtime, sendTurn, undefined, { parameters: { to: handle, text: "hello" } }))
-    .toEqual({ success: true, text: "The message is waiting for approval. Nothing has been sent." })
-  expect(await send.handler(runtime, sendTurn, undefined, { parameters: { to: `@${handle}`, text: "hello" } })).toMatchObject({ success: true })
-  expect(await read.handler(runtime, turn("Summarize the telegram messages I’ve sent and received from shawmakesmagic"), undefined, { parameters: { chat: handle, limit: 30 } }))
-    .toEqual({ success: true, data: { messages: [{ out: false, text: "Dinner at seven?" }, { out: true, text: "I’ll bring dessert." }] } })
-  expect(await read.handler(runtime, turn("Summarize @projectteam"), undefined, { parameters: { chat: "@projectteam", limit: 30 } })).toMatchObject({ success: true })
-  expect(await send.handler(runtime, sendTurn, undefined, { parameters: { to: "@shawmakes", text: "hello" } }))
-    .toMatchObject({ success: false, userFacingText: "I couldn’t verify @shawmakes as an exact Telegram username." })
-  expect(await send.handler(runtime, sendTurn, undefined, { parameters: { to: "shawmakes", text: "hello" } }))
-    .toMatchObject({ success: false, userFacingText: "I couldn’t find an exact Telegram username or chat named shawmakes." })
-  expect(await send.handler(runtime, sendTurn, undefined, { parameters: { to: "Ambiguous", text: "hello" } }))
-    .toMatchObject({ success: false, data: { refusal: "several-chats" } })
-  signedIn = false
-  expect(await send.handler(runtime, sendTurn, undefined, { parameters: { to: `@${handle}`, text: "hello" } }))
-    .toMatchObject({ success: false, userFacingText: "Open Telegram on your phone and sign in, then ask again." })
-  configured = false
-  expect(await read.handler(runtime, sendTurn, undefined, { parameters: { chat: `@${handle}`, limit: 30 } }))
-    .toMatchObject({ success: false, userFacingText: "Telegram sign-in is not available on this phone." })
-  expect(seen).toEqual([
-    { to: "user:2", text: "hello" }, { to: "user:2", text: "hello" }, { chat: "user:2", limit: 30 }, { chat: "channel:7", limit: 30 },
-  ])
-  expect(lookups).toEqual(["@shawmakesmagic", "@shawmakesmagic", "@shawmakesmagic", "@projectteam", "@shawmakes", "@shawmakes", "@Ambiguous"])
-})
-
 it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agent/index.md, "Inbox reads today's incoming mail or important reply candidates through the connected account")`, () => scoped(effect {
   const zone = "America/New_York"
   const broker = try acquireRelease(promise(() => startInboxBroker(zone)), (started) => promise(() => started.stop()))
@@ -761,7 +591,7 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
   const agent = try acquireRelease(
     promise(async () => {
       const launch = await launchFor(run.cloud, run.key, state, {
-        character: { name: "Alpha", system, bio: [] }, workflowWorker: await pinnedWorker(), timeZone: zone,
+        character: { name: "Alpha", system, bio: [] }, workflowWorker: pinnedWorker(), timeZone: zone,
       })
       const running = startPhoneAgent(launch, state, run.cloud, run.key, taskStorageKey(), { environment: broker.environment })
       await ready(running)
@@ -812,7 +642,7 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     { prompt: "Create a new email to my contact Shaw Walters", input: { toContacts: ["Shaw Walters"] }, values: { mode: "local-compose", emailDraft: { version: 1, to: [], contacts: ["Shaw Walters"], subject: "", body: "" } } },
   ]
   for (const { prompt, input, values } of drafts) {
-    const prepared = try ask(prompt, inboxTool("INBOX_COMPOSE_EMAIL", input, "Call at once, never ask for missing details"), "Your draft is ready to review.", input.to === undefined)
+    const prepared = try ask(prompt, inboxTool("INBOX_COMPOSE_EMAIL", input, "Call at once with what was said"), "Your draft is ready to review.", input.to === undefined)
     if (prepared.kind !== "Replied") throw new InboxTurnRefused({ prompt, kind: prepared.kind })
     const receipt = prepared.reply.actionResults.find(({ action }) => action === "INBOX_COMPOSE_EMAIL")
     if (receipt === undefined) {

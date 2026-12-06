@@ -1,5 +1,7 @@
 package ai.alphacompute.ipc;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,6 +15,11 @@ import org.json.JSONObject;
 
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
+    public static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
+    private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
+    private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
+    private static final String NOTIFICATIONS_PATH = "/api/notifications";
+    private static final byte[] CONTROL_RESUME_BODY = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
     private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.settings");
@@ -112,6 +119,11 @@ public final class AlphaSuitePolicy {
         return packageName == null ? null : byPackage.get(packageName);
     }
 
+    public AppRule ruleForThinActivity(String packageName, String className) {
+        AppRule rule = ruleForPackage(packageName);
+        return rule != null && "app".equals(rule.surface()) && THIN_ACTIVITY.equals(className) ? rule : null;
+    }
+
     public AppRule ruleForView(String view) {
         return view == null ? null : byView.get(view);
     }
@@ -129,6 +141,26 @@ public final class AlphaSuitePolicy {
         AppRule rule = ruleForPackage(packageName);
         String normalized = normalizePath(rawPath);
         return rule != null && normalized != null && matchesPrefix(normalized, rule.agentRoutePrefixes());
+    }
+
+    public boolean isAgentUnaryRequestAllowed(
+        String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
+    ) {
+        String normalized = normalizePath(path);
+        if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalized)) {
+            return isKnownPackage(packageName)
+                && "POST".equals(method)
+                && CONTROL_LEASE_PATH.equals(path)
+                && !hasBodyDescriptor
+                && Arrays.equals(CONTROL_RESUME_BODY, inlineBody);
+        }
+        if (OVERLAY_PACKAGE.equals(packageName) && NOTIFICATIONS_PATH.equals(normalized)) {
+            return isKnownPackage(packageName)
+                && "GET".equals(method)
+                && !hasBodyDescriptor
+                && (inlineBody == null || inlineBody.length == 0);
+        }
+        return isAgentRouteAllowed(packageName, path);
     }
 
     /** Whether {@code packageName} may invoke the Alpha Cloud route {@code rawPath}. */
@@ -186,26 +218,93 @@ public final class AlphaSuitePolicy {
         return PRIV_PREFERENCE_WRITERS.contains(packageName);
     }
 
-    /** Validates and strips query/fragment from a request path, rejecting traversal or control characters anywhere in {@code rawPath}. */
+    /** Validates and strips query from a request path, rejecting traversal, fragments, encoded delimiters, or control characters anywhere in {@code rawPath}. */
     public static String normalizePath(String rawPath) {
         if (rawPath == null || rawPath.isEmpty() || rawPath.length() > 2048 || hasUnsafeChars(rawPath)) return null;
-        int cut = rawPath.length();
+        if (rawPath.indexOf('#') >= 0) return null;
         int query = rawPath.indexOf('?');
-        if (query >= 0 && query < cut) cut = query;
-        int hash = rawPath.indexOf('#');
-        if (hash >= 0 && hash < cut) cut = hash;
-        String path = rawPath.substring(0, cut);
-        if (!path.startsWith("/") || path.contains("\\") || path.contains("//")) {
-            return null;
+        String path = query >= 0 ? rawPath.substring(0, query) : rawPath;
+        if (!isSafeRawPath(path)) return null;
+        String decoded = path;
+        for (int pass = 0; pass < 3; pass++) {
+            String next = decodePathPercentPass(decoded, pass == 0);
+            if (next == null || !hasSafeSegments(next)) return null;
+            if (next.equals(decoded)) return path;
+            decoded = next;
         }
-        String lower = path.toLowerCase(Locale.ROOT);
-        if (lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")) {
-            return null;
+        return containsPercentHexPair(decoded) ? null : path;
+    }
+
+    private static boolean isSafeRawPath(String path) {
+        if (!path.startsWith("/") || path.contains("\\") || path.contains("//") || path.indexOf(';') >= 0) {
+            return false;
+        }
+        for (int index = 0; index < path.length(); index++) {
+            char ch = path.charAt(index);
+            if (ch <= 0x20 || ch == 0x7f) return false;
+        }
+        return hasSafeSegments(path);
+    }
+
+    private static boolean hasSafeSegments(String path) {
+        if (path.contains("\\") || path.contains("//") || path.indexOf(';') >= 0
+            || path.indexOf('?') >= 0 || path.indexOf('#') >= 0) {
+            return false;
         }
         for (String segment : path.split("/")) {
-            if (".".equals(segment) || "..".equals(segment)) return null;
+            if (".".equals(segment) || "..".equals(segment)) return false;
         }
-        return path;
+        return true;
+    }
+
+    private static String decodePathPercentPass(String input, boolean strictSyntax) {
+        int len = input.length();
+        StringBuilder out = null;
+        for (int index = 0; index < len; index++) {
+            char ch = input.charAt(index);
+            if (ch != '%') {
+                if (out != null) out.append(ch);
+                continue;
+            }
+            int hi = index + 1 < len ? hexDigit(input.charAt(index + 1)) : -1;
+            int lo = index + 2 < len ? hexDigit(input.charAt(index + 2)) : -1;
+            if (hi < 0 || lo < 0) {
+                if (strictSyntax) return null;
+                if (out != null) out.append(ch);
+                continue;
+            }
+            int decodedByte = (hi << 4) | lo;
+            if (decodedByte < 0x20 || decodedByte == 0x7f
+                || decodedByte == '/' || decodedByte == '\\'
+                || decodedByte == '?' || decodedByte == '#' || decodedByte == ';') {
+                return null;
+            }
+            if (out == null) {
+                out = new StringBuilder(len);
+                out.append(input, 0, index);
+            }
+            out.append((char) decodedByte);
+            index += 2;
+        }
+        return out == null ? input : out.toString();
+    }
+
+    private static boolean containsPercentHexPair(String value) {
+        for (int index = 0; index + 2 < value.length(); index++) {
+            if (value.charAt(index) == '%'
+                && hexDigit(value.charAt(index + 1)) >= 0
+                && hexDigit(value.charAt(index + 2)) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int hexDigit(char ch) {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
     }
 
     private static boolean matchesPrefix(String normalizedPath, Set<String> prefixes) {
@@ -292,6 +391,18 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/auth/me", "/api/approvals", "/api/notifications", "/api/conversations", "/api/agents", "/api/turns/", "/api/lifeops/calendar", "/api/alpha/local-llm", "/api/views/", "/api/client-devices/"),
             Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
             Set.of(), false);
+        put(rules, "native_assistant", null, "native", "ai.alphacompute.native.assistant",
+            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+        put(rules, "native_phone", null, "native", "ai.alphacompute.native.phone",
+            Set.of("/api/health", "/api/status", "/api/views/phone/lookup"), Set.of(), Set.of(), false);
+        put(rules, "native_messages", null, "native", "ai.alphacompute.native.messages",
+            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+        put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
+            Set.of("/api/health", "/api/status", "/api/notes/ask"), Set.of(), Set.of(), false);
+        put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
+            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+        put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
+            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         return new AlphaSuitePolicy(rules);
     }
 

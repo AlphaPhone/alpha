@@ -1,9 +1,14 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
-import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,115 +35,76 @@ data class AssistantThread(
 )
 
 data class AssistantUiState(
-    val threads: List<AssistantThread> = defaultAssistantThreads(),
-    val activeThreadId: String = "thread-today",
+    val threads: List<AssistantThread> = emptyList(),
+    val activeThreadId: String = "",
     val composerText: String = "",
     val isSending: Boolean = false,
     val isVoiceSheetOpen: Boolean = false,
     val voiceMode: VoiceCaptureMode = VoiceCaptureMode.IDLE,
     val voiceTranscript: String = "",
     val isRuntimeSheetOpen: Boolean = false,
+    val lastError: String? = null,
+    val retryablePrompt: String? = null,
 ) {
-    val activeThread: AssistantThread
-        get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.first()
+    val activeThread: AssistantThread?
+        get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 }
 
-fun defaultAssistantThreads(): List<AssistantThread> = listOf(
-    AssistantThread(
-        id = "thread-today",
-        title = "Design sync & shipment",
-        updatedLabel = "2:14 PM",
-        turns = listOf(
-            AssistantTurn(
-                id = "t1",
-                author = TurnAuthor.USER,
-                text = "Move my 3pm design sync with Maya to 4:30 and text her the update.",
-                timestampLabel = "2:12 PM",
-            ),
-            AssistantTurn(
-                id = "t2",
-                author = TurnAuthor.ASSISTANT,
-                text = "Moved Design Sync to 4:30 PM and sent Maya a message with the new time.",
-                timestampLabel = "2:12 PM",
-                receipts = listOf(
-                    ToolCallReceipt(
-                        id = "r-cal-1",
-                        category = ToolReceiptCategory.CALENDAR,
-                        title = "Calendar · Event updated",
-                        summary = "Design Sync · Today, 4:30 - 5:00 PM",
-                        executionTier = "AppFunctions",
-                        verified = true,
-                    ),
-                    ToolCallReceipt(
-                        id = "r-msg-1",
-                        category = ToolReceiptCategory.MESSAGES,
-                        title = "Messages · Sent to Maya Lin",
-                        summary = "Moved our design sync to 4:30 PM today.",
-                        executionTier = "Direct OS",
-                        verified = true,
-                    ),
-                ),
-            ),
-            AssistantTurn(
-                id = "t3",
-                author = TurnAuthor.USER,
-                text = "Check if my Keychron order shipped yet.",
-                timestampLabel = "2:14 PM",
-            ),
-            AssistantTurn(
-                id = "t4",
-                author = TurnAuthor.ASSISTANT,
-                text = "Order #KC-4821 left the warehouse via UPS Ground and is scheduled to arrive Thursday by 2:00 PM.",
-                timestampLabel = "2:14 PM",
-                receipts = listOf(
-                    ToolCallReceipt(
-                        id = "r-pu-1",
-                        category = ToolReceiptCategory.PHONE_USE,
-                        title = "Phone Use · VirtualDisplay",
-                        summary = "Shop #KC-4821 · In transit, ETA Thu 2:00 PM",
-                        executionTier = "VirtualDisplay",
-                        verified = true,
-                    ),
-                ),
-            ),
-        ),
-    ),
-    AssistantThread(
-        id = "thread-morning",
-        title = "Voicemail & clinic callback",
-        updatedLabel = "10:05 AM",
-        turns = listOf(
-            AssistantTurn(
-                id = "m1",
-                author = TurnAuthor.USER,
-                text = "Summarize the voicemail from Dr. Priya Nair.",
-                timestampLabel = "10:05 AM",
-            ),
-            AssistantTurn(
-                id = "m2",
-                author = TurnAuthor.ASSISTANT,
-                text = "Your lab results are back. Call the front desk before 5:00 PM today to confirm your preferred pharmacy.",
-                timestampLabel = "10:05 AM",
-                receipts = listOf(
-                    ToolCallReceipt(
-                        id = "r-call-1",
-                        category = ToolReceiptCategory.CONTACTS,
-                        title = "Phone · Voicemail transcript",
-                        summary = "Dr. Priya Nair · 0:38 on-device transcription",
-                        executionTier = "Direct OS",
-                        verified = true,
-                    ),
-                ),
-            ),
-        ),
-    ),
-)
+object AssistantShareIntentParser {
+    fun extractDraft(
+        action: String?,
+        mimeType: String?,
+        subject: String?,
+        text: String?,
+        streamUris: List<String>,
+        explicitPrompt: String? = null,
+    ): String? {
+        if (action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE") {
+            val cleanSubject = subject?.trim().orEmpty()
+            val cleanText = text?.trim().orEmpty()
+            val cleanStreams = streamUris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleanSubject.isEmpty() && cleanText.isEmpty() && cleanStreams.isEmpty()) {
+                return null
+            }
+            val combinedText = when {
+                cleanSubject.isNotEmpty() && cleanText.isNotEmpty() && !cleanText.startsWith(cleanSubject) ->
+                    "$cleanSubject\n$cleanText"
+                cleanText.isNotEmpty() -> cleanText
+                else -> cleanSubject
+            }
+            val isImage = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty().startsWith("image/")
+            val streamSummary = when {
+                cleanStreams.isEmpty() -> ""
+                cleanStreams.size == 1 -> {
+                    val label = extractUriName(cleanStreams.first())
+                    if (isImage) "Shared image: $label" else "Shared item: $label"
+                }
+                else -> {
+                    val noun = if (isImage) "images" else "items"
+                    "Shared ${cleanStreams.size} $noun"
+                }
+            }
+            return when {
+                combinedText.isNotEmpty() && streamSummary.isNotEmpty() -> "$combinedText\n$streamSummary"
+                combinedText.isNotEmpty() -> combinedText
+                else -> streamSummary
+            }
+        }
+        return explicitPrompt?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractUriName(rawUri: String): String {
+        val stripped = rawUri.substringBefore('?').substringBefore('#').trimEnd('/')
+        val segment = stripped.substringAfterLast('/').trim()
+        return segment.ifEmpty { rawUri }
+    }
+}
 
 class AssistantStore(
     private val transport: AlphaAgentTransport,
     private val persistence: AssistantPersistence = InMemoryAssistantPersistence(),
     private val voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
-    initialThreads: List<AssistantThread> = defaultAssistantThreads(),
+    initialThreads: List<AssistantThread> = emptyList(),
 ) {
     private val _uiState: MutableStateFlow<AssistantUiState>
     val uiState: StateFlow<AssistantUiState>
@@ -148,17 +114,11 @@ class AssistantStore(
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     init {
-        val loaded = if (!persistence.isSeeded()) {
-            persistence.saveSeedThreads(initialThreads, epochClock)
-            persistence.markSeeded()
-            persistence.loadThreads()
-        } else {
-            persistence.loadThreads()
-        }.ifEmpty { initialThreads }
+        val loaded = persistence.loadThreads().ifEmpty { initialThreads }
         _uiState = MutableStateFlow(
             AssistantUiState(
                 threads = loaded,
-                activeThreadId = loaded.first().id,
+                activeThreadId = loaded.firstOrNull()?.id.orEmpty(),
             ),
         )
         uiState = _uiState.asStateFlow()
@@ -168,9 +128,21 @@ class AssistantStore(
         _uiState.update { it.copy(composerText = text) }
     }
 
+    fun applySharedDraft(draft: String) {
+        val clean = draft.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(composerText = clean) }
+    }
+
     fun selectThread(threadId: String) {
         if (_uiState.value.threads.any { it.id == threadId }) {
-            _uiState.update { it.copy(activeThreadId = threadId) }
+            _uiState.update {
+                it.copy(
+                    activeThreadId = threadId,
+                    lastError = null,
+                    retryablePrompt = null,
+                )
+            }
         }
     }
 
@@ -189,6 +161,8 @@ class AssistantStore(
                 threads = listOf(fresh) + state.threads,
                 activeThreadId = newId,
                 composerText = "",
+                lastError = null,
+                retryablePrompt = null,
             )
         }
     }
@@ -239,46 +213,104 @@ class AssistantStore(
         if (prompt.isEmpty() || _uiState.value.isSending) return
 
         voiceBridge.endCapture()
-        val currentThread = _uiState.value.activeThread
-        val threadId = currentThread.id
-        epochClock += 1L
-        val userSeq = currentThread.turns.size
-        val userTurn = AssistantTurn(
-            id = "u-${epochClock}-${++turnCounter}",
-            author = TurnAuthor.USER,
-            text = prompt,
-            timestampLabel = "Now",
-        )
-        val updatedTitle = if (currentThread.turns.isEmpty()) prompt.take(32) else currentThread.title
-        persistence.saveThreadHeader(
-            currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
-            epochClock,
-        )
-        persistence.appendTurn(threadId, userTurn, userSeq)
-
-        _uiState.update { state ->
-            val updatedThreads = state.threads.map { thread ->
-                if (thread.id == threadId) {
-                    thread.copy(
-                        title = updatedTitle,
-                        updatedLabel = "Now",
-                        turns = thread.turns + userTurn,
-                    )
-                } else {
-                    thread
-                }
-            }
-            state.copy(
-                threads = updatedThreads,
-                composerText = if (explicitPrompt == null) "" else state.composerText,
-                isSending = true,
-                isVoiceSheetOpen = false,
-                voiceMode = VoiceCaptureMode.IDLE,
-                voiceTranscript = "",
+        val existingThread = _uiState.value.activeThread
+        val currentThread = if (existingThread != null) {
+            existingThread
+        } else {
+            epochClock += 1L
+            val createdId = "thread-${epochClock}-${++threadCounter}"
+            val created = AssistantThread(
+                id = createdId,
+                title = prompt.take(32),
+                updatedLabel = "Now",
+                turns = emptyList(),
             )
+            persistence.saveThreadHeader(created, epochClock)
+            _uiState.update { state ->
+                state.copy(
+                    threads = listOf(created) + state.threads,
+                    activeThreadId = createdId,
+                )
+            }
+            created
         }
 
-        val reply = transport.sendAssistantPrompt(prompt = prompt, threadId = threadId)
+        val threadId = currentThread.id
+        val isRetryOfLastUserTurn = _uiState.value.retryablePrompt == prompt &&
+            currentThread.turns.lastOrNull()?.let { it.author == TurnAuthor.USER && it.text == prompt } == true
+        val updatedTitle = if (currentThread.turns.isEmpty()) prompt.take(32) else currentThread.title
+        val assistantSeq: Int
+
+        if (isRetryOfLastUserTurn) {
+            assistantSeq = currentThread.turns.size
+            _uiState.update { state ->
+                state.copy(
+                    isSending = true,
+                    isVoiceSheetOpen = false,
+                    voiceMode = VoiceCaptureMode.IDLE,
+                    voiceTranscript = "",
+                    lastError = null,
+                    retryablePrompt = null,
+                )
+            }
+        } else {
+            epochClock += 1L
+            val userSeq = currentThread.turns.size
+            assistantSeq = userSeq + 1
+            val userTurn = AssistantTurn(
+                id = "u-${epochClock}-${++turnCounter}",
+                author = TurnAuthor.USER,
+                text = prompt,
+                timestampLabel = "Now",
+            )
+            persistence.saveThreadHeader(
+                currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
+                epochClock,
+            )
+            persistence.appendTurn(threadId, userTurn, userSeq)
+
+            _uiState.update { state ->
+                val updatedThreads = state.threads.map { thread ->
+                    if (thread.id == threadId) {
+                        thread.copy(
+                            title = updatedTitle,
+                            updatedLabel = "Now",
+                            turns = thread.turns + userTurn,
+                        )
+                    } else {
+                        thread
+                    }
+                }
+                state.copy(
+                    threads = updatedThreads,
+                    composerText = if (explicitPrompt == null) "" else state.composerText,
+                    isSending = true,
+                    isVoiceSheetOpen = false,
+                    voiceMode = VoiceCaptureMode.IDLE,
+                    voiceTranscript = "",
+                    lastError = null,
+                    retryablePrompt = null,
+                )
+            }
+        }
+
+        val reply = try {
+            transport.sendAssistantPrompt(prompt = prompt, threadId = threadId)
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isSending = false) }
+            throw e
+        } catch (t: Throwable) {
+            val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
+            _uiState.update {
+                it.copy(
+                    isSending = false,
+                    lastError = message,
+                    retryablePrompt = prompt,
+                )
+            }
+            return
+        }
+
         epochClock += 1L
         val assistantTurn = AssistantTurn(
             id = "a-${epochClock}-${++turnCounter}",
@@ -291,7 +323,7 @@ class AssistantStore(
             currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
             epochClock,
         )
-        persistence.appendTurn(threadId, assistantTurn, userSeq + 1)
+        persistence.appendTurn(threadId, assistantTurn, assistantSeq)
 
         _uiState.update { state ->
             val updatedThreads = state.threads.map { thread ->
@@ -307,6 +339,8 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 isSending = false,
+                lastError = null,
+                retryablePrompt = null,
             )
         }
     }
@@ -317,5 +351,72 @@ class AssistantStore(
 
     fun currentModelLabel(): String {
         return transport.connectionState.value.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    }
+}
+
+object AssistantContextBuilder {
+    fun fromState(state: AssistantUiState): ForegroundContextSnapshot {
+        val thread = state.activeThread
+        val screen = if (state.isVoiceSheetOpen) "voice" else if (thread != null) "chat" else "home"
+        return if (thread != null) {
+            ForegroundContextSnapshot(
+                view = "assistant",
+                route = "/assistant/thread/${thread.id}",
+                screen = screen,
+                focusedEntityId = thread.id,
+                summary = "Active conversation (${thread.turns.size} turns)",
+                sensitive = false,
+                metadata = mapOf(
+                    "turnCount" to thread.turns.size.toString(),
+                    "sending" to state.isSending.toString(),
+                    "voiceOpen" to state.isVoiceSheetOpen.toString(),
+                ),
+            )
+        } else {
+            ForegroundContextSnapshot(
+                view = "assistant",
+                route = "/assistant",
+                screen = screen,
+                summary = "Alpha Assistant",
+                sensitive = false,
+                metadata = mapOf(
+                    "threadCount" to state.threads.size.toString(),
+                    "sending" to state.isSending.toString(),
+                    "voiceOpen" to state.isVoiceSheetOpen.toString(),
+                ),
+            )
+        }
+    }
+}
+
+object AssistantAgentOpenHandler {
+    fun apply(store: AssistantStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "assistant")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        val explicitThreadId = when {
+            first == "thread" -> target.secondSegment()
+            else -> target.queryOrPayload("threadId", "id")
+        }
+        when {
+            first == "new" -> store.startNewThread()
+            !explicitThreadId.isNullOrBlank() -> {
+                val exists = store.uiState.value.threads.any { it.id == explicitThreadId }
+                if (!exists) {
+                    verified.reply(false, null, "NotFound")
+                    return false
+                }
+                store.selectThread(explicitThreadId)
+            }
+        }
+        val prompt = target.queryOrPayload("prompt", "draft", "text")
+        if (!prompt.isNullOrBlank()) {
+            store.applySharedDraft(prompt)
+        }
+        verified.reply(true, """{"view":"assistant"}""", null)
+        return true
     }
 }

@@ -13,12 +13,12 @@ import {
   type PendingReviewSummary,
 } from "../src/assistant/pending-reviews.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
-import { CalendarReviews } from "../src/calendar/reviews.vibe";
-import { SlackDesk } from "../src/slack/desk.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { closeAll, drawn, later, only, type open, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, only, type open, press, underAct, until } from "./alpha.tsx";
+import { agentRequest } from "./fakes/calendar.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
+import { agentAsks } from "./fakes/wallet.ts";
 import { openAssistant, reviewProposal, speak, startVoice } from "./review-support.tsx";
 
 underAct();
@@ -279,98 +279,92 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     expect(world.telephony.sent).toEqual([{ operationId: "multi-sms", recipients: ["+14155550199"], body: "See you soon." }]);
   });
 
-  it("raises Bar -> Sheet for Calendar, Telegram, and Slack proposals and strictly excludes Wallet transfers", async () => {
+  it('raises Bar -> Sheet for Calendar, Telegram, and Slack proposals and strictly excludes Wallet transfers (spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/voice/index.md, "A reply that needs the owner\'s review in chat keeps voice listening with the microphone open")', async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.wallet.custody = "ready";
+    agentAsks(world.wallet, {
+      family: "evm", asset: "native", symbol: "ETH", recipient: "0x8617E340B3D01FA5F11F306F4090FD50E238070D", amount: "1",
+    });
     const { alpha, area } = await bootCompactTalk(world);
 
-    const calendarAsks = (await alpha.runtime.runPromise(CalendarReviews)).asked;
-    calendarAsks.show("ChangeUnderWay", "cal-req-1");
     await speakAndAwaitReview(
       world,
       alpha,
       area,
       "Ready to add Dentist to your calendar.",
-      () => [{ action: "CALENDAR", data: { subaction: "create_event", approvalRequestId: "cal-req-1" } }],
+      () => {
+        world.calendar.approvals.push(agentRequest("cal-req-1", {
+          action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+          fields: {
+            title: "Dentist", description: "", location: "", isAllDay: false, timeZone: "UTC",
+            startAt: "1970-01-02T14:00:00Z", endAt: "1970-01-02T14:30:00Z",
+          },
+        }));
+        return [{ action: "CALENDAR", data: { subaction: "create_event", approvalRequestId: "cal-req-1" } }];
+      },
       "Add Dentist tomorrow at 2pm.",
       1,
     );
-    calendarAsks.show("NothingToShow", "");
+    await vi.waitFor(() => expect(document.querySelector("section[aria-label='Calendar change']")?.textContent).toContain("Dentist"));
+    await press("Decline");
     await until(alpha, area, Voice.Machine, (s) => !s.reviewPending);
+    await vi.waitFor(() => expect(world.calendar.writes).toEqual(["reject cal-req-1"]));
 
     await lowerToBar(alpha);
 
-    const telegramDesk = await alpha.runtime.runPromise(TelegramDesk);
-    const approveTg = vi.spyOn(telegramDesk, "approve").mockImplementation(() => Effect.sync(() => {
-      telegramDesk.shown.set({ ...telegramDesk.shown.get(), proposal: undefined, decided: "Delivered" });
-    }));
-    vi.spyOn(telegramDesk, "look").mockImplementation(() => Effect.sync(() => {
-      telegramDesk.shown.set({
-        ...telegramDesk.shown.get(),
-        proposal: { id: 77, chat: "user:100", title: "Alex", text: "On my way", revision: 1 },
-      });
-    }));
-
+    const telegram = await alpha.runtime.runPromise(TelegramDesk);
+    await drawn(() => alpha.runtime.runPromise(telegram.step({ kind: "phone", phone: "+14155550100" })));
+    await drawn(() => alpha.runtime.runPromise(telegram.step({ kind: "code", code: world.telegram.code })));
+    const proposal = { id: 77, chat: "user:100", title: "Alex", text: "On my way", revision: 1 };
     await speakAndAwaitReview(
       world,
       alpha,
       area,
       "Prepared Telegram message to Alex.",
-      () => [{
-        action: "TELEGRAM_SEND_MESSAGE",
-        data: { proposal: { id: 77, chat: "user:100", title: "Alex", text: "On my way", revision: 1 } },
-      }],
+      () => {
+        world.telegram.proposal = proposal;
+        return [{ action: "TELEGRAM_SEND_MESSAGE", data: { proposal } }];
+      },
       "Telegram Alex that I am on my way.",
       2,
     );
 
+    expect(world.telegram.sent).toEqual([]);
     world.ask.nextReplyChunks = ["Sent on Telegram."];
     world.ask.nextActions = () => [decide("telegram:77", "approve")];
     await drawn(() => speak(world, "Yes, send it."));
     await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && !s.reviewPending && s.phase === "Listening");
-    expect(approveTg).toHaveBeenCalledTimes(1);
+    expect(world.telegram.sent).toEqual([{ chat: "user:100", text: "On my way", key: "proposal:77:1" }]);
     expect(pendingReviewsOf(world)).toEqual([
       expect.objectContaining({ id: "telegram:77", kind: "telegram", status: "awaiting_decision" }),
     ]);
 
     await lowerToBar(alpha);
 
-    const slackDesk = await alpha.runtime.runPromise(SlackDesk);
-    const approveSlack = vi.spyOn(slackDesk, "approve").mockImplementation((draftId) => Effect.sync(() => {
-      slackDesk.shown.set({
-        ...slackDesk.shown.get(),
-        drafts: slackDesk.shown.get().drafts.map((d) => d.id === draftId ? { ...d, phase: "sent" as const } : d),
-      });
-    }));
-    vi.spyOn(slackDesk, "reload").mockImplementation(() => Effect.sync(() => {
-      slackDesk.shown.set({
-        ...slackDesk.shown.get(),
-        drafts: [{
-          id: "slack-draft-9",
-          accountId: "acc-1",
-          teamName: "Alpha",
-          channel: "C123",
-          destination: "#general",
-          text: "Ship it!",
-          revision: 1,
-          phase: "open",
-        }],
-      });
-    }));
-
+    const workspace = world.slack.joins;
+    world.slack.accounts = [workspace];
     world.ask.nextReplyChunks = ["Drafted Slack message to #general."];
-    world.ask.nextActions = () => [{
-      action: "SLACK_SEND_MESSAGE",
-      data: { actionName: "SLACK_SEND_MESSAGE", draftId: "slack-draft-9", revision: 1 },
-    }];
+    world.ask.nextActions = () => {
+      world.slack.drafts.push({
+        id: "slack-draft-9", accountId: workspace.accountId, teamName: workspace.teamName, channel: "C123",
+        destination: "#general", text: "Ship it!", revision: 1, phase: "open",
+      });
+      return [{
+        action: "SLACK_SEND_MESSAGE",
+        data: { actionName: "SLACK_SEND_MESSAGE", draftId: "slack-draft-9", revision: 1 },
+      }];
+    };
     await drawn(() => speak(world, "Post Ship it in general on Slack."));
     await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
     await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.reviewPending && s.phase === "Listening");
 
+    expect(world.slack.posted).toEqual([]);
     world.ask.nextReplyChunks = ["Posted to Slack."];
     world.ask.nextActions = () => [decide("slack:slack-draft-9", "approve")];
     await drawn(() => speak(world, "Send it."));
     await until(alpha, area, Voice.Machine, (s) => s.sent === 5 && !s.reviewPending && s.phase === "Listening");
-    expect(approveSlack).toHaveBeenCalledWith("slack-draft-9", 1, "Ship it!");
+    expect(world.slack.drafts).toMatchObject([{ id: "slack-draft-9", revision: 1, phase: "sent" }]);
+    expect(world.slack.posted).toEqual([{ channel: "C123", text: "Ship it!" }]);
 
     const board = await area.runPromise(Effect.map(Talk, (t) => t.board));
     const snapshot = await area.runPromise(capturePendingReviews({
@@ -381,5 +375,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const walletOutcome = await area.runPromise(applyPendingReviewDecisions(walletDecisions, snapshot, board, "Voice"));
     expect(walletOutcome.handled).toBe(false);
     expect(walletOutcome.note).toBeUndefined();
+    expect(world.wallet.requests).toMatchObject([{ id: 1, asker: "agent", amount: "1" }]);
+    expect([world.wallet.decisions, world.wallet.operations]).toEqual([[], []]);
   });
 });

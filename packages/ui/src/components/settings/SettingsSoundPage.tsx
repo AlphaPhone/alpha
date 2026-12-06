@@ -24,7 +24,7 @@ export type SettingsSoundPageProps = SettingsAndroidProps & {
  */
 export function SettingsSoundPage({ sound, media, ring, alarm, told, onBack, starting, onAndroid }: SettingsSoundPageProps) {
   return (
-    <SettingsPage title="Sound" told={told} onBack={onBack} backLabel="Back to General">
+    <SettingsPage title="Sound" told={told} onBack={onBack} backLabel="Back to General" backLayer="settings-general">
       {media || ring || alarm ? (
         <ListGroup>
           {media ? <SettingsFactRow title="Media" reading={media} /> : null}

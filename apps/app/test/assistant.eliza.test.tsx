@@ -1,16 +1,20 @@
 // @vitest-environment happy-dom
 import { readTurnContext } from "@elizaos/agent";
-import { owned } from "@repo/eliza-harness";
+import type { CalendarMutationReceipt } from "@elizaos/plugin-calendar-client";
+import { owned, said } from "@repo/eliza-harness";
 import { Effect } from "effect";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
+import { Machine as Calendar } from "../gen/app__calendar.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import type { View } from "../gen/app__shell.ts";
 import { type Mount, allMounts } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
+import calendar from "../src/calendar/index.tsx";
+import { dateOfDay } from "../src/calendar/selection.ts";
 import { SURFACE_VIEWS } from "../src/surface.ts";
 import { button, closeAll, drawn, fill, goHome, heard, layOutNativePage, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
 import { finishTurn, onScreen, turnId } from "./eliza/conversation.ts";
@@ -86,10 +90,30 @@ const initialObservation = {
   Settings: { role: "button", label: "Privacy" },
 } as const satisfies Record<View | "Home", { readonly role: "button" | "field" | "tab"; readonly label: string } | "sensitive" | "withheld">;
 
-it('Sends the initial launcher screens as observations (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Sends the initial launcher screens as observations (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async ({ onTestFinished }) => {
   layOutNativePage(new DOMRect(0, 64, 412, 700));
   const mine = elizaHandle;
   const world = seededWorld();
+  const now = world.now;
+  const eventTitle = `Calendar observation meeting ${now}`;
+  const key = `launcher-observation-${now}`;
+  const { receipt } = await mine.agentSays<{ receipt: CalendarMutationReceipt }>("/api/lifeops/calendar/events", {
+    title: eventTitle,
+    startAt: new Date(now).toISOString(),
+    endAt: new Date(now + 3_600_000).toISOString(),
+    idempotencyKey: key,
+  });
+  onTestFinished(async () => {
+    const query = new URLSearchParams({
+      calendarId: receipt.source.calendarId,
+      grantId: receipt.source.grantId,
+      expectedProviderVersion: receipt.providerVersion,
+      idempotencyKey: `${key}-remove`,
+      cancellationMode: "remove_private_copy",
+    });
+    const url = `${mine.agent.origin}/api/lifeops/calendar/events/${encodeURIComponent(receipt.eventId)}?${query}`;
+    expect(await said<unknown>(url, { method: "DELETE", headers: { authorization: `Bearer ${mine.agent.token}` } })).toMatchObject({ deleted: true });
+  });
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
   const exchanges: Exchange[] = [];
   const { alpha } = await openOver(phoneWorld(world, {
@@ -102,6 +126,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
   }, 60_000);
   const composer = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]:not(:disabled)")]
     .find((field) => field.closest("[inert], [hidden]") === null);
+  const shownDay = () => calendar.runtime(alpha).runSync(Effect.flatMap(Calendar, (machine) => machine.get())).anchor;
   for (const view of ["Home", ...SURFACE_VIEWS] as const) {
     const expected = initialObservation[view];
     if (view !== "Home") {
@@ -110,6 +135,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
       await onScreen(() => {
         const page = document.querySelector(`[data-alpha-view="${view}"]`);
         expect(page, view).not.toBeNull();
+        if (view === "Calendar") expect(page?.textContent, view).toContain(eventTitle);
         if (typeof expected === "object") {
           const controls = [...page?.querySelectorAll("button,input,[role=tab]") ?? []];
           expect(controls.some((control) => heard(control) === expected.label), view).toBe(true);
@@ -120,6 +146,10 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
       const { ready, observing, context } = await chat.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
       expect([ready, observing, context.showing.tag === "App" ? context.showing.view : "Home", context.sensitive], view)
         .toEqual([true, true, view, expected === "sensitive"]);
+      if (view === "Calendar") {
+        expect(context.day, view).toBeGreaterThan(0);
+        expect(context.day, view).toBe(shownDay());
+      }
     });
     const stage = await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()));
     if (stage.assistant === "Bar") {
@@ -164,8 +194,9 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     const metadata = request !== null && typeof request === "object" && "metadata" in request ? request.metadata : undefined;
     const { observation, screen } = readTurnContext({ content: { metadata } });
     expect.soft(request, view).toMatchObject({ text: prompt });
-    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: false });
+    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: expected === "withheld" });
     expect.soft(observation?.revision, view).toBeTypeOf("number");
+    if (view === "Calendar") expect.soft(observation?.calendarDay?.date, view).toBe(dateOfDay(shownDay()));
     if (expected === "withheld") {
       expect.soft(metadata, view).not.toHaveProperty("screen");
     } else {

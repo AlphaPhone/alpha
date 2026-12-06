@@ -91,11 +91,15 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private final ContentObserver preferencesObserver;
     private volatile boolean closed;
     private volatile ScreenAttachment screenAttachment;
+    private volatile AlphaCoreScreenTurn coreScreenTurn;
+    private volatile AlphaCoreScreenTurn stoppingCoreScreen;
+    private boolean coreScreenReady;
 
     private record ScreenAttachment(AlphaVoiceInteractionSession session) {}
 
     private AlphaOverlayCapacitorBridge(
         Context context,
+        WebView page,
         String assetDomain,
         Consumer<String> scriptSink
     ) {
@@ -107,7 +111,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         this.suitePolicy = AlphaSuitePolicyLoader.load(appContext);
         CloudRequestPolicy cloudPolicy = new CloudRequestPolicy(loadCloudRoutesJson(appContext));
         this.cloudRequests = cloudPolicy.loaded() ? new CloudRequests(cloudPolicy, grants) : null;
-        this.speechHost = new AlphaCoreSpeechHost(appContext, this::emitPluginEvent);
+        this.speechHost = new AlphaCoreSpeechHost(appContext, this::emitPluginEvent, on -> page.post(() -> page.setKeepScreenOn(on)));
         this.statusObserver = AlphaAgentService.observe(() ->
             emitPluginEvent("ElizaAgent", "status", AlphaAgentService.status(appContext))
         );
@@ -157,7 +161,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         String assetDomain,
         Consumer<String> scriptSink
     ) {
-        AlphaOverlayCapacitorBridge bridge = new AlphaOverlayCapacitorBridge(context, assetDomain, scriptSink);
+        AlphaOverlayCapacitorBridge bridge = new AlphaOverlayCapacitorBridge(context, webView, assetDomain, scriptSink);
         Set<String> allowedOrigins = Collections.singleton(bridge.overlayOrigin);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
@@ -300,6 +304,12 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  { name: 'AlphaMediaEnrollment', methods: ["
             + "   { name: 'enrollmentKey', rtype: 'promise' }, { name: 'authority', rtype: 'promise' }"
             + "  ]},"
+            + (BuildConfig.ALPHA_CORE_HEADLESS ? "  { name: 'AlphaCoreScreen', methods: ["
+                + " { name: 'ready', rtype: 'promise' }, { name: 'current', rtype: 'promise' },"
+                + " { name: 'stopped', rtype: 'promise' },"
+                + " { name: 'prepare', rtype: 'promise' }, { name: 'commit', rtype: 'promise' },"
+                + " { name: 'review', rtype: 'promise' }, { name: 'reply', rtype: 'promise' },"
+                + " { name: 'addListener' }, { name: 'removeListener' } ]}," : "")
             + "  { name: 'ElizaActionJournal', methods: ["
             + "   { name: 'reserve', rtype: 'promise' }, { name: 'markApplying', rtype: 'promise' },"
             + "   { name: 'finish', rtype: 'promise' }, { name: 'get', rtype: 'promise' },"
@@ -411,10 +421,45 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         ScreenAttachment attachment = screenAttachment;
         if (attachment == null || attachment.session() != session) return;
         screenAttachment = null;
+        if (BuildConfig.ALPHA_CORE_HEADLESS) stopCoreScreen();
         speechHost.onOverlayHide();
     }
 
+    void startCoreScreen(AlphaVoiceInteractionSession session, AlphaCoreScreenTurn turn) {
+        if (closed || !turn.current() || !session.nativeScreen().foregroundAvailable()) {
+            turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+            return;
+        }
+        stopCoreScreen();
+        screenAttachment = new ScreenAttachment(session);
+        coreScreenTurn = turn;
+        Handler main = new Handler(Looper.getMainLooper());
+        turn.result.thenAccept(answer -> main.post(() -> {
+            if (coreScreenTurn == turn) {
+                if (answer.end() == AlphaCoreScreenTurn.End.FAILED) stopCoreScreen();
+                else coreScreenTurn = null;
+            }
+        }));
+        if (coreScreenReady) emitPluginEvent("AlphaCoreScreen", "turn", turn.input());
+        else main.postDelayed(() -> {
+            if (coreScreenTurn == turn && !coreScreenReady) turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+        }, 5_000);
+    }
+
+    private void stopCoreScreen() {
+        AlphaCoreScreenTurn turn = coreScreenTurn;
+        coreScreenTurn = null;
+        if (turn == null) return;
+        stoppingCoreScreen = turn;
+        emitPluginEvent("AlphaCoreScreen", "stop", jsonObject("id", turn.id()));
+        turn.end(AlphaCoreScreenTurn.End.FAILED, "");
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (stoppingCoreScreen == turn) stoppingCoreScreen = null;
+        }, 5_000);
+    }
+
     @Override public void close() {
+        stopCoreScreen();
         closed = true;
         screenAttachment = null;
         AgentService.channel().abandon(owner);
@@ -468,9 +513,14 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         JSONObject options = req.optJSONObject("options");
         if (options == null) options = new JSONObject();
         if (callId.isEmpty() || plugin.isEmpty() || method.isEmpty()) return;
+        if (BuildConfig.ALPHA_CORE_HEADLESS && !coreScreenPluginAllowed(plugin, method, options)) {
+            rejectCall(callId, "NOT_FOREGROUND", "The Core screen turn is unavailable.");
+            return;
+        }
 
         switch (plugin) {
             case "ElizaAgent" -> handleAgent(callId, method, options);
+            case "AlphaCoreScreen" -> handleCoreScreen(callId, method, options);
             case "ElizaCloud" -> {
                 if ("openExternal".equals(method)) {
                     AlphaCorePluginDispatch.dispatch(
@@ -515,6 +565,105 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     }
                 });
             }
+        }
+    }
+
+    private boolean coreScreenPluginAllowed(String plugin, String method, JSONObject options) {
+        if ("AlphaCoreScreen".equals(plugin)) return true;
+        AlphaCoreScreenTurn turn = coreScreenTurn;
+        AlphaCoreScreenTurn stopping = stoppingCoreScreen;
+        if ("ElizaAgent".equals(plugin) && "abort".equals(method)) return coreScreenReady;
+        if ("ElizaAgent".equals(plugin) && "request".equals(method)
+            && stopping != null && stopping.admitsStop(options.optString("path"))) return true;
+        if (turn == null || turn.result.isDone()) return false;
+        return switch (plugin) {
+            case "ElizaAgent" -> "getStatus".equals(method)
+                || (Set.of("request", "requestStream").contains(method) && turn.admitsAgentRoute(options.optString("path")));
+            case "ElizaActionJournal" -> Set.of("get", "list", "edit").contains(method);
+            case "AlphaMediaEnrollment" -> Set.of("authority", "enrollmentKey").contains(method);
+            case "AlphaPreferences" -> "get".equals(method) && AlphaIpcContract.KEY_PREFERENCES.equals(options.optString("key"));
+            case "AlphaOverlayHost" -> Set.of("getNativeScreen", "performNativeScreenAction").contains(method);
+            default -> false;
+        };
+    }
+
+    private void handleCoreScreen(String callId, String method, JSONObject options) {
+        AlphaCoreScreenTurn turn = coreScreenTurn;
+        if (BuildConfig.ALPHA_CORE_HEADLESS && "ready".equals(method)) {
+            if (!coreScreenReady && turn != null && turn.current()) emitPluginEvent("AlphaCoreScreen", "turn", turn.input());
+            coreScreenReady = true;
+            resolveCall(callId, new JSONObject());
+            return;
+        }
+        AlphaCoreScreenTurn stopping = stoppingCoreScreen;
+        if (BuildConfig.ALPHA_CORE_HEADLESS && "stopped".equals(method) && stopping != null
+            && stopping.id().equals(options.optString("id"))) {
+            stoppingCoreScreen = null;
+            resolveCall(callId, new JSONObject());
+            return;
+        }
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || turn == null || !turn.id().equals(options.optString("id"))) {
+            rejectCall(callId, "NOT_FOREGROUND", "The Core screen turn is unavailable.");
+            return;
+        }
+        switch (method) {
+            case "current" -> {
+                ScreenAttachment attachment = screenAttachment;
+                boolean live = enrollmentAdmitted(attachment) && (!options.has("lease")
+                    || attachment.session().nativeScreen().hasLease(options.optString("lease")));
+                resolveCall(callId, jsonObject("current", live));
+            }
+            case "prepare" -> {
+                ScreenAttachment attachment = screenAttachment;
+                if (!enrollmentAdmitted(attachment)) {
+                    resolveCall(callId, new JSONObject());
+                } else {
+                    turn.prepared(null);
+                    attachment.session().nativeScreen().prepare(options.optString("lease"), options.optString("label"), turn::yieldFocus, preview -> {
+                        if (preview == null || !turn.current() || attachment != screenAttachment) {
+                            resolveCall(callId, new JSONObject());
+                            return;
+                        }
+                        try {
+                            JSONObject presentation = preview.reply();
+                            turn.prepared(preview);
+                            resolveCall(callId, presentation);
+                        } catch (JSONException invalid) {
+                            resolveCall(callId, new JSONObject());
+                        }
+                    });
+                }
+            }
+            case "commit" -> {
+                ScreenAttachment attachment = screenAttachment;
+                String nonce = options.optString("nonce");
+                if (!enrollmentAdmitted(attachment) || !turn.consumeReview(nonce)) {
+                    resolveCall(callId, jsonObject("applied", false));
+                } else {
+                    attachment.session().nativeScreen().commit(options.optString("lease"), nonce, turn::yieldFocus,
+                        applied -> resolveCall(callId, jsonObject("applied", applied)),
+                        () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
+                }
+            }
+            case "review" -> {
+                ScreenAttachment attachment = screenAttachment;
+                boolean needsDraftReview = options.has("action");
+                AlphaNativeScreen.Operation action = AlphaNativeScreen.Operation.parse(options.optJSONObject("action"));
+                String draftApp = needsDraftReview && enrollmentAdmitted(attachment)
+                    ? attachment.session().nativeScreen().reviewedDraftApp(action) : null;
+                if (needsDraftReview && draftApp == null) {
+                    resolveCall(callId, jsonObject("approved", false));
+                    return;
+                }
+                String title = action == null ? options.optString("title") : action.draftReviewTitle();
+                String detail = action == null ? options.optString("detail") : action.draftReviewDetail(draftApp);
+                turn.review(title, detail, action, approved -> resolveCall(callId, jsonObject("approved", approved)));
+            }
+            case "reply" -> {
+                turn.reply(options);
+                resolveCall(callId, new JSONObject());
+            }
+            default -> rejectCall(callId, "UNIMPLEMENTED", "Unsupported Core screen method.");
         }
     }
 
@@ -893,7 +1042,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private boolean sameAssistant(ScreenAttachment attachment) {
         return !closed && attachment != null && attachment == screenAttachment
-            && AlphaOverlayHostPlugin.currentHost() == attachment.session();
+            && (BuildConfig.ALPHA_CORE_HEADLESS ? coreScreenTurn != null && coreScreenTurn.current()
+                : AlphaOverlayHostPlugin.currentHost() == attachment.session());
     }
 
     private boolean enrollmentAdmitted(ScreenAttachment attachment) {
@@ -912,7 +1062,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     rejectEnrollment(callId);
                 } else {
                     runWorker(callId, () -> {
-                        if (!sameAssistant(attachment) || !AlphaOverlayHostPlugin.isOverlayForeground(appContext)
+                        if (!sameAssistant(attachment) || (!BuildConfig.ALPHA_CORE_HEADLESS && !AlphaOverlayHostPlugin.isOverlayForeground(appContext))
                             || PasswordSurfaces.visible()) {
                             rejectEnrollment(callId);
                             return;
@@ -995,7 +1145,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 if (!sameAssistant(attachment)) {
                     resolveCall(callId, jsonObject("applied", false));
                 } else {
+                    AlphaCoreScreenTurn turn = coreScreenTurn;
                     attachment.session().nativeScreen().perform(options,
+                        () -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) ? turn.yieldFocus() : null,
+                        action -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) && turn.consumeActionReview(action),
                         applied -> resolveCall(callId, jsonObject("applied", applied)),
                         () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
                 }

@@ -555,6 +555,15 @@ albums dialog is open, also while Memory covers it, and Memory stays as it
 is. The agent gets nothing of what it lists.
 The phone's shell also refuses the agent while Memory shows, so it never
 narrows a Library the owner cannot see; the model does not check that.
+The agent's narrowing, a filter that names nothing showing everything
+again, and its opening of one item in the viewer run at once, with no card
+to approve in Ask Alpha, once the reply that offered them is complete and
+only while that request is still the one in front; while the owner has Ask
+before Alpha acts on, each waits on its card. Asked for the newest item,
+the newest photo or the newest video, from any screen, the phone brings
+Photos in front on its Library tab and opens the first such item its grid
+lists, newest first, so the agent reads nothing of the library to open it;
+the agent learns only that it opened.
 
 ```quint
 pure def canNarrow(s: Photos, narrowing: Filter, query: str, by: Actor): bool =
@@ -884,6 +893,14 @@ pure def sometimesWaitingForReadBack(s: Photos): bool = s.job.request.outcome ==
 > As the owner, I want the album dialogs of [Albums](./albums.md) to open
 > over the album I am looking at or the photos I selected, and to change
 > exactly those.
+
+Ask Alpha is available in the album chooser and the name sheet. It can
+open New album and fill Album name. Saving that name or choosing an
+existing album to add photos to requires the owner's review.
+In standalone Photos, Ask Alpha can press Photos tools, open New album
+from the current Albums list, fill the local Album name and Cancel back
+to the same list. The offer uses fixed labels and keeps the draft name
+and existing albums private. Save remains an owner action.
 
 ### A new album opens over the Albums tab or from "Add to album"; Rename and Delete open over the album showing; "Add to album" opens over a selection
 
