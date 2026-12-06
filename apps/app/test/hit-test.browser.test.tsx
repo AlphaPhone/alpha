@@ -2127,13 +2127,21 @@ describe("Browser hit-test", () => {
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain(savedName);
     // spec/app/maps/index.md, "Story: Get directions"
-    await savedPlace.getByRole("button", { name: "Directions", exact: true }).click();
+    await expect.element(savedPlace.getByRole("button", { name: "Directions", exact: true })).toBeEnabled();
+    const placeOffer = thinOffer();
+    expect(placeOffer?.controls.find(({ label }) => label === "Directions")).toMatchObject({ role: "button", id: expect.any(String) });
+    const placeDirections = placeOffer?.controls.find(({ label }) => label === "Directions")?.id ?? "";
+    await actThin("Directions");
     const origin = page.getByRole("textbox", { name: "Starting point", exact: true });
     await expect.element(origin).toBeEnabled();
     const askedRoutes = () => maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
     const beforeTyping = askedRoutes();
     const directionsDraft = thinOffer();
-    expect(directionsDraft).toMatchObject({ view: "maps", layer: "maps-directions", controls: [{ role: "field", label: "Starting point", id: expect.any(String) }] });
+    expect(directionsDraft).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([
+      { role: "field", label: "Starting point", id: expect.any(String) },
+      { role: "button", label: "Back to place", id: expect.any(String) },
+    ]) });
+    expect(thinBridge()?.perform(placeDirections)).toBe("refused");
     const oldOrigin = directionsDraft?.controls.find(({ label }) => label === "Starting point")?.id ?? "";
     await origin.fill("Private origin draft");
     expect(thinBridge()?.perform(oldOrigin, "43.73, 7.42")).toBe("refused");
@@ -2163,8 +2171,12 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([{ role: "button", label: "Steps", id: expect.any(String) }]) });
     expect(JSON.stringify(thinOffer())).not.toMatch(/Head north|Turn left|Private lookout|43\.73/u);
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
-    await page.getByRole("button", { name: "Back to place", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "Back to place", exact: true })).toBeEnabled();
+    await actThin("Back to place");
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("maps-place");
+    expect(JSON.stringify(thinOffer())).not.toContain(savedName);
+    expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");
     await actThin("Search");

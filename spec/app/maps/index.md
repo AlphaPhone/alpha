@@ -853,8 +853,13 @@ pure def sometimesASavedPlaceShown(m: Maps): bool = mode(m) == Place and S::isSa
 A route kept from an earlier visit to this place shows again. A place whose
 details are still on their way, or could not be read, opens no directions.
 With no route yet and location already allowed, the phone's position is
-found and the route asked from it. Only the ways of travelling the provider
-offers are listed, and a way it does not offer is refused by name.
+found and the route asked from it. The standalone app offers Directions from
+the current place card and Back to place when it returns directly to that
+same card. The phone confirms either change when the chosen place's
+destination panel is drawn. The Directions panel can be described while
+routing is under way. A Back that first clears the starting-place choices
+stays with the owner. Only the ways of travelling the provider offers are
+listed, and a way it does not offer is refused by name.
 
 ```quint
 pure def canOpenDirections(m: Maps): bool =

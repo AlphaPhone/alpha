@@ -125,7 +125,7 @@ public final class ThinNotesObservation {
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
-            if (directions && (!maps(profile) || controls.length() > 2)) return null;
+            if (directions && (!maps(profile) || controls.length() > 3)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
             if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
@@ -243,13 +243,14 @@ public final class ThinNotesObservation {
 
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
-            case "maps-place" -> maps(profile) && "button".equals(role) && ("Rename place".equals(label) || "Close place".equals(label));
+            case "maps-place" -> maps(profile) && "button".equals(role)
+                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
-                || ("button".equals(role) && "Steps".equals(label)));
+                || ("button".equals(role) && ("Steps".equals(label) || "Back to place".equals(label))));
             default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
-                || "Starting point".equals(label) || "Steps".equals(label));
+                || "Starting point".equals(label) || "Steps".equals(label) || "Directions".equals(label) || "Back to place".equals(label));
         };
     }
 
