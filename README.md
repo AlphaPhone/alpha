@@ -289,6 +289,10 @@ the same note's control to **Stop recording playback**. Core reported it could
 not confirm the first press. On a fresh request, the activity received the
 matching native playback-start event, confirmed the press, and Core showed
 **Done.** The same note remained open with **Stop recording playback**.
+With signed Core from `eb7a20492b` and Notes from `a899bb4c67`, Ask Alpha
+pressed **Close share** while the 1:09 synthetic recording played. Core
+showed **Done.** The Share dialog closed and the same note still showed
+**Stop recording playback**.
 
 With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
