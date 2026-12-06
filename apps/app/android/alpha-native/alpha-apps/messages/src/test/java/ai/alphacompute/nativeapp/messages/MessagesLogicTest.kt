@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.test.runTest
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,14 +49,14 @@ class MessagesLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() {
+    fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() = runTest {
         val provider = FakeSmsSystemProvider(SmsPermissionsSnapshot(sendSms = true))
         val store = MessagesStore(smsProvider = provider)
         val originalThreads = store.uiState.value.threads
         val assistant = Any()
         val actions = ScreenActions<Any, MessagesUiState>(store::messagesScreenSurface)
         fun offer() = actions.offer(assistant, store.uiState.value)
-        fun perform(id: String, input: ScreenInput) = actions.perform(assistant, store.uiState.value, id, input)
+        suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, store.uiState.value, id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
 
         val list = requireNotNull(offer())

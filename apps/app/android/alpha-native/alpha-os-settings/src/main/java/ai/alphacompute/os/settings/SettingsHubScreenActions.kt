@@ -17,6 +17,8 @@ sealed interface SettingsScreenFrame {
     fun describe(): ScreenSurface
 }
 
+internal data class DrawnThemeChoice(val choice: NativeThemeScreen.Choice, val button: ScreenControl.Button? = null)
+
 class SettingsHubFrame internal constructor(
     internal val visibleSections: List<SettingsHubSection>,
     private val navigate: (SettingsHubSection) -> Boolean,
@@ -51,7 +53,7 @@ internal class SettingsHubVisit(
 internal class SettingsDetailVisit(
     private val section: SettingsHubSection,
     private val current: () -> Boolean,
-    private val readThemeChoices: () -> List<NativeThemeScreen.Choice> = { emptyList() },
+    private val readThemeChoices: () -> List<DrawnThemeChoice> = { emptyList() },
     private val back: () -> Boolean,
 ) {
     private var presented: SettingsDetailFrame? = null
@@ -61,7 +63,7 @@ internal class SettingsDetailVisit(
             presented = null
         } else {
             val choices = if (section == SettingsHubSection.THEMES) readThemeChoices() else null
-            if (presented == null || presented?.themeChoices != choices) presented = SettingsDetailFrame(section, choices, back)
+            if (presented == null || presented?.drawnChoices != choices) presented = SettingsDetailFrame(section, choices, current, back)
         }
         return presented
     }
@@ -69,8 +71,18 @@ internal class SettingsDetailVisit(
 
 private class SettingsDetailFrame(
     private val section: SettingsHubSection,
-    override val themeChoices: List<NativeThemeScreen.Choice>?,
+    val drawnChoices: List<DrawnThemeChoice>?,
+    private val current: () -> Boolean,
     private val back: () -> Boolean,
 ) : SettingsScreenFrame {
-    override fun describe() = ScreenSurface("settings", "settings-os-${section.route}", listOf(ScreenControl.Button("Back", back)))
+    override val themeChoices get() = drawnChoices?.map { it.choice }
+
+    override fun describe() = ScreenSurface("settings", "settings-os-${section.route}", buildList {
+        add(ScreenControl.Button("Back") { back() })
+        drawnChoices.orEmpty().mapNotNull { it.button }.forEach { button ->
+            add(ScreenControl.Button(button.label) {
+                if (!current()) false else button.press().takeIf { current() }
+            })
+        }
+    })
 }

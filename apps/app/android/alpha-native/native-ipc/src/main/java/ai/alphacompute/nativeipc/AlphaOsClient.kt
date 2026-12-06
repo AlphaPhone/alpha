@@ -409,9 +409,10 @@ class AlphaOsClient(
 
     // ---- Themes & Navigation ----
 
-    fun selectThemeMode(mode: AlphaThemeMode) {
-        val updated = activeThemeController.selectTheme(mode)
+    fun selectThemeMode(mode: AlphaThemeMode, localOnly: Boolean = false): Boolean {
+        val updated = activeThemeController.selectTheme(mode, localOnly)
         _state.update { it.copy(themes = updated) }
+        return updated.activeThemeMode == mode && (!localOnly || !updated.osOverlaysSupported)
     }
 
     fun selectNavPolicyMode(mode: NavPolicyMode) {
