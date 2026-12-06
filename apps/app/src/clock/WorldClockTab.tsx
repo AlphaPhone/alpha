@@ -63,7 +63,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onA
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-      <SheetContent title="Add city" withAskAlpha>
+      <SheetContent data-alpha-clock-sheet="" title="Add city" withAskAlpha>
         <div className="flex flex-col gap-3 py-1">
           <SearchField aria-label="Search cities" placeholder="Search cities" value={query} onValueChange={setQuery} />
           {matches.length === 0 ? (
