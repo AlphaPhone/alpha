@@ -281,6 +281,12 @@ field and a blank message body. **Back** returned to the same Messages list
 and Core confirmed it. The resident sent the terminal frame for Back
 73 seconds after it sent `reply_ready`. SMS and Contacts access remained
 denied throughout.
+With signed Core from `46b6267493` and Messages from `f9db2ede22`, Ask Alpha
+filled **Message** in a blank New message draft after the displayed review
+was approved. The mounted field showed the exact test text, **To** was
+empty, and **Send** was unavailable. Leaving Messages and reopening New
+message restored the exact draft. SMS read, SMS send, Contacts and
+phone-state access stayed denied.
 
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
