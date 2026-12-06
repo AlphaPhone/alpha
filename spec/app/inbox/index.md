@@ -207,6 +207,10 @@ pure def search(s: Mailbox, query: str): Moved = asking(0, turned({ ...s.selecte
 
 ### Back from a search shows its folder without the search, before Back leaves Inbox
 
+On standalone Inbox, Ask Alpha can press Clear search for an unsubmitted
+draft with text. The same Search mail field becomes empty and the folder's
+current read remains. The draft value stays private.
+
 As in Sunday's v119, Search opens the search field in place of the folder's
 title, and the field stays open while it is empty. While it is open the
 folders are not drawn under it. Back, the phone's or the field's own where

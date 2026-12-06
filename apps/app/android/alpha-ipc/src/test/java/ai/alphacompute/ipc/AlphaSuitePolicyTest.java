@@ -490,6 +490,13 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(search);
         assertEquals("Search mail", search.publicTitle());
         assertEquals(List.of("Back to inbox", "Search mail"), search.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String clear = offered.replace("]}", ", {\"role\":\"button\",\"label\":\"Clear search\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}]}");
+        var clearDraft = ThinNotesObservation.offer(inbox, clear);
+        assertNotNull(clearDraft);
+        assertEquals(List.of("Back to inbox", "Search mail", "Clear search"), clearDraft.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(inbox, clear.replace("inbox-search", "inbox-list")));
+        assertNull(ThinNotesObservation.offer(inbox, clear.replace("\"label\":\"Clear search\"", "\"label\":\"Back to inbox\"")));
+        assertNull(ThinNotesObservation.offer(inbox, clear.replace("\"label\":\"Clear search\"", "\"label\":\"Clear search\",\"consequence\":\"destructive\"")));
         assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
         assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"inbox\"", "\"view\":\"files\"")));
         assertNull(ThinNotesObservation.offer(inbox, offered.replace("Back to inbox", "Submit search")));

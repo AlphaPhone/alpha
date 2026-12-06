@@ -291,6 +291,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         controls: [{ role: "button", label: "Refresh" }], operation: { type: "screen_press", label: "Refresh" },
       },
       {
+        text: "Press Clear search", view: "inbox", layer: "inbox-search",
+        controls: [{ role: "button", label: "Back to inbox" }, { role: "field", label: "Search mail" }, { role: "button", label: "Clear search" }],
+        operation: { type: "screen_press", label: "Clear search" },
+      },
+      {
         text: "Press Vibrate", view: "clock", layer: "clock-alarm-draft",
         controls: [{ role: "toggle", label: "Vibrate" }],
         operation: { type: "screen_press", label: "Vibrate" },

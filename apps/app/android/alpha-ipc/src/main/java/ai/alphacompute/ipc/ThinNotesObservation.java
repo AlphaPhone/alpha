@@ -344,7 +344,7 @@ public final class ThinNotesObservation {
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
-            if (inboxSearch && (!inbox || controls.length() != 2)) return null;
+            if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
             if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
             if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 5)) return null;
@@ -553,8 +553,10 @@ public final class ThinNotesObservation {
                         && (!photos || !clipControlLayer.equals(layer) || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (inboxAttachment && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close".equals(label)))
-                    || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
+                    || (inboxSearch && (id == null || disabled || consequence != null
+                        || !("button".equals(role) && ("Back to inbox".equals(label) || "Clear search".equals(label))
                         || "field".equals(role) && "Search mail".equals(label))))
+                    || ("inbox".equals(profile.app().id()) && "Clear search".equals(label) && !inboxSearch)
                     || ("inbox".equals(profile.app().id()) && "Load more".equals(label)
                         && (id == null || disabled || consequence != null || !loadsMoreInbox(profile, layer, role, label)))
                     || ("inbox".equals(profile.app().id()) && inboxPrimaryFolder(label)
@@ -630,6 +632,9 @@ public final class ThinNotesObservation {
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if (notesDetail && (allowed.stream().noneMatch(control -> "Back to notes".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
+                || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))
+                || allowed.stream().noneMatch(control -> "Back to inbox".equals(control.label())))) return null;
             if (telegramSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;

@@ -775,6 +775,21 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       confirmed: () => current() && input.value === value,
     } : undefined);
   };
+  const bindSearchClear: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || searchVisit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const screen = button.closest("[data-alpha-thin-layer='inbox-search']");
+      const form = button.closest("form");
+      const input = form?.querySelector<HTMLInputElement>(searchInput);
+      const revision = Number(input?.dataset.alphaDraftRevision);
+      if (!screen || !form || !input?.value || !Number.isSafeInteger(revision)) return undefined;
+      const current = () => screen.parentElement === retainedListRef.current && screen.contains(form) && input.isConnected
+        && form.contains(input) && form.contains(button) && !input.disabled && searchIsCurrent(true);
+      if (!current()) return undefined;
+      return (anchor) => anchor === screen && current() && input.value === ""
+        && input.dataset.alphaDraftRevision === String(revision + 1) && !button.hasAttribute("data-alpha-thin-control");
+    }, searchVisit);
+  };
   const folderReadVisit = listVisit !== undefined && !canvas.launcher && !readerOpen && !covered && !selecting
     && changes.state?.review.showing === false && hidden.size === 0 && freshFolderReady(state) ? listVisit : undefined;
   const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
@@ -947,7 +962,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
             void send(openSearch);
           } : undefined}
           onCloseSearch={() => { if (can(closeSearch)) void send(closeSearch); }}
-          thinSearch={searchVisit === undefined ? undefined : searching ? { to: "inbox-list", navigate: bindSearchVisit, form: bindSearchForm }
+          thinSearch={searchVisit === undefined ? undefined : searching ? { to: "inbox-list", navigate: bindSearchVisit, form: bindSearchForm, clear: bindSearchClear }
             : { to: "inbox-search", navigate: bindSearchVisit }}
           onSearchChange={(text) => { if (text === "" && can(clearSearch)) void send(clearSearch); }}
           onSearch={canSearch ? (text) => {

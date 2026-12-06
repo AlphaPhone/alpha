@@ -150,6 +150,7 @@
     {"id":"inbox.standalone-load-more","area":"inbox","kind":"button","what":"Read the next page into the same current Inbox mail folder","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"inbox.standalone-primary-folders","area":"inbox","kind":"button","what":"Read the chosen Inbox, Sent or Archive folder for the same account","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"inbox.standalone-mail-options-refresh","area":"inbox","kind":"button","what":"Open the current Mail options and refresh the same Inbox folder","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"inbox.standalone-search-draft-clear","area":"inbox","kind":"button","what":"Clear unsubmitted Search mail text on the same Inbox folder","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"inbox.save-attachment","area":"inbox","kind":"crud-create","resource":"file","what":"Save an attachment to Files","cases":[],"journeys":["inbox-attachment-save.test.tsx"]},
     {"id":"inbox.help","area":"inbox","kind":"help","what":"Explain connecting Gmail and other accounts, and whether Alpha reads email","cases":["help.connect-gmail","help.other-email","help.can-you-read-email","help.archive-email","help.restore-archived-email","help.save-attachment"],"journeys":[]},
     {"id":"calendar.open","area":"calendar","kind":"open","what":"Open Calendar","cases":["calendar.open","screen.open-calendar"],"journeys":["calendar.test.tsx"]},

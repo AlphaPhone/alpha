@@ -1678,6 +1678,24 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(beforeTyping, query)).toBe("refused");
     await actThin("Search mail", query);
     await expect.element(search).toHaveValue(query);
+    const clearDraft = page.getByRole("button", { name: "Clear search", exact: true });
+    await expect.element(clearDraft).toBeVisible();
+    await expect.element(clearDraft).toBeEnabled();
+    const offeredClear = thinOffer();
+    const clearControl = offeredClear?.controls.find(({ label }) => label === "Clear search");
+    expect(clearControl).toEqual({ role: "button", label: "Clear search", id: expect.any(String) });
+    expect(JSON.stringify(offeredClear)).not.toContain(query);
+    const heldSearch = search.element();
+    await search.fill("Typing remained with the owner");
+    await search.fill(query);
+    expect(thinBridge()?.perform(clearControl?.id ?? "")).toBe("refused");
+    await actThin("Clear search");
+    await expect.element(search).toHaveValue("");
+    await expect.element(clearDraft).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
+    expect(search.element()).toBe(heldSearch);
+    expect(world.inbox.pageReads).toEqual(pageReads);
+    await actThin("Search mail", query);
     for (const privateValue of [query, world.inbox.google?.email ?? "missing account", fixture.card.subject]) {
       expect(JSON.stringify(thinOffer())).not.toContain(privateValue);
     }
@@ -1701,6 +1719,8 @@ describe("Browser hit-test", () => {
       delete world.inbox.pageReply;
       loadingSearch.resolve();
     }
+    await expect.element(page.getByText("No messages match this search", { exact: true })).toBeVisible();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
     await closeSearch.click();
     await expect.element(standup).toBeEnabled();
     await page.getByRole("button", { name: "More folders", exact: true }).click();
