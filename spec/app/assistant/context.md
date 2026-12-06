@@ -567,7 +567,8 @@ or history; removing or pausing an automation or a digest; and restarting
 Alpha, recovering device settings, signing out of Alpha Cloud and
 disconnecting Google. The view marks such a question
 `data-screen-asks`, and it is described as the layer in front, with its
-title, its text and its buttons; a send inside one, the body of an email as
+title, its text and its buttons, and each consequential button marked as
+answering that question (`answers`); a send inside one, the body of an email as
 it would go, and the subjects and senders of the emails or drafts it names
 stay withheld as everywhere, its title giving their count. A question that
 pays, or that gives a provider, a cloud or the agent more of the owner's
@@ -669,13 +670,17 @@ Back does, once it has found the control and that it may run, then finds
 it again and presses or fills it; a step that may not run leaves Ask Alpha
 where it stands.
 
-A press or fill of a control that is not consequential, proposed for the
-owner's own message whose words name it or supply the text to fill, runs
-right after the reply with no card. Ask before Alpha acts covers the
-actions named in Settings (`spec/app/settings/preferences.md`). Several
-controls of one reply run in order, stopping at the first that does not run
-or once the view, layer, tab or heading in front has changed. Every
-consequential control and every other press or fill requires a review card
+A press or fill of a control that is not consequential, or a press of a
+consequential button answering a `data-screen-asks` question in front,
+proposed for the owner's own message whose words name it, choose that
+answer or supply the text to fill, runs right after the reply with no
+card; an answering button never waits on a review card, and runs only
+directly for the turn that described it as answering. Ask before Alpha
+acts covers the actions named in Settings
+(`spec/app/settings/preferences.md`). Several controls of one reply run
+in order, stopping at the first that does not run or once the view,
+layer, tab or heading in front has changed. Every other consequential
+control and every other press or fill requires a review card
 that names the control ("Press “Delete”") and where it stands (the layer,
 tab and heading in front, the group it sits in, and its fields and their
 contents). The control runs only after the owner approves and only while
