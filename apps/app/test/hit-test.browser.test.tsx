@@ -1322,6 +1322,85 @@ describe("Browser hit-test", () => {
     expect([world.workflows.changes, world.workflows.run]).toEqual([[], false]);
   }, 30_000);
 
+  it('Discards a generated suggestion in standalone Workflows (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    world.workflows.catalogGeneration = 1;
+    world.workflows.generatedDraft = {
+      version: 1, name: "Private suggested workflow name", description: "Private suggested description", trigger: { kind: "manual" },
+      steps: [
+        { id: "suggested", kind: "Read", operation: "supplied_text", text: "Private generated text" },
+        { id: "composed", kind: "Write", operation: "compose_draft", source: "suggested", prefix: "Private prefix", suffix: "" },
+      ],
+    };
+    const requests: string[] = [];
+    const { agent } = services(world);
+    await openOver(fakeWorld(world, { agent: (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname.startsWith("/api/workflow/") && request.method !== "GET") requests.push(pathname);
+      return agent(request);
+    } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
+    await actThin("Add to Workflows");
+    await actThin("More options");
+    await actThin("Steps");
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    await expect.element(name).toBeEnabled();
+    await actThin("Name", "Retained workflow fixture");
+    await actThin("Text", "Retained supplied text");
+    const add = page.getByRole("button", { name: "Add step", exact: true });
+    add.element().scrollIntoView({ block: "center" });
+    await actThin("Add step");
+    const draftSteps = page.getByRole("list", { name: "Workflow steps", exact: true });
+    await expect.element(draftSteps.getByRole("listitem")).toHaveTextContent("Supplied text");
+    const retainedName = name.element();
+    const retainedStep = draftSteps.getByRole("listitem").element();
+    const opener = page.getByRole("button", { name: "Describe to Alpha", exact: true });
+    opener.element().scrollIntoView({ block: "center" });
+    await actThin("Describe to Alpha");
+    const sheet = page.getByRole("dialog", { name: "Describe a workflow", exact: true });
+    const prompt = sheet.getByRole("textbox", { name: "What should it do?", exact: true });
+    const submitted = "Private generation request\nKeep the second line";
+    await expect.element(prompt).toBeVisible();
+    await actThin("What should it do?", submitted);
+    const retainedPortal = sheet.element();
+    const retainedPrompt = prompt.element();
+    const generate = sheet.getByRole("button", { name: "Draft workflow", exact: true });
+    await generate.click();
+    const discard = sheet.getByRole("button", { name: "Discard", exact: true });
+    await expect.element(discard).toBeEnabled();
+    await expect.element(sheet.getByRole("button", { name: "Use draft", exact: true })).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ layer: "workflows-generated-draft", controls: [
+      { role: "button", label: "Discard", id: expect.any(String) },
+    ] });
+    await expect.element(sheet.getByText("Compose text", { exact: true })).toBeVisible();
+    const firstOffer = thinOffer();
+    expect(firstOffer?.controls.map(({ label }) => label)).toEqual(["Discard"]);
+    const observed = seeScreen(document);
+    expect(observed?.controls.map(({ control }) => control.label)).toEqual(["Discard"]);
+    expect([observed?.text, JSON.stringify(firstOffer)].join(" ")).not.toMatch(/Private|Compose text|Use draft|What should it do/u);
+    const staleDiscard = firstOffer?.controls[0]?.id ?? "";
+    expect(staleDiscard).not.toBe("");
+    await discard.click();
+    await expect.element(discard).not.toBeInTheDocument();
+    await expect.element(generate).toBeEnabled();
+    await generate.click();
+    await expect.element(discard).toBeEnabled();
+    expect(thinBridge()?.perform(staleDiscard)).toBe("refused");
+    await actThin("Discard");
+    await expect.element(discard).not.toBeInTheDocument();
+    await expect.element(generate).toBeEnabled();
+    expect(thinOffer()?.layer).toBe("workflows-describe-draft");
+    expect([sheet.element(), prompt.element()]).toEqual([retainedPortal, retainedPrompt]);
+    await expect.element(prompt).toHaveValue(submitted);
+    await actThin("Cancel");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect([name.element(), draftSteps.getByRole("listitem").element()]).toEqual([retainedName, retainedStep]);
+    await expect.element(name).toHaveValue("Retained workflow fixture");
+    await expect.element(draftSteps.getByRole("listitem")).toHaveTextContent("Supplied text");
+    expect(requests).toEqual(["/api/workflow/phone/generate", "/api/workflow/phone/generate"]);
+    expect([world.workflows.created, world.workflows.changes, world.workflows.run]).toEqual([[], [], false]);
+  }, 30_000);
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Edits and cancels a new schedule in standalone digests (spec/app/digests/schedules.md, "Story: Keep my digest schedules")', async () => {
     await page.viewport(390, 844);

@@ -515,6 +515,28 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, save.replace("\"consequence\":\"outward\"", "\"id\":\"" + handle + "\"")));
     }
 
+    @Test public void describesTheSignedWorkflowSuggestionAndOnlyDiscardsIt() {
+        var policy = AlphaSuitePolicy.defaults();
+        var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-generated-draft","revision":12,"controls":[
+            {"role":"button","label":"Discard","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        var offer = ThinNotesObservation.offer(workflows, offered);
+        assertNotNull(offer);
+        assertEquals("Generated workflow draft", offer.publicTitle());
+        assertEquals(List.of("Discard"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        var readOnly = ThinNotesObservation.offer(workflows, offered.replaceAll(",\"id\":\"[^\"]+\"", ""));
+        assertNotNull(readOnly);
+        assertNull(readOnly.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Discard", "Use draft")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Discard", "Private suggested step")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"id\"", "\"value\"")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+    }
+
     @Test public void admitsOnlyTheSignedWorkflowRefreshAndRetryReads() {
         var policy = AlphaSuitePolicy.defaults();
         var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
