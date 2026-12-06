@@ -326,14 +326,19 @@ const problems: Record<NonNullable<Book["problem"]>, string> = {
 };
 
 const nameField = "min-h-14 rounded-tile border-0 bg-secondary px-4.5 py-3 text-lg focus-visible:outline-none";
+const contactValueLabels = { phones: "Phone", emails: "Email" } as const;
+type ContactValueGroup = keyof typeof contactValueLabels;
+type ContactValueLabel = (typeof contactValueLabels)[ContactValueGroup];
+
+const slotLabel = (kind: ContactValueLabel, at: number) => at === 0 ? kind : `${kind} ${at + 1}`;
 
 interface ContactValuesProps {
-  kind: "Phone" | "Email";
+  kind: ContactValueLabel;
   values: readonly string[];
   /** The contact as the phone holds it, whose number or address keeps its type when the form saves it. */
   base: ContactDetail | undefined;
   locked: boolean;
-  thinDraft: boolean;
+  thinDraft: "new" | "existing" | undefined;
   change: (values: readonly string[]) => void;
 }
 
@@ -344,18 +349,19 @@ function ContactValues({ kind, values, base, locked, thinDraft, change }: Contac
   const slots = values.map((value, index) => {
     const type = (phone ? base?.phoneNumbers.find((one) => one.number === value)?.type
       : base?.emailAddresses.find((one) => one.address === value)?.type) ?? defaultType;
-    const label = phone ? phoneFieldLabel(type, index === 0) : emailFieldLabel(type, index === 0);
+    const label = thinDraft === "new" ? slotLabel(kind, index)
+      : phone ? phoneFieldLabel(type, index === 0) : emailFieldLabel(type, index === 0);
     return { value, type, label };
   });
-  const firstIsUniqueDefault = thinDraft && slots[0]?.type === defaultType && slots.filter(({ label }) => label === kind).length === 1;
+  const firstIsUniqueDefault = thinDraft === "existing" && slots[0]?.type === defaultType && slots.filter(({ label }) => label === kind).length === 1;
   return (
     <>
       {slots.map(({ value, type, label }, at) => {
-        const thinField = at === 0 && firstIsUniqueDefault;
+        const thinField = thinDraft === "new" || at === 0 && firstIsUniqueDefault;
         const remaining = values.filter((_, index) => index !== at);
         return (
           // eslint-disable-next-line @eslint-react/no-array-index-key -- The editor keeps focus on the slot when its value changes.
-          <div key={at} data-screen-withheld={thinDraft && !thinField ? "" : undefined} className="flex min-h-14 items-center gap-2 rounded-tile bg-secondary pr-1.5 pl-4.5">
+          <div key={at} data-screen-withheld={thinDraft !== undefined && !thinField ? "" : undefined} className="flex min-h-14 items-center gap-2 rounded-tile bg-secondary pr-1.5 pl-4.5">
             <Input className="h-14.5 border-0 bg-transparent px-0.5 py-px text-lg shadow-none focus-visible:outline-none" type={phone ? "tel" : "email"} autoComplete="off" disabled={locked}
               data-alpha-thin-control={thinField ? "" : undefined} data-screen-value-withheld={thinField ? "" : undefined}
               maxLength={phone ? CONTACT_MAX_NUMBER : CONTACT_MAX_ADDRESS} aria-label={label} placeholder={label} value={value}
@@ -373,12 +379,12 @@ function ContactValues({ kind, values, base, locked, thinDraft, change }: Contac
 function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contactVisit?: string; standalone: boolean }) {
   const { state, can, send } = useContacts(runtime);
   const phone = usePhone(runtime).state;
-  const { card, form, problem, editBase, refusedWrite, draftRevision } = useStore(useBook(runtime));
+  const book = useBook(runtime);
+  const { card, form, problem, editBase, refusedWrite, draftRevision } = useStore(book);
   if (!state || !phone) return null;
   const safe = clear(phone);
   const locked = pending(state);
   const canSave = problem !== "stale" && problem !== "not-found" && can({ type: "save", clear: safe });
-  const addBlankSlot = (next: Form) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })));
   const update = (next: Form, part: Part) => {
     const sheet = sheetOf(next);
     const count = part === "Names" ? sheet.names : part === "Phones" ? sheet.phones : part === "Emails" ? sheet.emails : sheet.notes;
@@ -397,10 +403,34 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
     && can({ type: "fill", part: standalone ? "Names" : "Notes", count: 0 });
   const thinIdentity = standalone && existingDraft;
   const thinNewFields = standalone && newDraft && editBase === undefined && readable(state) && state.editable && !locked && !uncertain(state);
-  const thinValues = thinIdentity || thinNewFields;
+  const thinValues = thinNewFields ? "new" : thinIdentity ? "existing" : undefined;
   const thinNotes = existingDraft || thinNewFields;
   const reviewDetail = newDraft ? reviewedContactNames(form) : undefined;
-  const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
+  const addField = (group: ContactValueGroup) => {
+    const length = form[group].length;
+    if (length >= maxEach) return null;
+    const label = contactValueLabels[group];
+    const next = { ...form, [group]: [...form[group], ""] };
+    const bind = (button: HTMLButtonElement | null) => {
+      if (!button || !thinNewFields) return;
+      const source = String(draftRevision);
+      return thinScreenDestination(button, () => {
+        const editor = button.form;
+        const before = book.snapshot();
+        if (!editor || before.form !== form || before.draftRevision !== draftRevision || editor.dataset.alphaDraftRevision !== source) return undefined;
+        return (anchor) => {
+          if (anchor !== editor) return false;
+          const after = book.snapshot();
+          const field = editor.querySelector<HTMLInputElement>(`input[aria-label="${slotLabel(label, length)}"][data-alpha-thin-control]`);
+          return after.form === next && after.draftRevision === draftRevision + 1
+            && editor.dataset.alphaDraftRevision === String(after.draftRevision) && field?.value === "" && !field.disabled;
+        };
+      }, source);
+    };
+    return <Button type="button" variant="ghost" disabled={locked} data-alpha-thin-control={thinNewFields ? "contacts-new" : undefined}
+      ref={thinNewFields ? bind : undefined} className="h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground"
+      onClick={() => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })))}>Add {label.toLowerCase()}</Button>;
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <form aria-label={title} data-alpha-thin-layer={newDraft ? "contacts-new" : undefined}
@@ -439,8 +469,8 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
             disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
             : <p data-alpha-contact-notes-unavailable="" className="rounded-tile bg-secondary px-4.5 py-3.5 text-base leading-normal text-muted-foreground">Notes are read-only here.</p>}
           <div className="flex flex-wrap gap-2.5">
-            {form.phones.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, phones: [...form.phones, ""] })}>Add phone</Button>}
-            {form.emails.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, emails: [...form.emails, ""] })}>Add email</Button>}
+            {addField("phones")}
+            {addField("emails")}
           </div>
         </div>
       </form>

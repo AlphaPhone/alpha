@@ -468,6 +468,11 @@ and draft values and custom labels. A write still requires the owner's Save.
 
 In standalone Contacts, the New contact form also offers fills for the
 uniquely named default Phone and Email fields and its writable Notes field.
+Ask Alpha can press Add phone or Add email when the button is visible and
+the form has room. It confirms one new empty field in the same draft.
+Additional fields are numbered, such as Phone 2 or Email 2, and can be filled
+by their displayed labels while in reach on the screen. Changing the draft
+ends the last offer.
 These fills stay in the local draft and its offer withholds their values.
 The name-only Save review is available on a new contact without a number,
 address or notes. The owner can save a draft containing those fields, or
