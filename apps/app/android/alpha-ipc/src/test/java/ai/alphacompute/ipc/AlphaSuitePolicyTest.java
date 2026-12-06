@@ -310,6 +310,19 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.startsMediaPlayback(files, "photos-clip-viewer", "button", "Play video"));
     }
 
+    @Test public void givesTheExactStandaloneNewMessageTimeToOpenItsLocalDraft() {
+        var policy = AlphaSuitePolicy.defaults();
+        var messages = new ThinNotesObservation.Profile(policy.ruleForView("Messages"), ThinNotesObservation.APP_ACTION);
+        var legacy = new ThinNotesObservation.Profile(policy.ruleForView("Messages"), ThinNotesObservation.ACTION);
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.APP_ACTION);
+        assertTrue(ThinNotesObservation.opensLocalMessageDraft(messages, "messages-list", "button", "New message"));
+        assertFalse(ThinNotesObservation.opensLocalMessageDraft(messages, "messages-list", "field", "New message"));
+        assertFalse(ThinNotesObservation.opensLocalMessageDraft(messages, "messages-list", "button", "Search messages"));
+        assertFalse(ThinNotesObservation.opensLocalMessageDraft(messages, "messages-search", "button", "New message"));
+        assertFalse(ThinNotesObservation.opensLocalMessageDraft(legacy, "messages-list", "button", "New message"));
+        assertFalse(ThinNotesObservation.opensLocalMessageDraft(notes, "messages-list", "button", "New message"));
+    }
+
     @Test public void requiresTheSignedClipViewerForOriginalPlaybackControls() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

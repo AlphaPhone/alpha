@@ -2281,14 +2281,16 @@ describe("Browser hit-test", () => {
 
     const messages = { ...scene(), phone: true, image: true };
     let legacyDraftStatus: "absent" | "present" | "unavailable" | "refused" | "malformed" = "absent";
+    let heldLegacy: Promise<void> | undefined;
     const legacyDraftProbes: unknown[] = [];
     const { alpha, close } = await openOver(fakeWorld(messages, { nativePlugins: {
       AlphaLegacyMessagesDraft: () => ({
-        presence(options: unknown) {
+        async presence(options: unknown) {
           legacyDraftProbes.push(options);
-          if (legacyDraftStatus === "refused") return Promise.reject(new Error("Core did not establish legacy draft absence"));
-          if (legacyDraftStatus === "malformed") return Promise.resolve({ status: "absent", value: "Unexpected legacy contents" });
-          return Promise.resolve({ status: legacyDraftStatus });
+          await heldLegacy;
+          if (legacyDraftStatus === "refused") throw new Error("Core did not establish legacy draft absence");
+          if (legacyDraftStatus === "malformed") return { status: "absent", value: "Unexpected legacy contents" };
+          return { status: legacyDraftStatus };
         },
       }),
     } }), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
@@ -2328,8 +2330,26 @@ describe("Browser hit-test", () => {
       expect(messages.secrets.get(newSlot)).toBe(knownDraftAbsence);
     }
     legacyDraftStatus = "absent";
-    await actThin("New message");
+    const draftRead = Promise.withResolvers<void>();
+    heldLegacy = draftRead.promise;
+    const probesBeforeOpening = legacyDraftProbes.length;
+    const newOffer = () => thinOffer()?.controls.find(({ label }) => label === "New message")?.id;
+    await expect.poll(newOffer).toBeDefined();
+    const newDraftId = newOffer() ?? "";
+    expect(thinBridge()?.perform(newDraftId)).toBe("pending");
+    const pressedAt = performance.now();
+    try {
+      await expect.poll(() => legacyDraftProbes.length).toBe(probesBeforeOpening + 1);
+      await expect.poll(() => performance.now() - pressedAt, { timeout: 3_000 }).toBeGreaterThan(1_300);
+      expect(thinBridge()?.status(newDraftId)).toBe("pending");
+      await expect.element(to).not.toBeInTheDocument();
+    } finally {
+      heldLegacy = undefined;
+      draftRead.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(newDraftId)).toBe("applied");
     await expect.element(to).toHaveValue("");
+    expect(legacyDraftProbes).toHaveLength(probesBeforeOpening + 1);
     const rejected = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
     expect(rejected).not.toBe("");
     expect(thinBridge()?.perform(rejected, "4155550139,4155550140")).toBe("refused");

@@ -663,6 +663,8 @@ channels and notification collection through the page. Notifications
 opened from App permissions goes back to Privacy.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. The ordinary Messages list after its read can offer New message.
+On Android that press can wait up to four seconds for protected local
+storage and the same draft's actual To field to open.
 The new draft offers the labeled To field and Back, without sharing names,
 numbers, contact matches, the draft body or Send. A To fill changes the
 uncommitted search text through the normal typing handler. It cannot include

@@ -274,7 +274,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           && anchor.getAttribute("data-alpha-messages-draft-visit") === String(after.newDraft.visit)
           && anchor.querySelector(toField) !== null;
       };
-    }, listVisit);
+    }, listVisit, "local-draft");
   };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;

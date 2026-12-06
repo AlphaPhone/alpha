@@ -98,6 +98,11 @@ public final class ThinNotesObservation {
             && playbackLayer(label).equals(layer);
     }
 
+    public static boolean opensLocalMessageDraft(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-list".equals(layer) && "button".equals(role) && "New message".equals(label);
+    }
+
     private static boolean photosAlbumNameLayer(String layer) {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }

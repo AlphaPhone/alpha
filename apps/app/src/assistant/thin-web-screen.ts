@@ -19,7 +19,11 @@ type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<R
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
 type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
-type Destination = { readonly capture: DestinationReadback; readonly source?: string | object };
+type Destination = {
+  readonly capture: DestinationReadback;
+  readonly source?: string | object;
+  readonly settlement?: "local-draft";
+};
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
@@ -46,8 +50,10 @@ const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
 
 /** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
-export function thinScreenDestination(element: HTMLElement, capture: DestinationReadback, source?: Destination["source"]): () => void {
-  const binding = { capture, source };
+export function thinScreenDestination(
+  element: HTMLElement, capture: DestinationReadback, source?: Destination["source"], settlement?: Destination["settlement"],
+): () => void {
+  const binding = { capture, source, settlement };
   destinations.set(element, binding);
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
@@ -115,6 +121,7 @@ function sameAction(one: Action, other: Action): boolean {
     if (other.kind !== one.kind || other.layer !== one.layer || other.witness !== one.witness) return false;
     const previous = one.destination;
     const current = other.destination;
+    if (previous?.settlement !== current?.settlement) return false;
     return previous?.source !== undefined || current?.source !== undefined
       ? previous?.source === current?.source
       : previous?.capture === current?.capture;
@@ -348,7 +355,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       flushSync(() => pressElement(live.element));
       return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true)
         && (arrived?.(latest.anchor) ?? true),
-        action.kind === "navigation" && action.witness !== null ? 4_000 : undefined);
+        action.kind === "navigation" && (action.witness !== null || action.destination?.settlement === "local-draft") ? 4_000 : undefined);
     },
     status,
     prepare(id) {
