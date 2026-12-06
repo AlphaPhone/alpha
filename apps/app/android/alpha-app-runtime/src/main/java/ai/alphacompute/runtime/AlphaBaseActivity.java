@@ -401,25 +401,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private void checkThinScreenResult(ThinScreenOffer offered, String script, String readback, long expires,
         CancellationSignal signal, boolean needsFocus, Consumer<Bundle> complete) {
-        BooleanSupplier current = () -> observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
+        long request = thinScreenRequest;
+        BooleanSupplier current = () -> request == thinScreenRequest
+            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
             && (!needsFocus || windowFocused && hasWindowFocus());
-        if (!current.getAsBoolean()) {
-            complete.accept(screenResult("uncertain"));
-            return;
-        }
-        offered.page().evaluateJavascript(script, result -> {
-            String status = "uncertain";
-            if (current.getAsBoolean()) {
-                if ("\"pending\"".equals(result) && SystemClock.uptimeMillis() < expires) {
-                    mainHandler.postDelayed(() -> checkThinScreenResult(offered, readback, readback, expires, signal, needsFocus, complete),
-                        SCREEN_READBACK_INTERVAL_MS);
-                    return;
-                }
-                if ("\"applied\"".equals(result)) status = "applied";
-                else if ("\"refused\"".equals(result)) status = "refused";
-            }
-            complete.accept(screenResult(status));
-        });
+        ThinScreenResult.waitFor(script, readback, expires, new ThinScreenResult.Schedule(
+            SystemClock::uptimeMillis, mainHandler::postAtTime, mainHandler::removeCallbacks), current,
+            (javascript, reply) -> offered.page().evaluateJavascript(javascript, reply::accept),
+            result -> complete.accept(screenResult(result)));
     }
 
     private static Bundle screenResult(String status) {

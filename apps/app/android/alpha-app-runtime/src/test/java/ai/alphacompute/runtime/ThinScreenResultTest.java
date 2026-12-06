@@ -1,0 +1,100 @@
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+package ai.alphacompute.runtime;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import org.junit.Test;
+
+public final class ThinScreenResultTest {
+    private static final long DEADLINE = 1_200;
+    private static final String DISPATCH = "perform(exactId)";
+    private static final String STATUS = "status(exactId)";
+
+    @Test public void readsTheSameAppliedReceiptWithNoDispatchOrFirstStatusCallback() {
+        var webView = new WebViewBoundary();
+        webView.start();
+        webView.nextPoll();
+        webView.nextPoll();
+        webView.respond(2, "\"applied\"");
+        webView.respond(0, "\"pending\"");
+        webView.respond(1, "\"applied\"");
+        assertEquals(List.of(DISPATCH, STATUS, STATUS), webView.scripts());
+        assertEquals(List.of("applied"), webView.replies);
+        assertNull(webView.scheduled);
+    }
+
+    @Test public void reportsUnconfirmedWhenTheOriginalVisitEndsOrTheDeadlinePasses() {
+        var backgrounded = new WebViewBoundary();
+        backgrounded.start();
+        backgrounded.nextPoll();
+        backgrounded.current = false;
+        backgrounded.respond(1, "\"applied\"");
+        assertEquals(List.of("uncertain"), backgrounded.replies);
+        assertNull(backgrounded.scheduled);
+
+        var expired = new WebViewBoundary();
+        expired.start();
+        expired.now = DEADLINE;
+        expired.respond(0, "\"applied\"");
+        assertEquals(List.of("uncertain"), expired.replies);
+        assertNull(expired.scheduled);
+    }
+
+    @Test public void keepsARefusalAndBoundsAnUnresponsiveRenderer() {
+        var refused = new WebViewBoundary();
+        refused.start();
+        refused.respond(0, "\"refused\"");
+        assertEquals(List.of(DISPATCH), refused.scripts());
+        assertEquals(List.of("refused"), refused.replies);
+        assertNull(refused.scheduled);
+
+        var unresponsive = new WebViewBoundary();
+        unresponsive.start();
+        for (int probe = 0; probe < 12 && unresponsive.scheduled != null; probe++) unresponsive.nextPoll();
+        assertNull(unresponsive.scheduled);
+        assertEquals(DEADLINE, unresponsive.now);
+        assertEquals(1, unresponsive.scripts().stream().filter(DISPATCH::equals).count());
+        assertEquals(List.of("uncertain"), unresponsive.replies);
+    }
+
+    private static final class WebViewBoundary {
+        private record Evaluation(String javascript, Consumer<String> callback) {}
+
+        private final List<Evaluation> calls = new ArrayList<>();
+        private final List<String> replies = new ArrayList<>();
+        private boolean current = true;
+        private long now;
+        private long when;
+        private Runnable scheduled;
+
+        void start() {
+            var clock = new ThinScreenResult.Schedule(() -> now, (task, at) -> {
+                scheduled = task;
+                when = at;
+            }, task -> {
+                if (scheduled == task) scheduled = null;
+            });
+            ThinScreenResult.waitFor(DISPATCH, STATUS, DEADLINE, clock, () -> current,
+                (javascript, callback) -> calls.add(new Evaluation(javascript, callback)), replies::add);
+        }
+
+        List<String> scripts() {
+            return calls.stream().map(Evaluation::javascript).toList();
+        }
+
+        void respond(int index, String result) {
+            calls.get(index).callback().accept(result);
+        }
+
+        void nextPoll() {
+            var next = scheduled;
+            scheduled = null;
+            now = when;
+            next.run();
+        }
+    }
+}

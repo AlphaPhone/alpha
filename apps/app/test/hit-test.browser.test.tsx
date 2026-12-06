@@ -1076,7 +1076,9 @@ describe("Browser hit-test", () => {
       await expect.element(filter).toBeVisible();
     };
     await openFilter();
-    await actThin("Filter", "Alpha private filter draft");
+    const fill = await actThin("Filter", "Alpha private filter draft");
+    expect.soft(thinBridge()?.status(fill)).toBe("applied");
+    expect(thinBridge()?.perform(fill, "Replay")).toBe("refused");
     await expect.element(filter).toHaveValue("Alpha private filter draft");
     await expect.element(page.getByRole("button", { name: "Apply filter", exact: true })).toBeEnabled();
     const filterOffer = thinOffer();
@@ -1112,8 +1114,13 @@ describe("Browser hit-test", () => {
       expect(thinBridge()?.status(apply ?? "")).toBe("pending");
       search.resolve();
       await expect.poll(() => thinBridge()?.status(apply ?? "")).toBe("applied");
+      expect.soft(thinBridge()?.status(apply ?? "")).toBe("applied");
+      expect(thinBridge()?.perform(apply ?? "")).toBe("refused");
+      expect(thinBridge()?.status(fill)).toBe("uncertain");
       await expect.element(page.getByRole("group", { name: "Found", exact: true }).getByRole("button", { name: "notes.txt", exact: true })).toBeVisible();
       expect(JSON.stringify(thinOffer())).not.toMatch(/notes\.txt|Documents/u);
+      expect(thinBridge()?.status(apply ?? "")).toBe("uncertain");
+      expect(library.files.calls.slice(initialCalls)).toEqual(["storageQuery"]);
     } finally {
       search.resolve();
       delete library.files.hold;
@@ -1165,7 +1172,8 @@ describe("Browser hit-test", () => {
       ["Newest first", namesBefore],
     ] as const;
     for (const [name, expected] of displayOrders) {
-      await actThin(name);
+      const sorted = await actThin(name);
+      expect(thinBridge()?.status(sorted)).toBe("applied");
       expect([names(), currentList.element() === folderListing, currentList.element().parentElement === scroll]).toEqual([expected, true, true]);
       await actThin("Files options");
       await expect.element(page.getByRole("menuitem", { name, exact: true })).toHaveAttribute("aria-checked", "true");

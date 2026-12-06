@@ -768,6 +768,12 @@ Unicode line and paragraph separators are refused. A reviewed thin fill
 can carry line feeds and tabs in the Note body or Message composer of
 their exact reviewed draft.
 
+The phone dispatches a thin app's screen action once. Within its existing
+deadline it can ask the same foreground activity and screen visit again
+for the outcome of that exact attempt. A new screen reading retires the
+old result. If the phone cannot confirm the outcome in time, it reports
+that the action is unconfirmed.
+
 A press or fill of a control that is not consequential, proposed for the
 owner's own message whose words name it or supply the text to fill, runs
 right after the reply with no card. Ask before Alpha acts covers the

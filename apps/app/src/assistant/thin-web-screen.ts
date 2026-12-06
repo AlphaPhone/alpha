@@ -26,6 +26,13 @@ type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } 
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
+type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root"> };
+type Readback = {
+  readonly id: string;
+  readonly expires: number;
+  result: { readonly kind: "checking"; readonly confirmed: (screen: Displayed) => boolean }
+    | { readonly kind: "applied"; readonly visit: ScreenVisit };
+};
 
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
@@ -166,6 +173,11 @@ function draftValues(displayed: Displayed): string {
       ? [{ label: control.label, value: element.value }] : []));
 }
 
+function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
+  return screen.anchor === visit.anchor && screen.layer === visit.layer
+    && screen.visit === visit.visit && screen.seen.root === visit.seen.root;
+}
+
 /** The exact current owner-annotated scope of an installed thin Alpha view, with at most one live offer. */
 export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
@@ -178,21 +190,34 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>;
     readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string };
   let offered: Capture | undefined;
-  let readback: { readonly id: string; readonly confirmed: (screen: Displayed) => boolean; readonly expires: number } | undefined;
+  let readback: Readback | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
   let settling: { readonly id: string; outcome: Outcome } | undefined;
   const observer = new MutationObserver(() => { offered = undefined; });
   const retire = () => { offered = undefined; observer.takeRecords(); };
   const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; };
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
-    screen.anchor === capture.displayed.anchor && screen.layer === capture.displayed.layer
-    && screen.visit === capture.displayed.visit && screen.seen.root === capture.displayed.seen.root
+    matchesVisit(screen, capture.displayed)
     && host.performance.now() < capture.expires;
-  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200): Outcome => {
+  const status = (id: string): Outcome => {
+    if (settling?.id === id) return settling.outcome;
+    if (readback?.id !== id) return "uncertain";
     const latest = current();
-    if (latest && confirmed(latest)) return "applied";
-    readback = { id, confirmed, expires: host.performance.now() + wait };
-    return "pending";
+    const { result } = readback;
+    if (host.performance.now() >= readback.expires
+      || (result.kind === "applied" && (!latest || !matchesVisit(latest, result.visit)))) {
+      readback = undefined;
+      return "uncertain";
+    }
+    if (result.kind === "applied") return "applied";
+    if (!latest || !result.confirmed(latest)) return "pending";
+    const { anchor, layer, visit, seen } = latest;
+    readback.result = { kind: "applied", visit: { anchor, layer, ...(visit === undefined ? {} : { visit }), seen: { root: seen.root } } };
+    return "applied";
+  };
+  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200): Outcome => {
+    readback = { id, expires: host.performance.now() + wait, result: { kind: "checking", confirmed } };
+    return status(id);
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
@@ -260,16 +285,16 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
         if (owned === null || (hasLineFeedOrTab && owned !== undefined)) return "refused";
+        const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
+          && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {
           flushSync(owned.apply);
-          return confirmReadback(id, (latest) => sameVisit(latest, capture) &&
-            latest.controls.some(({ element }) => element === live.element) && owned.confirmed());
+          return confirmReadback(id, (latest) => fieldIsCurrent(latest) && owned.confirmed());
         }
         const filled = flushSync(() => fillNamedChoice(live.element, value) ?? fillElement(live.element, value));
-        if (typeof filled === "boolean") return filled ? "applied" : "refused";
+        if (typeof filled === "boolean") return filled ? confirmReadback(id, fieldIsCurrent) : "refused";
         if (filled.kind === "refused") return "refused";
-        return confirmReadback(id, (latest) => sameVisit(latest, capture)
-          && latest.controls.some(({ element }) => element === live.element) && filled.selected());
+        return confirmReadback(id, (latest) => fieldIsCurrent(latest) && filled.selected());
       }
       if (value !== undefined) return "refused";
       if (action.kind === "confirmation") {
@@ -306,18 +331,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         && (arrived?.(latest.anchor) ?? true),
         action.kind === "navigation" && action.witness !== null ? 4_000 : undefined);
     },
-    status(id) {
-      if (settling?.id === id) return settling.outcome;
-      if (!readback || id !== readback.id) return "uncertain";
-      if (host.performance.now() >= readback.expires) {
-        readback = undefined;
-        return "uncertain";
-      }
-      const latest = current();
-      if (!latest || !readback.confirmed(latest)) return "pending";
-      readback = undefined;
-      return "applied";
-    },
+    status,
     prepare(id) {
       if (observer.takeRecords().length !== 0) offered = undefined;
       const capture = offered;
