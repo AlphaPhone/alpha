@@ -35,6 +35,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   if (!sesState || !gooState || !accState) return null;
 
   const signIn = currentSignIn(sesState);
+  const signedOut = sesState.known && signIn === 0;
   const switches = shown(accState);
   const noteText = googleNotes[gooState.note];
   const connectEvent = { type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed } as const;
@@ -84,6 +85,11 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             </Button>
           </div>
         </div>
+        {signedOut ? (
+          <p className="text-sm text-muted-foreground">
+            Sign in to your Alpha account to connect Google for Gmail and Calendar. Your on-device AI model stays separate.
+          </p>
+        ) : null}
       </Card>
 
       <ListGroup heading="Connected accounts">
