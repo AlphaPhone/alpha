@@ -84,6 +84,24 @@
         </activity>
 
         <activity-alias
+            android:name=".AddScreenshotToChatAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/add_to_chat_label"
+            android:targetActivity=".AlphaAssistSheetActivity">
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
             android:name=".AlphaAssistEntryAlias"
             android:enabled="false"
             android:exported="true"
