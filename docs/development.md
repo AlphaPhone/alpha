@@ -410,8 +410,10 @@ the key's first 40 hex digits, and its description ends with the whole key. A `R
 image with that key is reused; otherwise a bake VM on the bake network clones the input
 snapshot read-only, installs the toolchain, builds `/srv/eliza` at the pin, fills the pnpm
 store for both lockfiles, verifies the snapshot against the SDK's physical-source lock, and
-proves an offline `guest.sh prepare` for each commit. The first compiler and each independent signer use the reviewed [host inputs](../infra/pixel-release/image/inputs.json)
-from the controller commit. Later compilers retain the matching compiler family’s snapshot,
+proves an offline `guest.sh prepare` for each commit. The first compiler takes its
+[host inputs](../infra/pixel-release/image/inputs.json) from the main controller commit.
+Each independent signer takes those inputs from its exact enrolled signer commit.
+Later compilers retain the matching compiler family’s snapshot,
 OTA tools and recorded Ubuntu image. A new physical lock uses its reviewed inputs. A dispatch with
 all five explicit coordinates can exercise a new input set before its reviewed promotion. The builder checks the image's numeric ID before and after allocation. The signer
 compares that ID with the resolved compiler image and verifies its own distinct boot image ID.
@@ -798,8 +800,12 @@ package versions, package digests and platform certificate digest. Record
 them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
 they are reviewed. Record development Cuttlefish boots as smoke evidence.
 
-On the controlled signing host, use the signing request schema from the SDK in
-`eliza.lock.json`. Alpha supplies its descriptor, product, channel and key manifest.
+For a manual full-image run on the controlled signing host, check out the exact
+Alpha commit in the [Pixel compute workflow](../.github/workflows/pixel-compute.yml)
+under `jobs.sign.uses`. The host bake installs that signer revision’s SDK before
+the release job starts. On the signing host, `git -C /srv/eliza rev-parse HEAD` must
+match `jq -r .commit eliza.lock.json` in the signer checkout. Alpha supplies the
+enrolled descriptor, product, channel and key manifest.
 For Pixel 10a, set `source.factory` to the Google factory ZIP used for staging.
 The signer checks its SHA-256 against the Pixel channel and uses its verified-boot
 metadata to authenticate the compiler's partition layout and firmware. Bind the
