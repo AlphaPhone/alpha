@@ -526,8 +526,6 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/eliza.lock.json",
         "!android/**",
-        "!aosp/**",
-        "aosp/signing/alpha-key-manifest.json",
         "!ios/**"
       ],
       "outputs": [
