@@ -342,7 +342,8 @@ describe("Browser hit-test", () => {
     await expect.element(sheet).not.toBeInTheDocument();
   });
 
-  it('Adds an app from portrait Add to Home (spec/app/home/index.md, "Story: What Alpha\'s agent may do on Home")', async () => {
+  // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
+  it('Adds an app from portrait Add to Home (spec/app/home/index.md, "Story: Edit Home")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
