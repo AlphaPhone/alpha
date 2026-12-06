@@ -48,7 +48,7 @@ const readWorkflowList = Schema.decodeUnknownSync(Schema.Struct({
 const ResidentTasks = Schema.Struct({
   tasks: Schema.Array(Schema.Struct({
     taskId: Schema.String, promptInstructions: Schema.String, trigger: Schema.Unknown,
-    state: Schema.Struct({ status: Schema.String, firedAt: Schema.optionalKey(Schema.String) }),
+    state: Schema.Struct({ status: Schema.String, firedAt: Schema.optionalKey(Schema.String), lastDecisionLog: Schema.optionalKey(Schema.String) }),
   })),
 });
 const ResidentPrompts = Schema.Struct({
@@ -131,7 +131,7 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const run = await workflow("Run the morning check in workflow", { action: "run", workflowName: "the morning check in workflow" });
   expect(run).toMatchObject({ mutationApplied: true, automation: { id: before.taskId, name: "Morning check-in" } });
   const after = await morning();
-  expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
+  expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "scheduled", lastDecisionLog: "fired" } });
   expect(Date.parse(after.state.firedAt ?? "")).toBeGreaterThanOrEqual(requestedAt);
 
   const name = "Daily phone messages digest";

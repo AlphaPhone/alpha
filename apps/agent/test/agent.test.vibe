@@ -816,7 +816,7 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     { prompt: "Create a new email to my contact Shaw Walters", input: { toContacts: ["Shaw Walters"] }, values: { mode: "local-compose", emailDraft: { version: 1, to: [], contacts: ["Shaw Walters"], subject: "", body: "" } } },
   ]
   for (const { prompt, input, values } of drafts) {
-    const prepared = try ask(prompt, inboxTool("INBOX_COMPOSE_EMAIL", input, "Call at once, never ask for missing details"), "Your draft is ready to review.", input.to === undefined)
+    const prepared = try ask(prompt, inboxTool("INBOX_COMPOSE_EMAIL", input, "never ask for an address, a time or other details"), "Your draft is ready to review.", input.to === undefined)
     if (prepared.kind !== "Replied") throw new InboxTurnRefused({ prompt, kind: prepared.kind })
     const receipt = prepared.reply.actionResults.find(({ action }) => action === "INBOX_COMPOSE_EMAIL")
     if (receipt === undefined) {

@@ -134,8 +134,15 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
     case "photo_library_inspect":
       return try read(input, now)
     case "photos_open": {
-      const number = handle(input.id, now.rows, rows)
-      if (number === undefined) return undefined
+      const grid = "id" in input ? now : try gridInFront()
+      if (grid === undefined || grid.library.ticket !== now.library.ticket || grid.revision !== now.revision) return undefined
+      const number = "id" in input ? handle(input.id, grid.rows, rows) : Viewer.newestListed(grid.rows.filter((number) => {
+        const row = rows.get(number)
+        if (row === undefined) return false
+        const video = row.kind === "phone" ? row.item.kind === "video" : row.item.mimeType.startsWith("video/")
+        return input.kind === undefined || input.kind === (video ? "video" : "image")
+      }))
+      if (number === undefined || number === 0) return undefined
       const reviewing = (try (try Assistant.Machine).get()).stage === "Shown"
       const sent = try exit(viewer.send({ type: "openItem", photo: number, listed: true, secure: false, only: [], reviewing, origin: "LibraryItem" }, From.agent))
       if (!Exit.isSuccess(sent)) return undefined
@@ -145,6 +152,10 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
         "10 seconds",
       )
       const response = Option.flatten(waited)
+      if ("newest" in input) {
+        const current = try library.get()
+        if (!Library.unlocked(current) || current.library.ticket !== grid.library.ticket || current.revision !== grid.revision) return undefined
+      }
       return Option.isSome(response) && response.value.read.ticket === ticket && response.value.read.status === "Loaded" && response.value.open === number
         ? { kind: "photos_open", opened: true } : undefined
     }

@@ -411,11 +411,18 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
 describe("Update an Alpha Pixel by cable, and get back (spec/app/image/index.md, \"Story: Update an Alpha Pixel by cable, and get back\"; spec/release/os.md, \"Story: Update an image by hand\")", () => {
   const channel = JSON.parse(readFileSync(place("aosp/pixel10a-ota-channel.json"), "utf8")) as { otaCertificateSha256: string; avbPublicKeySha256: string };
   const fingerprint = (build: number) => `Alpha/alpha_stallion_phone/stallion:17/CP2A.${build}/${build}:user/release-keys`;
+  const verifiedPartitions = ["vbmeta", "vbmeta_system", "boot", "vbmeta_vendor", "init_boot"];
   const release = (build: number, rollbackIndex: number) => ({
     schema: 1, kind: "aosp-release-compatibility", product: "alpha_stallion_phone", device: "stallion", channel: "stable",
     build: { fingerprint: fingerprint(build), securityPatch: `2026-${String(build).padStart(2, "0")}-05`, dateUtc: String(1790000000 + build) },
     artifacts: { signedTargetFiles: { file: `signed-target_files-${build}.zip`, sha256: digest(`target files ${build}`) }, ota: { file: `ota-${build}.zip`, sha256: digest(`ota ${build}`), type: "full", incrementalFrom: null } },
-    verifiedBoot: { publicKeySha256: channel.avbPublicKeySha256, rollbackIndexes: [{ partition: "vbmeta", location: 0, index: String(rollbackIndex) }] },
+    verifiedBoot: {
+      publicKeySha256: channel.avbPublicKeySha256,
+      algorithm: "SHA256_RSA4096",
+      chainedPartitions: verifiedPartitions.slice(1),
+      images: Object.fromEntries(verifiedPartitions.map((partition) => [partition, digest(`${build} ${partition}`)])),
+      rollbackIndexes: verifiedPartitions.map((partition, location) => ({ partition, location, index: String(rollbackIndex) })),
+    },
     payload: { metadata: { "post-build": fingerprint(build), "post-timestamp": String(1790000000 + build) } },
     certificates: { releasekey: channel.otaCertificateSha256 },
     problems: [], imageBooted: false, signedUpdateApplied: false, releaseQualified: false, deviceAcceptanceVerified: false,

@@ -402,6 +402,15 @@ it('Stops playing when a video ends even if currentTime rounds slightly short of
     clip.dispatchEvent(new Event("ended"));
   });
   await until(alpha, runtime, Viewer, (state) => !state.playing && state.position === 50);
+
+  await press("Back from photo");
+  await until(alpha, runtime, Viewer, (state) => state.open === 0);
+  expect(await runtime.runPromise(agentAsks({ type: "photos_open", newest: true }))).toEqual({ kind: "photos_open", opened: true });
+  await drawn(() => expect(document.querySelector('[data-alpha-subview="photos-viewer"][aria-label="Clip.mp4"]')).not.toBeNull());
+  await press("Back from photo");
+  await until(alpha, runtime, Viewer, (state) => state.open === 0);
+  expect(await runtime.runPromise(agentAsks({ type: "photos_open", newest: true, kind: "image" }))).toEqual({ kind: "photos_open", opened: true });
+  await drawn(() => expect(document.querySelector('[data-alpha-subview="photos-viewer"][aria-label="Park.jpg"]')).not.toBeNull());
 });
 
 it('Check a saved copy the earlier Alpha left pending instead of forgetting it (spec/app/photos/index.md, "A saved copy the earlier Alpha left pending is checked once instead of forgotten")', async () => {
@@ -501,7 +510,7 @@ it('Show the Photos section requested from the Android assistant (spec/app/photo
   expect(world.photos.promptCount).toBe(0);
 });
 
-it('Only reports an agent filter or selection for the foreground Photos grid (spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs")', async () => {
+it('Only reports an agent filter or selection for the foreground Photos grid (spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs"; spec/app/photos/viewer.md, "An item opens from what Photos lists, and is read from the phone; from the lock screen only one of that session\'s captures opens")', async () => {
   const host = globalThis as { Capacitor?: { __alphaIOS?: boolean } };
   const capacitor = host.Capacitor ??= {};
   const previous = capacitor.__alphaIOS;
@@ -530,9 +539,10 @@ it('Only reports an agent filter or selection for the foreground Photos grid (sp
   const memory = () => document.querySelector('[aria-label="Search Photo Graph memories"]');
   const filter = () => runtime.runPromise(agentAsks({ type: "photos_filter", text: "Park" }));
   const select = () => runtime.runPromise(agentAsks({ type: "photo_library_select", ids: [park.id] }));
+  const newestVideo = () => runtime.runPromise(agentAsks({ type: "photos_open", newest: true, kind: "video" }));
   await loaded();
   await drawn(() => vi.waitFor(() => expect(memory()).not.toBeNull()));
-  expect([await filter(), await select(), button("Park.jpg")]).toEqual([undefined, undefined, undefined]);
+  expect([await filter(), await select(), await newestVideo(), button("Park.jpg")]).toEqual([undefined, undefined, undefined, undefined]);
 
   await press("Library");
   await loaded();
@@ -553,6 +563,7 @@ it('Only reports an agent filter or selection for the foreground Photos grid (sp
   await loaded();
   expect(await filter()).toEqual({ kind: "photos_filter", shown: 1, more: false });
   await drawn(() => vi.waitFor(() => expect(Boolean(button("Park.jpg"))).toBe(true)));
+  expect(await newestVideo()).toBeUndefined();
   expect(await select()).toEqual({ kind: "photo_library_select", selected: 1, missing: 0 });
   await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("1 selected")));
 });
