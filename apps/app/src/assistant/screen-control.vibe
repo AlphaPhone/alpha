@@ -146,6 +146,7 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
+  if (target.element.hasAttribute("data-alpha-screen-prepared-only")) return undefined
   const exposed = place.exposed.get(target.element)
   const insideHome = homeAdd ? target.element.hasAttribute("data-home-add-row") && place.root.contains(target.element)
     : home?.contains(target.element) === true

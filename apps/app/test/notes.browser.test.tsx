@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { describeScreen, seeScreen } from "../src/assistant/screen-dom.ts";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { closeAll, later, only, openOver } from "./alpha.tsx";
 import { developedRecording, note } from "./fakes/notes.ts";
 import { scene, services } from "./fakes/scene.ts";
@@ -595,6 +596,15 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
+  const sourceTitle = "Private trip preparation";
+  const firstItem = "Pack charger";
+  const secondItem = "Confirm the gate";
+  const longItem = "A very long packing item ".repeat(25);
+  const sourceBody = `${firstItem}\n\n${secondItem}\n${longItem}`;
+  const oversizedTitle = "Private oversized preparation";
+  const oversizedBody = Array.from({ length: 10 }, (_, index) => `${index} ${longItem}`).join("\n");
+  world.notes.notes.unshift(note("reviewed-checklist-source", sourceTitle, sourceBody, world.now));
+  world.notes.notes.unshift(note("oversized-checklist-source", oversizedTitle, oversizedBody, world.now));
   const originalCount = world.notes.notes.length;
   const { alpha, close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const offered = (label: string) => read()?.offer?.controls.find((one) => one.label === label);
@@ -607,9 +617,9 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(create).toMatchObject({ role: "button", id: expect.any(String) });
   await press(create?.id ?? "");
   const title = page.getByRole("textbox", { name: "Title", exact: true });
-  const note = page.getByRole("textbox", { name: "Note", exact: true });
+  const bodyText = page.getByRole("textbox", { name: "Note", exact: true });
   await expect.element(title).toBeVisible();
-  await expect.element(note).toBeVisible();
+  await expect.element(bodyText).toBeVisible();
   expect(read()?.offer).toMatchObject({ layer: "notes-editor", controls: [
     { role: "button", label: "Back to notes", consequence: "destructive", id: expect.any(String) },
     { role: "field", label: "Title", consequence: "outward", id: expect.any(String) },
@@ -630,22 +640,22 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const body = "Private draft words\n\tKept through the existing Notes autosave";
   expect(host.alphaThinScreen?.perform(bodyId, body)).toBe("refused");
   expect(host.alphaThinScreen?.perform(bodyId, body, true)).toBe("applied");
-  await expect.element(note).toHaveValue(body);
+  await expect.element(bodyText).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);
   await later(alpha, 1_000);
   await expect.poll(() => world.notes.notes.filter((row) => row.title === "Screen draft title").map(({ body }) => body)).toEqual([`\n${body}`]);
   const unreviewed = offered("Back to notes")?.id ?? "";
   expect(unreviewed).not.toBe("");
   expect(host.alphaThinScreen?.perform(unreviewed)).toBe("refused");
-  await expect.element(note).toBeVisible();
+  await expect.element(bodyText).toBeVisible();
   const returnId = offered("Back to notes")?.id ?? "";
   await press(returnId, true);
-  await expect.element(note).not.toBeInTheDocument();
+  await expect.element(bodyText).not.toBeInTheDocument();
   expect(read()?.offer?.layer).toBe("notes-list");
   expect(host.alphaThinScreen?.perform(returnId, undefined, true)).toBe("refused");
   expect(world.notes.notes).toHaveLength(originalCount + 1);
   await page.getByRole("button", { name: "Open Screen draft title", exact: true }).click();
-  await expect.element(note).toHaveValue(body);
+  await expect.element(bodyText).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words/u);
   const more = page.getByRole("button", { name: "More", exact: true });
   const actions = page.getByRole("menu", { name: "Note actions", exact: true });
@@ -654,7 +664,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(savedMore).toMatchObject({ role: "button", label: "More", id: expect.any(String) });
   const trigger = more.element();
   const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
-  const bodyField = note.element();
+  const bodyField = bodyText.element();
   const saved = world.notes.notes.find((row) => row.title === "Screen draft title");
   const revision = world.notes.revision;
   await more.click();
@@ -705,10 +715,10 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect([world.settings.shared, world.settings.copied, world.notes.saved]).toEqual([[], [], []]);
   await userEvent.keyboard("{Escape}");
   await expect.element(actions).not.toBeInTheDocument();
-  expect(bodyField).toBe(note.element());
+  expect(bodyField).toBe(bodyText.element());
   expect(more.element()).toBe(trigger);
   expect(trigger.closest('[data-alpha-subview="notes-editor"]')).toBe(editor);
-  await expect.element(note).toHaveValue(body);
+  await expect.element(bodyText).toHaveValue(body);
   expect([world.notes.revision, world.notes.notes.find((row) => row.title === "Screen draft title")]).toEqual([revision, saved]);
   const done = page.getByRole("button", { name: "Done", exact: true });
   const savedRow = page.getByRole("button", { name: "Open Screen draft title", exact: true });
@@ -718,7 +728,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await done.click();
   await expect.element(savedRow).toBeVisible();
   await savedRow.click();
-  await expect.element(note).toHaveValue(body);
+  await expect.element(bodyText).toHaveValue(body);
   expect(host.alphaThinScreen?.perform(earlierDone?.id ?? "", undefined, true)).toBe("refused");
   const reviewedDone = offered("Done")?.id ?? "";
   expect(reviewedDone).not.toBe("");
@@ -728,6 +738,88 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(savedRow).toBeVisible();
   expect(read()?.offer?.layer).toBe("notes-list");
   expect([world.notes.revision, world.notes.notes.find((row) => row.title === "Screen draft title")]).toEqual([revision, saved]);
+  const sourceRow = page.getByRole("button", { name: `Open ${sourceTitle}`, exact: true });
+  await sourceRow.click();
+  const turnIntoChecklist = page.getByRole("button", { name: "Turn into checklist", exact: true });
+  await expect.element(turnIntoChecklist).toBeEnabled();
+  await expect.element(bodyText).toHaveValue(sourceBody);
+  const button = turnIntoChecklist.element();
+  const sourceEditor = button.closest('[data-alpha-subview="notes-editor"]');
+  const expectedItems = [firstItem, secondItem, longItem.slice(0, 500)];
+  const sourceSaved = () => world.notes.notes.find((row) => row.id === "reviewed-checklist-source");
+  const prepareFormat = async () => {
+    const offer = read();
+    const control = offer?.offer?.controls.find(({ label }) => label === "Turn into checklist");
+    expect(control).toEqual({ role: "button", label: "Turn into checklist", consequence: "outward" });
+    const reviewId = offer?.reviewOffer?.controls.find(({ label }) => label === "Turn into checklist")?.id ?? "";
+    expect(reviewId).not.toBe("");
+    expect(JSON.stringify(offer)).not.toMatch(/Private trip preparation|Pack charger|Confirm the gate|very long packing item/u);
+    expect(host.alphaThinScreen?.perform(reviewId, undefined, true)).toBe("refused");
+    expect(host.alphaThinScreen?.prepare(reviewId)).toBe("pending");
+    await expect.poll(() => host.alphaThinScreen?.reviewStatus(reviewId)).toMatchObject({
+      status: "prepared", reviewTitle: "Turn note into checklist", reviewNonce: expect.any(String),
+    });
+    return host.alphaThinScreen?.reviewStatus(reviewId);
+  };
+  const staleFormat = await prepareFormat();
+  const request = { type: "screen_press", label: "Turn into checklist" } as const;
+  const shown = screenShown("notes", 1, false, true);
+  expect(shown?.description.controls).toContainEqual(expect.objectContaining({ label: request.label }));
+  expect(screenRunNow(request, true, screenVisit(shown, "Press Turn into checklist"))).toBe("ControlNotRun");
+  const exactDetail = `Each nonblank line becomes an unchecked item. Lines over 500 characters are shortened. This can save the note automatically.\n${expectedItems.map((item, index) => `${index + 1}. ${item}`).join("\n")}`;
+  expect(staleFormat).toMatchObject({ reviewDetail: exactDetail });
+  expect(JSON.stringify(shown?.description)).not.toMatch(/Private trip preparation|Pack charger|Confirm the gate|very long packing item/u);
+  await expect.element(bodyText).toHaveValue(sourceBody);
+  expect(sourceSaved()?.format?.kind).toBeUndefined();
+  await more.click();
+  await expect.element(actions).toBeVisible();
+  expect(host.alphaThinScreen?.commit(typeof staleFormat === "object" ? staleFormat.reviewNonce : "")).toBe("refused");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  const approvedFormat = await prepareFormat();
+  const nonce = typeof approvedFormat === "object" ? approvedFormat.reviewNonce : "";
+  const savedBeforeFormat = world.notes.revision;
+  const formatGate = Promise.withResolvers<void>();
+  world.notes.interactGate = formatGate.promise;
+  const items = page.getByRole("textbox", { name: "Item", exact: true });
+  try {
+    expect(host.alphaThinScreen?.commit(nonce)).toBe("pending");
+    await expect.poll(() => host.alphaThinScreen?.status(nonce)).toBe("applied");
+    await expect.element(bodyText).not.toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Turn into text", exact: true }).element()).toBe(button);
+    expect(button.closest('[data-alpha-subview="notes-editor"]')).toBe(sourceEditor);
+    await expect.element(title).toHaveValue(sourceTitle);
+    for (const [index, item] of expectedItems.entries()) {
+      await expect.element(items.nth(index)).toHaveValue(item);
+      await expect.element(page.getByRole("checkbox").nth(index)).toHaveAttribute("aria-checked", "false");
+    }
+    const converting = read();
+    expect(converting?.offer).toMatchObject({ layer: "notes-checklist-draft", controls: [] });
+    expect(JSON.stringify(converting)).not.toMatch(/Private trip preparation|Pack charger|Confirm the gate|very long packing item/u);
+    expect(host.alphaThinScreen?.commit(nonce)).toBe("refused");
+    await later(alpha, 1_000);
+    expect([world.notes.revision, sourceSaved()?.format?.kind]).toEqual([savedBeforeFormat, undefined]);
+  } finally {
+    delete world.notes.interactGate;
+    formatGate.resolve();
+  }
+  await expect.poll(() => sourceSaved()?.format?.data.items).toEqual(expectedItems.map((t) => ({ t, done: false })));
+  expect(world.notes.revision).toBe(savedBeforeFormat + 1);
+  await done.click();
+  await expect.element(sourceRow).toBeVisible();
+  await sourceRow.click();
+  await expect.element(items.nth(2)).toHaveValue(expectedItems[2] ?? "");
+  await done.click();
+  await page.getByRole("button", { name: `Open ${oversizedTitle}`, exact: true }).click();
+  await expect.element(turnIntoChecklist).toBeEnabled();
+  await expect.element(bodyText).toHaveValue(oversizedBody);
+  expect(read()?.reviewOffer).toBeUndefined();
+  expect(offered("Turn into checklist")).toBeUndefined();
+  const oversizedVisit = screenVisit(screenShown("notes", 2, false, true), "Press Turn into checklist");
+  expect(screenRunNow(request, true, oversizedVisit)).toBe("ControlNotRun");
+  await turnIntoChecklist.click();
+  await expect.element(bodyText).not.toBeInTheDocument();
+  await expect.element(items.nth(9)).toHaveValue(`9 ${longItem}`.slice(0, 500));
   await close();
 });
 

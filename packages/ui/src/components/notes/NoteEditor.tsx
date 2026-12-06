@@ -28,7 +28,11 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   menu?: ReactNode;
   /** Turns a text note into a checklist, or back. */
   onFormat?: () => void;
-  formatButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string };
+  formatButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
+    "data-alpha-thin-control"?: string;
+    "data-alpha-screen-prepared-only"?: string;
+    "data-consequence"?: "outward";
+  };
   /** Leaves the note for the list. */
   onBack?: () => void;
   /** The destination of the mounted Back button when offered to the phone assistant. */

@@ -196,6 +196,11 @@ normal close behavior, including adding a pending nonblank item before closing.
 After approval, Turn into text on a saved checklist shows the item texts in
 order in the same note, followed by its pending nonblank item. The normal
 format change replaces the checklist rows and keeps the new draft for saving.
+Turn into checklist on an eligible saved text note prepares a local owner
+review showing every proposed unchecked item in order. It explains that
+blank lines produce no item and lines over 500 characters are shortened.
+The approved button draws exactly those items in the same note. When a
+complete preview cannot fit, the owner can still use the editor’s Format button.
 
 ```quint
 pure val keepWithin: int = 1000
