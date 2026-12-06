@@ -1043,6 +1043,31 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-rename", "field", "Folder name", "Line\nBreak"));
     }
 
+    @Test public void admitsOnlyBackAndFixedTitlesForPreviousNotes() {
+        var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String panel = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-previous-list","revision":8,
+             "controls":[{"role":"button","label":"Return to Notes","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var list = ThinNotesObservation.offer(notes, panel);
+        assertNotNull(list);
+        assertEquals("Previous notes", list.publicTitle());
+        assertEquals("Return to Notes", list.controls().getFirst().label());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, panel));
+
+        String detail = panel.replace("notes-previous-list", "notes-previous-note").replace("Return to Notes", "Back to previous notes");
+        var note = ThinNotesObservation.offer(notes, detail);
+        assertNotNull(note);
+        assertEquals("Previous note", note.publicTitle());
+        assertEquals("Back to previous notes", note.controls().getFirst().label());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, detail));
+        assertNull(ThinNotesObservation.offer(notes, detail.replace("Back to previous notes", "Private earlier memo")));
+        assertNull(ThinNotesObservation.offer(notes, detail.replace("Back to previous notes", "Delete")));
+        assertNull(ThinNotesObservation.offer(notes, detail.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(notes, detail.replace("\"revision\":8", "\"revision\":8,\"text\":\"Private earlier words\"")));
+    }
+
     @Test public void describesSignedContactsLayersWithPublicTitles() {
         var policy = AlphaSuitePolicy.defaults();
         var contacts = new ThinNotesObservation.Profile(policy.ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);

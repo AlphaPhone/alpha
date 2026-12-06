@@ -108,8 +108,13 @@ public final class ThinNotesObservation {
             if (controls == null || controls.length() > 60) return null;
             boolean notesOptions = "notes-options".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
-            if ((notesOptions || notesFolderRename) && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                || controls.length() > 2)) return null;
+            String previousBack = switch (layer) {
+                case "notes-previous-list" -> "Return to Notes";
+                case "notes-previous-note" -> "Back to previous notes";
+                default -> null;
+            };
+            if ((notesOptions || notesFolderRename || previousBack != null) && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
+                || controls.length() > (previousBack == null ? 2 : 1))) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
@@ -200,7 +205,7 @@ public final class ThinNotesObservation {
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails
-                && !digestList && !digestDraft && !appPermissions && !notesFolderRename) return null;
+                && !digestList && !digestDraft && !appPermissions && !notesFolderRename && previousBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -211,6 +216,8 @@ public final class ThinNotesObservation {
             String publicTitle = contactsTitle != null ? contactsTitle : switch (layer) {
                 case "notes-options" -> "Notes options";
                 case "notes-folder-rename" -> "Rename folder";
+                case "notes-previous-list" -> "Previous notes";
+                case "notes-previous-note" -> "Previous note";
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
@@ -289,6 +296,7 @@ public final class ThinNotesObservation {
                     || (notesOptions && (id == null || !("button".equals(role) && ("New folder".equals(label) || "Rename folder".equals(label)))))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
+                    || (previousBack != null && (id == null || !"button".equals(role) || !previousBack.equals(label)))
                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab))

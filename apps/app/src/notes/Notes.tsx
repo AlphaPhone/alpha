@@ -628,7 +628,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
-  const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} /> }
+  const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} shelfRef={listRef} /> }
     : bin.state?.showing ? { key: "trash", page: <RecentlyDeleted runtime={runtime} collection={collection} /> }
     : links.state?.showing ? { key: "link", page: <LinkedNote runtime={runtime} collection={collection} /> }
     : voice.state?.showing ? { key: "voice", page: <VoiceNote runtime={runtime} collection={collection} /> }

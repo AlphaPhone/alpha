@@ -128,6 +128,12 @@ pure def sometimesFailed(p: Previous): bool = p.showing and p.read.status == R::
 > As the owner, I want Back to close the note from before, then the notes
 > from before, and nothing of them kept for whoever uses the phone after me.
 
+After the owner opens Previous notes and its read succeeds, Ask Alpha can
+describe Previous notes and press Return to Notes. After the owner opens
+an older note, Ask Alpha can describe the Previous note and press Back to
+previous notes. The offer uses fixed titles without the old note names or
+contents. The owner opens the collection and its individual notes.
+
 ### Back closes the note from before that is open, then the notes from before; leaving Notes closes both
 
 ```quint

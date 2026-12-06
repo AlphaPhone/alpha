@@ -6,6 +6,17 @@ import { fakeWorld } from "./fakes/world.vibe";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import "../src/main.css";
 
+const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+const read = () => host.alphaThinScreen?.read();
+
+async function pressNamed(label: string) {
+  const control = read()?.offer?.controls.find((entry) => entry.role === "button" && entry.label === label);
+  expect(control?.id).toBeDefined();
+  const id = control?.id ?? "";
+  const outcome = host.alphaThinScreen?.perform(id);
+  await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
+}
+
 // spec/app/notes/index.md, "Story: Organise my notes"
 it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
@@ -18,15 +29,6 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
     if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
     return agent(request);
   } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const read = () => host.alphaThinScreen?.read();
-  const press = async (label: string) => {
-    const control = read()?.offer?.controls.find((entry) => entry.role === "button" && entry.label === label);
-    expect(control?.id).toBeDefined();
-    const id = control?.id ?? "";
-    const outcome = host.alphaThinScreen?.perform(id);
-    await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
-  };
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeVisible();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]));
@@ -37,12 +39,12 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await userEvent.keyboard("{Escape}");
   await expect.element(folder).not.toBeInTheDocument();
   expect(host.alphaThinScreen?.perform(previous)).toBe("refused");
-  await press("Notes options");
+  await pressNamed("Notes options");
   await expect.element(folder).toBeVisible();
   expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
     { id: expect.any(String), role: "button", label: "New folder" },
   ] }) });
-  await press("New folder");
+  await pressNamed("New folder");
   const field = page.getByRole("textbox", { name: "Folder name", exact: true });
   await expect.element(field).toBeVisible();
   const draft = read();
@@ -55,7 +57,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await expect.element(field).toHaveValue("Private folder draft");
   expect(host.alphaThinScreen?.perform(fieldId, "Replay")).toBe("refused");
   expect(JSON.stringify(read())).not.toContain("Private folder draft");
-  await press("Cancel");
+  await pressNamed("Cancel");
   await expect.element(field).not.toBeInTheDocument();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]));
   await expect.element(page.getByRole("button", { name: "Private folder draft" })).not.toBeInTheDocument();
@@ -75,7 +77,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   expect(persisted).toHaveLength(1);
   await pick(firstFolder).click();
   await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
-  await press("Notes options");
+  await pressNamed("Notes options");
   const rename = page.getByRole("menuitem", { name: "Rename folder", exact: true });
   await expect.element(rename).toBeVisible();
   const oldRename = read()?.offer?.controls.find(({ label }) => label === "Rename folder")?.id ?? "";
@@ -86,7 +88,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await expect.element(rename).toBeVisible();
   expect(host.alphaThinScreen?.perform(oldRename)).toBe("refused");
 
-  await press("Rename folder");
+  await pressNamed("Rename folder");
   await expect.element(field).toHaveValue(otherFolder);
   const renameDraft = read();
   expect(renameDraft).toEqual({ offer: expect.objectContaining({ layer: "notes-folder-rename", controls: [
@@ -102,7 +104,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   expect(host.alphaThinScreen?.perform(currentName, "Unsubmitted private rename")).toBe("applied");
   await expect.element(field).toHaveValue("Unsubmitted private rename");
   expect(JSON.stringify(read())).not.toContain("Unsubmitted private rename");
-  await press("Cancel");
+  await pressNamed("Cancel");
   await expect.element(field).not.toBeInTheDocument();
   await expect.element(page.getByRole("status").filter({ hasText: otherFolder })).toBeVisible();
   await expect.element(pick(firstFolder)).toBeEnabled();
@@ -112,14 +114,59 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   expect(host.alphaThinScreen).toBeUndefined();
 });
 
+// spec/app/notes/previous.md, "Story: Look at the notes from before"
+it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const title = "Private earlier memo";
+  const body = "Private words kept from before";
+  const deleted = "Private old deleted note";
+  world.notes.previous = {
+    records: [{ id: "old-1", kind: "text", title, body }],
+    trash: [{ id: "old-trash-1", kind: "text", title: deleted, body: "Other private words" }],
+    failing: false,
+  };
+  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const options = page.getByRole("button", { name: "Notes options", exact: true });
+  await expect.element(options).toBeEnabled();
+  const original = options.element();
+  await options.click();
+  const previous = page.getByRole("menuitem", { name: "Previous notes", exact: true });
+  await expect.element(previous).toBeEnabled();
+  expect(read()?.offer?.controls.some(({ label }) => label === "Previous notes")).toBe(false);
+  await previous.click();
+
+  const earlier = page.getByRole("button", { name: new RegExp(title, "u") });
+  await expect.element(earlier).toBeVisible();
+  await expect.element(page.getByText(deleted, { exact: true })).toBeVisible();
+  const list = read()?.offer;
+  expect(list).toMatchObject({ layer: "notes-previous-list", controls: [{ id: expect.any(String), role: "button", label: "Return to Notes" }] });
+  expect(JSON.stringify(list)).not.toMatch(/Private/u);
+  const oldReturn = list?.controls[0]?.id ?? "";
+
+  await earlier.click();
+  await expect.element(page.getByRole("article").getByText(body, { exact: true })).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldReturn)).toBe("refused");
+  const note = read()?.offer;
+  expect(note).toMatchObject({ layer: "notes-previous-note", controls: [{ id: expect.any(String), role: "button", label: "Back to previous notes" }] });
+  expect(JSON.stringify(note)).not.toMatch(/Private/u);
+  await pressNamed("Back to previous notes");
+  await expect.element(page.getByRole("article")).not.toBeInTheDocument();
+  await expect.element(earlier).toBeVisible();
+  await pressNamed("Return to Notes");
+  await expect.element(earlier).not.toBeInTheDocument();
+  expect(options.element()).toBe(original);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  await close();
+});
+
 it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
   const originalCount = world.notes.notes.length;
   const { alpha, close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const read = () => host.alphaThinScreen?.read();
   const offered = (label: string) => read()?.offer?.controls.find((one) => one.label === label);
   const press = async (id: string, reviewed?: true) => {
     const outcome = host.alphaThinScreen?.perform(id, undefined, reviewed);
