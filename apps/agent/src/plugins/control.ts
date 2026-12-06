@@ -357,9 +357,9 @@ export function isBlockedTarget(packageName: string, activityName?: string): boo
   if (pkg === "" || BLOCKED_PACKAGES.has(pkg)) return true;
   const restrictedActivities = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
   if (restrictedActivities === undefined) return false;
-  const activity = (activityName ?? "").trim();
+  const activity = (activityName ?? "").trim().toLowerCase();
   if (activity === "") return false;
-  return restrictedActivities.some((marker) => activity.includes(marker));
+  return restrictedActivities.some((marker) => activity.includes(marker.toLowerCase()));
 }
 
 /** Whether `op` requires a live matching foreground snapshot before dispatch. */

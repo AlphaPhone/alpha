@@ -454,6 +454,11 @@
       "dependsOn": [
         "@repo/agent#build"
       ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/app/android/suite/apps.json",
+        "$TURBO_ROOT$/apps/app/android/alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java"
+      ],
       "outputs": [
         ".cache/test-result-*.json"
       ]
