@@ -590,7 +590,7 @@ it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF rev
     const storageBefore = [...world.files.stored];
     const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
     await openReview();
-    const dialog = page.getByRole("dialog", { name: "Review searchable PDF", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Review text", exact: true });
     const text = dialog.getByRole("textbox", { name: "Page 1 line 1", exact: true });
     await expect.element(text).toHaveValue(retained);
     await expect.element(dialog.getByRole("button", { name: /reviewed searchable PDF/u })).toBeEnabled();
@@ -621,7 +621,7 @@ it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF rev
       await dock.getByRole("button", { name: "Send", exact: true }).click();
       await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-searchable-pdf" })]);
       const metadata = world.ask.metadata.at(-1);
-      expect(metadata).toMatchObject({ screen: { view: "files", layer: "Review searchable PDF", controls: [
+      expect(metadata).toMatchObject({ screen: { view: "files", layer: "Review text", controls: [
         expect.objectContaining({ label: "Cancel searchable PDF", role: "button" }),
       ] } });
       expect(JSON.stringify(metadata)).not.toMatch(/Private|Page 1 line 1|Keep reviewed text|Save reviewed|Message Alpha/u);

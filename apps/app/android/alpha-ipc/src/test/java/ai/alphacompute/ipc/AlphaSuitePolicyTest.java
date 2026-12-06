@@ -1065,7 +1065,7 @@ public final class AlphaSuitePolicyTest {
         String searchable = details.replace("files-preview-details", "files-scan-searchable-review").replace("Close details", "Cancel searchable PDF");
         var review = ThinNotesObservation.offer(files, searchable);
         assertNotNull(review);
-        assertEquals("Review searchable PDF", review.publicTitle());
+        assertEquals("Review text", review.publicTitle());
         assertEquals(handle, review.controls().getFirst().id());
         assertNull(ThinNotesObservation.offer(files, searchable.replace("Cancel searchable PDF", "Save reviewed searchable PDF")));
         assertNull(ThinNotesObservation.offer(files, searchable.replace("\"button\"", "\"field\"")));

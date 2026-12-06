@@ -479,7 +479,7 @@ public final class ThinNotesObservation {
                 case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
                 case "files-scan-document", "files-scan-text" -> scannerTitle;
-                case "files-scan-searchable-review" -> "Review searchable PDF";
+                case "files-scan-searchable-review" -> "Review text";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
