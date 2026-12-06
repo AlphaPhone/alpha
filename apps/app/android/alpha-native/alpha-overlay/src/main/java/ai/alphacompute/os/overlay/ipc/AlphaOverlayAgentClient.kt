@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
@@ -67,6 +68,7 @@ class AlphaOverlayAgentClient(
     context: Context,
 ) : OverlayChatTransport, OverlayHudTransport {
     private val appContext: Context = context.applicationContext
+    private val bindLock = Any()
     private val bound = AtomicBoolean(false)
     @Volatile
     private var remoteBroker: IBinder? = null
@@ -76,21 +78,42 @@ class AlphaOverlayAgentClient(
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            remoteBroker = service
-            _connected.value = service != null
+            synchronized(bindLock) {
+                if (bound.get() && service != null) {
+                    remoteBroker = service
+                    _connected.value = true
+                } else {
+                    remoteBroker = null
+                    _connected.value = false
+                }
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            remoteBroker = null
-            _connected.value = false
+            synchronized(bindLock) {
+                remoteBroker = null
+                _connected.value = false
+            }
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            remoteBroker = null
-            _connected.value = false
+            releaseDeadBinding()
         }
 
         override fun onNullBinding(name: ComponentName?) {
+            releaseDeadBinding()
+        }
+    }
+
+    private fun releaseDeadBinding() {
+        synchronized(bindLock) {
+            if (bound.compareAndSet(true, false)) {
+                try {
+                    appContext.unbindService(connection)
+                } catch (_: IllegalArgumentException) {
+                } catch (_: RuntimeException) {
+                }
+            }
             remoteBroker = null
             _connected.value = false
         }
@@ -98,43 +121,38 @@ class AlphaOverlayAgentClient(
 
     /** Attempts to bind to the resident `IAlphaAgentBroker` service; silent no-op if unavailable. */
     fun bind(): Boolean {
-        if (!bound.compareAndSet(false, true)) {
-            return _connected.value
-        }
-        val intent = Intent(AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER).apply {
-            setPackage(AlphaOverlayBrokerProtocol.CORE_PACKAGE)
-        }
-        return try {
-            val ok = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-            if (!ok) {
-                bound.set(false)
-                _connected.value = false
+        synchronized(bindLock) {
+            if (!bound.compareAndSet(false, true)) {
+                return _connected.value
             }
-            ok
-        } catch (_: SecurityException) {
-            bound.set(false)
-            _connected.value = false
-            false
-        } catch (_: RuntimeException) {
-            bound.set(false)
-            _connected.value = false
-            false
+            val intent = Intent(AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER).apply {
+                setPackage(AlphaOverlayBrokerProtocol.CORE_PACKAGE)
+            }
+            return try {
+                val ok = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+                if (!ok) {
+                    bound.set(false)
+                    remoteBroker = null
+                    _connected.value = false
+                }
+                ok
+            } catch (_: SecurityException) {
+                bound.set(false)
+                remoteBroker = null
+                _connected.value = false
+                false
+            } catch (_: RuntimeException) {
+                bound.set(false)
+                remoteBroker = null
+                _connected.value = false
+                false
+            }
         }
     }
 
     /** Unbinds cleanly when the overlay Activity stops. */
     fun unbind() {
-        if (bound.compareAndSet(true, false)) {
-            try {
-                appContext.unbindService(connection)
-            } catch (_: IllegalArgumentException) {
-                // Already unbound by system.
-            } catch (_: RuntimeException) {
-                // Best-effort cleanup.
-            }
-        }
-        remoteBroker = null
-        _connected.value = false
+        releaseDeadBinding()
     }
 
     /** Polls `GET /api/alpha/control/state` over Binder; returns null when broker is absent. */
@@ -329,13 +347,13 @@ class AlphaOverlayAgentClient(
 
     private fun isDeviceLocked(): Boolean = runCatching {
         val km = appContext.getSystemService(KeyguardManager::class.java)
-        km?.isDeviceLocked == true
-    }.getOrDefault(false)
+        resolveDeviceLocked(km?.isKeyguardLocked, km?.isDeviceLocked)
+    }.getOrDefault(true)
 
     private fun isUserUnlocked(): Boolean = runCatching {
         val um = appContext.getSystemService(UserManager::class.java)
-        um?.isUserUnlocked != false
-    }.getOrDefault(true)
+        resolveUserUnlocked(um?.isUserUnlocked)
+    }.getOrDefault(false)
 
     private suspend fun executeRequest(
         frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
@@ -412,6 +430,14 @@ class AlphaOverlayAgentClient(
                 return@withContext null
             }
             reply.readException()
+        } catch (_: DeadObjectException) {
+            synchronized(bindLock) {
+                if (remoteBroker === broker) {
+                    remoteBroker = null
+                    _connected.value = false
+                }
+            }
+            return@withContext null
         } catch (_: RemoteException) {
             return@withContext null
         } catch (_: SecurityException) {
@@ -440,7 +466,7 @@ class AlphaOverlayAgentClient(
                         val read = input.read(buf)
                         if (read <= 0) break
                         total += read
-                        if (total > MAX_READ_BYTES) break
+                        if (total > MAX_READ_BYTES) return ByteArray(0)
                         out.write(buf, 0, read)
                     }
                     out.toByteArray()
@@ -466,5 +492,12 @@ class AlphaOverlayAgentClient(
         const val DEFAULT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS
         const val CHAT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS
         private const val MAX_READ_BYTES: Int = 512 * 1024
+
+        internal fun resolveDeviceLocked(keyguardLocked: Boolean?, deviceLocked: Boolean?): Boolean {
+            if (keyguardLocked == null && deviceLocked == null) return true
+            return keyguardLocked == true || deviceLocked == true
+        }
+
+        internal fun resolveUserUnlocked(userUnlocked: Boolean?): Boolean = userUnlocked == true
     }
 }

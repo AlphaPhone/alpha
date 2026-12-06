@@ -62,6 +62,8 @@ object AlphaOverlayBrokerProtocol {
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val RAW_ERROR_TOKEN_REGEX = Regex("^[A-Z][A-Z0-9_]{2,}$")
     private const val MAX_DIGEST_SUMMARY_CHARS: Int = 220
+    internal const val MAX_SCAN_NOTIFICATIONS: Int = 256
+    internal const val MAX_DIGEST_ENTRIES: Int = 64
 
     /** System host / shell / self packages that should never be surfaced as foreground reading targets. */
     private val IGNORED_CONTEXT_PACKAGES: Set<String> = setOf(
@@ -487,7 +489,8 @@ object AlphaOverlayBrokerProtocol {
         val clearGroups = LinkedHashMap<String, MutableClearGroup>()
         val redactedEntries = mutableListOf<Pair<Long, NotificationDigestEntry>>()
 
-        for (index in 0 until array.length()) {
+        val scanCount = minOf(array.length(), MAX_SCAN_NOTIFICATIONS)
+        for (index in 0 until scanCount) {
             val item = array.optJSONObject(index) ?: continue
             if (isNotificationRead(item)) continue
             val expiresAt = item.optLong("expiresAt", 0L)
@@ -539,31 +542,28 @@ object AlphaOverlayBrokerProtocol {
                 NotificationPrivacyFilter.Sensitivity.OPTED_OUT -> continue
                 NotificationPrivacyFilter.Sensitivity.OTP_CODE -> {
                     val safeApp = safeRedactedAppName(appName)
-                    val safeTitle = safeRedactedTitle(rawTitle, "Verification alert")
                     redactedEntries += sortKey to NotificationDigestEntry.redactedOtp(
                         id = id,
                         appName = safeApp,
-                        senderTitle = safeTitle,
+                        senderTitle = "Verification alert",
                         timestampLabel = timestampLabel,
                     )
                 }
                 NotificationPrivacyFilter.Sensitivity.CREDENTIAL -> {
                     val safeApp = safeRedactedAppName(appName)
-                    val safeTitle = safeRedactedTitle(rawTitle, "Credential alert")
                     redactedEntries += sortKey to NotificationDigestEntry.redactedCredential(
                         id = id,
                         appName = safeApp,
-                        senderTitle = safeTitle,
+                        senderTitle = "Credential alert",
                         timestampLabel = timestampLabel,
                     )
                 }
                 NotificationPrivacyFilter.Sensitivity.FINANCIAL -> {
                     val safeApp = safeRedactedAppName(appName)
-                    val safeTitle = safeRedactedTitle(rawTitle, "Financial alert")
                     redactedEntries += sortKey to NotificationDigestEntry.redactedFinancial(
                         id = id,
                         appName = safeApp,
-                        senderTitle = safeTitle,
+                        senderTitle = "Financial alert",
                         timestampLabel = timestampLabel,
                     )
                 }
@@ -627,7 +627,7 @@ object AlphaOverlayBrokerProtocol {
             )
         }
         combined.sortByDescending { it.first }
-        combined.map { it.second }
+        combined.take(MAX_DIGEST_ENTRIES).map { it.second }
     }.getOrNull()
 
     /** Applies a live resident-agent control snapshot cleanly onto [PhoneUseHudState]. */
@@ -819,21 +819,11 @@ object AlphaOverlayBrokerProtocol {
     private fun safeRedactedAppName(appName: String): String {
         val cleaned = cleanDisplayText(appName)
         if (cleaned.isEmpty()) return "Protected app"
-        if (NotificationPrivacyFilter.isSensitiveText(cleaned) || AntiSlopPolicy.containsPotentialOtpCode(cleaned)) {
-            return "Protected app"
-        }
-        return cleaned
-    }
-
-    private fun safeRedactedTitle(rawTitle: String, fallback: String): String {
-        val cleaned = cleanDisplayText(rawTitle)
-        if (cleaned.isEmpty()) return fallback
-        if (NotificationPrivacyFilter.isSensitiveText(cleaned) ||
-            AntiSlopPolicy.containsPotentialOtpCode(cleaned) ||
-            NotificationPrivacyFilter.isSensitiveText(stripHiddenChars(rawTitle)) ||
-            NotificationPrivacyFilter.isSensitiveText(replaceHiddenCharsWithSpaces(rawTitle))
+        if (NotificationPrivacyFilter.isSensitiveText(appName) ||
+            NotificationPrivacyFilter.isSensitiveText(cleaned) ||
+            AntiSlopPolicy.containsPotentialOtpCode(cleaned)
         ) {
-            return fallback
+            return "Protected app"
         }
         return cleaned
     }
