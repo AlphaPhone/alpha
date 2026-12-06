@@ -314,7 +314,9 @@ video without changing its playback position.
 In standalone Photos, Ask Alpha can press Play video or Pause video in
 the current decoded original clip's visible controls. The phone confirms
 playback only when the same mounted player actually starts or pauses and
-shows the corresponding control. The screen description uses the fixed
+shows the corresponding control. The action stays pending while the
+same player's control is being redrawn. Leaving that view retires the
+confirmation. The screen description uses the fixed
 Video title and the available playback label. The owner keeps the
 clip's file details and other playback controls.
 

@@ -16,7 +16,7 @@ type ReviewPlan = {
   readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending">>;
 };
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
-type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean>;
+type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
 type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
 type Destination = { readonly capture: DestinationReadback; readonly source?: string };
@@ -30,7 +30,7 @@ type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly se
 type Readback = {
   readonly id: string;
   readonly expires: number;
-  result: { readonly kind: "checking"; readonly confirmed: (screen: Displayed) => boolean }
+  result: { readonly kind: "checking"; readonly confirmed: (screen: Displayed) => boolean; readonly source?: ScreenVisit }
     | { readonly kind: "applied"; readonly visit: ScreenVisit };
 };
 
@@ -52,7 +52,7 @@ export function thinScreenDestination(element: HTMLElement, capture: Destination
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
 
-/** The mounted control's own handler and the state that was offered before it runs. */
+/** The mounted control's own handler. A returned readback waits for the same screen to show its outcome. */
 export function thinScreenConfirmation(element: HTMLButtonElement, witness: string, confirm: ConfirmPress): () => void {
   const binding: Confirmation = { witness, confirm };
   confirmations.set(element, binding);
@@ -208,8 +208,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     if (readback?.id !== id) return "uncertain";
     const latest = current();
     const { result } = readback;
-    if (host.performance.now() >= readback.expires
-      || (result.kind === "applied" && (!latest || !matchesVisit(latest, result.visit)))) {
+    const heldVisit = result.kind === "applied" ? result.visit : result.source;
+    if (host.performance.now() >= readback.expires || (heldVisit !== undefined && (!latest || !matchesVisit(latest, heldVisit)))) {
       readback = undefined;
       return "uncertain";
     }
@@ -219,8 +219,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     readback.result = { kind: "applied", visit: { anchor, layer, ...(visit === undefined ? {} : { visit }), seen: { root: seen.root } } };
     return "applied";
   };
-  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200): Outcome => {
-    readback = { id, expires: host.performance.now() + wait, result: { kind: "checking", confirmed } };
+  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200, source?: ScreenVisit): Outcome => {
+    readback = { id, expires: host.performance.now() + wait, result: { kind: "checking", confirmed, ...(source === undefined ? {} : { source }) } };
     return status(id);
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
@@ -320,10 +320,19 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           flushSync(dispatch ?? (() => pressElement(control.element)));
           return true;
         };
-        void action.binding.confirm(press, stillCurrent).then(
-          (confirmed) => { claimed.outcome = confirmed && stillCurrent() ? "applied" : dispatched ? "uncertain" : "refused"; },
-          () => { claimed.outcome = "uncertain"; },
-        );
+        void action.binding.confirm(press, stillCurrent).then((result) => {
+          if (typeof result !== "function") {
+            claimed.outcome = result && stillCurrent() ? "applied" : dispatched ? "uncertain" : "refused";
+            return;
+          }
+          if (!dispatched || !stillCurrent()) {
+            claimed.outcome = dispatched ? "uncertain" : "refused";
+            return;
+          }
+          settling = undefined;
+          confirmReadback(id, (arrived) => sameVisit(arrived, capture)
+            && arrived.controls.some(({ element }) => element === live.element) && result(), 4_000, capture.displayed);
+        }, () => { claimed.outcome = "uncertain"; });
         return "pending";
       }
       const chose = choiceOptionReadback(live.element);

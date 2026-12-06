@@ -321,7 +321,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   ]) : undefined;
   const bindPlayback = (button: HTMLButtonElement | null) => {
     if (!button || playbackWitness === undefined || playbackRange === undefined) return undefined;
-    return thinScreenConfirmation(button, playbackWitness, async (press, here) => {
+    return thinScreenConfirmation(button, playbackWitness, async (press) => {
       const mounted = mountedClip(button);
       if (!mounted) return false;
       const exact = (playing: boolean) => {
@@ -339,7 +339,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       if (!exact(state.playing)) return false;
       let finished: Promise<boolean> | undefined;
       if (!press(() => { finished = toggle(); })) return false;
-      return (await finished) === true && here() && exact(!state.playing);
+      return (await finished) === true ? () => exact(!state.playing) : false;
     });
   };
   const clipCancel = thinClip === "photos-clip-editor" && (thinEditReady || ordinaryOwnerClip) && allows({ type: "cancelEdit" });

@@ -828,7 +828,19 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   const original = document.querySelector("video");
   if (!original) throw new Error("The original Photos player did not mount");
   const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
-  const playedOriginal = await apply("Play video");
+  const playedOriginal = offeredId("Play video") ?? "";
+  const play = page.getByRole("button", { name: "Play video", exact: true }).element();
+  const getAttribute = play.getAttribute.bind(play);
+  const lateLabel = vi.spyOn(play, "getAttribute").mockImplementation((name) => name === "aria-label" ? "Play video" : getAttribute(name));
+  try {
+    expect(bridge?.perform(playedOriginal)).toBe("pending");
+    await expect.poll(() => original.currentTime, { timeout: 3_500 }).toBeGreaterThan(0.15);
+    expect(original.paused).toBe(false);
+    expect(bridge?.status(playedOriginal)).toBe("pending");
+  } finally {
+    lateLabel.mockRestore();
+  }
+  await expect.poll(() => bridge?.status(playedOriginal)).toBe("applied");
   const pause = page.getByRole("button", { name: "Pause video", exact: true });
   await expect.element(pause).toBeEnabled();
   const pauseOriginal = offeredId("Pause video") ?? "";
