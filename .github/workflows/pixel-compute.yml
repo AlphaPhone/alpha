@@ -26,6 +26,12 @@ on:
         required: true
       ALPHA_OS_RELEASE_KEYS_PASSPHRASE:
         required: true
+      ALPHA_OS_MODULE_KEYS_PART1_B64:
+        required: true
+      ALPHA_OS_MODULE_KEYS_PART2_B64:
+        required: true
+      ALPHA_OS_MODULE_KEYS_PASSPHRASE:
+        required: true
 
 permissions: {}
 
