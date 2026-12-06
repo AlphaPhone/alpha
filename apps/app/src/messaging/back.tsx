@@ -15,6 +15,16 @@ export interface MessagingAlphaRuntime {
 }
 
 /** The header's way back in Telegram and Slack, named `label`, drawn only while there is somewhere to go back to. */
+export function BackButton({ onBack, label = "Back", thin }: {
+  readonly onBack: (() => void) | undefined;
+  readonly label?: string;
+  readonly thin?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> };
+}) {
+  return onBack ? <Button ref={thin?.bind} variant="ghost" size="icon" aria-label={label}
+    data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : null;
+}
+
+/** The header's way back in Telegram and Slack, named `label`, drawn only while there is somewhere to go back to. */
 export function backButton(onBack: (() => void) | undefined, label = "Back", thin?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> }) {
   return onBack ? <Button ref={thin?.bind} variant="ghost" size="icon" aria-label={label}
     data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;

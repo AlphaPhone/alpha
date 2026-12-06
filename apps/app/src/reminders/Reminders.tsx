@@ -809,6 +809,30 @@ function useRemindersShelves(runtime: Shown<Resident | RemindersMachines>["runti
   return { store, storeView: useStore(store), nowMs: useStore(nowShelf) };
 }
 
+function buildRemindersThinOffers(
+  state: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>,
+  can: ReturnType<typeof useRemindersMachine>["can"],
+  readiness: string | undefined,
+  sortableList: boolean,
+  drilledIn: boolean,
+  completedCriteria: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>["filter"],
+  toggleCompleted: { readonly type: "setFilter"; readonly criteria: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>["filter"] },
+  changePriority: (priority: Priority) => { readonly type: "setFilter"; readonly criteria: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>["filter"] },
+) {
+  const thinSortFilter = readiness !== undefined && sortableList && can(toggleCompleted)
+    ? sortFilterOffer(readiness, {
+      sort: (sort) => can({ type: "setSort", sort }) ? listMark({ ...state, sort }) : undefined,
+      completed: listMark({ ...state, filter: completedCriteria }),
+      priority: (priority) => {
+        const change = changePriority(priority);
+        return can(change) ? listMark({ ...state, filter: change.criteria }) : undefined;
+      },
+    }) : undefined;
+  const thinSmartList = (view: SmartView) => readiness !== undefined && !drilledIn && can({ type: "selectSmartView", view })
+    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ ...state, view: { tag: "Smart", view } }) } : undefined;
+  return { thinSortFilter, thinSmartList };
+}
+
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, and the editor page in their place while it is open. */
 export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines>) {
   const { state, can, send } = useTimed(runtime, useRemindersMachine);
@@ -859,17 +883,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const sortableList = shownCustomList || (activeView.tag === "Smart" && activeView.view === "AllView");
   const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && !listDialog.open && deletingList === null && !confirmClear;
   const readiness = ordinaryList ? listMark(state) : undefined;
-  const thinSortFilter = readiness !== undefined && sortableList && can(toggleCompleted)
-    ? sortFilterOffer(readiness, {
-      sort: (sort) => can({ type: "setSort", sort }) ? listMark({ ...state, sort }) : undefined,
-      completed: listMark({ ...state, filter: completedCriteria }),
-      priority: (priority) => {
-        const change = changePriority(priority);
-        return can(change) ? listMark({ ...state, filter: change.criteria }) : undefined;
-      },
-    }) : undefined;
-  const thinSmartList = (view: SmartView) => readiness !== undefined && !drilledIn && can({ type: "selectSmartView", view })
-    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ ...state, view: { tag: "Smart", view } }) } : undefined;
+  const { thinSortFilter, thinSmartList } = buildRemindersThinOffers(
+    state, can, readiness, sortableList, drilledIn, completedCriteria, toggleCompleted, changePriority,
+  );
 
   const canCreateList = can({ type: "createList" });
   const canClearCompleted = can({ type: "clearCompleted" });

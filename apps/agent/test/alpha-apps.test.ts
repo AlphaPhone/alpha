@@ -1872,7 +1872,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             type: "function",
             function: {
               name: "PROPOSE_DEVICE_ACTION",
-              description: expect.stringContaining("exact label"),
+              description: expect.stringContaining("exact label") as string,
               parameters: proposalParameters,
             },
           },
@@ -1884,7 +1884,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(content).toContain("controls: button Single column view");
           expect(messages).toEqual([{ role: "user", content: expect.stringMatching(
             /^Press Single column view[\s\S]*Current owner request:\nPress Single column view$/,
-          ) }]);
+          ) as string }]);
           expect(content.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS + 100);
         }
         expect(deliveredCalls).toMatchObject([

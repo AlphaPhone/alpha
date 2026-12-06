@@ -1748,6 +1748,30 @@ function useChatProfileActions({
   return { profile, canMessageProfile, closeProfile, openChatProfile, openSenderProfile };
 }
 
+function bindTelegramBack(desk: Desk, state: TelegramShown["conversation"]["state"], close: { readonly type: "closeChat" }, thinList?: string) {
+  return (button: HTMLButtonElement | null) => {
+    if (button === null || thinList === undefined) return;
+    return thinScreenDestination(button, () => {
+      const source = button.closest("[data-alpha-telegram-conversation]");
+      const parent = source?.closest("[data-alpha-view='Telegram']");
+      const current = desk.shown.get();
+      const conversation = current.conversation.state;
+      if (!source || !parent || !desk.chatCan(close) || telegramListVisit(current) !== thinList
+        || conversation.chat !== state.chat || conversation.read.ticket !== state.read.ticket || conversation.read.status !== "Loaded"
+        || current.openedFrom?.chat !== state.chat || current.proposal !== undefined || current.chatSearching
+        || conversation.replyTo !== 0 || conversation.op.outcome === "Sent" || conversation.deleteReview.showing
+        || source.querySelector<HTMLTextAreaElement>("textarea[data-alpha-thin-control]")?.value !== "") return undefined;
+      return (anchor) => {
+        const restored = desk.shown.get();
+        const list = anchor.closest("[data-alpha-telegram-list]");
+        return anchor.closest("[data-alpha-view='Telegram']") === parent && !source.isConnected
+          && hasMessagingListVisit(list, thinList)
+          && restored.conversation.state.chat === "" && telegramListVisit(restored) === thinList;
+      };
+    }, JSON.stringify([thinList, state.chat, state.read.ticket]));
+  };
+}
+
 function Chat({ runtime, desk, shown, photos, media, thinList }: {
   runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia; thinList?: string;
 }) {
@@ -1830,27 +1854,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList }: {
   const canClose = desk.chatCan(close);
   const offersBack = thinList !== undefined && thinDraft && draft === "" && canClose && state.read.status === "Loaded"
     && shown.openedFrom?.chat === state.chat && !shown.chatSearching && !pinBusy;
-  const bindBack = (button: HTMLButtonElement | null) => {
-    if (button === null || thinList === undefined) return;
-    return thinScreenDestination(button, () => {
-      const source = button.closest("[data-alpha-telegram-conversation]");
-      const parent = source?.closest("[data-alpha-view='Telegram']");
-      const current = desk.shown.get();
-      const conversation = current.conversation.state;
-      if (!source || !parent || !desk.chatCan(close) || telegramListVisit(current) !== thinList
-        || conversation.chat !== state.chat || conversation.read.ticket !== state.read.ticket || conversation.read.status !== "Loaded"
-        || current.openedFrom?.chat !== state.chat || current.proposal !== undefined || current.chatSearching
-        || conversation.replyTo !== 0 || conversation.op.outcome === "Sent" || conversation.deleteReview.showing
-        || source.querySelector<HTMLTextAreaElement>("textarea[data-alpha-thin-control]")?.value !== "") return undefined;
-      return (anchor) => {
-        const restored = desk.shown.get();
-        const list = anchor.closest("[data-alpha-telegram-list]");
-        return anchor.closest("[data-alpha-view='Telegram']") === parent && !source.isConnected
-          && hasMessagingListVisit(list, thinList)
-          && restored.conversation.state.chat === "" && telegramListVisit(restored) === thinList;
-      };
-    }, JSON.stringify([thinList, state.chat, state.read.ticket]));
-  };
+  const bindBack = bindTelegramBack(desk, state, close, thinList);
   const told = conversation.told;
   const headerSubtitle = handle ?? (state.kind !== "DirectMessage" || muted ? chatKindSubtitle(state.kind, saved, muted) : undefined);
   return (

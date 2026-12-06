@@ -237,7 +237,7 @@ export const packagedWorkflowWorker = () => workflowWorkerIn(packWorkerDir);
  * worker artifact the phone stages beside the bundle, and the host context revision and views the phone's launch carries.
  * @throws {Error} where the pack is not built
  */
-export async function builtPack() {
+export function builtPack() {
   const read = (file: string) => {
     try {
       return JSON.parse(fs.readFileSync(path.join(packDist, file), "utf8")) as unknown;

@@ -77,7 +77,7 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   };
   await send("Press Cc and Bcc", () => bindDirect(world, review));
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "open-inbox-address-lines", outcome: "applied" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "open-inbox-address-lines", outcome: "applied" }) as unknown]);
   await expect.element(cc).toHaveValue("");
   await expect.element(bcc).toHaveValue("");
   const title = "Site visit";
@@ -87,20 +87,20 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   });
   const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
   expect(screen).toMatchObject({ view: "inbox", controls: expect.arrayContaining([
-    expect.objectContaining({ role: "field", label: "Cc" }),
-    expect.objectContaining({ role: "field", label: "Bcc" }),
-    expect.objectContaining({ role: "field", label: "Subject" }),
-  ]) });
+    expect.objectContaining({ role: "field", label: "Cc" }) as unknown,
+    expect.objectContaining({ role: "field", label: "Bcc" }) as unknown,
+    expect.objectContaining({ role: "field", label: "Subject" }) as unknown,
+  ]) as unknown });
   expect(JSON.stringify(screen ?? {})).not.toContain(file);
   expect(screen?.controls.some(({ label }) => label === "Send email" || label === "Leave out")).toBe(false);
-  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-subject", outcome: "applied" })]));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-subject", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(subject).toHaveValue(title);
   const body = "Tuesday morning works.\n\tPlease bring the plans.";
   await send(`Fill Message with ${body}`, () => {
     alsoPending(review, "fill-inbox-body", { type: "screen_fill", label: "Message", value: body }, lastOwnerTurn(world).messageId);
     return [directProposal("fill-inbox-body")];
   });
-  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-body", outcome: "applied" })]));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-body", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(draft.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(body);
   expect([world.inbox.changes, world.inbox.attached]).toEqual([[], []]);
 }, 30_000);
@@ -238,15 +238,15 @@ it("Review an attachment and save the copy in Files", async () => {
   await page.getByRole("button", { name: /^Open Meeting notes\.pdf/ }).click();
   await opening.getByRole("button", { name: "Open", exact: true }).click();
   const pdfReview = page.getByRole("dialog", { name: "Meeting notes.pdf" });
-  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u));
+  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u) as unknown);
   await pdfReview.getByRole("button", { name: "Next page" }).click();
   const second = pdfReview.getByRole("img", { name: "Page 2 of 2" });
-  await expect.element(second).toHaveAttribute("src", expect.stringMatching(/^blob:/u));
+  await expect.element(second).toHaveAttribute("src", expect.stringMatching(/^blob:/u) as unknown);
   const secondUrl = second.element().getAttribute("src");
   expect(secondUrl).toBeTruthy();
   await expect.element(pdfReview.getByRole("button", { name: "Next page" })).toBeDisabled();
   await pdfReview.getByRole("button", { name: "Previous page" }).click();
-  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u));
+  await expect.element(pdfReview.getByRole("img", { name: "Page 1 of 2" })).toHaveAttribute("src", expect.stringMatching(/^blob:/u) as unknown);
   await pdfReview.getByRole("button", { name: "Close", exact: true }).click();
   expect(secondUrl && await fetch(secondUrl).then(() => false, () => true)).toBe(true);
 

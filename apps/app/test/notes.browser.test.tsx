@@ -22,7 +22,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   };
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeVisible();
-  await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]));
+  await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]) as unknown);
   const previous = read()?.offer?.controls[0]?.id ?? "";
   const folder = page.getByRole("menuitem", { name: "New folder", exact: true });
   await options.click();
@@ -33,16 +33,16 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await press("Notes options");
   await expect.element(folder).toBeVisible();
   expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
-    { id: expect.any(String), role: "button", label: "New folder" },
-  ] }) });
+    { id: expect.any(String) as unknown, role: "button", label: "New folder" },
+  ] }) as unknown });
   await press("New folder");
   const field = page.getByRole("textbox", { name: "Folder name", exact: true });
   await expect.element(field).toBeVisible();
   const draft = read();
   expect(draft).toEqual({ offer: expect.objectContaining({ layer: "notes-folder-draft", controls: [
-    { id: expect.any(String), role: "field", label: "Folder name" },
-    { id: expect.any(String), role: "button", label: "Cancel" },
-  ] }) });
+    { id: expect.any(String) as unknown, role: "field", label: "Folder name" },
+    { id: expect.any(String) as unknown, role: "button", label: "Cancel" },
+  ] }) as unknown });
   const fieldId = draft?.offer?.controls.find((control) => control.role === "field")?.id ?? "";
   expect(host.alphaThinScreen?.perform(fieldId, "Private folder draft")).toBe("applied");
   await expect.element(field).toHaveValue("Private folder draft");
@@ -50,7 +50,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   expect(JSON.stringify(read())).not.toContain("Private folder draft");
   await press("Cancel");
   await expect.element(field).not.toBeInTheDocument();
-  await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]));
+  await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]) as unknown);
   await expect.element(page.getByRole("button", { name: "Private folder draft" })).not.toBeInTheDocument();
   await close();
   expect(host.alphaThinScreen).toBeUndefined();
@@ -71,16 +71,16 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   };
   await expect.element(page.getByRole("button", { name: "New note", exact: true })).toBeVisible();
   const create = offered("New note");
-  expect(create).toMatchObject({ role: "button", id: expect.any(String) });
+  expect(create).toMatchObject({ role: "button", id: expect.any(String) as unknown });
   await press(create?.id ?? "");
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   const note = page.getByRole("textbox", { name: "Note", exact: true });
   await expect.element(title).toBeVisible();
   await expect.element(note).toBeVisible();
   expect(read()?.offer).toMatchObject({ layer: "notes-editor", controls: [
-    { role: "button", label: "Back to notes", consequence: "destructive", id: expect.any(String) },
-    { role: "field", label: "Title", consequence: "outward", id: expect.any(String) },
-    { role: "field", label: "Note", consequence: "outward", id: expect.any(String) },
+    { role: "button", label: "Back to notes", consequence: "destructive", id: expect.any(String) as unknown },
+    { role: "field", label: "Title", consequence: "outward", id: expect.any(String) as unknown },
+    { role: "field", label: "Note", consequence: "outward", id: expect.any(String) as unknown },
   ] });
   for (const character of ["\n", "\t"]) {
     const target = offered("Title")?.id ?? "";

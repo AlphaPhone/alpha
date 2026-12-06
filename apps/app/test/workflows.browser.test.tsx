@@ -45,15 +45,15 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
   world.ask.nextReplyChunks = ["Refreshing your workflows."];
   world.ask.nextActions = () => bindDirect(world, review);
   await filters.getByRole("button", { name: "Send", exact: true }).click();
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-refresh-workflows" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-refresh-workflows" }) as unknown]);
   const metadata = world.ask.metadata.at(-1);
   expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Filter workflows" } });
   expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Refresh list", role: "button" }),
-  ]));
+    expect.objectContaining({ label: "Refresh list", role: "button" }) as unknown,
+  ]) as unknown);
   expect(metadata).not.toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Send" }),
-  ]));
+    expect.objectContaining({ label: "Send" }) as unknown,
+  ]) as unknown);
   await expect.element(filters).not.toBeInTheDocument();
   await expect.element(rows.getByText("Refreshed desk check", { exact: true })).toBeVisible();
   expect({ changes: world.workflows.changes, created: world.workflows.created, run: world.workflows.run }).toEqual({
@@ -78,13 +78,13 @@ it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a work
   world.ask.nextReplyChunks = ["Opening the workflow name."];
   world.ask.nextActions = () => bindDirect(world, review);
   await menu.getByRole("button", { name: "Send", exact: true }).click();
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" }) as unknown]);
   const metadata = world.ask.metadata.at(-1);
   expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Workflow actions" } });
   expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Change", role: "button" }),
-    expect.objectContaining({ label: "Remove workflow", consequence: "destructive" }),
-  ]));
+    expect.objectContaining({ label: "Change", role: "button" }) as unknown,
+    expect.objectContaining({ label: "Remove workflow", consequence: "destructive" }) as unknown,
+  ]) as unknown);
   await expect.element(menu).not.toBeInTheDocument();
   const field = page.getByRole("textbox", { name: "Workflow name" });
   await expect.element(field).toHaveValue("Monthly statement");
@@ -133,23 +133,23 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
     return [directProposal(id)];
   };
   await ask(`Fill Alarm label with ${label}`, () => bindDirect(world, review));
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-clock-handoff-label" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-clock-handoff-label" }) as unknown]);
   await expect.element(field).toHaveValue(label);
   expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "workflows", layer: "Clock alarms", controls: expect.arrayContaining([
-    expect.objectContaining({ label: "Alarm label", role: "field" }),
-    expect.objectContaining({ label: "Review Clock request", role: "button" }),
-  ]) } });
-  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Add to Workflows" })]));
+    expect.objectContaining({ label: "Alarm label", role: "field" }) as unknown,
+    expect.objectContaining({ label: "Review Clock request", role: "button" }) as unknown,
+  ]) as unknown } });
+  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Add to Workflows" }) as unknown]) as unknown);
 
   await ask("Press Review Clock request", propose("review-clock-handoff", "Review Clock request"));
   await deviceReceipts(alpha, review).toEqual([
-    expect.objectContaining({ outcome: "applied", operationId: "fill-clock-handoff-label" }),
-    expect.objectContaining({ outcome: "applied", operationId: "review-clock-handoff" }),
+    expect.objectContaining({ outcome: "applied", operationId: "fill-clock-handoff-label" }) as unknown,
+    expect.objectContaining({ outcome: "applied", operationId: "review-clock-handoff" }) as unknown,
   ]);
   const confirmation = clock.getByRole("button", { name: "Confirm Clock request", exact: true });
   await expect.element(confirmation).toBeVisible();
   await ask("Press Confirm Clock request", propose("refuse-clock-handoff", "Confirm Clock request"));
-  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Confirm Clock request" })]));
+  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Confirm Clock request" }) as unknown]) as unknown);
   expect(review.claims).not.toContain("refuse-clock-handoff");
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
   await clock.getByRole("button", { name: "Cancel Clock review", exact: true }).click();

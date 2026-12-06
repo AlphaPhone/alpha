@@ -141,6 +141,270 @@ interface Props {
   readonly onDelete?: () => void;
 }
 
+function buildMediaFacts(
+  state: ViewerState,
+  loadedRow: Row | undefined,
+  current: MediaView,
+  date: Date | undefined,
+  albumNamesFor: (id: string) => readonly string[],
+) {
+  const info = state.info ? loadedRow?.item : undefined;
+  const duration = info?.duration;
+  return info === undefined ? [] : [
+    { label: "Date", value: date === undefined ? "" : `${formatDate.format(date)} ${formatTime.format(date)}` },
+    { label: "File", value: info.name ?? "" },
+    { label: "Size", value: infoSize(info.size || current.browser?.file.size || 0) },
+    { label: "Dimensions", value: info.width > 0 && info.height > 0 ? `${info.width} × ${info.height}` : "" },
+    { label: "Length", value: state.kind === "Clip" && duration !== undefined && duration > 0 && Number.isFinite(duration) ? clipTime(duration * 10) : "" },
+    { label: "Folder", value: loadedRow?.kind === "phone" ? loadedRow.item.folder?.replace(/\/+$/u, "") ?? "" : "" },
+    { label: "Albums", value: albumNamesFor(info.id).join(", ") },
+  ].filter(({ value }) => value !== "");
+}
+
+function bindViewerCrop(
+  runtime: Props["runtime"],
+  state: ViewerState,
+  button: HTMLButtonElement | null,
+  target: string | undefined,
+  cancel: boolean,
+) {
+  if (!button || target === undefined) return undefined;
+  const current = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const visit = (view: ViewerState) => JSON.stringify([view.open, view.read.ticket, view.revision, view.edit]);
+  const source = visit(state);
+  const revision = state.preview.revision;
+  return thinScreenDestination(button, () => {
+    const shown = button.closest("[data-alpha-subview]");
+    const before = current();
+    if (!shown || visit(before) !== source || before.preview.revision !== revision || before.cropping !== cancel
+      || !(cancel ? canCancelCrop(before, "Owner") : canBeginCrop(before, "Owner"))
+      || shown.getAttribute(cancel ? "data-alpha-thin-ready" : "data-alpha-photo-editor-decoded") !== String(revision)) return undefined;
+    return (drawn) => {
+      const after = current();
+      return visit(after) === source && after.preview.revision === revision + 1 && after.cropping !== cancel
+        && (!cancel || drawn.getAttribute("data-alpha-photo-editor-decoded") === String(revision + 1));
+    };
+  }, JSON.stringify([source, revision, cancel]));
+}
+
+function StillEditTools({ state, allows, rotate, crop, cropActive, offersStillRotate, stillEditReady, stillPreview, attachCrop, cropTarget, openCrop, swatchSource, action }: {
+  readonly state: ViewerState;
+  readonly allows: (event: Event) => boolean;
+  readonly rotate: Event;
+  readonly crop: Event;
+  readonly cropActive: boolean;
+  readonly offersStillRotate: boolean;
+  readonly stillEditReady: boolean;
+  readonly stillPreview: (revision: number, look: Look, turns: number) => string;
+  readonly attachCrop: RefCallback<HTMLButtonElement>;
+  readonly cropTarget: string | undefined;
+  readonly openCrop: () => void;
+  readonly swatchSource: string | undefined;
+  readonly action: (event: Event) => void;
+}) {
+  return (
+    <div aria-label="Photo edit tools" className="mt-6.5 flex shrink-0 flex-col gap-5 px-4 pb-4 landscape:mt-2 landscape:gap-2">
+      <div className="flex items-center justify-center gap-4">
+        <Button variant="secondary" size="icon" className={editTool} aria-label="Rotate" disabled={!allows(rotate)}
+          data-alpha-thin-control={offersStillRotate ? "photos-still-editor" : undefined}
+          data-alpha-thin-ready={offersStillRotate ? stillPreview(state.preview.revision + 1, state.edit.look, (state.edit.turns + 1) % 4) : undefined}
+          onClick={() => action(rotate)}><RotateCw /></Button>
+        <Button ref={state.kind === "Still" ? attachCrop : undefined} variant="secondary" size="icon" aria-label="Crop"
+          data-alpha-thin-control={cropTarget === undefined ? undefined : "photos-crop"} data-alpha-thin-ready={cropTarget}
+          aria-pressed={cropActive} disabled={!allows(crop)} onClick={openCrop}
+          className={cropActive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : editTool}><Crop /></Button>
+        {allows({ type: "retryPreview" }) && <Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Retry preview</Button>}
+      </div>
+      <div role="group" aria-label="Photo filters" className="flex gap-3 overflow-x-auto p-1">
+        {filters.map((look) => {
+          const change = { type: "restyle", look } satisfies Event;
+          const offersFilter = stillEditReady && allows(change);
+          return <Button key={look} variant="ghost" aria-label={look} aria-pressed={state.edit.look === look}
+            data-alpha-thin-control={offersFilter ? "photos-still-editor" : undefined}
+            data-alpha-thin-ready={offersFilter ? stillPreview(state.preview.revision + 1, look, state.edit.turns) : undefined}
+            className="group h-auto min-w-14.5 flex-col gap-2 rounded-xl p-0 text-caption hover:bg-transparent" disabled={state.edit.look !== look && !allows(change)} onClick={() => action(change)}>
+            <span className="relative size-14.5 overflow-hidden rounded-xl bg-secondary group-aria-pressed:outline-solid group-aria-pressed:outline-focus group-aria-pressed:outline-foreground">
+              {swatchSource && <img src={swatchSource} alt="" className="absolute inset-0 size-full object-cover" style={{ filter: photoLooks[photoLook(look)], transform: `rotate(${state.edit.turns * 90}deg)` }} />}
+            </span>
+            <span className={state.edit.look === look ? "text-foreground" : "text-muted-foreground"}>{look}</span>
+          </Button>;
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer }: {
+  readonly runtime: Props["runtime"];
+  readonly state: ViewerState;
+  readonly showing: boolean;
+  readonly chrome: boolean;
+  readonly positionId: string;
+  readonly canSeekClip: boolean;
+  readonly seek: (position: number) => void;
+  readonly before: number | undefined;
+  readonly after: number | undefined;
+  readonly inTrash: boolean;
+  readonly allows: (event: Event) => boolean;
+  readonly action: (event: Event) => void;
+  readonly editAction: (event: Event) => void;
+  readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
+  readonly offersClipOpening: boolean;
+  readonly offersStillOpening: boolean;
+  readonly thinClip: string | undefined;
+  readonly clipOpening: string;
+  readonly stillPreview: (revision: number, look: Look, turns: number) => string;
+  readonly keepInfoButton: RefCallback<HTMLButtonElement>;
+  readonly infoLabel: string;
+  readonly openInfoLayer: string | undefined;
+}) {
+  return (
+    <>
+      {!state.editing && showing && state.kind === "Clip" && <div className={cn("pointer-events-auto mx-4 mb-2 shrink-0 rounded-xl bg-background/80 p-3 text-sm motion-safe:transition-opacity", !chrome && hiddenChrome)}>
+        <label htmlFor={positionId} className="sr-only">Video position</label>
+        <AtPosition runtime={runtime}>{(position) => <>
+          <Slider id={positionId} aria-label="Video position" min={0} max={Math.max(1, state.duration)} step={1} value={position}
+            aria-valuetext={`${clipTime(position)} of ${clipTime(state.duration)}`} disabled={!canSeekClip}
+            onValueChange={(value) => seek(value)} />
+          <div className="flex items-center gap-3">
+            <span aria-live="off" className="flex-1 tabular-nums">{clipTime(position)} / {clipTime(state.duration)}</span>
+            {allows({ type: "toggleMute" }) && <Button variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal" aria-pressed={state.muted}
+              onClick={() => action({ type: "toggleMute" })}>{state.muted ? "Unmute video" : "Mute video"}</Button>}
+          </div>
+        </>}</AtPosition>
+      </div>}
+      {!state.editing && showing && <div role="toolbar" aria-label="Photo controls" className={cn("pointer-events-auto relative flex shrink-0 justify-around gap-0.5 px-4 pt-2 pb-3 motion-safe:transition-opacity before:pointer-events-none before:absolute before:inset-x-0 before:-top-7 before:bottom-0 before:-z-10 before:bg-linear-to-t before:from-background/80 before:from-70% before:to-transparent", !chrome && hiddenChrome)}>
+        {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
+        {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />, "none")}
+        {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
+          data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
+          data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original", 0) : undefined}
+          onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
+        {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={keepInfoButton} variant="ghost" size="icon" aria-label={infoLabel} data-alpha-thin-control={openInfoLayer}
+          onClick={() => action({ type: "toggleInfo" })}><Info /></Button>}
+        {after !== undefined && allows({ type: "swipe", neighbour: after }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Next photo" onClick={() => action({ type: "swipe", neighbour: after })}><ChevronRight /></Button>}
+      </div>}
+    </>
+  );
+}
+
+function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, backLabel, thinEditReady, stillCancel, stillOriginal, close, day, expiry, date, photosMenu, preview, canEditClip, allows, action, editAction, control }: {
+  readonly state: ViewerState;
+  readonly clipEditor: boolean;
+  readonly showing: boolean;
+  readonly chrome: boolean;
+  readonly returnGrid: Props["gridBack"];
+  readonly backLabel: string;
+  readonly thinEditReady: boolean;
+  readonly stillCancel: boolean;
+  readonly stillOriginal: string;
+  readonly close: () => void;
+  readonly day: string;
+  readonly expiry: number | undefined;
+  readonly date: Date | undefined;
+  readonly photosMenu: readonly { readonly label: string; readonly icon: React.ReactNode; readonly select: () => void }[];
+  readonly preview: EditView | undefined;
+  readonly canEditClip: boolean;
+  readonly allows: (event: Event) => boolean;
+  readonly action: (event: Event) => void;
+  readonly editAction: (event: Event) => void;
+  readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
+}) {
+  return (
+    <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
+      <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
+        <Button ref={returnGrid?.bind} variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
+          data-alpha-thin-control={thinEditReady && allows({ type: "cancelEdit" }) ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : returnGrid?.layer}
+          data-alpha-thin-ready={stillCancel ? stillOriginal : undefined}
+          onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
+        {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">
+          <h1 className="truncate text-base font-semibold">{day}</h1>
+          {expiry !== undefined ? <span className="block truncate text-caption text-muted-foreground">{trashDaysLabel(expiry)}</span>
+            : date && <time className="block truncate text-caption text-muted-foreground" dateTime={date.toISOString()}>{formatTime.format(date)}</time>}
+        </div>}
+        {!state.editing && showing && photosMenu.length > 0 && <Menu>
+          <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Photo actions"><Ellipsis /></Button></MenuTrigger>
+          <MenuContent>{photosMenu.map(({ label, icon, select }) => <MenuItem key={label} onSelect={select}>{icon}{label}</MenuItem>)}</MenuContent>
+        </Menu>}
+        {state.editing && preview?.canReplace && <Button variant="secondary" size="sm" className={editTool} aria-pressed={state.replace} disabled={!allows({ type: "chooseReplace", replace: !state.replace })} onClick={() => action({ type: "chooseReplace", replace: !state.replace })}>Replace</Button>}
+        {state.editing && <Button key={clipEditor ? state.preview.revision : undefined} data-consequence="outward"
+          className={clipEditor ? "h-11 px-4 text-base font-normal disabled:opacity-100" : "px-4.5"} size="sm"
+          data-alpha-thin-control={thinEditReady ? "" : undefined}
+          aria-label={clipEditor ? "Save video copy" : undefined} disabled={(!canEditClip && clipEditor) || !allows({ type: "save" })}
+          onClick={() => editAction({ type: "save" })}>{state.replace ? "Replace" : "Save copy"}</Button>}
+        {control("Check saved copy", { type: "checkCopy" }, <Info />)}
+      </header>
+    </div>
+  );
+}
+
+function buildViewerMenu({ inTrash, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete }: {
+  readonly inTrash: boolean;
+  readonly state: ViewerState;
+  readonly current: MediaView;
+  readonly allows: (event: Event) => boolean;
+  readonly action: (event: Event) => void;
+  readonly useInMessages: boolean;
+  readonly before: number | undefined;
+  readonly after: number | undefined;
+  readonly onAddToAlbum?: () => void;
+  readonly onRecover?: () => void;
+  readonly onDelete?: () => void;
+}) {
+  return [
+    !inTrash && state.kind === "Still" && allows({ type: "askAlpha" }) && { label: "Ask Alpha", icon: <Mark aria-hidden className="size-5" />, select: () => action({ type: "askAlpha" }) },
+    onAddToAlbum && { label: "Add to album", icon: <FolderInput />, select: onAddToAlbum },
+    !inTrash && photoEmailAllowed(current.item) && allows({ type: "email" }) && { label: "Email", icon: <Mail />, select: () => action({ type: "email" }) },
+    useInMessages && { label: "Use in Messages", icon: <MessageCircle />, select: () => action({ type: "useInMessages" }) },
+    !inTrash && allows({ type: "share" }) && { label: "Share", icon: <Share2 />, select: () => action({ type: "share" }) },
+    !inTrash && allows({ type: "trashOpen", neighbour: after ?? before ?? 0 }) && { label: "Delete", icon: <Trash2 />, select: () => action({ type: "trashOpen", neighbour: after ?? before ?? 0 }) },
+    onRecover && { label: "Recover", icon: <Undo2 />, select: onRecover },
+    onDelete && { label: "Delete this item forever", icon: <Trash2 />, select: onDelete },
+  ].filter((item) => item !== undefined && item !== false);
+}
+
+function ViewerCropView({ state, edited, cropReady, cancelCropTarget, onDecode, bindCrop, close, action }: {
+  readonly state: ViewerState;
+  readonly edited: EditView | undefined;
+  readonly cropReady: string | undefined;
+  readonly cancelCropTarget: string | undefined;
+  readonly onDecode: (view: EditView) => void;
+  readonly bindCrop: (button: HTMLButtonElement | null, target: string | undefined, cancel: boolean) => (() => void) | undefined;
+  readonly close: () => void;
+  readonly action: (event: Event) => void;
+}) {
+  return (
+    <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-thin-layer={cropReady ? "photos-crop" : undefined} data-alpha-thin-ready={cropReady}
+      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
+      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
+      {edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
+        onDecode={() => onDecode(edited)} thinReady={cropReady}
+        thinCancel={cancelCropTarget === undefined ? undefined : { ref: (button) => bindCrop(button, cancelCropTarget, true), ready: cancelCropTarget }}
+        onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
+        <CropHeader onCancel={close} />
+        <div className="m-auto flex flex-col items-center gap-3 text-center" role="status">
+          {state.unavailable ? <><p>Preview failed</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : <Spinner label="Preparing photo" />}
+        </div>
+      </>}
+    </div>
+  );
+}
+
+function PlayClipButton({ state, chrome, replay, allows, toggle }: {
+  readonly state: ViewerState;
+  readonly chrome: boolean;
+  readonly replay: boolean;
+  readonly allows: (event: Event) => boolean;
+  readonly toggle: () => void;
+}) {
+  return (
+    <Button variant="ghost" size="icon" className={cn("absolute top-1/2 left-1/2 z-20 size-18 -translate-1/2 rounded-full bg-background/70 font-normal text-foreground hover:bg-background/80 motion-safe:transition-opacity", state.playing && !chrome && hiddenChrome)}
+      disabled={!allows({ type: "pause" }) && !allows({ type: "play" }) && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={toggle}>
+      {state.playing ? <Pause className="size-7" /> : <Play className="size-7 fill-current" />}
+    </Button>
+  );
+}
+
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
 export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
@@ -195,17 +459,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const expiry = inTrash && showingRow?.kind === "phone" ? trashDaysLeft(showingRow.item.expiresAt, now) : undefined;
   const day = date === undefined ? name : headingOf(timestamp, now, true);
   const infoLabel = state.kind === "Clip" ? "Video info" : "Photo info";
-  const info = state.info ? loadedRow?.item : undefined;
-  const duration = info?.duration;
-  const facts = info === undefined ? [] : [
-    { label: "Date", value: date === undefined ? "" : `${formatDate.format(date)} ${formatTime.format(date)}` },
-    { label: "File", value: info.name ?? "" },
-    { label: "Size", value: infoSize(info.size || current.browser?.file.size || 0) },
-    { label: "Dimensions", value: info.width > 0 && info.height > 0 ? `${info.width} × ${info.height}` : "" },
-    { label: "Length", value: state.kind === "Clip" && duration !== undefined && duration > 0 && Number.isFinite(duration) ? clipTime(duration * 10) : "" },
-    { label: "Folder", value: loadedRow?.kind === "phone" ? loadedRow.item.folder?.replace(/\/+$/u, "") ?? "" : "" },
-    { label: "Albums", value: albumNamesFor(info.id).join(", ") },
-  ].filter(({ value }) => value !== "");
+  const facts = buildMediaFacts(state, loadedRow, current, date, albumNamesFor);
   function action(event: Event) {
     if (can(event, "Owner")) void send(event, From.owner);
   }
@@ -269,16 +523,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   }
   const useInMessages = !inTrash && showing && allows({ type: "useInMessages" }) && photoMessageType(current.item) !== undefined
     && runtime.runSync(Effect.flatMap(Device, (device) => device.capabilities())).image;
-  const photosMenu = [
-    !inTrash && state.kind === "Still" && allows({ type: "askAlpha" }) && { label: "Ask Alpha", icon: <Mark aria-hidden className="size-5" />, select: () => action({ type: "askAlpha" }) },
-    onAddToAlbum && { label: "Add to album", icon: <FolderInput />, select: onAddToAlbum },
-    !inTrash && photoEmailAllowed(current.item) && allows({ type: "email" }) && { label: "Email", icon: <Mail />, select: () => action({ type: "email" }) },
-    useInMessages && { label: "Use in Messages", icon: <MessageCircle />, select: () => action({ type: "useInMessages" }) },
-    !inTrash && allows({ type: "share" }) && { label: "Share", icon: <Share2 />, select: () => action({ type: "share" }) },
-    !inTrash && allows({ type: "trashOpen", neighbour: after ?? before ?? 0 }) && { label: "Delete", icon: <Trash2 />, select: () => action({ type: "trashOpen", neighbour: after ?? before ?? 0 }) },
-    onRecover && { label: "Recover", icon: <Undo2 />, select: onRecover },
-    onDelete && { label: "Delete this item forever", icon: <Trash2 />, select: onDelete },
-  ].filter((item) => item !== undefined && item !== false);
+  const photosMenu = buildViewerMenu({ inTrash, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete });
   const control = (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => allows(event) && (
     <Button variant="ghost" size="icon" aria-label={label} data-consequence={consequence} onClick={() => action(event)}>{icon}</Button>
   );
@@ -313,25 +558,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const cropTarget = editorDecoded !== undefined && allows(crop) ? String(state.preview.revision + 1) : undefined;
   const cancelCropTarget = cropReady !== undefined && allows({ type: "cancelCrop" })
     ? stillPreview(state.preview.revision + 1, state.edit.look, state.edit.turns) : undefined;
-  const bindCrop = (button: HTMLButtonElement | null, target: string | undefined, cancel: boolean) => {
-    if (!button || target === undefined) return undefined;
-    const current = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
-    const visit = (view: ViewerState) => JSON.stringify([view.open, view.read.ticket, view.revision, view.edit]);
-    const source = visit(state);
-    const revision = state.preview.revision;
-    return thinScreenDestination(button, () => {
-      const shown = button.closest("[data-alpha-subview]");
-      const before = current();
-      if (!shown || visit(before) !== source || before.preview.revision !== revision || before.cropping !== cancel
-        || !(cancel ? canCancelCrop(before, "Owner") : canBeginCrop(before, "Owner"))
-        || shown.getAttribute(cancel ? "data-alpha-thin-ready" : "data-alpha-photo-editor-decoded") !== String(revision)) return undefined;
-      return (drawn) => {
-        const after = current();
-        return visit(after) === source && after.preview.revision === revision + 1 && after.cropping !== cancel
-          && (!cancel || drawn.getAttribute("data-alpha-photo-editor-decoded") === String(revision + 1));
-      };
-    }, JSON.stringify([source, revision, cancel]));
-  };
+  const bindCrop = (button: HTMLButtonElement | null, target: string | undefined, cancel: boolean) =>
+    bindViewerCrop(runtime, state, button, target, cancel);
   const attachCrop = (button: HTMLButtonElement | null) => {
     cropButton(button);
     return bindCrop(button, cropTarget, false);
@@ -366,27 +594,10 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   };
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
-  if (state.cropping) return (
-    <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-thin-layer={cropReady ? "photos-crop" : undefined} data-alpha-thin-ready={cropReady}
-      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
-      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
-      {edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
-        onDecode={() => setDecodedCrop(edited)} thinReady={cropReady}
-        thinCancel={cancelCropTarget === undefined ? undefined : { ref: (button) => bindCrop(button, cancelCropTarget, true), ready: cancelCropTarget }}
-        onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
-        <CropHeader onCancel={close} />
-        <div className="m-auto flex flex-col items-center gap-3 text-center" role="status">
-          {state.unavailable ? <><p>Preview failed</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : <Spinner label="Preparing photo" />}
-        </div>
-      </>}
-    </div>
-  );
-  const playOverlay = showing && state.kind === "Clip" && !state.editing ? (
-    <Button variant="ghost" size="icon" className={cn("absolute top-1/2 left-1/2 z-20 size-18 -translate-1/2 rounded-full bg-background/70 font-normal text-foreground hover:bg-background/80 motion-safe:transition-opacity", state.playing && !chrome && hiddenChrome)}
-      disabled={!allows({ type: "pause" }) && !allows({ type: "play" }) && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={toggle}>
-      {state.playing ? <Pause className="size-7" /> : <Play className="size-7 fill-current" />}
-    </Button>
-  ) : undefined;
+  if (state.cropping) return <ViewerCropView state={state} edited={edited} cropReady={cropReady} cancelCropTarget={cancelCropTarget}
+    onDecode={setDecodedCrop} bindCrop={bindCrop} close={close} action={action} />;
+  const playOverlay = showing && state.kind === "Clip" && !state.editing
+    ? <PlayClipButton state={state} chrome={chrome} replay={replay} allows={allows} toggle={toggle} /> : undefined;
   const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
@@ -394,30 +605,9 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       data-alpha-photo-editor-decoded={editorDecoded} data-alpha-photo-item={infoScope?.item}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
-      <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
-      <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
-        <Button ref={returnGrid?.bind} variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
-          data-alpha-thin-control={thinEditReady && allows({ type: "cancelEdit" }) ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : returnGrid?.layer}
-          data-alpha-thin-ready={stillCancel ? stillOriginal : undefined}
-          onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
-        {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base font-semibold">{day}</h1>
-          {expiry !== undefined ? <span className="block truncate text-caption text-muted-foreground">{trashDaysLabel(expiry)}</span>
-            : date && <time className="block truncate text-caption text-muted-foreground" dateTime={date.toISOString()}>{formatTime.format(date)}</time>}
-        </div>}
-        {!state.editing && showing && photosMenu.length > 0 && <Menu>
-          <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Photo actions"><Ellipsis /></Button></MenuTrigger>
-          <MenuContent>{photosMenu.map(({ label, icon, select }) => <MenuItem key={label} onSelect={select}>{icon}{label}</MenuItem>)}</MenuContent>
-        </Menu>}
-        {state.editing && preview?.canReplace && <Button variant="secondary" size="sm" className={editTool} aria-pressed={state.replace} disabled={!allows({ type: "chooseReplace", replace: !state.replace })} onClick={() => action({ type: "chooseReplace", replace: !state.replace })}>Replace</Button>}
-        {state.editing && <Button key={clipEditor ? state.preview.revision : undefined} data-consequence="outward"
-          className={clipEditor ? "h-11 px-4 text-base font-normal disabled:opacity-100" : "px-4.5"} size="sm"
-          data-alpha-thin-control={thinEditReady ? "" : undefined}
-          aria-label={clipEditor ? "Save video copy" : undefined} disabled={(!canEditClip && clipEditor) || !allows({ type: "save" })}
-          onClick={() => editAction({ type: "save" })}>{state.replace ? "Replace" : "Save copy"}</Button>}
-        {control("Check saved copy", { type: "checkCopy" }, <Info />)}
-      </header>
-      </div>
+      <ViewerHeader state={state} clipEditor={clipEditor} showing={showing} chrome={chrome} returnGrid={returnGrid} backLabel={backLabel}
+        thinEditReady={thinEditReady} stillCancel={stillCancel} stillOriginal={stillOriginal} close={close} day={day} expiry={expiry} date={date}
+        photosMenu={photosMenu} preview={preview} canEditClip={canEditClip} allows={allows} action={action} editAction={editAction} control={control} />
       <MediaViewport state={state} current={current} name={name} showing={showing} editedImage={edited?.image}
         before={before} after={after} action={action} allows={allows} attachVideo={attachVideo} played={played} scrubbed={scrub.landed}
         playOverlay={playOverlay} runtime={runtime}
@@ -452,58 +642,13 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
         <Button variant="ghost" size="sm" onClick={() => setDismissedRefusal(refusalKey)}>Dismiss</Button>
       </div>}
       {state.save.outcome === "Unknown" && <p role="status" className="bg-background/80 px-4 py-2 text-center text-sm">{state.lookup.status === "Loaded" ? state.found ? "Saved copy found" : "No saved copy found" : "Save unconfirmed"}</p>}
-      {state.editing && state.kind === "Still" && <div aria-label="Photo edit tools" className="mt-6.5 flex shrink-0 flex-col gap-5 px-4 pb-4 landscape:mt-2 landscape:gap-2">
-        <div className="flex items-center justify-center gap-4">
-          <Button variant="secondary" size="icon" className={editTool} aria-label="Rotate" disabled={!allows(rotate)}
-            data-alpha-thin-control={offersStillRotate ? "photos-still-editor" : undefined}
-            data-alpha-thin-ready={offersStillRotate ? stillPreview(state.preview.revision + 1, state.edit.look, (state.edit.turns + 1) % 4) : undefined}
-            onClick={() => action(rotate)}><RotateCw /></Button>
-          <Button ref={state.kind === "Still" ? attachCrop : undefined} variant="secondary" size="icon" aria-label="Crop"
-            data-alpha-thin-control={cropTarget === undefined ? undefined : "photos-crop"} data-alpha-thin-ready={cropTarget}
-            aria-pressed={cropActive} disabled={!allows(crop)} onClick={openCrop}
-            className={cropActive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : editTool}><Crop /></Button>
-          {allows({ type: "retryPreview" }) && <Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Retry preview</Button>}
-        </div>
-        <div role="group" aria-label="Photo filters" className="flex gap-3 overflow-x-auto p-1">
-          {filters.map((look) => {
-            const change = { type: "restyle", look } satisfies Event;
-            const offersFilter = stillEditReady && allows(change);
-            return <Button key={look} variant="ghost" aria-label={look} aria-pressed={state.edit.look === look}
-              data-alpha-thin-control={offersFilter ? "photos-still-editor" : undefined}
-              data-alpha-thin-ready={offersFilter ? stillPreview(state.preview.revision + 1, look, state.edit.turns) : undefined}
-              className="group h-auto min-w-14.5 flex-col gap-2 rounded-xl p-0 text-caption hover:bg-transparent" disabled={state.edit.look !== look && !allows(change)} onClick={() => action(change)}>
-              <span className="relative size-14.5 overflow-hidden rounded-xl bg-secondary group-aria-pressed:outline-solid group-aria-pressed:outline-focus group-aria-pressed:outline-foreground">
-                {swatchSource && <img src={swatchSource} alt="" className="absolute inset-0 size-full object-cover" style={{ filter: photoLooks[photoLook(look)], transform: `rotate(${state.edit.turns * 90}deg)` }} />}
-              </span>
-              <span className={state.edit.look === look ? "text-foreground" : "text-muted-foreground"}>{look}</span>
-            </Button>;
-          })}
-        </div>
-      </div>}
-      {!state.editing && showing && state.kind === "Clip" && <div className={cn("pointer-events-auto mx-4 mb-2 shrink-0 rounded-xl bg-background/80 p-3 text-sm motion-safe:transition-opacity", !chrome && hiddenChrome)}>
-        <label htmlFor={positionId} className="sr-only">Video position</label>
-        <AtPosition runtime={runtime}>{(position) => <>
-          <Slider id={positionId} aria-label="Video position" min={0} max={Math.max(1, state.duration)} step={1} value={position}
-            aria-valuetext={`${clipTime(position)} of ${clipTime(state.duration)}`} disabled={!canSeekClip}
-            onValueChange={(value) => seek(value)} />
-          <div className="flex items-center gap-3">
-            <span aria-live="off" className="flex-1 tabular-nums">{clipTime(position)} / {clipTime(state.duration)}</span>
-            {allows({ type: "toggleMute" }) && <Button variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal" aria-pressed={state.muted}
-              onClick={() => action({ type: "toggleMute" })}>{state.muted ? "Unmute video" : "Mute video"}</Button>}
-          </div>
-        </>}</AtPosition>
-      </div>}
-      {!state.editing && showing && <div role="toolbar" aria-label="Photo controls" className={cn("pointer-events-auto relative flex shrink-0 justify-around gap-0.5 px-4 pt-2 pb-3 motion-safe:transition-opacity before:pointer-events-none before:absolute before:inset-x-0 before:-top-7 before:bottom-0 before:-z-10 before:bg-linear-to-t before:from-background/80 before:from-70% before:to-transparent", !chrome && hiddenChrome)}>
-        {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
-        {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />, "none")}
-        {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
-          data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
-          data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original", 0) : undefined}
-          onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
-        {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={keepInfoButton} variant="ghost" size="icon" aria-label={infoLabel} data-alpha-thin-control={openInfoLayer}
-          onClick={() => action({ type: "toggleInfo" })}><Info /></Button>}
-        {after !== undefined && allows({ type: "swipe", neighbour: after }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Next photo" onClick={() => action({ type: "swipe", neighbour: after })}><ChevronRight /></Button>}
-      </div>}
+      {state.editing && state.kind === "Still" && <StillEditTools state={state} allows={allows} rotate={rotate} crop={crop} cropActive={cropActive}
+        offersStillRotate={offersStillRotate} stillEditReady={stillEditReady} stillPreview={stillPreview} attachCrop={attachCrop}
+        cropTarget={cropTarget} openCrop={openCrop} swatchSource={swatchSource} action={action} />}
+      <ViewerActionBars runtime={runtime} state={state} showing={showing} chrome={chrome} positionId={positionId} canSeekClip={canSeekClip}
+        seek={seek} before={before} after={after} inTrash={inTrash} allows={allows} action={action} editAction={editAction} control={control}
+        offersClipOpening={offersClipOpening} offersStillOpening={offersStillOpening} thinClip={thinClip} clipOpening={clipOpening}
+        stillPreview={stillPreview} keepInfoButton={keepInfoButton} infoLabel={infoLabel} openInfoLayer={openInfoLayer} />
       </div>
       <InfoSheet open={state.info && loadedRow !== undefined} infoLabel={infoLabel} day={day} time={date && formatTime.format(date)}
         facts={facts} privateDetails={standalone} infoRef={infoRef}

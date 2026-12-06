@@ -533,7 +533,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         expect(reply.text).toBe("I’ve prepared that action.");
         expect(reply.actionResults).toMatchObject([{
           action: "PROPOSE_DEVICE_ACTION",
-          data: { proposalId: expect.any(String), state: "pending", executed: false, awaitingDeviceExecution: true },
+          data: { proposalId: expect.any(String) as unknown, state: "pending", executed: false, awaitingDeviceExecution: true },
         }]);
         requestMessageIds.push(reply.userMessageId);
       }
@@ -543,9 +543,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const { proposals } = Schema.decodeUnknownSync(Schema.Struct({ proposals: Schema.Array(Schema.Unknown) }))(listed.body);
       expect(proposals).toHaveLength(exactScreenRequests.length);
       expect(proposals).toEqual(expect.arrayContaining(exactScreenRequests.map(({ operation }, index) => expect.objectContaining({
-        state: "pending", id: expect.any(String), digest: expect.any(String),
-        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }),
-      }))));
+        state: "pending", id: expect.any(String) as unknown, digest: expect.any(String) as unknown,
+        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }) as unknown,
+      }) as unknown)) as unknown);
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>
         agentCall(agent, "POST", "/api/alpha-control/observe", {

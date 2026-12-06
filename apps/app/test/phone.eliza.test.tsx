@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
-import { button, hardware, press, until } from "./alpha.tsx";
+import { button, press } from "./alpha.tsx";
 import { askOnPhone, bareHome, elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
 import { type Exchange, forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
@@ -34,26 +34,26 @@ it('Fills the current native contact draft through Core (spec/app/assistant/cont
   const replies: { id: string; kind: string; text?: string }[] = [];
   const unplug = plugIn({
     ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
-    AlphaPreferences: () => ({ get: async () => ({ found: true, value: JSON.stringify({ ...fresh, askFirst: false }) }) }),
+    AlphaPreferences: () => ({ get: () => Promise.resolve({ found: true, value: JSON.stringify({ ...fresh, askFirst: false }) }) }),
     AlphaCoreScreen: (emit) => {
       sendEvent = emit;
       return {
-        ready: async () => undefined,
-        current: async (asked: { lease: string }) => ({ current: asked.lease === lease }),
-        review: async () => ({ approved: false }),
-        reply: async (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); },
+        ready: () => Promise.resolve(undefined),
+        current: (asked: { lease: string }) => Promise.resolve({ current: asked.lease === lease }),
+        review: () => Promise.resolve({ approved: false }),
+        reply: (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); return Promise.resolve(); },
       };
     },
     AlphaOverlayHost: () => ({
-      getNativeScreen: async () => ({ screen: {
+      getNativeScreen: () => Promise.resolve({ screen: {
         view: "phone", layer: "phone-new-contact", revision: 1, lease, actionable: [0],
         controls: [{ role: "field", label }],
       } }),
-      performNativeScreenAction: async (asked: { lease: string; role: string; label: string; value?: string }) => {
+      performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => {
         actions.push(asked);
-        if (asked.lease !== lease || asked.role !== "field" || asked.label !== label || asked.value === undefined) return { applied: false };
+        if (asked.lease !== lease || asked.role !== "field" || asked.label !== label || asked.value === undefined) return Promise.resolve({ applied: false });
         draftLabel = asked.value;
-        return { applied: true };
+        return Promise.resolve({ applied: true });
       },
     }),
   });
