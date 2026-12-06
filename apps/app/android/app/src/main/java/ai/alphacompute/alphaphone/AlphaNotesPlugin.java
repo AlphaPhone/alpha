@@ -1,6 +1,6 @@
 package ai.alphacompute.alphaphone;
 
-import ai.alphacompute.runtime.NotePlaybackGate;
+import ai.alphacompute.ipc.NotePlaybackGate;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;

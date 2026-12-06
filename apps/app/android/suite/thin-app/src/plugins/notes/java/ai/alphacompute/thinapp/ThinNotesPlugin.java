@@ -1,6 +1,6 @@
 package ai.alphacompute.thinapp;
 
-import ai.alphacompute.runtime.NotePlaybackGate;
+import ai.alphacompute.ipc.NotePlaybackGate;
 import ai.eliza.plugins.media.RecordingStore;
 import android.Manifest;
 import android.app.Activity;

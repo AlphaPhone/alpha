@@ -1,4 +1,4 @@
-package ai.alphacompute.runtime;
+package ai.alphacompute.ipc;
 
 import java.util.concurrent.atomic.AtomicLong;
 

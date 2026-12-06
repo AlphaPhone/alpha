@@ -1,4 +1,4 @@
-package ai.alphacompute.runtime;
+package ai.alphacompute.ipc;
 
 import static org.junit.Assert.assertEquals;
 
