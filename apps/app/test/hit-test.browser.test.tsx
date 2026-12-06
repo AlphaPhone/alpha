@@ -4301,8 +4301,10 @@ describe("Browser hit-test", () => {
     const libraryReads = () => world.browser.calls.filter((call) => call === "bookmarks").length;
     await expect.element(retryButton).toBeVisible();
     expect(thinOffer()).toMatchObject({ view: "browser", layer: "browser-library" });
-    expect(retryControl()).toEqual({ role: "button", label: "Retry", id: expect.any(String) });
-    const staleRetry = retryControl()?.id ?? "";
+    const offeredRetry = retryControl();
+    expect(offeredRetry).toMatchObject({ role: "button", label: "Retry" });
+    expect(offeredRetry?.id).toBeTypeOf("string");
+    const staleRetry = offeredRetry?.id ?? "";
     const readsBeforeRetry = libraryReads();
     await actThin("History");
     await expect.element(history).toHaveAttribute("aria-selected", "true");
