@@ -218,6 +218,26 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const email = "ada@example.com";
     const exactScreenRequests = [
       {
+        text: "Press Chat options", view: "telegram", layer: "telegram-chat",
+        controls: [{ role: "button", label: "Chat options" }],
+        operation: { type: "screen_press", label: "Chat options" },
+      },
+      {
+        text: "Press Search in chat", view: "telegram", layer: "telegram-chat-options",
+        controls: [{ role: "button", label: "Search in chat" }],
+        operation: { type: "screen_press", label: "Search in chat" },
+      },
+      {
+        text: "Fill Search in chat with project handoff", view: "telegram", layer: "telegram-chat-search",
+        controls: [{ role: "field", label: "Search in chat" }, { role: "button", label: "Close chat search" }],
+        operation: { type: "screen_fill", label: "Search in chat", value: "project handoff" },
+      },
+      {
+        text: "Press Close chat search", view: "telegram", layer: "telegram-chat-search",
+        controls: [{ role: "field", label: "Search in chat" }, { role: "button", label: "Close chat search" }],
+        operation: { type: "screen_press", label: "Close chat search" },
+      },
+      {
         text: "Press 20m", view: "clock", layer: "Snooze duration",
         controls: [{ role: "option", label: "10m" }, { role: "option", label: "20m" }, { role: "option", label: "30m" }],
         operation: { type: "screen_press", label: "20m" },
@@ -553,6 +573,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Contacts, I can see Back to contacts." },
         { view: "contacts", layer: "contacts-edit", title: "New contact", button: "Cancel",
           reply: "In Contacts, I can see Cancel." },
+        { view: "telegram", layer: "telegram-chat-options", title: "Chat options", button: "Search in chat",
+          question: "What menu is open?", reply: "Chat options is open." },
+        { view: "telegram", layer: "telegram-chat-search", title: "Search in chat", button: "Close chat search",
+          reply: "Search in chat is open in Telegram. I can see Close chat search." },
+        { view: "telegram", layer: "telegram-chat-search", title: "Private Telegram Query", button: "Close chat search",
+          reply: "In Telegram, I can see Close chat search." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",

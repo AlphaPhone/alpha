@@ -712,6 +712,11 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-app-permissions", "App permissions"],
   ])],
   ["slack", new Map([["slack-thread", "Thread"]])],
+  ["telegram", new Map([
+    ["telegram-chat", "Chat"],
+    ["telegram-chat-options", "Chat options"],
+    ["telegram-chat-search", "Search in chat"],
+  ])],
   ["workflows", new Map([
     ["workflows-run-details", "Run details"],
     ["workflows-run-history", "Run history"],
@@ -724,7 +729,7 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const panel = title === screen.text ? title : undefined;
   const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) {
-    const menu = panel === "Browser menu" || panel === "Photos tools" ? panel : fileMenu;
+    const menu = panel === "Browser menu" || panel === "Photos tools" || panel === "Chat options" ? panel : fileMenu;
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";

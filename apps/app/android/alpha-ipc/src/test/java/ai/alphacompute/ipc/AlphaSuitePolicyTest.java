@@ -45,6 +45,50 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void admitsOnlyTheFixedTelegramChatSearchControls() {
+        var policy = AlphaSuitePolicy.defaults();
+        var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(telegram.app(), ThinNotesObservation.ACTION);
+        var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        String compose = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-composer","revision":8,"controls":[
+             {"role":"button","label":"Back to chats","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+             {"role":"button","label":"Chat options","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+             {"role":"field","label":"Message","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        String single = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"%s","revision":8,"controls":[
+             {"role":"button","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        String search = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-chat-search","revision":8,"controls":[
+             {"role":"field","label":"Search in chat","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+             {"role":"button","label":"Close chat search","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var composer = ThinNotesObservation.offer(telegram, compose);
+        var chat = ThinNotesObservation.offer(telegram, single.formatted("telegram-chat", "Chat options"));
+        var menu = ThinNotesObservation.offer(telegram, single.formatted("telegram-chat-options", "Search in chat"));
+        var field = ThinNotesObservation.offer(telegram, search);
+        assertNotNull(composer);
+        assertNotNull(chat);
+        assertNotNull(menu);
+        assertNotNull(field);
+        assertEquals(List.of("Chat", "Chat options", "Search in chat"), List.of(chat.publicTitle(), menu.publicTitle(), field.publicTitle()));
+        assertTrue(ThinNotesObservation.needsActionFocus(telegram, composer.layer(), "button", "Chat options"));
+        assertTrue(ThinNotesObservation.needsActionFocus(telegram, menu.layer(), "button", "Search in chat"));
+        assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, menu.layer(), "button", "Search in chat"));
+        assertFalse(ThinNotesObservation.needsActionFocus(telegram, field.layer(), "field", "Search in chat"));
+        assertTrue(ThinNotesObservation.acceptsInput(telegram, field.layer(), "field", "Search in chat", "her plans"));
+        assertFalse(ThinNotesObservation.acceptsInput(telegram, field.layer(), "field", "Search in chat", "two\nlines"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, search));
+        assertNull(ThinNotesObservation.offer(slack, search.replace("\"telegram\"", "\"slack\"")));
+        assertNull(ThinNotesObservation.offer(telegram, compose.replace("Chat options", "Mute chat")));
+        assertNull(ThinNotesObservation.offer(telegram, search.replace("Close chat search", "Send")));
+        assertNull(ThinNotesObservation.offer(telegram, search.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(telegram, single.formatted("telegram-chat-options", "Mute chat")));
+        assertNull(ThinNotesObservation.offer(telegram, single.formatted("telegram-chat-filters", "Chat options")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

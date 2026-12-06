@@ -17,6 +17,7 @@ import { showReviewedContact } from "../src/contacts/reads.vibe";
 import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
+import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import type { Faked } from "./fakes/phone.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
@@ -3350,6 +3351,7 @@ describe("Browser hit-test", () => {
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
   it('Uses thin messaging tabs and drafts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
     await page.viewport(390, 844);
     for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
@@ -3366,6 +3368,15 @@ describe("Browser hit-test", () => {
     const chat = "user:82", title = "Fixture confidential contact";
     tg.chats = [{ chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 }];
     tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
+    const searches: Array<readonly [string, string]> = [];
+    const lateSearch = Promise.withResolvers<void>();
+    const lateReply = Promise.withResolvers<void>();
+    tg.chatSearch = async (peer, query) => {
+      searches.push([peer, query]);
+      if (query !== "stays private") return;
+      await lateSearch.promise;
+      lateReply.resolve();
+    };
     const telegramApp = await openOver(fakeWorld(telegram), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
     const contact = page.getByRole("button", { name: new RegExp(title) });
     await expect.element(contact).toBeVisible();
@@ -3384,6 +3395,7 @@ describe("Browser hit-test", () => {
     const conversation = thinBridge()?.read();
     expect(conversation?.offer).toMatchObject({ view: "telegram", layer: "telegram-composer", controls: [
       { role: "button", label: "Back to chats", id: expect.any(String) },
+      { role: "button", label: "Chat options", id: expect.any(String) },
       { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) },
     ] });
     expect(JSON.stringify(conversation)).not.toMatch(/Telegram history stays private|Fixture confidential contact|Attach media/u);
@@ -3391,6 +3403,59 @@ describe("Browser hit-test", () => {
     await telegramField.fill("Owner is still writing");
     expect(thinBridge()?.perform(priorBack)).toBe("refused");
     await expect.element(telegramField).toHaveValue("Owner is still writing");
+    await telegramField.fill("");
+    const retainedChat = document.querySelector("[data-alpha-telegram-conversation]");
+    const retainedTimeline = retainedChat?.querySelector("[data-alpha-chat-scroller]");
+    const searchField = page.getByRole("searchbox", { name: "Search in chat", exact: true });
+    const closeSearch = page.getByRole("button", { name: "Close chat search", exact: true });
+    const searchItem = page.getByRole("menuitem", { name: "Search in chat", exact: true });
+    await actThin("Chat options");
+    await expect.element(searchItem).toBeVisible();
+    expect(thinOffer()).toMatchObject({ layer: "telegram-chat-options", controls: [{ role: "button", label: "Search in chat", id: expect.any(String) }] });
+    const oldMenuSearch = await actThin("Search in chat");
+    await expect.element(searchItem).not.toBeInTheDocument();
+    await expect.element(searchField).toHaveValue("");
+    expect(thinOffer()).toMatchObject({ layer: "telegram-chat-search", controls: [
+      { role: "field", label: "Search in chat", id: expect.any(String) },
+      { role: "button", label: "Close chat search", id: expect.any(String) },
+    ] });
+    await actThin("Search in chat", "Telegram history");
+    await expect.element(searchField).toHaveValue("Telegram history");
+    await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+    await later(telegramApp.alpha, 350);
+    await expect.poll(() => document.querySelector('[aria-label="Chat search results"]')?.textContent).toContain("Telegram history stays private");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Telegram history|Fixture confidential contact|701067|701073|user:82|Mute chat|Clear chat search/u);
+    const oldField = thinOffer()?.controls.find(({ role }) => role === "field")?.id ?? "";
+    await searchField.fill("Owner query replaced earlier text");
+    expect(thinBridge()?.perform(oldField, "Stale query")).toBe("refused");
+    await expect.element(searchField).toHaveValue("Owner query replaced earlier text");
+    try {
+      await actThin("Search in chat", "stays private");
+      await expect.element(searchField).toHaveValue("stays private");
+      await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => searches).toEqual([[chat, "telegram history"], [chat, "stays private"]]);
+      const oldClose = await actThin("Close chat search");
+      await expect.element(searchField).not.toBeInTheDocument();
+      await expect.element(telegramField).toHaveValue("");
+      expect([document.querySelector("[data-alpha-telegram-conversation]") === retainedChat,
+        retainedChat?.querySelector("[data-alpha-chat-scroller]") === retainedTimeline]).toEqual([true, true]);
+      await actThin("Chat options");
+      expect(thinBridge()?.perform(oldMenuSearch)).toBe("refused");
+      await actThin("Search in chat");
+      await expect.element(searchField).toHaveValue("");
+      expect(thinBridge()?.perform(oldClose)).toBe("refused");
+    } finally {
+      lateSearch.resolve();
+    }
+    await lateReply.promise;
+    await later(telegramApp.alpha, 1);
+    const afterLate = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    expect([afterLate.conversation.state.chat, afterLate.chatSearching, afterLate.chatFound]).toEqual([chat, false, undefined]);
+    await expect.element(page.getByLabelText("Searching messages")).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-label="Chat search results"]')).toBeNull();
+    await expect.element(closeSearch).toBeEnabled();
+    await actThin("Close chat search");
     const previous = "Unsent original";
     const replacement = "Reviewed local draft";
     const draftId = async (field: typeof telegramField, layer: string, privateText: string) => {
