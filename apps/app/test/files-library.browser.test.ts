@@ -152,6 +152,63 @@ it('Closes the exact file details from its Ask Alpha dock (spec/app/files/previe
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the sheet (spec/app/files/destination.md, "Story: Choose a destination")', async (action) => {
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const operation = `cancel-${action.toLowerCase()}-destination`;
+  const review = textReview(world.notes.owner, operation, { type: "screen_press", label: "Cancel" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+  try {
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+    const listed = page.getByRole("group", { name: "Listed", exact: true });
+    await listed.getByRole("button", { name: "Documents", exact: true }).click();
+    const notes = listed.getByRole("button", { name: "notes.txt", exact: true });
+    await expect.element(notes).toBeVisible();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Select", exact: true }).click();
+    await notes.click();
+    await expect.element(notes).toHaveAttribute("aria-pressed", "true");
+    const listing = listed.element();
+    const selected = notes.element();
+    await page.getByRole("toolbar", { name: "Selection actions", exact: true }).getByRole("button", { name: action, exact: true }).click();
+
+    const destination = page.getByRole("dialog", { name: `${action} to`, exact: true });
+    await destination.getByRole("button", { name: "Open Old", exact: true }).click();
+    await expect.element(destination.getByText(/Documents › Old$/u)).toBeVisible();
+    await expect.element(destination.getByRole("button", { name: `${action} here`, exact: true })).toBeEnabled();
+    const providerCalls = world.files.calls.length;
+    const paths = world.files.stored.map(({ path }) => path);
+    const portal = destination.element();
+    const dock = destination.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(dock).toBeVisible();
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Closing the destination picker."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+    await expect.element(destination).not.toBeInTheDocument();
+    await expect.element(notes).toHaveAttribute("aria-pressed", "true");
+    expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(providerCalls), world.files.stored.map(({ path }) => path)])
+      .toEqual([false, true, true, [], paths]);
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "files", layer: `${action} to`, controls: [
+      expect.objectContaining({ label: "Cancel", role: "button" }),
+    ] } });
+    expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Open Old|Parent folder|New folder|Copy here|Move here|Message Alpha/u);
+  } finally {
+    await closeAll();
+  }
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Closes Details and keeps the selected file (spec/app/files/index.md, "Story: Arrange and filter what I see")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true };

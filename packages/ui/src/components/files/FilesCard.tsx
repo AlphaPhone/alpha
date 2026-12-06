@@ -14,7 +14,7 @@ export type FilesCardProps = {
   /** The standalone scope of a card that shows facts. */
   thinReadOnlyLayer?: string;
   /** The mounted Cancel of a standalone card that only offers dismissal. */
-  thinReadOnlyCancel?: { readonly destination: string; readonly ref: Ref<HTMLButtonElement> };
+  thinReadOnlyCancel?: { readonly destination: string; readonly ref: Ref<HTMLButtonElement>; readonly press?: (button: HTMLButtonElement) => void };
   /** Called with `false` when Escape or a press on the dimmed page closes it. */
   onOpenChange: (open: boolean) => void;
   /** The card's heading and accessible name: what it asks or which item it is about. */
@@ -52,6 +52,7 @@ export function FilesCard({ open, onOpenChange, screen, readOnlyScreen, thinDraf
   const thin = draft ? thinDraft : undefined;
   const facts = screen === undefined ? readOnlyScreen : undefined;
   const readOnlyCancel = screen === undefined && thinReadOnlyLayer !== undefined ? thinReadOnlyCancel : undefined;
+  const pressCancel = readOnlyCancel?.press;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent withAskAlpha={draft || facts !== undefined} ref={facts?.ref} aria-label={facts?.label}
@@ -62,8 +63,13 @@ export function FilesCard({ open, onOpenChange, screen, readOnlyScreen, thinDraf
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
-            {cancelLabel ? <DialogClose ref={readOnlyCancel?.ref} className={filesCardCancel} data-alpha-thin-control={thin?.back ?? readOnlyCancel?.destination}>{cancelLabel}</DialogClose> : null}
-            {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin ? "" : undefined} data-consequence={draft ? "outward" : undefined} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
+            {cancelLabel ? <DialogClose ref={readOnlyCancel?.ref} className={filesCardCancel} data-alpha-thin-control={thin?.back ?? readOnlyCancel?.destination}
+              data-screen-press-receipt={pressCancel === undefined ? undefined : ""} onClick={pressCancel === undefined ? undefined : (event) => {
+                event.preventDefault();
+                pressCancel(event.currentTarget);
+              }}>{cancelLabel}</DialogClose> : null}
+            {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin ? "" : undefined}
+              data-screen-withheld={facts === undefined ? undefined : ""} data-consequence={draft ? "outward" : undefined} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}
       </DialogContent>

@@ -1038,6 +1038,11 @@ button. The receipt waits for the same folder and listing to return with the
 selection cleared. The offer carries neither file names nor selection details.
 When one item is marked, the visible Rename still opens its draft. Cancel
 from the Rename draft or a Copy to or Move to sheet leaves the same selection.
+Once the destination folder is read, Ask Alpha in the Launcher also sees
+the fixed Copy to or Move to title and can press the same Cancel button.
+The receipt waits for that sheet to close and the same selected listing to
+return. Folder names, paths, and the controls that create a folder or
+start a copy or move stay in the owner's view.
 
 In an ordinary nested folder with a settled nonempty listing, Select in
 Files options opens the mode for choosing items. Ask Alpha can press Select
