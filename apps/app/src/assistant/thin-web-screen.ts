@@ -42,6 +42,8 @@ const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const descriptionMarker = "data-alpha-thin-describe";
 const readinessMarker = "data-alpha-thin-ready";
+const notesScopeBoundary = `[${layerMarker}],[${descriptionMarker}],[${readinessMarker}],` +
+  "[data-alpha-sensitive],[data-alpha-draft],[data-screen-withheld],[data-screen-withheld-view],[role='dialog']";
 const actionTurnLimitMillis = 180_000;
 const maxOfferBytes = 8_192;
 const maxControls = 60;
@@ -190,6 +192,13 @@ function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
     && screen.visit === visit.visit && screen.seen.root === visit.seen.root;
 }
 
+function notesNeighborsChanged(shelf: Element, button: Element, record: MutationRecord): boolean {
+  return record.type === "childList" && shelf.contains(record.target) && !button.contains(record.target)
+    && [...record.addedNodes, ...record.removedNodes].every((entry) =>
+      !(entry instanceof Element) || (!entry.contains(button) && !entry.matches(notesScopeBoundary)
+        && entry.querySelector(notesScopeBoundary) === null));
+}
+
 /** The exact current owner-annotated scope of an installed thin Alpha view, with at most one live offer. */
 export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
@@ -200,12 +209,19 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   let revision = 0;
   type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
   type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>;
-    readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string };
+    readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string; readonly notesOptions?: readonly [string, Target] };
   let offered: Capture | undefined;
   let readback: Readback | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
   let settling: { readonly id: string; outcome: Outcome } | undefined;
-  const observer = new MutationObserver(() => { offered = undefined; });
+  const retireChanged = (records: readonly MutationRecord[]) => {
+    if (offered === undefined || records.length === 0) return;
+    const { displayed, notesOptions } = offered;
+    offered = notesOptions !== undefined && displayed.anchor.isConnected
+      && records.every((entry) => notesNeighborsChanged(displayed.anchor, notesOptions[1].seen.element, entry))
+      ? { ...offered, handles: new Map([notesOptions]), review: new Map() } : undefined;
+  };
+  const observer = new MutationObserver(retireChanged);
   const retire = () => { offered = undefined; observer.takeRecords(); };
   const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; };
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
@@ -273,12 +289,16 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
       const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
+      const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
+        !ownerReview && seen.control.role === "button" && seen.control.label === "Notes options"
+        && action.kind === "navigation" && action.layer === "notes-options") : undefined;
       if (offer) offered = { displayed, expires: host.performance.now() + actionTurnLimitMillis, handles, review: reviewOffer ? review : new Map(),
-        ...(draft === undefined ? {} : { draft }) };
+        ...(draft === undefined ? {} : { draft }),
+        ...(notesOptions === undefined ? {} : { notesOptions }) };
       return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
     },
     perform(id, value, reviewed) {
-      if (observer.takeRecords().length !== 0) offered = undefined;
+      retireChanged(observer.takeRecords());
       const capture = offered;
       const target = typeof id === "string" ? capture?.handles.get(id) : undefined;
       if (!capture || !target || target.ownerReview !== (reviewed === true)) return "refused";
@@ -359,7 +379,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     },
     status,
     prepare(id) {
-      if (observer.takeRecords().length !== 0) offered = undefined;
+      retireChanged(observer.takeRecords());
       const capture = offered;
       const target = typeof id === "string" ? capture?.review.get(id) : undefined;
       if (!capture || !target) return "refused";

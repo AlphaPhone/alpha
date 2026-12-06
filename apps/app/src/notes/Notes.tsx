@@ -753,7 +753,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const hasOptionsMenu = canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
   return <Layers>
     <Under covered={over !== undefined}>
-    <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={!selecting && !form ? "notes-list" : undefined} className="flex min-h-0 flex-1 flex-col">
+    <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={!selecting && !form ? "notes-list" : undefined}
+      data-alpha-thin-ready={`${state.owner}:${state.filter}:${state.shelf}`} className="flex min-h-0 flex-1 flex-col">
       {selecting ? <AppHeader detail className={launcherInnerHeader} title={selected === 0 ? "Select notes" : `${selected} selected`}>
         <Button size="icon" variant="ghost" aria-label="Delete selected notes" disabled={!can(reviewSelection)} onClick={() => listEvent(reviewSelection)}><Trash2 /></Button>
         <Button variant="ghost" className="h-11 px-3 font-semibold" disabled={busy} onClick={closeSelection}>Done</Button>

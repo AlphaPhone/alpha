@@ -25,7 +25,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   const world = { ...scene(), phone: true };
   const mutations: string[] = [];
   const { agent } = services(world);
-  const { close } = await openOver(fakeWorld(world, { agent: (request) => {
+  const { alpha, close } = await openOver(fakeWorld(world, { agent: (request) => {
     const path = new URL(request.url).pathname;
     if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
     return agent(request);
@@ -40,7 +40,22 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await userEvent.keyboard("{Escape}");
   await expect.element(folder).not.toBeInTheDocument();
   expect(host.alphaThinScreen?.perform(previous)).toBe("refused");
-  await pressNamed("Notes options");
+
+  const trigger = options.element();
+  const offered = read()?.offer?.controls;
+  const currentOptions = offered?.find(({ label }) => label === "Notes options")?.id ?? "";
+  const earlierNewNote = offered?.find(({ label }) => label === "New note")?.id ?? "";
+  expect(currentOptions).not.toBe("");
+  expect(earlierNewNote).not.toBe("");
+  const refreshedTitle = "Private note from a live refresh";
+  world.notes.notes.unshift(note("notes-options-refresh", refreshedTitle, "", world.now));
+  world.notes.revision += 1;
+  await later(alpha, 31_000);
+  await expect.element(page.getByRole("button", { name: `Open ${refreshedTitle}`, exact: true })).toBeVisible();
+  expect(options.element()).toBe(trigger);
+  expect(host.alphaThinScreen?.perform(earlierNewNote)).toBe("refused");
+  const menuOpened = host.alphaThinScreen?.perform(currentOptions);
+  await expect.poll(() => menuOpened === "pending" ? host.alphaThinScreen?.status(currentOptions) : menuOpened).toBe("applied");
   await expect.element(folder).toBeVisible();
   expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
     { id: expect.any(String), role: "button", label: "New folder" },
@@ -76,8 +91,12 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   const folders = () => [...world.secrets].filter(([key]) => key.startsWith("notes-folders:"));
   const persisted = folders();
   expect(persisted).toHaveLength(1);
+  const unfilteredOptions = read()?.offer?.controls.find(({ label }) => label === "Notes options")?.id ?? "";
+  expect(unfilteredOptions).not.toBe("");
   await pick(firstFolder).click();
   await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
+  expect(host.alphaThinScreen?.perform(unfilteredOptions)).toBe("refused");
+  await expect.element(folder).not.toBeInTheDocument();
   await pressNamed("Notes options");
   const rename = page.getByRole("menuitem", { name: "Rename folder", exact: true });
   await expect.element(rename).toBeVisible();

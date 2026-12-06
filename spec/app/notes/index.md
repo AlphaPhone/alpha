@@ -462,6 +462,9 @@ In standalone Notes, Ask Alpha can use Notes options to open Rename folder
 for the folder the owner selected. It can fill Folder name in that draft
 and cancel to the same selected folder. The offer carries only the public
 labels. The owner still decides whether to save a rename or delete a folder.
+An update to the rows of the same Notes list keeps its observed Notes options
+button usable. Leaving the list, changing the filtered folder or changing
+the owner or folder shelf retires the offer.
 
 ### A change makes sense only for the notes and folders as they are, and names the revision it builds on
 
