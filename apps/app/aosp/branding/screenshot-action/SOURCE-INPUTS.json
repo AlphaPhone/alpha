@@ -1,0 +1,50 @@
+{
+  "project": "frameworks/base",
+  "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+  "files": [
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt",
+      "beforeSha256": "20308e68529a7ccd788a4e40d5ac61e99329aedba1036473e6f6c3d7554d6029"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ActionIntentCreator.kt",
+      "beforeSha256": "3df3e06a85362b95597788078d17e4207254d1861e3df952154025325f3f9116"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/policy/ScreenshotPolicy.kt",
+      "beforeSha256": "1b14348bbcb9f8e5d6efb1126eafa434b47673f2f00181af163e836f9eb524b1"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsController.kt",
+      "beforeSha256": "22c9ecc44c3b846213a273caff04b0a1ed85ab76314f97ce6850a07a233951dd"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ReferenceScreenshotModule.java",
+      "beforeSha256": "2310940f4cf462a7b40032055b3900993e677297a38200fbd0c0e6815e4d512a"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotController.kt",
+      "beforeSha256": "6ebd15685955c5ee523cc4789509cff332d2f3c4737164b38eccf6dafcca3ad7"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ActionExecutor.kt",
+      "beforeSha256": "357daabc5b7e0cd767cba81212dd656fdbb74c967bb3b064eff20bd44f294968"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotSavedResult.kt",
+      "beforeSha256": "53362b571a0cf5d69c8f39b8ed3ea50ea53dc1b7fcbd793bde6a5142baac5caf"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotData.kt",
+      "beforeSha256": "13016ed55967812afeb5611e8d6c295c45afc45de3371631f4af9ff35df0b807"
+    },
+    {
+      "path": "core/java/android/window/ScreenCaptureInternal.java",
+      "beforeSha256": "57f806c099f803ce45d3b1981e3fb3cf531386b8918fd1897c99a3c04639e48e"
+    },
+    {
+      "path": "services/core/java/com/android/server/wm/WindowManagerService.java",
+      "beforeSha256": "e44c9d49211db4d4679e6833a87cef1209756415fa779ebae53186c055967508"
+    }
+  ]
+}

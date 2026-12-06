@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "project": "frameworks/base",
+  "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+  "patch": "alpha-screenshot-action.patch",
+  "patchSha256": "cf67a021c3394bf18aeb74a3c46f6b9a6595f4679d27c2c6965bc2599e1f64b7",
+  "files": [
+    {
+      "path": "core/java/android/window/ScreenCaptureInternal.java",
+      "beforeSha256": "57f806c099f803ce45d3b1981e3fb3cf531386b8918fd1897c99a3c04639e48e",
+      "afterSha256": "be29c614692bcd7ec943891c44e8602d4b7b09f617fbf48a74bcf1c9e4d0fb3c"
+    },
+    {
+      "path": "packages/SystemUI/res/drawable/ic_screenshot_add_to_chat.xml",
+      "beforeSha256": null,
+      "afterSha256": "735333c4f0ad3e1c933e19270e483017c6da0676d29a986c203c9a193a74878e"
+    },
+    {
+      "path": "packages/SystemUI/res/values/alpha_screenshot_action.xml",
+      "beforeSha256": null,
+      "afterSha256": "7300e22f31365999755793dc3f9e83f429e13081d3cfa728f75875c9824add00"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ActionIntentCreator.kt",
+      "beforeSha256": "3df3e06a85362b95597788078d17e4207254d1861e3df952154025325f3f9116",
+      "afterSha256": "902a6bdb5bd42d8d05bf6e49a180b100677f056c5ec60256b78997a17482204d"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/AlphaScreenshotActionPolicy.java",
+      "beforeSha256": null,
+      "afterSha256": "0333789f2cc28b24fca7125110e84a7e46f852934354526a98ad5b4597a98e68"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt",
+      "beforeSha256": "20308e68529a7ccd788a4e40d5ac61e99329aedba1036473e6f6c3d7554d6029",
+      "afterSha256": "4074e7c59edcf54eb43df0b6dedc8a0e3542df6b23126db68e44d462f70e480b"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/screenshot/policy/ScreenshotPolicy.kt",
+      "beforeSha256": "1b14348bbcb9f8e5d6efb1126eafa434b47673f2f00181af163e836f9eb524b1",
+      "afterSha256": "939ac8f316b45a6a28c72d01cfce2279a0f46a58c217863b911b9c9b63bb082d"
+    },
+    {
+      "path": "services/core/java/com/android/server/wm/AlphaScreenshotExclusionPolicy.java",
+      "beforeSha256": null,
+      "afterSha256": "a55c39b76cb138ef61615bd816908791ab7a14bcde7e6e799b6fc87b760096c8"
+    },
+    {
+      "path": "services/core/java/com/android/server/wm/WindowManagerService.java",
+      "beforeSha256": "e44c9d49211db4d4679e6833a87cef1209756415fa779ebae53186c055967508",
+      "afterSha256": "20fdec3279d7547048ebde56d79be11e511d817daccbb419c53810828e3b354c"
+    }
+  ],
+  "identity": {
+    "source": "packages/design-system/brand/mark.svg"
+  },
+  "productOverlay": {
+    "path": "product-overlay/values/alpha-screenshot-action.xml",
+    "sha256": "03b4bbf604d987726901a2c3bd9dee75c08c527477077d43a8f5842dc4c6c44c"
+  }
+}

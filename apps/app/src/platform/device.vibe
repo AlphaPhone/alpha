@@ -18,6 +18,8 @@ module web {
     closeTextAsk(options: { readonly ticket: number }): Promise<{ readonly closed: boolean }>
     copyText(options: { text: string }): Promise<void>
     takeBillingReturn(): Promise<unknown>
+    hasPendingScreenshot(): Promise<unknown>
+    takePendingScreenshot(): Promise<unknown>
     shareText(options: { readonly title: string; readonly text: string }): Promise<{ readonly status: string }>
   }
   /** @throws {never} */
@@ -111,6 +113,46 @@ export effect function takeBillingReturn(): (string | null)!! {
 
 /** The host received a return while it already had an activity. */
 export const billReturned = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "alpha-billing-return"), true))
+
+/** A screenshot or image staged from SystemUI Add to chat or Android share into Ask Alpha. */
+export interface PendingScreenshot {
+  readonly id: string
+  readonly name: string
+  readonly mimeType: string
+  readonly data: string
+}
+
+const PendingScreenshotReply = Schema.Struct({
+  screenshot: Schema.NullOr(Schema.Struct({
+    id: Schema.NonEmptyString,
+    name: Schema.NonEmptyString,
+    mimeType: Schema.NonEmptyString,
+    data: Schema.NonEmptyString,
+  })),
+})
+
+schema PendingScreenshotFlag {
+  pending: boolean
+}
+
+/** Whether an unexpired screenshot handoff is currently waiting in Alpha's native intake store. */
+export effect function hasPendingScreenshot(): boolean!! {
+  if (!registered("AlphaDevice")) return false
+  const raw = tryPromise(() => alpha().hasPendingScreenshot()) catch () => undefined
+  const decoded = Schema.decodeUnknownOption(PendingScreenshotFlag)(raw)
+  return Option.isSome(decoded) && decoded.value.pending
+}
+
+/** Consumes the latest unexpired screenshot staged by Alpha's native intake activity. */
+export effect function takePendingScreenshot(): (PendingScreenshot | null)!! {
+  if (!registered("AlphaDevice")) return null
+  const raw = tryPromise(() => alpha().takePendingScreenshot()) catch () => undefined
+  const decoded = Schema.decodeUnknownOption(PendingScreenshotReply)(raw)
+  return Option.isSome(decoded) ? decoded.value.screenshot : null
+}
+
+/** The host signaled that a screenshot is ready to stage into the Ask Alpha composer. */
+export const screenshotIntakeReceived = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "alpha-screenshot-intake"), true))
 
 
 /** Whether a text chooser opened or the owner cancelled it without a handoff. */
