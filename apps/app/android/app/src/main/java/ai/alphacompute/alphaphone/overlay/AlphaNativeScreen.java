@@ -152,8 +152,9 @@ final class AlphaNativeScreen {
                     var button = byControl.remove(new Control("button", choice.label()));
                     String role = panel.role(choice.label());
                     String value = "toggle".equals(role) ? (choice.selected() ? "on" : "off") : choice.selected() ? "selected" : null;
+                    boolean ownerControl = panel == NativeSettingsScreen.Panel.PHONE_USE || panel == NativeSettingsScreen.Panel.SANDBOXED_PLAY;
                     visible.put(new Control(role, choice.label()), new OfferedAction(button == null ? null : button.action(),
-                        null, null, null, false, value));
+                        null, null, null, ownerControl && button == null, value));
                 }
                 if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
                 byControl.putAll(visible);

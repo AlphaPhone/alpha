@@ -9,6 +9,11 @@ public final class NativeSettingsScreen {
     public static final String CHOICES = "ai.alphacompute.settings.visible-theme-choices";
     public static final String SMART_BUNDLES = "Smart bundles";
     public static final String NOTIFICATION_SUMMARIES = "Notification summaries";
+    public static final String ACCESSIBILITY_FALLBACK = "Accessibility fallback";
+    public static final String INSTALL_PLAY = "Install Play services";
+    public static final String INSTALLING_PLAY = "Installing…";
+    public static final String INSTALLED_PLAY = "Installed in /data/app";
+    public static final String REMOVE_PLAY = "Remove";
 
     private static final int MAX_CHOICES = 9;
     private static final Set<String> LOCAL_THEMES = Set.of(
@@ -19,11 +24,16 @@ public final class NativeSettingsScreen {
         "Local Gemma + Eliza Cloud", "On-device Gemma only", "Eliza Cloud fallback"
     );
 
+    private static final Set<String> EXECUTION_MODES = Set.of("Foreground display", "Background VirtualDisplay");
+    private static final Set<String> PLAY_CONTROLS = Set.of(INSTALL_PLAY, INSTALLING_PLAY, INSTALLED_PLAY, REMOVE_PLAY);
+
     public record Choice(String label, boolean selected) {}
 
     public enum Panel {
         THEMES("settings-os-themes", "Themes & navigation"),
-        NOTIFICATIONS("settings-os-notifications", "Notifications");
+        NOTIFICATIONS("settings-os-notifications", "Notifications"),
+        PHONE_USE("settings-os-phone-use", "Phone Use"),
+        SANDBOXED_PLAY("settings-os-sandboxed-play", "Sandboxed Play");
 
         public final String layer;
         public final String title;
@@ -43,6 +53,8 @@ public final class NativeSettingsScreen {
                 case THEMES -> LOCAL_THEMES.contains(label) || NAVIGATION_MODES.contains(label) ? "option" : null;
                 case NOTIFICATIONS -> SUMMARY_MODES.contains(label) ? "option"
                     : SMART_BUNDLES.equals(label) || NOTIFICATION_SUMMARIES.equals(label) ? "toggle" : null;
+                case PHONE_USE -> EXECUTION_MODES.contains(label) ? "option" : ACCESSIBILITY_FALLBACK.equals(label) ? "toggle" : null;
+                case SANDBOXED_PLAY -> PLAY_CONTROLS.contains(label) ? "button" : null;
             };
         }
 
@@ -50,6 +62,7 @@ public final class NativeSettingsScreen {
             return switch (this) {
                 case THEMES -> LOCAL_THEMES.contains(label);
                 case NOTIFICATIONS -> SMART_BUNDLES.equals(label);
+                case PHONE_USE, SANDBOXED_PLAY -> false;
             };
         }
     }

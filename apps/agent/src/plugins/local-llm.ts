@@ -738,6 +738,8 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-app-permissions", "App permissions"],
     ["settings-os-themes", "Themes & navigation"],
     ["settings-os-notifications", "Notifications"],
+    ["settings-os-phone-use", "Phone Use"],
+    ["settings-os-sandboxed-play", "Sandboxed Play"],
   ])],
   ["slack", new Map([["slack-thread", "Thread"]])],
   ["telegram", new Map([
@@ -772,12 +774,17 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
+  const phoneUse = panel === "Phone Use" && screen.layer === "settings-os-phone-use";
+  const sandboxedPlay = panel === "Sandboxed Play" && screen.layer === "settings-os-sandboxed-play";
   const notifications = panel === "Notifications" && screen.layer === "settings-os-notifications";
   const labels = screen.controls.map(({ label, role, value, disabled }) => {
-    if (disabled) return `${label} (disabled)`;
-    if (notifications && role === "toggle" && (value === "on" || value === "off")) return `${label} (${value})`;
-    return (panel === "Themes & navigation" || notifications) && role === "option"
-      ? `${label} (${value === "selected" ? "selected" : "not selected"})` : label;
+    const state = (notifications || phoneUse) && role === "toggle" && (value === "on" || value === "off") ? value
+      : (panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
+        ? value === "selected" ? "selected" : "not selected" : undefined;
+    if (!disabled) return state === undefined ? label : `${label} (${state})`;
+    if (sandboxedPlay && (label === "Installing…" || label === "Installed in /data/app")) return label;
+    if (phoneUse || sandboxedPlay) return `${label} (${state === undefined ? "" : `${state}, `}owner control)`;
+    return `${label} (disabled)`;
   });
   const scene = album ? "A photo album is open in Photos."
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;

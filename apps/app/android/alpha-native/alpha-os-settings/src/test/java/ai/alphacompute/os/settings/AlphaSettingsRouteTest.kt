@@ -76,13 +76,25 @@ class AlphaSettingsRouteTest {
             var covered = false
             val assistant = Any()
             val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
-            val visit = SettingsDetailVisit(section, current = { route == section.route && !covered }) {
+            val drawn = when (section) {
+                SettingsHubSection.PHONE_USE -> listOf(NativeSettingsScreen.Choice("Foreground display", true),
+                    NativeSettingsScreen.Choice(NativeSettingsScreen.ACCESSIBILITY_FALLBACK, false))
+                SettingsHubSection.SANDBOXED_PLAY -> listOf(NativeSettingsScreen.Choice(NativeSettingsScreen.INSTALL_PLAY, false))
+                else -> emptyList()
+            }
+            val visit = SettingsDetailVisit(section, current = { route == section.route && !covered },
+                readChoices = { drawn.map { DrawnSettingChoice(it) } }) {
                 route = AlphaSettingsRoute.HUB
                 true
             }
             val open = requireNotNull(actions.offer(assistant, visit.frame()))
             assertEquals("settings-os-${section.route}", open.layer)
             assertEquals("Back", open.targets.single().label)
+            section.panel?.let { panel ->
+                val choices = requireNotNull(visit.frame()?.settingsChoices)
+                assertEquals(drawn, NativeSettingsScreen.decode(panel, NativeSettingsScreen.encode(choices)))
+                assertNull(NativeSettingsScreen.decode(panel, arrayOf("+Owner-only setting detail")))
+            }
 
             covered = true
             assertNull(actions.offer(assistant, visit.frame()))
