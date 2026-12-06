@@ -306,8 +306,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const controlsQuestion = "What controls are visible?";
     const visibleQuestion = "What can you see on this screen?";
     const inferredScreenAnswers: string[] = [];
+    const firefoxToolResult = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({
+      status: Schema.Literal("done"), opId: Schema.Int, postSnapshotId: Schema.Int,
+    }) }));
     let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
+    let expectedFirefox: { readonly opId: number; readonly postSnapshotId: number } | undefined;
 
     const mockUdsServer = net.createServer((conn) => {
       let buf = "";
@@ -323,7 +327,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             id?: string;
             op?: string;
             modelId?: string;
-            messages?: { role?: string; content?: string; toolCallId?: string; tool_call_id?: string }[];
+            messages?: {
+              role?: string; content?: string; name?: string; toolCallId?: string; tool_call_id?: string;
+              tool_calls?: { id?: string; function?: { name?: string } }[];
+            }[];
             tools?: { function?: { name?: string } }[];
           };
           const id = req.id ?? "";
@@ -364,7 +371,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             }
             const joined = (req.messages ?? []).map((m) => `${m.role ?? ""}:${m.content ?? ""}`).join("\n");
             if (joined.includes("What contact formats are")) contactWitnesses.push(joined);
-            const wantsControl = joined.includes("Click More information in Firefox") && !joined.includes("role=tool") && !toolDispatched;
+            const wantsControl = subject.startsWith("Click More information in Firefox") && !toolDispatched;
             if (wantsControl) {
               toolDispatched = true;
               const gemmaToolRaw = '<|tool_call>call:DEVICE_CONTROL{"op":{"type":"ui_click","snapshotId":1,"expectedPackage":"org.mozilla.firefox","nodeId":"w1_n0"}}<tool_call|><end_of_turn>';
@@ -375,7 +382,15 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
               }
               continue;
             }
-            const replyText = joined.includes("Click More information in Firefox")
+            const callId = req.messages?.findLast((message) => message.role === "assistant"
+              && message.tool_calls?.some((call) => call.function?.name === "DEVICE_CONTROL"))?.tool_calls
+              ?.find((call) => call.function?.name === "DEVICE_CONTROL")?.id;
+            const tool = callId === undefined ? undefined : req.messages?.findLast((message) => message.role === "tool"
+              && message.name === "DEVICE_CONTROL" && (message.toolCallId ?? message.tool_call_id) === callId);
+            const receipt = Schema.decodeUnknownOption(firefoxToolResult)(tool?.content);
+            const completedClick = expectedFirefox !== undefined && receipt._tag === "Some"
+              && receipt.value.data.opId === expectedFirefox.opId && receipt.value.data.postSnapshotId === expectedFirefox.postSnapshotId;
+            const replyText = completedClick
               ? "[answer] I clicked More information in Firefox completely offline."
               : "[answer] Hello from on-device Gemma 4 without any cloud sign-in.";
             if (op === "generate_stream") {
@@ -770,6 +785,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           executedOpId = op.opId;
           const postObs = await observeFirefox("https://www.iana.org/help/example-domains", []);
           const postSnap = (postObs.body as { snapshotId: number }).snapshotId;
+          expectedFirefox = { opId: op.opId, postSnapshotId: postSnap };
           const receipt = await agentCall(agent, "POST", "/api/alpha-control/receipt", {
             opId: op.opId,
             outcome: "done",
@@ -784,7 +800,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
 
       const controlResult = await controlTurn;
       expect(controlResult.status).toBe(200);
-      expect(controlResult.sseText).toContain("I clicked More information in Firefox completely offline.");
+      const controlReply = await readReplyStream(Readable.from([Buffer.from(controlResult.sseText)]));
+      expect(controlReply).toMatchObject({ kind: "Done", text: "I clicked More information in Firefox completely offline.",
+        actionResults: [{ action: "DEVICE_CONTROL", data: { status: "done", ...expectedFirefox } }] });
 
       const deleted = await agentCall(agent, "POST", "/api/alpha/local-llm/delete", { modelId: "gemma-4-e2b-it-q4" });
       expect(deleted.status).toBe(200);
