@@ -2265,7 +2265,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const { alpha, area } = await onComposer(world, { at: "view:Messages", load: () => import("../src/messages/index.tsx") }, ...extraMounts);
     await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.observing);
     await drawnUntil(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === "Loaded" && !state.askFirst);
-    await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.binding.owner > 0);
+    await expect.poll(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]')?.disabled).toBe(false);
     await fill("Message Alpha", "Start this chat");
     await expect.poll(() => button("Send")?.disabled).toBe(false);
     await press("Send");
