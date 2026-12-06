@@ -159,10 +159,10 @@ public final class AlphaOverlayChatClientVoiceTest {
         var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
             .put("label", "Title").put("value", "First draft");
         var previous = AlphaNativeScreen.Operation.parse(request);
-        turn.review(previous.draftReviewTitle(), previous.draftReviewDetail("notes"), previous, results::add);
+        turn.review(previous.draftReviewTitle(), previous.draftReviewDetail("notes", "notes-editor"), previous, results::add);
         Consumer<Boolean> oldApproval = choose.get();
         var exact = AlphaNativeScreen.Operation.parse(request.put("value", "Current draft"));
-        turn.review(exact.draftReviewTitle(), exact.draftReviewDetail("notes"), exact, results::add);
+        turn.review(exact.draftReviewTitle(), exact.draftReviewDetail("notes", "notes-editor"), exact, results::add);
         oldApproval.accept(true);
         assertFalse(turn.consumeActionReview(previous));
         assertFalse(turn.consumeActionReview(exact));
