@@ -131,6 +131,10 @@ With signed Core from `c8b321bf0f`, **Press Hide Ask Alpha** submitted in
 the floating sheet used its visible Hide control and returned to native
 Phone. The same Contacts view stayed in front. The command was handled
 locally before a chat turn could start.
+With signed Core from `15db902b0e` on Android 35, **What controls are on the
+Ask Alpha sheet?** named the visible See screen setting, Hide Ask Alpha,
+Message Alpha, Voice dictation, and Send. **Press Hide Ask Alpha** in that
+same sheet returned to the same native Phone Contacts view.
 
 To repeat the signed Browser demonstration, open an existing blank tab in
 the standalone Browser and open the elected Assistant with **See screen**
