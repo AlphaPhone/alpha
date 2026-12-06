@@ -166,6 +166,7 @@ type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; re
 const closeTrashEvent = { type: "closeTrash" } as const;
 const cancelSelectionEvent = { type: "cancelSelection" } as const;
 const closeDestinationEvent = { type: "closeMoveTo" } as const;
+const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
 type ListingChange = { readonly kind: "layout"; readonly layout: ListingDisplay["layout"]; readonly rows: number }
@@ -285,7 +286,7 @@ function selectedFolderVisit(state: FilesState): string | undefined {
   return settledLibrary(returned) ? listingDisplayVisit(returned) : undefined;
 }
 
-function copyReturnVisit(state: FilesState): string | undefined {
+function destinationReturnVisit(state: FilesState): string | undefined {
   if (!state.sheet.open || state.sheet.reading.status !== "Loaded") return undefined;
   return selectedFolderVisit(step(state, closeDestinationEvent, "Owner").state);
 }
@@ -575,7 +576,8 @@ export function Files({ runtime, alpha }: FilesProps) {
   };
   const ordinaryFolder = !previewing && !scan.state?.open && !filtering && activeNaming === undefined;
   const selectionVisit = ordinaryFolder && state.picked.length > 1 ? selectedFolderVisit(state) : undefined;
-  const copyVisit = ordinaryFolder && destination === "copy" ? copyReturnVisit(state) : undefined;
+  const destinationLayer = destinationLayers[destination];
+  const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
   const readFiles = () => runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
   const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => {
     if (!element || selectionVisit === undefined) return;
@@ -594,26 +596,26 @@ export function Files({ runtime, alpha }: FilesProps) {
       };
     }, state.picked);
   };
-  const bindCancelCopy: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || copyVisit === undefined) return;
+  const bindCancelDestination: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || returnVisit === undefined) return;
     return thinScreenDestination(button, () => {
-      const dialog = button.closest("[role='dialog'][data-alpha-thin-layer='files-copy-to']");
+      const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${destinationLayer}']`);
       const library = libraryRef.current;
       const before = readFiles();
       if (!dialog || !library || before.items !== state.items || before.picked !== state.picked || before.sheet !== state.sheet
-        || copyReturnVisit(before) !== copyVisit || !dialog.querySelector('[role="group"][aria-label="Folders"]')) return undefined;
+        || destinationReturnVisit(before) !== returnVisit || !dialog.querySelector('[role="group"][aria-label="Folders"]')) return undefined;
       const rows = heldSelectionRows(library, before);
       if (!rows) return undefined;
       return (anchor) => {
         const after = readFiles();
         return anchor === library && libraryRef.current === library && !dialog.isConnected
-          && library.dataset.alphaThinReady === filterVisit && selectedFolderVisit(after) === copyVisit
+          && library.dataset.alphaThinReady === filterVisit && selectedFolderVisit(after) === returnVisit
           && after.picked === before.picked && rows(after, "keep");
       };
     }, state.sheet);
   };
-  const copyCancel = copyVisit === undefined ? undefined : {
-    destination: state.picked.length > 1 ? "files-selection" : "files-library", ref: bindCancelCopy,
+  const destinationCancel = returnVisit === undefined ? undefined : {
+    layer: destinationLayer, destination: state.picked.length > 1 ? "files-selection" : "files-library", ref: bindCancelDestination,
   };
   const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
     ref={selectionVisit === undefined ? undefined : bindCancelSelection}
@@ -736,7 +738,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           <FilesSelectionBar actions={selectionActions} />
         )}
       </div>
-      <FileLayers runtime={runtime} state={state} destination={destination} copyCancel={copyCancel} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming} setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
+      <FileLayers runtime={runtime} state={state} destination={destination} destinationCancel={destinationCancel} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming} setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
       <Preview runtime={runtime} day={day} />
       {scanner}
     </section>
@@ -814,7 +816,9 @@ type FileLayersProps = {
   readonly state: FilesState;
   /** Whether the destination sheet moves or copies, as the selection bar's Move or Copy opened it. */
   readonly destination: "move" | "copy";
-  readonly copyCancel?: ComponentProps<typeof FilesCard>["thinReadOnlyCancel"];
+  readonly destinationCancel?: NonNullable<ComponentProps<typeof FilesCard>["thinReadOnlyCancel"]> & {
+    readonly layer: typeof destinationLayers[keyof typeof destinationLayers];
+  };
   /** Called when the destination card closes, so the next one moves unless Copy opens it. */
   readonly onMoved: () => void;
   readonly picked: readonly Item[];
@@ -826,7 +830,7 @@ type FileLayersProps = {
   readonly location: (item: Item) => string;
 };
 
-function FileLayers({ runtime, state, destination, copyCancel, onMoved, picked, naming, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
+function FileLayers({ runtime, state, destination, destinationCancel, onMoved, picked, naming, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
   const [details] = detailed(state);
   const { change } = state;
   const namingEvent = naming === undefined ? undefined : naming.destinationRead === undefined
@@ -921,8 +925,8 @@ function FileLayers({ runtime, state, destination, copyCancel, onMoved, picked, 
         open={state.sheet.open}
         onOpenChange={(open) => { if (!open && owner(closeDestinationEvent)) { onMoved(); tell(closeDestinationEvent); } }}
         title={destination === "copy" ? "Copy to" : "Move to"}
-        thinReadOnlyLayer={copyCancel === undefined ? undefined : "files-copy-to"}
-        thinReadOnlyCancel={copyCancel}
+        thinReadOnlyLayer={destinationCancel?.layer}
+        thinReadOnlyCancel={destinationCancel}
         cancelLabel="Cancel"
         confirmLabel={destination === "copy" ? "Copy here" : "Move here"}
         confirmDisabled={!owner({ type: "begin", work: destination === "copy" ? "CopyTo" : "MoveTo", name: "" })}

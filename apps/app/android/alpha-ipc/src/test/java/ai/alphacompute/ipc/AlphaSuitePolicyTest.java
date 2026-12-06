@@ -462,6 +462,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, copy.replace("\"revision\":8", "\"revision\":8,\"title\":\"Receipts\"")));
         assertNull(ThinNotesObservation.offer(notes, copy.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.ACTION), copy));
+
+        String move = copy.replace("files-copy-to", "files-move-to");
+        var moveDestination = ThinNotesObservation.offer(files, move);
+        assertNotNull(moveDestination);
+        assertEquals("Move to", moveDestination.publicTitle());
+        assertEquals(handle, moveDestination.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, move.replace("Cancel", "Move here")));
+        assertNull(ThinNotesObservation.offer(files, move.replace("Cancel", "Open private folder")));
+        assertNull(ThinNotesObservation.offer(notes, move.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
     @Test public void describesTheSettingsPrivacyNotificationsRoundTripWithOnlyItsNavigation() {

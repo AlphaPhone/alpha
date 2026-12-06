@@ -1509,7 +1509,7 @@ describe("Browser hit-test", () => {
       await expect.element(copyDialog.getByRole("button", { name: "Copy here", exact: true })).toBeVisible();
       await expect.element(closeCopy).toBeEnabled();
     };
-    const copyHandle = () => thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id;
+    const destinationCancelHandle = () => thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id;
     const destinationPath = copyDialog.getByRole("navigation", { name: "Destination path", exact: true });
     const destinationFolder = () => destinationPath.element().querySelector('[aria-current="location"]')?.textContent?.split(" › ").at(-1);
     const sameRows = () => browseRows.element() === listingBeforeSelection
@@ -1525,8 +1525,8 @@ describe("Browser hit-test", () => {
     await chooseDestination.click();
     await expect.poll(destinationFolder).toBe(folderName);
     expect(thinBridge()?.perform(oldDestination)).toBe("refused");
-    await expect.poll(copyHandle).toBeDefined();
-    const previousPick = copyHandle() ?? "";
+    await expect.poll(destinationCancelHandle).toBeDefined();
+    const previousPick = destinationCancelHandle() ?? "";
     await closeCopy.click();
     await otherRow.click();
     await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
@@ -1542,7 +1542,7 @@ describe("Browser hit-test", () => {
     await openCopy();
     await chooseDestination.click();
     await expect.poll(destinationFolder).toBe(folderName);
-    await expect.poll(copyHandle).toBeDefined();
+    await expect.poll(destinationCancelHandle).toBeDefined();
     const beforeCancelCopy = library.files.calls.length;
     await actThin("Cancel");
     await expect.element(copyDialog).not.toBeInTheDocument();
@@ -1550,6 +1550,41 @@ describe("Browser hit-test", () => {
     await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
     await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toHaveAttribute("aria-pressed", "true");
     expect([sameRows(), library.files.calls.slice(beforeCancelCopy), paths()]).toEqual([true, [], original]);
+    const moveDialog = page.getByRole("dialog", { name: "Move to", exact: true });
+    const chooseMoveFolder = moveDialog.getByRole("button", { name: `Open ${folderName}`, exact: true });
+    const closeMove = moveDialog.getByRole("button", { name: "Cancel", exact: true });
+    const openMove = async () => {
+      await selectionBar.getByRole("button", { name: "Move", exact: true }).click();
+      await expect.element(chooseMoveFolder).toBeVisible();
+      await expect.element(moveDialog.getByRole("button", { name: "Move here", exact: true })).toBeVisible();
+      await expect.element(closeMove).toBeEnabled();
+    };
+    await openMove();
+    const moveOffer = thinOffer();
+    expect(moveOffer).toMatchObject({ view: "files", layer: "files-move-to", controls: [
+      { role: "button", label: "Cancel", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(moveOffer)).not.toMatch(/Private download folder|Unindexed download|lease\.pdf|Move here|Open /u);
+    const previousMove = moveOffer?.controls[0]?.id ?? "";
+    await closeMove.click();
+    await openCopy();
+    expect(thinBridge()?.perform(previousMove)).toBe("refused");
+    await closeCopy.click();
+    await openMove();
+    const originalMoveFolder = destinationCancelHandle() ?? "";
+    expect(originalMoveFolder).not.toBe("");
+    await chooseMoveFolder.click();
+    const movePath = moveDialog.getByRole("navigation", { name: "Destination path", exact: true });
+    await expect.poll(() => movePath.element().querySelector('[aria-current="location"]')?.textContent?.split(" › ").at(-1)).toBe(folderName);
+    expect(thinBridge()?.perform(originalMoveFolder)).toBe("refused");
+    await expect.poll(destinationCancelHandle).toBeDefined();
+    const beforeCancelMove = library.files.calls.length;
+    await actThin("Cancel");
+    await expect.element(moveDialog).not.toBeInTheDocument();
+    await expect.element(selectionTitle).toBeVisible();
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect([sameRows(), library.files.calls.slice(beforeCancelMove), paths()]).toEqual([true, [], original]);
     await actThin("Cancel selection");
     const nested = thinOffer();
     const staleBack = nested?.controls.find(({ label }) => label === "Back")?.id;
