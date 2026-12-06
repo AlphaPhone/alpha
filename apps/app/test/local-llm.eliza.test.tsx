@@ -921,6 +921,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         conversation: Schema.Struct({ id: Schema.NonEmptyString }),
       }))(panelConversation.body);
       const visibleScreens = [
+        { view: "wallet", layer: "wallet-add-pass", title: "Add to Passes", button: "Close add pass", field: "Pass title",
+          reply: "Add to Passes is open in Wallet. I can see Close add pass and Pass title." },
+        { view: "wallet", layer: "wallet-add-pass", title: "Add to Passes",
+          reply: "Add to Passes is open in Wallet." },
+        { view: "wallet", layer: "wallet-add-pass", title: "Private pass title fixture",
+          reply: "The current view is Wallet." },
         { view: "settings", layer: "settings-os-notifications", title: "Notifications", button: "Back",
           options: [{ role: "toggle" as const, label: "Notification summaries", value: "on" },
             { role: "toggle" as const, label: "Smart bundles", value: "off" },

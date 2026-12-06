@@ -754,7 +754,10 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["telegram-profile", "Profile"],
     ["telegram-file", "File"],
   ])],
-  ["wallet", new Map([["wallet-sections", "Wallet sections"]])],
+  ["wallet", new Map([
+    ["wallet-sections", "Wallet sections"],
+    ["wallet-add-pass", "Add to Passes"],
+  ])],
   ["workflows", new Map([
     ["workflows-digests", "Scheduled digests"],
     ["workflows-digest-draft", "Schedule digest"],
