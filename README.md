@@ -28,6 +28,10 @@ on Effect, and the interface in React on one design system.
 The on-device agent, the Android device package and the hosted services
 are the open-source [elizaOS](https://github.com/elizaOS/eliza) packages on
 its `develop` branch, eliza's Vibestack line, at a pinned commit.
+The `c5369c0487c9` pin trial completed `pnpm eliza`. Alpha's
+`pnpm --filter @repo/agent build` then stopped in `LoadPlugins` with
+`ModuleRefused` for the assembled route list. This branch uses the verified
+`93394ef80e80` pin.
 
 ## Setup and checks
 
