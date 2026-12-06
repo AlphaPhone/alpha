@@ -11,7 +11,7 @@ import { untimed } from "../runtime/index.vibe";
 import { AppBack, SharePanel } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { useMachine as useScreen } from "../../gen/app__maps.react.ts";
-import { canChooseRoute, canContinueDisclosure, canSearch, chooseRoute as chooseRouteState, followsThePhone, goBack as backState, googleShown, mode, panPixels, retryMap as retryMapState, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
+import { canChooseRoute, canContinueDisclosure, canResize, canSearch, chooseRoute as chooseRouteState, followsThePhone, goBack as backState, googleShown, mode, panPixels, resize as resizeState, retryMap as retryMapState, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
 import type { CopyNotice, GuideNotice, Maps as State, SavedNotice, Sheet } from "../../gen/app__maps.ts";
 import { Machine as ScreenMachine } from "../../gen/app__maps.effect.vibe";
 import { useMachine as useCredits } from "../../gen/app__maps__credits.react.ts";
@@ -210,8 +210,14 @@ interface Kept { place: number; name: string; spot: Spot }
 /** Sends `event` when the screen takes it. */
 const offer = (screen: Screen, event: Parameters<Screen["send"]>[0]) => (screen.can(event) ? () => void screen.send(event) : undefined);
 
+type DirectionsResizeRef = (
+  button: HTMLButtonElement | null, target: Sheet, idle: () => boolean,
+) => ReturnType<typeof thinScreenDestination> | undefined;
+
 /** Shared accessible drag-and-tap handle for Maps sheets. */
-function SheetGrabber({ screen, sheet, label }: { screen: Screen; sheet: Sheet; label: string }) {
+function SheetGrabber({ screen, sheet, label, directionsResizeRef }: {
+  screen: Screen; sheet: Sheet; label: string; directionsResizeRef?: DirectionsResizeRef | undefined;
+}) {
   const { can, send } = screen;
   const dragRef = useRef<{ readonly began: number; readonly from: number } | undefined>(undefined);
   const nextSheet = sheetOrder[(sheetOrder.indexOf(sheet) + 1) % sheetOrder.length] ?? "Half";
@@ -246,6 +252,9 @@ function SheetGrabber({ screen, sheet, label }: { screen: Screen; sheet: Sheet; 
       type="button"
       aria-label={label}
       disabled={!canStep}
+      data-alpha-thin-control={canStep && directionsResizeRef !== undefined ? "maps-directions" : undefined}
+      ref={canStep && directionsResizeRef !== undefined
+        ? (button) => directionsResizeRef(button, nextSheet, () => dragRef.current === undefined) : undefined}
       onClick={() => resizeTo(nextSheet)}
       onPointerDown={(event) => {
         const sheet = sheetOf(event);
@@ -910,24 +919,28 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverag
 }
 
 type RouteChoice = Extract<Parameters<Screen["send"]>[0], { type: "chooseRoute" }>;
+type DirectionsMount = { runtime: MapsRuntime; state: State; store: AtlasStore; routes: readonly Way[] };
 
-function ordinaryRouteChoices(state: State): boolean {
+function ordinaryDirections(state: State): boolean {
   return ordinaryMaps(state) && mode(state) === "Directions" && state.trip.plan.status === "Loaded"
-    && state.trip.route > 0 && state.alternatives > 1 && state.origins.status !== "Loading";
+    && state.trip.route > 0 && state.origins.status !== "Loading";
 }
 
-const routeChoiceVisit = (state: State) => JSON.stringify([
+function currentDirections({ runtime, store, routes }: DirectionsMount): State | undefined {
+  const [state, credits] = readMapScreen(runtime);
+  return !credits.infoOpen && ordinaryDirections(state) && store.snapshot().ways.get(state.trip.route) === routes ? state : undefined;
+}
+
+const directionsVisit = (state: State) => JSON.stringify([
   mapSurfaceVisit(state), state.place, state.details.ticket, state.sheet, state.trip.plan.ticket, state.trip.route,
   state.origins.ticket, state.alternatives, state.chosen, state.trip.turns, state.trip.turn, state.trip.speaking, state.review.revision,
 ]);
 
 // spec/app/maps/index.md, "The provider's routes are listed in order, and choosing one shows it and sends no new request"
-function bindRouteChoice(button: HTMLButtonElement | null, { runtime, state, store, routes, choice }: {
-  runtime: MapsRuntime; state: State; store: AtlasStore; routes: readonly Way[]; choice: RouteChoice;
-}) {
+function bindRouteChoice(button: HTMLButtonElement | null, mount: DirectionsMount & { choice: RouteChoice }) {
   if (button === null) return undefined;
-  const { index, turns } = choice;
-  const visit = routeChoiceVisit(state);
+  const { index, turns } = mount.choice;
+  const visit = directionsVisit(mount.state);
   return thinScreenDestination(button, () => {
     const root = button.closest("[data-alpha-thin-layer='maps-directions']");
     const sheet = button.closest("[aria-label='Directions']");
@@ -935,18 +948,44 @@ function bindRouteChoice(button: HTMLButtonElement | null, { runtime, state, sto
     if (!root || !sheet || !group || !root.contains(sheet) || !sheet.contains(group)) return undefined;
     const buttons = [...group.querySelectorAll("button[aria-pressed]")];
     const pressed = (chosen: number) => buttons.every((option, at) => option.getAttribute("aria-pressed") === String(at === chosen));
-    const matches = (current: State, creditsOpen: boolean, expected: string) => !creditsOpen && ordinaryRouteChoices(current)
-      && routeChoiceVisit(current) === expected && store.snapshot().ways.get(current.trip.route) === routes;
-    const [before, credits] = readMapScreen(runtime);
-    if (buttons.length !== routes.length || buttons[index] !== button || !pressed(before.chosen)
-      || !matches(before, credits.infoOpen, visit) || !canChooseRoute(before, index, turns)) return undefined;
-    const expected = routeChoiceVisit(chooseRouteState(before, index, turns));
+    const before = currentDirections(mount);
+    if (before === undefined || directionsVisit(before) !== visit || !canChooseRoute(before, index, turns)
+      || buttons.length !== mount.routes.length || buttons[index] !== button || !pressed(before.chosen)) return undefined;
+    const expected = directionsVisit(chooseRouteState(before, index, turns));
     return (anchor) => {
-      const [after, shownCredits] = readMapScreen(runtime);
+      const after = currentDirections(mount);
       const currentButtons = group.querySelectorAll("button[aria-pressed]");
       return anchor === root && root.contains(sheet) && sheet.contains(group)
         && currentButtons.length === buttons.length && buttons.every((option, at) => currentButtons[at] === option)
-        && matches(after, shownCredits.infoOpen, expected) && pressed(index);
+        && after !== undefined && directionsVisit(after) === expected && pressed(index);
+    };
+  }, visit);
+}
+
+// spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+function bindDirectionsResize(button: HTMLButtonElement | null, mount: DirectionsMount, target: Sheet, idle: () => boolean) {
+  if (button === null) return undefined;
+  const visit = directionsVisit(mount.state);
+  return thinScreenDestination(button, () => {
+    const root = button.closest("[data-alpha-thin-layer='maps-directions']");
+    const pane = button.closest("section");
+    if (!root || !pane || pane.getAttribute("aria-label") !== "Directions" || pane.offsetParent !== root) return undefined;
+    const frame = root.getBoundingClientRect();
+    const laidOut = () => {
+      const current = root.getBoundingClientRect();
+      const sheet = pane.getBoundingClientRect();
+      return idle() && pane.offsetParent === root && current.width === frame.width && current.height === frame.height
+        && sheet.height > 0 && Math.abs(sheet.bottom - current.bottom) <= 1;
+    };
+    const before = currentDirections(mount);
+    const minHeight = pane.style.minHeight;
+    if (before === undefined || directionsVisit(before) !== visit || !canResize(before, target)
+      || pane.getAttribute("data-alpha-thin-ready") !== before.sheet || minHeight === "" || !laidOut()) return undefined;
+    const expected = directionsVisit(resizeState(before, target));
+    return (anchor) => {
+      const after = currentDirections(mount);
+      return anchor === root && pane.contains(button) && after !== undefined && directionsVisit(after) === expected
+        && pane.getAttribute("data-alpha-thin-ready") === target && pane.style.minHeight !== "" && pane.style.minHeight !== minHeight && laidOut();
     };
   }, visit);
 }
@@ -959,10 +998,12 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height, onSc
   const { can, send } = screen;
   const from = state.startPlace === 0 ? undefined : store.spot(state.startPlace);
   const settledRoute = onScreen && state.trip.plan.status === "Loaded";
-  const thin = settledRoute && ordinaryRouteChoices(state) ? thinRuntime : undefined;
+  const thin = settledRoute && thinRuntime !== undefined && ordinaryDirections(state)
+    ? { runtime: thinRuntime, state, store, routes: alternatives } : undefined;
   return (
-    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet">
-      <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet" />
+    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet" data-alpha-thin-ready={thin === undefined ? undefined : state.sheet}>
+      <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet"
+        directionsResizeRef={thin === undefined ? undefined : (button, target, idle) => bindDirectionsResize(button, thin, target, idle)} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div role={way === undefined ? "status" : undefined} className="flex items-baseline gap-3">
           <span data-screen-withheld={way ? "" : undefined} className="font-display text-figure font-light">{way !== undefined ? minutes(way.seconds) : state.trip.plan.status === "Loading" ? "Planning…" : "No route"}</span>
@@ -982,7 +1023,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height, onSc
                 <MapsPillButton key={routeKey} size="md" tone={on ? "accent" : "fill"} className="justify-between" aria-pressed={on}
                   data-screen-label={label} aria-label={`${label}, ${minutes(option.seconds)}, ${distance(option.meters)}`}
                   data-alpha-thin-control={thinChoice === undefined ? undefined : "maps-directions"}
-                  ref={thinChoice === undefined ? undefined : (button) => bindRouteChoice(button, { runtime: thinChoice, state, store, routes: alternatives, choice })}
+                  ref={thinChoice === undefined ? undefined : (button) => bindRouteChoice(button, { ...thinChoice, choice })}
                   disabled={!on && !offered} onClick={offered ? () => void send(choice) : undefined}>
                   <span>{label}</span><span data-screen-withheld="">{`${minutes(option.seconds)} · ${distance(option.meters)}`}</span>
                 </MapsPillButton>

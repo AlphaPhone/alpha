@@ -351,7 +351,7 @@ public final class ThinNotesObservation {
             if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
             if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
             if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
-            if (directions && (!maps(profile) || controls.length() > 5)) return null;
+            if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
             if (workflowsClock && (!workflows || controls.length() != 1)) return null;
@@ -728,11 +728,11 @@ public final class ThinNotesObservation {
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
-                || ("button".equals(role) && ("Steps".equals(label) || "Back to place".equals(label)))
+                || ("button".equals(role) && ("Steps".equals(label) || "Back to place".equals(label) || "Resize directions sheet".equals(label)))
                 || ("toggle".equals(role) && MAPS_ROUTE_CHOICES.contains(label)));
             default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
                 || "Starting point".equals(label) || "Steps".equals(label) || "Directions".equals(label) || "Back to place".equals(label)
-                || "Clear search".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
+                || "Clear search".equals(label) || "Resize directions sheet".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
         };
     }
 

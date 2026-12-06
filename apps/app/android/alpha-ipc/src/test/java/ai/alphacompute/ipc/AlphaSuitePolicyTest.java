@@ -1406,6 +1406,12 @@ public final class AlphaSuitePolicyTest {
         String allChoices = directions.replace("[]", "[" + recommended + "," + alternative + ","
             + alternative.replace("Alternative 1", "Alternative 2").replace("a3186b1b", "b9e31c05") + "]");
         assertNull(ThinNotesObservation.offer(maps, allChoices));
+        String resize = "{\"role\":\"button\",\"label\":\"Resize directions sheet\",\"id\":\"8e89dadf-6d92-4bbd-bcb4-66ed7a501ce2\"}";
+        String withResize = choices.replace("]}", "," + resize + "]}");
+        assertNotNull(ThinNotesObservation.offer(maps, withResize));
+        assertNull(ThinNotesObservation.offer(otherCarrier, withResize));
+        assertNull(ThinNotesObservation.offer(maps, withResize.replace("Resize directions sheet", "Resize place sheet")));
+        assertNull(ThinNotesObservation.offer(maps, directions.replace("maps-directions", "maps-place").replace("[]", "[" + resize + "]")));
         String open = directions.replace("maps-directions", "maps-place").replace("[]", "[" + back.replace("Back to place", "Directions") + "]");
         var place = ThinNotesObservation.offer(maps, open);
         assertNotNull(place);

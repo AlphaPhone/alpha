@@ -266,6 +266,7 @@
     {"id":"maps.directions-navigation","area":"maps","kind":"flow","what":"Open Directions from Place details and return to the same standalone place card","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"maps.starting-point","area":"maps","kind":"field","what":"Fill the labeled starting-point draft in standalone Directions without submitting it","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"maps.directions-steps","area":"maps","kind":"button","what":"Show or hide Steps on the current standalone Directions panel","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"maps.resize-directions","area":"maps","kind":"button","what":"Resize the current standalone Directions sheet after its route loads","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"maps.read-selected","area":"maps","kind":"ask","what":"Read the selected place","cases":["maps.read-selected-place"],"journeys":["maps.test.tsx"]},
     {"id":"maps.show-place","area":"maps","kind":"open","what":"Show a place I asked about on the map","cases":["maps.show-on-map"],"journeys":["maps.test.tsx"]},
     {"id":"maps.coverage","area":"maps","kind":"ask","what":"Say where Maps has coverage","cases":["maps.coverage"],"journeys":[]},
