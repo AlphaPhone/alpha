@@ -365,7 +365,15 @@ with distinct public keys. It exposes only public fingerprints.
    previous `vendor/alphaphone` stage. Keep personal home directories, SSH keys, Git
    credentials and other project data out of this disk. The source lock checks the required
    Soong patch. Build and review the host OTA tools from the admitted source, then record
-   the archive's SHA-256 independently. It must unpack `bin/sign_target_files_apks`,
+   the archive's SHA-256 independently. Build the host tools in a disposable second copy of the
+   admitted AOSP checkout. Apply [the verified-boot image staging patch](../infra/pixel-release/image/vbmeta-regular-images.patch)
+   in `build/make` before running `m otatools-package`. Keep the device checkout on the input
+   snapshot at its admitted revision. The patch stages regular partition images for Android's
+   verified-boot digest calculation. It preserves the precedence of `IMAGES` over `RADIO` and
+   `PREBUILT_IMAGES`, and allows the signing job to keep its temporary filesystems mounted with
+   `nosymfollow`. Check the digest against `META/vbmeta_digest.txt` in the original target files
+   and run the complete signing and packaging rehearsal with disposable keys before enrolling
+   the rebuilt archive. It must unpack `bin/sign_target_files_apks`,
    `bin/ota_from_target_files` and `bin/img_from_target_files` with their supporting tools.
    Recover `.repo/manifest.xml` and `.repo/local_manifests/alpha-pins.xml` from the
    admitted source archive or a read-only clone of the retained builder's source tree.
