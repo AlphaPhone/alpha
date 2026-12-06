@@ -18,6 +18,7 @@ import { closeAll, drawn, later, only, type open, press, underAct, until } from 
 import { agentRequest } from "./fakes/calendar.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
+import { agentAsks } from "./fakes/wallet.ts";
 import { openAssistant, reviewProposal, speak, startVoice } from "./review-support.tsx";
 
 underAct();
@@ -280,6 +281,10 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
 
   it('raises Bar -> Sheet for Calendar, Telegram, and Slack proposals and strictly excludes Wallet transfers (spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/voice/index.md, "A reply that needs the owner\'s review in chat keeps voice listening with the microphone open")', async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.wallet.custody = "ready";
+    agentAsks(world.wallet, {
+      family: "evm", asset: "native", symbol: "ETH", recipient: "0x8617E340B3D01FA5F11F306F4090FD50E238070D", amount: "1",
+    });
     const { alpha, area } = await bootCompactTalk(world);
 
     await speakAndAwaitReview(
@@ -324,6 +329,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
       2,
     );
 
+    expect(world.telegram.sent).toEqual([]);
     world.ask.nextReplyChunks = ["Sent on Telegram."];
     world.ask.nextActions = () => [decide("telegram:77", "approve")];
     await drawn(() => speak(world, "Yes, send it."));
@@ -352,6 +358,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
     await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.reviewPending && s.phase === "Listening");
 
+    expect(world.slack.posted).toEqual([]);
     world.ask.nextReplyChunks = ["Posted to Slack."];
     world.ask.nextActions = () => [decide("slack:slack-draft-9", "approve")];
     await drawn(() => speak(world, "Send it."));
@@ -368,5 +375,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const walletOutcome = await area.runPromise(applyPendingReviewDecisions(walletDecisions, snapshot, board, "Voice"));
     expect(walletOutcome.handled).toBe(false);
     expect(walletOutcome.note).toBeUndefined();
+    expect(world.wallet.requests).toMatchObject([{ id: 1, asker: "agent", amount: "1" }]);
+    expect([world.wallet.decisions, world.wallet.operations]).toEqual([[], []]);
   });
 });
