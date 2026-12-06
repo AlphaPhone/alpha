@@ -426,7 +426,7 @@
     {"id":"reminders.list-rename","area":"reminders","kind":"crud-update","resource":"reminder list","what":"Rename a list","cases":["clock-reminders.list-rename","clock-reminders.list-manage-tap","clock-reminders.list-rename-tap","clock-reminders.list-rename-type","clock-reminders.list-save-tap"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.list-delete","area":"reminders","kind":"crud-delete","resource":"reminder list","what":"Delete a list","cases":["clock-reminders.list-delete","clock-reminders.list-delete-pantry"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.list-draft-name","area":"reminders","kind":"field","what":"Fill Name through Ask Alpha inside the list editor without saving","cases":[],"journeys":["reminders.browser.test.tsx"]},
-    {"id":"reminders.list-editor-review","area":"reminders","kind":"safety","what":"Review an Ask Alpha list save and withhold the independent Delete confirmation","cases":[],"journeys":["reminders.browser.test.tsx"]},
+    {"id":"reminders.list-editor-review","area":"reminders","kind":"safety","what":"Review and confirm the existing list edit on its accepted write and withhold the independent Delete confirmation","cases":[],"journeys":["reminders.browser.test.tsx"]},
     {"id":"reminders.help","area":"reminders","kind":"help","what":"Explain adding a reminder","cases":["help.add-reminder","help.reminder-list","help.snooze-reminder","help.search-reminders"],"journeys":[]},
     {"id":"browser.open","area":"browser","kind":"open","what":"Open the browser","cases":["browser.open"],"journeys":["browser.test.tsx"]},
     {"id":"browser.see","area":"browser","kind":"see","what":"What is on the browser, as the agent reads it","cases":["browser.see-screen"],"journeys":[]},

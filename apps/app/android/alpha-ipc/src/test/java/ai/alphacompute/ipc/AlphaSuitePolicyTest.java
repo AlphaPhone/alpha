@@ -1706,6 +1706,27 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(other, offer, reviewJson));
     }
 
+    @Test public void reviewsOnlyAnExistingRemindersListSave() {
+        var app = AlphaSuitePolicy.defaults().ruleForView("Reminders");
+        var profile = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-list-draft","revision":8,"controls":[
+            {"role":"button","label":"Save list","consequence":"outward"}]}
+            """;
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String review = """
+            {"layer":"reminders-list-draft","revision":8,"controls":[{"id":"%s","label":"Save list"}]}
+            """.formatted(handle);
+        var offer = ThinNotesObservation.offer(profile, offered);
+        assertNotNull(offer);
+        assertEquals(Map.of("Save list", handle), ThinNotesObservation.reviewOffer(profile, offer, review));
+        var wrongCarrier = new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION);
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(wrongCarrier, offer, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(profile, offer, review.replace("Save list", "Create list")));
+        var disabled = ThinNotesObservation.offer(profile, offered.replace("\"outward\"", "\"outward\",\"disabled\":true"));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(profile, disabled, review));
+    }
+
     @Test public void preservesOnlyLineFeedAndTabForEligibleThinValues() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

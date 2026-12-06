@@ -60,6 +60,7 @@ import {
   deleteReminderList,
   type RemindersMachines,
   saveReminderDraft,
+  saveReviewedReminderList,
   toggleReminderComplete,
   updateReminderList,
 } from "./reminders.vibe";
@@ -403,7 +404,7 @@ function RemindersOverview({
         {lists.map((list) => {
           const count = listActiveCount(snapshot, hiddenIds, list.id);
           return (
-            <div key={list.id} className="flex items-center">
+            <div key={list.id} data-alpha-reminders-list={list.id} className="flex items-center">
               <div className="min-w-0 flex-1">
                 <ListRow
                   title={list.name}
@@ -911,6 +912,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && deletingList === null && !confirmClear;
   const marker = listMark(state);
   const readiness = ordinaryList && !listDialog.open ? marker : undefined;
+  const listBeingEdited = listDialog.editing;
   const listEditorReturn: ListEditorReturn | undefined = standalone && listDialog.open && ordinaryList ? {
     layer: listLayer,
     marker,
@@ -919,6 +921,10 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       return live.front && !live.searchOpen && live.selectedId === 0 && live.sync.ticket === state.sync.ticket
         && live.sync.status === state.sync.status && listMark(live) === marker && store.snapshot() === storeView;
     },
+    ...(listBeingEdited !== null && state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
+      ? { save: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) =>
+        runtime.runPromise(saveReviewedReminderList(listBeingEdited, name, color, icon, current)) }
+      : {}),
   } : undefined;
   const searchScoped = standalone && !drilledIn && state.front && state.sync.status === "Loaded" && state.selectedId === 0
     && !listDialog.open && deletingList === null && !confirmClear;

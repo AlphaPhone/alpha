@@ -756,6 +756,7 @@ public final class ThinNotesObservation {
         String label = switch (profile.app().id()) {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
+            case "reminders" -> APP_ACTION.equals(profile.carrier()) && "reminders-list-draft".equals(offer.layer()) ? "Save list" : null;
             default -> null;
         };
         if (label == null) return Map.of();

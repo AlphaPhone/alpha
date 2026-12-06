@@ -7,7 +7,7 @@ import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
-import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { holdHomeRole, scene, services } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, reviewProposal, setAskFirst } from "./review-support.tsx";
@@ -90,12 +90,23 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
 });
 
-it('Closes a packaged Reminders list draft (spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists")', async () => {
+it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true };
+  world.reminders.lists.push({ id: "archived", name: "Archived errands", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now });
   const kept = structuredClone(world.reminders.lists);
-  await openOver(fakeWorld(world), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } });
+  const releaseSave = Promise.withResolvers<void>();
+  onTestFinished(() => releaseSave.resolve());
+  const { agent } = services(world);
+  let acceptingSave = false;
+  await openOver(fakeWorld(world, { agent: async (request) => {
+    if (request.method === "PATCH" && new URL(request.url).pathname === "/api/alpha/reminders/lists/archived") {
+      acceptingSave = true;
+      await releaseSave.promise;
+    }
+    return agent(request);
+  } }), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } });
   const view = () => document.querySelector('[data-alpha-thin-layer="reminders-lists"]');
   const lists = page.getByRole("region", { name: "Reminders", exact: true });
   const openList = lists.getByRole("button", { name: "New list", exact: true });
@@ -127,6 +138,60 @@ it('Closes a packaged Reminders list draft (spec/app/reminders/index.md, "Story:
   await expect.element(editor).not.toBeInTheDocument();
   expect(view()).toBe(originalView);
   expect(world.reminders.lists).toEqual(kept);
+
+  await lists.getByRole("button", { name: "Manage Archived errands", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename list", exact: true }).click();
+  const listEdit = page.getByRole("dialog", { name: "Edit list", exact: true });
+  const editName = listEdit.getByRole("textbox", { name: "Name", exact: true });
+  const save = listEdit.getByRole("button", { name: "Save list", exact: true });
+  await editName.fill("Weekend errands");
+  await expect.element(save).toBeEnabled();
+  const prepareSave = async (previousName: string, nextName: string) => {
+    const currentBridge = bridge();
+    const captured = currentBridge?.read();
+    const id = captured?.reviewOffer?.controls.find(({ label }) => label === "Save list")?.id;
+    if (!currentBridge || !id) throw new Error("The visible Save list has no review handle");
+    expect(JSON.stringify(captured)).not.toContain(previousName);
+    expect(JSON.stringify(captured)).not.toContain(nextName);
+    expect(currentBridge.perform(id)).toBe("refused");
+    expect(currentBridge.prepare(id)).toBe("pending");
+    await expect.poll(() => currentBridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Save list",
+      reviewDetail: expect.stringContaining(`Save “${previousName}” as “${nextName}”.`) });
+    const review = currentBridge.reviewStatus(id);
+    if (typeof review === "string") throw new Error("The exact list review was not prepared");
+    return { currentBridge, nonce: review.reviewNonce };
+  };
+  const staleSave = await prepareSave("Archived errands", "Weekend errands");
+  await editName.fill("A different list name");
+  await editName.fill("Weekend errands");
+  expect(staleSave.currentBridge.commit(staleSave.nonce)).toBe("refused");
+  expect(world.reminders.lists).toEqual(kept);
+  const approvedSave = await prepareSave("Archived errands", "Weekend errands");
+  expect(approvedSave.currentBridge.commit(approvedSave.nonce)).toBe("pending");
+  await expect.poll(() => acceptingSave).toBe(true);
+  expect(approvedSave.currentBridge.status(approvedSave.nonce)).toBe("pending");
+  expect(world.reminders.lists).toEqual(kept);
+  await expect.element(listEdit).toBeVisible();
+  releaseSave.resolve();
+  await expect.poll(() => approvedSave.currentBridge.status(approvedSave.nonce)).toBe("applied");
+  await expect.element(listEdit).not.toBeInTheDocument();
+  await expect.element(lists.getByRole("button", { name: "Manage Weekend errands", exact: true })).toBeVisible();
+  expect(view()).toBe(originalView);
+  expect(world.reminders.lists).toMatchObject([kept[0], { id: "archived", name: "Weekend errands" }]);
+  expect(approvedSave.currentBridge.commit(approvedSave.nonce)).toBe("refused");
+
+  await lists.getByRole("button", { name: /^Weekend errands/u }).click();
+  await expect.element(lists.getByRole("heading", { name: "Weekend errands", exact: true })).toBeVisible();
+  const itemsView = document.querySelector('[data-alpha-thin-layer="reminders-items"]');
+  await lists.getByRole("button", { name: "List options", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename list", exact: true }).click();
+  await editName.fill("Trip errands");
+  const insideList = await prepareSave("Weekend errands", "Trip errands");
+  expect(insideList.currentBridge.commit(insideList.nonce)).toBe("pending");
+  await expect.poll(() => insideList.currentBridge.status(insideList.nonce)).toBe("applied");
+  await expect.element(lists.getByRole("heading", { name: "Trip errands", exact: true })).toBeVisible();
+  expect(document.querySelector('[data-alpha-thin-layer="reminders-items"]')).toBe(itemsView);
+  expect(world.reminders.lists).toMatchObject([kept[0], { id: "archived", name: "Trip errands" }]);
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
