@@ -91,6 +91,7 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                     onStartCall = store::startCall,
                     onToggleMute = store::toggleMute,
                     onToggleSpeaker = store::toggleSpeaker,
+                    onAnswerCall = store::answerCall,
                     onEndCall = store::endCall,
                     onRequestPermissions = {
                         permissionLauncher.launch(
