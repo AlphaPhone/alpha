@@ -172,6 +172,15 @@ choices. **Press Smart bundles** returned **Done.** The switch changed
 from on to off and remained off after restarting Settings. Notification
 summaries stayed on.
 
+With signed Core and native Settings from `9c20a915eb`, Ask Alpha
+described the accessibility switch and execution display choices in
+**Phone Use**. After scrolling, **Press Preview diff for Focus Mode**
+showed the matching preview heading and Core confirmed the action.
+The owner cancelled the preview. In **Sandboxed Play**, Ask Alpha named
+the visible **Install Play services** owner control. **Press Back** in
+the same conversation returned to the Settings hub and Core showed
+**Done.**
+
 All 18 companion APKs built from `3d3f22a0b9` passed signature and manifest
 checks. In the isolated Android 35 lab, each installed APK matched its
 lab-signed copy and its activity rendered the expected app in the foreground.
