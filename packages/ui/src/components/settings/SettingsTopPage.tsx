@@ -24,6 +24,8 @@ export type SettingsTopPageProps = SettingsAndroidProps &
     told?: AndroidTold;
     /** Opens a page that hangs from this one. */
     onOpen?: (page: SettingsPageName) => void;
+    /** Binds the mounted Privacy row at its focused slot. */
+    privacyRef?: (row: number) => SettingsPageLink["thinRef"];
     /** Hands over to the area that owns the account and plan, or the listener. */
     onHandOver?: (neighbour: Neighbour) => void;
     /** The rows other areas own on this page, such as the update rows. */
@@ -44,7 +46,7 @@ const links: SettingsPageLink[] = [
  * above it are shown.
  * @model spec/app/settings/index.md
  */
-export function SettingsTopPage({ developer = false, onPhone = true, actions, accountDetail, micMayBeOn = false, told, onOpen, onHandOver, starting, onAndroid, place, onPlace, children, leading }: SettingsTopPageProps) {
+export function SettingsTopPage({ developer = false, onPhone = true, actions, accountDetail, micMayBeOn = false, told, onOpen, privacyRef, onHandOver, starting, onAndroid, place, onPlace, children, leading }: SettingsTopPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
   const android = { starting, onAndroid };
   return (
@@ -63,11 +65,14 @@ export function SettingsTopPage({ developer = false, onPhone = true, actions, ac
         onOpen={onHandOver && (() => onHandOver("account-and-plan"))}
         {...at(1)}
       />
-      {links.map((link, index) => (
-        <ListGroup key={link.page}>
-          <SettingsPageLinks links={[link]} first={index + 2} onOpen={onOpen} place={place} onPlace={onPlace} />
-        </ListGroup>
-      ))}
+      {links.map((link, index) => {
+        const row = index + 2;
+        const thinRef = link.page === "privacy" ? privacyRef?.(row) : undefined;
+        const shown = thinRef ? { ...link, thinLayer: "settings-privacy", thinRef } : link;
+        return <ListGroup key={link.page}>
+          <SettingsPageLinks links={[shown]} first={row} onOpen={onOpen} place={place} onPlace={onPlace} />
+        </ListGroup>;
+      })}
       {developer ? <ListGroup><SettingsNavRow title="Developer" icon={<Code />} onOpen={onOpen && (() => onOpen("developer"))} {...at(6)} /></ListGroup> : null}
       {onPhone ? (
         <ListGroup>

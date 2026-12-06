@@ -31,15 +31,30 @@ public final class ThinNotesObservation {
     public static final String REVIEWED = "reviewed";
     public static final String STATUS = "status";
     public static final int MAX_OFFER_BYTES = 8_192;
+    public static final long ACTION_TURN_LIMIT_MS = 180_000L;
+    public static final long FOCUSED_ACTION_LIMIT_MS = 4_000L;
+    public static final long MEDIA_START_READBACK_LIMIT_MS = 10_000L;
     public static final String VIEW = "notes";
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
+    private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
+    private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
+    private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
+    private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
+    private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
     private static final Map<String, String> SETTINGS_GENERAL_CHILD_TITLES = Map.of(
-        "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications");
+        "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications",
+        "settings-network", "Network");
+    private static final Map<String, String> SETTINGS_PRIVACY_CHILD_TITLES = Map.of(
+        "settings-privacy-calendar", "Calendar", "settings-privacy-inbox", "Inbox",
+        "settings-privacy-notifications", "Notifications");
+    private static final Map<String, String> CONTACTS_TITLES = Map.of(
+        "contacts-list", "Contacts", "contacts-detail", "Contact details",
+        "contacts-new", "New contact", "contacts-edit", "Edit contact");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled) {}
     public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
@@ -73,6 +88,117 @@ public final class ThinNotesObservation {
         }
     }
 
+    private static String playbackLayer(String label) {
+        if (label == null) return null;
+        return switch (label) {
+            case "Play video", "Pause video" -> "photos-clip-viewer";
+            case "Preview trim", "Pause preview" -> "photos-clip-editor";
+            default -> null;
+        };
+    }
+
+    public static boolean startsMediaPlayback(Profile profile, String layer, String role, String label) {
+        return profile != null && "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "button".equals(role) && ("Play video".equals(label) || "Preview trim".equals(label))
+            && playbackLayer(label).equals(layer);
+    }
+
+    public static boolean opensLocalMessageDraft(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-list".equals(layer) && "button".equals(role) && "New message".equals(label);
+    }
+
+    public static boolean savesNewMessageBody(Profile profile, String layer, String role, String label) {
+        return "messages-new".equals(layer) && messageDraftField(profile, layer, role, label);
+    }
+
+    public static boolean loadsMoreMessageContacts(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-new".equals(layer) && "button".equals(role) && "More contacts".equals(label);
+    }
+
+    public static boolean loadsOlderConversations(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-list".equals(layer) && "button".equals(role) && "Older conversations".equals(label);
+    }
+
+    public static boolean clearsMessagesSearch(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-search".equals(layer) && "button".equals(role) && "Clear search".equals(label);
+    }
+
+    public static boolean retriesMessagesThreads(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
+    }
+
+    public static boolean loadsMoreInbox(Profile profile, String layer, String role, String label) {
+        return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "inbox-list".equals(layer) && "button".equals(role) && "Load more".equals(label);
+    }
+
+    private static boolean inboxPrimaryFolder(String label) {
+        return "Inbox".equals(label) || "Sent".equals(label) || "Archive".equals(label);
+    }
+
+    public static boolean readsInboxFolder(Profile profile, String layer, String role, String label) {
+        return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "inbox-list".equals(layer) && "toggle".equals(role) && inboxPrimaryFolder(label);
+    }
+
+    public static boolean refreshesInbox(Profile profile, String layer, String role, String label) {
+        return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "button".equals(role) && ("inbox-options".equals(layer) && "Refresh".equals(label)
+                || "inbox-list-unreachable".equals(layer) && "Try again".equals(label));
+    }
+
+    public static boolean refreshesFiles(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "button".equals(role)
+            && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
+    }
+
+    public static boolean retriesCalendarDay(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "calendar".equals(profile.app().id())
+            && "calendar-day".equals(layer) && "button".equals(role) && "Retry".equals(label);
+    }
+
+    public static boolean readsContactsList(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "contacts".equals(profile.app().id())
+            && "contacts-list".equals(layer) && "button".equals(role) && label != null && CONTACTS_LIST_READS.contains(label);
+    }
+
+    public static boolean retriesWorkflowRun(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "workflows".equals(profile.app().id())
+            && "workflows-run-details".equals(layer) && "button".equals(role) && "Retry".equals(label);
+    }
+
+    public static boolean clearsPhotoFilter(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
+            && ("photos-sections".equals(layer) || "photos-library-grid".equals(layer))
+            && "button".equals(role) && "Clear filter".equals(label);
+    }
+
+    public static boolean readsSlackSearch(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "slack".equals(profile.app().id())
+            && "slack-sections".equals(layer) && ("field".equals(role) && "Search Slack".equals(label)
+                || "button".equals(role) && "Clear search".equals(label));
+    }
+
+    public static boolean readsTelegramList(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "telegram".equals(profile.app().id())
+            && "telegram-chat-filters".equals(layer) && ("field".equals(role) && "Search Telegram".equals(label)
+                || "button".equals(role) && ("Clear search".equals(label) || "Load more".equals(label)));
+    }
+
+    public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
+        return profile != null && "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
+    }
+
+    private static boolean photosAlbumNameLayer(String layer) {
+        return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
+    }
+
     public static Offer offer(Profile profile, String encoded) {
         if (profile == null || WITHHELD.contains(profile.app().id()) || encoded == null || encoded.length() > MAX_OFFER_BYTES
             || encoded.getBytes(StandardCharsets.UTF_8).length > MAX_OFFER_BYTES) return null;
@@ -85,23 +211,95 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
+            boolean notesOptions = "notes-options".equals(layer);
+            boolean notesActionsMenu = "notes-editor-actions".equals(layer) || "notes-detail-actions".equals(layer);
+            boolean notesFolderRename = "notes-folder-rename".equals(layer);
+            boolean notesChecklist = "notes-checklist-draft".equals(layer);
+            boolean notesShare = "notes-share".equals(layer);
+            boolean notesVoicePlayback = "notes-voice-playback".equals(layer);
+            boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
+            boolean notesVoice = "notes-voice-note".equals(layer);
+            boolean notesDetail = "notes-linked-note".equals(layer) || notesVoice;
+            String notesBack = switch (layer) {
+                case "notes-previous-list" -> "Return to Notes";
+                case "notes-previous-note" -> "Back to previous notes";
+                case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
+                default -> null;
+            };
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare || notesVoicePlayback)
+                && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
+                    || controls.length() > (notesOptions ? 4 : notesChecklist || notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+            if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
+                || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
+            if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
+            boolean fileOptions = "files-options".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
+            boolean fileTrash = "files-trash".equals(layer);
+            boolean singleFileSelection = "files-selection-single".equals(layer);
+            boolean fileSelection = singleFileSelection || "files-selection".equals(layer) || "files-selection-empty".equals(layer);
+            int filesControlLimit = singleFileSelection ? 4 : fileSelection ? 2 : 1;
+            boolean fileSelectedDetails = "files-selection-details".equals(layer);
+            String fileDestinationTitle = switch (layer) {
+                case "files-copy-to" -> "Copy to";
+                case "files-move-to" -> "Move to";
+                default -> null;
+            };
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
             boolean browserMenu = "browser-menu".equals(layer);
             boolean browserFind = "browser-find".equals(layer);
-            boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean browserLibrary = "browser-library".equals(layer);
+            boolean calendarNewEvent = "calendar-new-event".equals(layer);
+            boolean remindersOverview = "reminders-lists".equals(layer);
+            boolean voicemailPlayback = "phone-voicemail-playback".equals(layer);
+            boolean photosApp = "photos".equals(profile.app().id());
+            boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
+            boolean photoClip = "photos-clip-editor".equals(layer) || "photos-clip-viewer".equals(layer);
             boolean photoAlbum = "photos-album-grid".equals(layer);
             boolean photoAlbumTools = "photos-albums-tools".equals(layer);
-            boolean photoNewAlbum = "photos-new-album".equals(layer);
+            boolean photoName = photosAlbumNameLayer(layer);
+            boolean photoRenameTools = "photos-album-tools".equals(layer);
+            boolean photoSections = "photos-sections".equals(layer);
+            boolean photoLibrary = "photos-library-grid".equals(layer);
+            boolean photoSelectionTools = "photos-selection-tools".equals(layer);
+            boolean photoSelection = "photos-selection".equals(layer);
+            boolean photoSelectedItems = "photos-selected-items".equals(layer);
+            boolean photoAlbumChooser = "photos-add-to-album".equals(layer);
             boolean photoCrop = "photos-crop".equals(layer);
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
+            boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
+            boolean inboxSearch = "inbox-search".equals(layer);
+            boolean inboxAttachment = "inbox-attachment".equals(layer);
+            boolean inboxOptions = "inbox-options".equals(layer);
+            boolean messages = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean messagesList = "messages-list".equals(layer);
+            if (messagesList && (!messages || controls.length() > 3)) return null;
+            boolean messagesSearch = "messages-search".equals(layer);
+            if (messagesSearch && (!messages || controls.length() > 3)) return null;
+            boolean newMessage = "messages-new".equals(layer);
+            if (newMessage && (!messages || controls.length() > 4)) return null;
+            boolean messageConversation = "messages-conversation".equals(layer);
+            if (messageConversation && (!messages || controls.length() > 2)) return null;
+            boolean telegramApp = "telegram".equals(profile.app().id());
+            boolean telegram = telegramApp && APP_ACTION.equals(profile.carrier());
+            boolean telegramChat = "telegram-chat".equals(layer);
+            boolean telegramMenu = "telegram-chat-options".equals(layer);
+            boolean telegramSearch = "telegram-chat-search".equals(layer);
+            boolean telegramList = "telegram-chat-filters".equals(layer);
+            boolean telegramNewChat = "telegram-new-chat".equals(layer);
+            boolean telegramProfile = "telegram-profile".equals(layer);
+            boolean telegramFile = "telegram-file".equals(layer);
+            boolean slackApp = "slack".equals(profile.app().id());
+            boolean slackSections = "slack-sections".equals(layer);
+            boolean slackThread = "slack-thread".equals(layer);
+            boolean mapsSearch = "maps-search".equals(layer);
+            boolean mapsCredits = "maps-credits".equals(layer);
             boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
                 case "telegram-composer" -> "Back to chats";
@@ -109,30 +307,69 @@ public final class ThinNotesObservation {
                 default -> null;
             };
             boolean savedAlarm = "clock-alarm-edit".equals(layer);
+            boolean alarmDraft = "clock-alarm-draft".equals(layer);
+            boolean cityPicker = "clock-add-city".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
-            String settingsTitle = appPermissions ? "App permissions" : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
-            String settingsBack = activity ? "Back to About" : "Back to General";
+            boolean display = "settings-display".equals(layer);
+            String privacyChildTitle = SETTINGS_PRIVACY_CHILD_TITLES.get(layer);
+            boolean privacy = "settings-privacy".equals(layer);
+            String settingsTitle = appPermissions ? "App permissions" : privacy ? "Privacy" : privacyChildTitle != null ? privacyChildTitle
+                : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
+            String settingsBack = appPermissions || privacyChildTitle != null ? "Back to Privacy" : privacy ? "Back to Settings" : activity ? "Back to About" : "Back to General";
+            String settingsForward = appPermissions ? "Notifications" : privacy ? "Permissions" : null;
+            int maxSettingsControls = settingsForward == null ? 1 : 2;
+            String contactsTitle = CONTACTS_TITLES.get(layer);
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean workflowsClock = "workflows-clock-alarms".equals(layer);
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
+            boolean digestList = "workflows-digests".equals(layer);
+            boolean digestDraft = "workflows-digest-draft".equals(layer);
             if (fileFilter && !files) return null;
+            if (fileOptions && (!files || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ((fileTrash || fileSelection || fileSelectedDetails || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
+                || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
-            if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
-            if (photoAlbum && (!photos || controls.length() > 1)) return null;
-            if (photoAlbumTools && (!photos || controls.length() != 1)) return null;
-            if (photoNewAlbum && (!photos || controls.length() > 2)) return null;
+            if (browserSwitcher && (!browser || controls.length() > 2)) return null;
+            if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
+            if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
+            if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
+            if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
+            if (photoAlbum && (!photos || controls.length() > 2)) return null;
+            if (photoSections && (!photos || controls.length() > 4)) return null;
+            if (photoLibrary && (!photos || controls.length() > 2)) return null;
+            if ((photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
+            if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
+            if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
-            if (inboxMessage && (!inbox || controls.length() != 1)) return null;
-            if (directions && (!maps(profile) || controls.length() > 1)) return null;
-            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
-            if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
+            if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
+            if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
+            if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
+            if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (directions && (!maps(profile) || controls.length() > 5)) return null;
+            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
+            if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
+            if (workflowsClock && (!workflows || controls.length() != 1)) return null;
+            if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
+            if (telegramList && (!telegram || controls.length() > 8)) return null;
+            if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
+            if ((alarmDraft || savedAlarm || cityPicker) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if (savedAlarm && controls.length() != 1) return null;
+            if (cityPicker && controls.length() > 3) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
-                || controls.length() != (appPermissions ? 0 : 1))) return null;
+                || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
+            if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
-            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails && !appPermissions) return null;
+            if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
+            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
+                && !digestList && !digestDraft && !appPermissions && !notesFolderRename && !notesActionsMenu && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -140,26 +377,71 @@ public final class ThinNotesObservation {
             };
             if (mediaInfoTitle != null && (!photos || controls.length() != 1)) return null;
             String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
-            String publicTitle = switch (layer) {
+            String publicTitle = contactsTitle != null ? contactsTitle : switch (layer) {
+                case "notes-options" -> "Notes options";
+                case "notes-editor-actions", "notes-detail-actions" -> "Note actions";
+                case "notes-selection-empty", "notes-selection" -> "Select notes";
+                case "notes-folder-rename" -> "Rename folder";
+                case "notes-checklist-draft" -> "Checklist";
+                case "notes-share" -> "Share";
+                case "notes-voice-note", "notes-voice-playback" -> "Voice note";
+                case "notes-previous-list" -> "Previous notes";
+                case "notes-previous-note" -> "Previous note";
+                case "notes-trash" -> "Recently deleted";
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
+                case "files-selection-details" -> "File details";
                 case "files-filter" -> "Filter files";
+                case "files-trash" -> "Trash";
+                case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
+                case "files-copy-to", "files-move-to" -> fileDestinationTitle;
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
                 case "browser-find" -> "Find in page";
+                case "browser-library" -> "Browser library";
+                case "calendar-new-event" -> "New event";
                 case "clock-alarm-edit" -> "Edit alarm";
+                case "clock-alarm-draft" -> "New alarm";
+                case "clock-add-city" -> "Add city";
+                case "phone-voicemail-playback" -> "Voicemail playback";
+                case "maps-search" -> "Map search";
+                case "maps-credits" -> "Map credits";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "maps-directions" -> "Directions";
                 case "photos-album-grid" -> "Photo album";
-                case "photos-albums-tools" -> "Photos tools";
+                case "photos-albums-tools", "photos-album-tools", "photos-selection-tools" -> "Photos tools";
+                case "photos-selection", "photos-selected-items" -> "Select items";
+                case "photos-add-to-album" -> "Add to album";
                 case "photos-new-album" -> "New album";
+                case "photos-rename-album" -> "Rename album";
                 case "photos-crop" -> "Crop photo";
+                case "photos-clip-viewer" -> photos ? "Video" : null;
+                case "photos-clip-editor" -> photos ? "Edit video" : null;
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
+                case "inbox-list-unreachable" -> "Gmail connection error";
                 case "inbox-message" -> "Message details";
+                case "inbox-attachment" -> "Attachment";
+                case "inbox-options" -> "Mail options";
+                case "inbox-search" -> "Search mail";
+                case "messages-list" -> "Messages";
+                case "messages-search" -> "Search conversations";
+                case "messages-new" -> "New message";
+                case "messages-conversation" -> "Conversation";
+                case "slack-thread" -> "Thread";
+                case "telegram-chat" -> "Chat";
+                case "telegram-chat-options" -> "Chat options";
+                case "telegram-chat-search" -> "Search in chat";
+                case "telegram-new-chat" -> "New chat";
+                case "telegram-profile" -> "Profile";
+                case "telegram-file" -> "File";
                 case "workflows-run-history" -> "Run history";
+                case "workflows-clock-alarms" -> "Clock alarms";
                 case "workflows-run-details" -> "Run details";
+                case "workflows-digests" -> "Scheduled digests";
+                case "workflows-digest-draft" -> "Schedule digest";
+                case "settings-display" -> "Display";
                 default -> settingsTitle == null ? mediaInfoTitle : settingsTitle;
             };
             Set<String> ids = new HashSet<>();
@@ -171,6 +453,7 @@ public final class ThinNotesObservation {
                     || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
+                if ("Close add city".equals(label) && !cityPicker) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
                     && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
                 if (browserAddress && !("field".equals(role) && "Address".equals(label))
@@ -178,34 +461,199 @@ public final class ThinNotesObservation {
                 if (browserSwitcher && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
                 if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "Find in page".equals(label)
                     || "Library, bookmarks and history".equals(label)))) return null;
+                boolean browserFindStep = browser && BROWSER_FIND_STEPS.contains(label);
                 if (browserFind && !("field".equals(role) && "Find in page".equals(label))
-                    && !("button".equals(role) && "Close find in page".equals(label))) return null;
+                    && !("button".equals(role) && "Close find in page".equals(label)) && !browserFindStep) return null;
+                if (browserLibrary && !("tab".equals(role) && ("Bookmarks".equals(label) || "History".equals(label)))
+                    && !("button".equals(role) && ("Back to page".equals(label) || "Retry".equals(label)))) return null;
+                if (calendarNewEvent && switch (label) {
+                    case "Once", "Daily", "Weekdays", "Weekly", "This phone's calendar" -> !"toggle".equals(role);
+                    default -> false;
+                }) return null;
+                if (remindersOverview && (("Search reminders".equals(label) && !"field".equals(role))
+                    || ("Clear".equals(label) && !"button".equals(role)))) return null;
+                if (!voicemailPlayback && "phone".equals(profile.app().id()) && ("Play".equals(label) || "Pause".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
-                if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
+                if (runDetails && !("button".equals(role) && "Done".equals(label))
+                    && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                    || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
+                boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
+                boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
+                boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
+                boolean slackSearch = id != null && !disabled && consequence == null && readsSlackSearch(profile, layer, role, label);
+                boolean slackSection = "tab".equals(role) && !disabled && consequence == null
+                    && ("All".equals(label) || "Channels".equals(label) || "DMs".equals(label));
+                boolean telegramListRead = id != null && !disabled && consequence == null && readsTelegramList(profile, layer, role, label);
+                boolean telegramListFilter = "tab".equals(role) && !disabled && consequence == null && TELEGRAM_LIST_FILTERS.contains(label);
+                boolean opensTelegramChat = telegram && telegramList && id != null && !disabled && consequence == null
+                    && "button".equals(role) && "New chat".equals(label);
+                boolean telegramChatDraft = telegram && telegramNewChat && id != null && !disabled && consequence == null
+                    && ("field".equals(role) && "Username or phone number".equals(label) || "button".equals(role) && "Close new chat".equals(label));
+                boolean closesTelegramProfile = telegram && telegramProfile && id != null && !disabled && consequence == null
+                    && "button".equals(role) && "Close profile".equals(label);
+                boolean closesTelegramFile = telegram && telegramFile && id != null && !disabled && consequence == null
+                    && "button".equals(role) && "Close file".equals(label);
+                boolean closesWorkflowClock = workflows && workflowsClock && id != null && !disabled && consequence == null
+                    && "button".equals(role) && "Close Clock".equals(label);
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
+                boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
+                boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
+                    && id != null && !disabled && consequence == null;
+                boolean notesDone = finishesNotesEditor(profile, layer, role, label);
+                boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
+                String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
-                    || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
+                        && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
+                    || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
+                    || ((notesShare || (VIEW.equals(profile.app().id()) && "Close share".equals(label)))
+                        && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
+                    || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
+                        && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
+                    || (((notesChecklist && !notesMore && !notesDone) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
+                        && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
+                    || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
+                        && (!notesDone || id == null || disabled || !"destructive".equals(consequence)))
+                    || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
+                        || "button".equals(role) && "Cancel".equals(label))))
+                    || (VIEW.equals(profile.app().id()) && "Play recording".equals(label) && !notesPlay)
+                    || (notesBack != null && !notesMore && !notesPlay && (id == null || !"button".equals(role) || !notesBack.equals(label)
+                        || (notesDetail && (disabled || consequence != null))))
+                    || (VIEW.equals(profile.app().id()) && "More".equals(label) && !notesMore)
+                    || (VIEW.equals(profile.app().id()) && "Clear filter".equals(label)
+                        && (!ACTION.equals(profile.carrier()) || !"notes-list".equals(layer) || !"button".equals(role)
+                            || id == null || disabled || consequence != null))
+                    || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
+                    || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
+                        || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
+                    || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
+                    || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)
+                    || (browserFindStep && (controls.length() != 4 || id == null || disabled || consequence != null
+                        || !stepsBrowserFind(profile, layer, role, label)))
+                    || (files && ("Refresh".equals(label) || "Retry".equals(label))
+                        && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
+                    || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
+                        || !"button".equals(role) || id == null || disabled || consequence != null))
+                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)
+                        || !"button".equals(role) || id == null || disabled || consequence != null))
+                    || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
+                    || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
+                    || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter))
+                    || (photoLibrary && !(photoTools || clearPhotoFilter))
+                    || (photosApp && "Clear filter".equals(label) && !clearPhotoFilter)
+                    || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
+                    || ((photoSelection || photoSelectedItems || photoAlbumChooser) && (id == null || !"button".equals(role) || !photoSelectionControl(layer, label)))
                     || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))
-                    || (photoNewAlbum && (id == null || !("field".equals(role) && "Album name".equals(label))
+                    || (photoRenameTools && (id == null || !"button".equals(role) || !("Select".equals(label) || "Rename album".equals(label))))
+                    || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
+                    || ((photosApp || photoClip) && clipControlLayer != null
+                        && (!photos || !clipControlLayer.equals(layer) || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
-                    || (directions && (id == null || !"button".equals(role) || !"Steps".equals(label)))
+                    || (inboxAttachment && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close".equals(label)))
+                    || (inboxSearch && (id == null || disabled || consequence != null
+                        || !("button".equals(role) && ("Back to inbox".equals(label) || "Clear search".equals(label))
+                        || "field".equals(role) && "Search mail".equals(label))))
+                    || ("inbox".equals(profile.app().id()) && "Clear search".equals(label) && !inboxSearch)
+                    || ("inbox".equals(profile.app().id()) && "Load more".equals(label)
+                        && (id == null || disabled || consequence != null || !loadsMoreInbox(profile, layer, role, label)))
+                    || ("inbox".equals(profile.app().id()) && inboxPrimaryFolder(label)
+                        && (id == null || disabled || consequence != null || !readsInboxFolder(profile, layer, role, label)))
+                    || (inboxOptions && (id == null || disabled || consequence != null || !refreshesInbox(profile, layer, role, label)))
+                    || (inboxFailedList && (id == null || disabled || consequence != null || !"button".equals(role)
+                        || !(refreshesInbox(profile, layer, role, label) || "Compose".equals(label) || "More folders".equals(label)
+                            || "Starred, more folders".equals(label) || "All mail, more folders".equals(label)
+                            || "Spam, more folders".equals(label) || "Trash, more folders".equals(label))))
+                    || ("inbox".equals(profile.app().id()) && "Refresh".equals(label) && !inboxOptions)
+                    || ("inbox".equals(profile.app().id()) && "Try again".equals(label) && !inboxFailedList)
+                    || ("inbox".equals(profile.app().id()) && "Mail options".equals(label)
+                        && (!inbox || !inboxList || id == null || disabled || consequence != null || !"button".equals(role)))
+                    || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
+                        || "field".equals(role) && "To".equals(label) || messageDraftField(profile, layer, role, label)
+                        || (!disabled && consequence == null && loadsMoreMessageContacts(profile, layer, role, label)))))
+                    || (messagesList && (disabled || consequence != null || id == null || !"button".equals(role)
+                        || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label) || "Retry".equals(label))))
+                    || (messagesSearch && (disabled || consequence != null || id == null
+                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label) || "Retry".equals(label))
+                            || "field".equals(role) && "Search conversations".equals(label))))
+                    || ("Older conversations".equals(label) && !loadsOlderConversations(profile, layer, role, label))
+                    || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
+                    || (messageConversation && (id == null || !("button".equals(role) && "Back".equals(label)
+                        || messageDraftField(profile, layer, role, label))))
+                    || (telegramChat && !chatTools)
+                    || (telegramMenu && (id == null || !"button".equals(role) || !"Search in chat".equals(label)))
+                    || (telegramSearch && (id == null || !("button".equals(role) && ("Close chat search".equals(label) || "Clear chat search".equals(label))
+                        || "field".equals(role) && "Search in chat".equals(label))))
+                    || (telegramList && !(telegramListFilter || telegramListRead || opensTelegramChat))
+                    || (telegramNewChat && !telegramChatDraft)
+                    || (telegramProfile && !closesTelegramProfile)
+                    || (telegramApp && "Close profile".equals(label) && !closesTelegramProfile)
+                    || (telegramFile && !closesTelegramFile)
+                    || (telegramApp && "Close file".equals(label) && !closesTelegramFile)
+                    || (workflowsClock && !closesWorkflowClock)
+                    || ("workflows".equals(profile.app().id()) && "Close Clock".equals(label) && !closesWorkflowClock)
+                    || (telegramApp && (("New chat".equals(label) && !opensTelegramChat)
+                        || (("Username or phone number".equals(label) || "Close new chat".equals(label)) && !telegramChatDraft)))
+                    || (telegramApp && ("Search Telegram".equals(label) || "Clear search".equals(label) || "Load more".equals(label)) && !telegramListRead)
+                    || (telegramApp && (("Chat options".equals(label) && !chatTools)
+                        || (("Close chat search".equals(label) || "Clear chat search".equals(label)) && !telegramSearch)
+                        || ("Search in chat".equals(label) && !telegramMenu && !telegramSearch)))
+                    || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
+                    || (slackSections && !(slackSection || slackSearch))
+                    || (slackApp && ("Search Slack".equals(label) || "Clear search".equals(label)) && !slackSearch)
+                    || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
+                        && !("button".equals(role) && ("Clear".equals(label) || "Close add city".equals(label)))))
+                    || (browserLibrary && "Retry".equals(label) && id == null)
+                    || ("calendar".equals(profile.app().id()) && "Retry".equals(label)
+                        && (id == null || disabled || consequence != null || !retriesCalendarDay(profile, layer, role, label)))
+                    || ("contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label)
+                        && (id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
+                    || (mapsSearch && "Clear search".equals(label) && id == null)
+                    || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
+                    || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)
+                        && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
+                    || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
+                    || (directions && (id == null || (MAPS_ROUTE_CHOICES.contains(label) && (disabled || consequence != null))))
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
-                    || (settingsTitle != null && (id == null || !"button".equals(role) || !settingsBack.equals(label)))
+                    || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
+                        && (!alarmDraft || id == null || disabled || consequence != null || !"toggle".equals(role)))
+                    || (settingsTitle != null && (id == null || !"button".equals(role)
+                        || !(settingsBack.equals(label) || label.equals(settingsForward))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
-                    || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !chatBack)
-                    || !mapsPlaceControl(profile, layer, role, label)
+                    || (digestList && (id == null || !("button".equals(role) && ("Back".equals(label) || "Schedule digest".equals(label)))))
+                    || (digestDraft && (id == null || !("field".equals(role) && "Time".equals(label)
+                        || "button".equals(role) && "Cancel".equals(label)
+                        || "toggle".equals(role) && ("Morning".equals(label) || "Evening".equals(label)))))
+                    || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !notesMore && !chatBack && !chatTools)
+                    || !mapsControl(profile, layer, role, label)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
+            if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
+                || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            boolean voicePlayOnly = notesVoice && allowed.size() == 1 && "Play recording".equals(allowed.getFirst().label());
+            if (notesDetail && ((!voicePlayOnly && allowed.stream().noneMatch(control -> "Back to notes".equals(control.label())))
+                || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
+                || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))
+                || allowed.stream().noneMatch(control -> "Back to inbox".equals(control.label())))) return null;
+            if (inboxFailedList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
+            if (telegramSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
+                || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))
+                || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
+            if (telegramList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
+            if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
@@ -215,12 +663,14 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (messageDraftField(profile, layer, role, label)) return "destructive";
         if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {
             return "destructive";
         }
         if (messageComposer(profile, layer)) {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
+        if (finishesNotesEditor(profile, layer, role, label)) return "destructive";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
         return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
@@ -230,6 +680,26 @@ public final class ThinNotesObservation {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
     }
 
+    public static boolean finishesNotesEditor(Profile profile, String layer, String role, String label) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
+            && ("notes-editor".equals(layer) || "notes-checklist-draft".equals(layer)) && "button".equals(role) && "Done".equals(label);
+    }
+
+    public static boolean startsNotesRecording(Profile profile, String layer, String role, String label) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
+            && "notes-voice-note".equals(layer) && "button".equals(role) && "Play recording".equals(label);
+    }
+
+    public static boolean stopsNotesRecording(Profile profile, String layer, String role, String label) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
+            && "notes-voice-playback".equals(layer) && "button".equals(role) && "Stop recording playback".equals(label);
+    }
+
+    private static boolean notesChecklistItem(Profile profile, String layer, String role, String label) {
+        return VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-checklist-draft".equals(layer)
+            && "field".equals(role) && "New item".equals(label);
+    }
+
     private static boolean messageComposer(Profile profile, String layer) {
         if (profile == null || !APP_ACTION.equals(profile.carrier())) return false;
         String view = profile.app().id();
@@ -237,29 +707,53 @@ public final class ThinNotesObservation {
             || ("telegram".equals(view) && "telegram-composer".equals(layer));
     }
 
+    private static boolean messageDraftField(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "messages".equals(profile.app().id())
+            && ("messages-conversation".equals(layer) || "messages-new".equals(layer)) && "field".equals(role) && "Message".equals(label);
+    }
+
     private static boolean maps(Profile profile) {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
-    private static boolean mapsPlaceControl(Profile profile, String layer, String role, String label) {
+    private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
-            case "maps-place" -> maps(profile) && "button".equals(role) && ("Rename place".equals(label) || "Close place".equals(label));
+            case "maps-browse" -> maps(profile) && "button".equals(role)
+                && ("Search".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
+            case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
+            case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
+                || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label))));
+            case "maps-place" -> maps(profile) && "button".equals(role)
+                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
-            default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label));
+            case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
+                || ("button".equals(role) && ("Steps".equals(label) || "Back to place".equals(label)))
+                || ("toggle".equals(role) && MAPS_ROUTE_CHOICES.contains(label)));
+            default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
+                || "Starting point".equals(label) || "Steps".equals(label) || "Directions".equals(label) || "Back to place".equals(label)
+                || "Clear search".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
         };
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
+        boolean checklistItem = notesChecklistItem(profile, layer, role, label);
+        if (("notes-checklist-draft".equals(layer) || (note && "New item".equals(label))) && !checklistItem) return false;
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
-        boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "photos-new-album".equals(layer)
+        boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && photosAlbumNameLayer(layer)
             && "field".equals(role) && "Album name".equals(label);
-        boolean lines = "field".equals(role) && !albumName && (!editor
+        boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
+        boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
+        boolean lines = "field".equals(role) && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
+            && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
-        int limit = albumName ? 80 : editor && "Place name".equals(label) ? 300 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
-        return value.length() <= limit
+        int limit = checklistItem ? 500 : albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
+            : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
+        return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
+            && (!messageDraftField(profile, layer, role, label) || !value.isBlank())
             && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
                 || code == 0x2028 || code == 0x2029);
     }
@@ -269,18 +763,44 @@ public final class ThinNotesObservation {
             || ("toggle".equals(role) && label != null && CROP_ASPECTS.contains(label));
     }
 
+    private static boolean telegramChatTools(String layer, String label) {
+        return "Chat options".equals(label) && ("telegram-chat".equals(layer) || "telegram-composer".equals(layer));
+    }
+
+    private static boolean photoSelectionControl(String layer, String label) {
+        return ("photos-selection".equals(layer) && "Cancel selection".equals(label))
+            || ("photos-selected-items".equals(layer) && ("Add to album".equals(label) || "Cancel selection".equals(label)))
+            || ("photos-add-to-album".equals(layer) && "Cancel".equals(label));
+    }
+
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
-        if (profile == null || !"photos".equals(profile.app().id())) return false;
+        if (profile == null) return false;
+        if ("messages-conversation".equals(layer) && messageDraftField(profile, layer, role, label)) return true;
+        if (startsNotesRecording(profile, layer, role, label)) return true;
+        if (phoneVoicemailPlayback(profile, layer)) return "button".equals(role) && "Play".equals(label);
+        if ("telegram".equals(profile.app().id())) {
+            return APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (telegramChatTools(layer, label)
+                || ("telegram-chat-options".equals(layer) && "Search in chat".equals(label)));
+        }
+        if (!"photos".equals(profile.app().id())) return false;
         if ("photos-crop".equals(layer)) return APP_ACTION.equals(profile.carrier()) && cropControl(role, label);
         if (APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (
-            ("photos-sections".equals(layer) && "Photos tools".equals(label))
+            (("photos-sections".equals(layer) || "photos-album-grid".equals(layer) || "photos-library-grid".equals(layer)) && "Photos tools".equals(label))
+                || ("photos-selection-tools".equals(layer) && "Select".equals(label))
+                || photoSelectionControl(layer, label)
+                || (layer != null && layer.equals(playbackLayer(label)))
                 || ("photos-albums-tools".equals(layer) && "New album".equals(label))
-                || ("photos-new-album".equals(layer) && "Cancel".equals(label)))) return true;
+                || ("photos-album-tools".equals(layer) && ("Select".equals(label) || "Rename album".equals(label)))
+                || (photosAlbumNameLayer(layer) && "Cancel".equals(label)))) return true;
         return ("button".equals(role) && (
                 ("photos-clip-viewer".equals(layer) && "Edit video".equals(label))
                     || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
                     || ("photos-still-editor".equals(layer) && "Rotate".equals(label))))
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
+    }
+
+    private static boolean phoneVoicemailPlayback(Profile profile, String layer) {
+        return "phone".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "phone-voicemail-playback".equals(layer);
     }
 
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
@@ -289,6 +809,12 @@ public final class ThinNotesObservation {
         String label = switch (profile.app().id()) {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
+            case "reminders" -> {
+                if (!APP_ACTION.equals(profile.carrier()) || !"reminders-list-draft".equals(offer.layer())) yield null;
+                var actions = offer.controls().stream().map(Control::label)
+                    .filter(name -> "Save list".equals(name) || "Create list".equals(name)).toList();
+                yield actions.size() == 1 ? actions.get(0) : null;
+            }
             default -> null;
         };
         if (label == null) return Map.of();

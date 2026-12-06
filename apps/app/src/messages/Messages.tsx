@@ -4,18 +4,21 @@ import type { MessageRow, ThreadRow } from "@elizaos/os-bridges";
 import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, RecipientField, SearchField, Sheet, SheetContent, Spinner, Textarea, cn, dateFormat, focusRing, watchMessageMenu } from "@repo/ui";
 import { Effect, type Layer, type ManagedRuntime } from "effect";
 import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, Image as PictureIcon, MessageSquare, Mic, Pencil, Phone as Call, RefreshCw, Search, Square, UserPlus, X } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
+import { memo, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent, type RefCallback } from "react";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { type Shell, enabled } from "../../gen/app__shell.ts";
+import { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
+import { liveCall } from "../../gen/app__phone.ts";
+import { type Messages as MessagesState, addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, removing, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { Machine as MessagesMachine, canSearch, canSearchAsked } from "../../gen/app__messages.effect.vibe";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
-import { type Composer as ComposerState, offersSend } from "../../gen/app__messages__composer.ts";
+import { Machine as ComposerMachine } from "../../gen/app__messages__composer.effect.vibe";
+import { type Composer as ComposerState, bound as heldReply, offersSend } from "../../gen/app__messages__composer.ts";
 import { Time } from "../runtime/index.vibe";
 import { addressees, callerInitials, displayNumber, sameDay, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
@@ -31,6 +34,9 @@ import { DeleteMessageDialog } from "./DeleteMessageDialog.tsx";
 import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx";
 import { NewMessageDock } from "./NewMessageDock.tsx";
 import { useNewRecipientTitle } from "./new-recipient.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { StandaloneView } from "../surface.ts";
 
 export interface MessagesProps {
   /** Provides Messages' and the composer's machines, both resident, Phone's, for whether a call may be an emergency call, and what they count. */
@@ -96,6 +102,37 @@ const routeOf = (shell: Shell | undefined) => shell?.route;
 const contactsOf = (shell: Shell | undefined) => shell !== undefined
   && (enabled(shell, { type: "openView", view: "Contacts" }) || enabled(shell, { type: "openCommsView", view: "Contacts" }));
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
+const messagesDraftLayer = "messages-new";
+const messagesListLayer = "messages-list";
+const loadedThreads = "loaded-threads";
+const loadedContacts = "loaded-contacts";
+const messagesSearchLayer = "messages-search";
+const clearedSearch = "cleared-search";
+const messagesConversationLayer = "messages-conversation";
+const replyField = "[data-alpha-messages-composer] textarea";
+const codeDigits = /\b\d{4,8}\b/u;
+const codeWords = /\b(?:otp|verification|verify|passcode|two-factor|2fa|security code|login code|sign.in code|authentication code|one.time code)\b/iu;
+const privatePhoneMessage = (row: MessageRow) => "incomplete" in row
+  || (row.direction === "incoming" && codeDigits.test(row.body) && codeWords.test(row.body));
+const settledTextReply = (reply: ComposerState, thread: number) =>
+  reply.thread === thread && reply.slot.draft.sync === "Kept" && !reply.saveFailed
+    && reply.pictures === 0 && reply.savedPictures === 0 && reply.pendingClear.id === 0 && !heldReply(reply);
+const settledEmptyReply = (reply: ComposerState, thread: number) => reply.slot.author === "Nobody" && settledTextReply(reply, thread);
+const conversationIsReady = (page: MessagesState, thread: number, ticket: number) =>
+  page.front && page.pane === "Conversation" && page.thread === thread && page.page.ticket === ticket
+    && page.page.status === "Loaded" && !page.people && !page.confirming && !removing(page) && page.returning === 0;
+
+const toField = "input[aria-label='To'][data-alpha-thin-control]";
+const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
+const ordinaryThreads = (state: MessagesState) => readyThreads(state) && state.chip === "AllThreads" && !state.sought;
+const readySearch = (state: MessagesState) => state.front && state.pane === "Threads" && state.searching && !smsNeeded(state) && state.list.status === "Loaded";
+const retryableThreads = (state: MessagesState) => threadsFailed(state) && (state.searching || (state.chip === "AllThreads" && !state.sought));
+const messagesListVisit = (state: MessagesState) => readyThreads(state) || (
+  state.front && state.pane === "Threads" && !state.searching && smsNeeded(state) && state.list.status === "Failed")
+  ? `${state.newDraft.visit}:${state.list.ticket}:${state.sms.grant}:${state.sms.asked}`
+  : undefined;
+const currentMessages = (runtime: MessagesProps["runtime"]) => runtime.runSync(Effect.flatMap(MessagesMachine, (machine) => machine.get()));
+
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
 const wholeComposer = (composer: ComposerState | undefined) => composer;
@@ -140,6 +177,7 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   const messages = useMessages(runtime);
   const route = useShell(runtime, routeOf).state;
   const dock = useCommsDock(runtime);
+  const standalone = use(StandaloneView) === "Messages";
   const [view, setView] = useState<HTMLElement | null>(null);
   const { handoffs, touch } = runtime.runSync(Effect.map(Drafts, (drafts) => ({ handoffs: drafts.messageHandoff, touch: drafts.messageTouches.touch })));
   const pending = useSyncExternalStore(handoffs.subscribe, handoffs.get, handoffs.get);
@@ -148,8 +186,13 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   if (messages.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Messages</Alert>;
   const { state } = messages;
   if (!state) return null;
+  const listAnchor = standalone && ordinaryThreads(state) ? messagesListVisit(state) : undefined;
+  const layerAtRoot = listAnchor !== undefined || (standalone && retryableThreads(state));
+  const threadLayer = state.searching ? messagesSearchLayer : messagesListLayer;
   return (
     <section ref={setView} data-alpha-messages data-sheet={dock.open ? "open" : "closed"} aria-label="Messages"
+      data-alpha-thin-layer={layerAtRoot ? threadLayer : undefined}
+      data-alpha-thin-ready={listAnchor === undefined ? undefined : loadedThreads} data-alpha-messages-list-visit={listAnchor}
       onPointerDownCapture={touch} onKeyDownCapture={touch} onFocusCapture={touch}
       onClickCapture={touch} onInputCapture={touch} onWheelCapture={touch}
       className="group/messages relative flex h-full min-h-0 flex-col overflow-hidden data-[sheet=closed]:pt-2">
@@ -163,6 +206,7 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
 
 function Threads({ runtime, messages: { state, can, send }, onBack, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
   const launcher = useCanvas(runtime, launcherOf).state;
+  const standalone = use(StandaloneView) === "Messages";
   const [draftOpening, setDraftOpening] = useState<"Opening" | "Failed">();
   const texts = useTexts(runtime);
   const threads = useStore(texts, threadsOf);
@@ -170,6 +214,13 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const names = useStore(texts, namesOf);
   const pendingSearchRef = useRef<Promise<unknown>>(Promise.resolve());
   const searchGenRef = useRef(0);
+  const [searchGeneration, setSearchGeneration] = useState(0);
+  const bumpSearchGen = () => {
+    const next = searchGenRef.current + 1;
+    searchGenRef.current = next;
+    setSearchGeneration(next);
+    return next;
+  };
   const trackSearch = (sent: Promise<unknown>) => {
     const prev = pendingSearchRef.current;
     pendingSearchRef.current = Promise.all([prev, sent.catch(() => undefined)]).then(() => undefined);
@@ -188,19 +239,19 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
     const nonEmpty = typed.trim() !== "";
     const event = { type: "search", typed: nonEmpty, now: untimed } as const;
     if (can(event)) {
-      searchGenRef.current += 1;
+      bumpSearchGen();
       runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
       return trackSearch(send(event));
     }
     if (nonEmpty || !can({ type: "search", typed: true, now: untimed })) return;
-    const token = ++searchGenRef.current;
+    const token = bumpSearchGen();
     const wait = pendingSearchRef.current;
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
     return trackSearch(clearAfterPending(wait, token, false));
   };
   const [query, typeQuery, clearQuery] = useTyped(state?.sought ? sought : "", search);
   const dropSearch = () => {
-    const token = ++searchGenRef.current;
+    const token = bumpSearchGen();
     const wait = pendingSearchRef.current;
     clearQuery();
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
@@ -217,6 +268,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   if (!state) return null;
   const { searching } = state;
   const thinSearch = !smsNeeded(state);
+  const thinClearSearch = standalone && readySearch(state) && state.sought && query !== "";
+  const searchRevision = `${state.list.ticket}:${searchGeneration}`;
   const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = () => {
@@ -228,8 +281,103 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const openable = can({ type: "openThread", thread: 1 });
   const all = { type: "pickChip", chip: "AllThreads" } as const;
   const newMessage = { type: "newMessage" } as const;
+  const olderThreads = { type: "olderThreads" } as const;
+  const retryThreads = { type: "retryThreads" } as const;
   const handoffOpening = handoff?.phase === "Opening";
   const handoffFailed = handoff?.phase === "OpenFailed";
+  const listVisit = standalone ? messagesListVisit(state) : undefined;
+  const listAtRoot = standalone && ordinaryThreads(state);
+  const failedAtRoot = standalone && retryableThreads(state);
+  const thinNew = listVisit !== undefined && handoff === undefined && draftOpening !== "Opening";
+  const thinOlder = listAtRoot && can(olderThreads) && threads.length > 0 && handoff === undefined && draftOpening === undefined;
+  const bindNew: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinNew) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const before = currentMessages(runtime);
+      if (!root || messagesListVisit(before) !== listVisit) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        return !button.isConnected && anchor.closest("[data-alpha-messages]") === root
+          && after.front && after.pane === "New" && after.newDraft.visit === before.newDraft.visit + 1
+          && anchor.getAttribute("data-alpha-messages-draft-visit") === String(after.newDraft.visit)
+          && anchor.querySelector(toField) !== null;
+      };
+    }, listVisit, "local-draft");
+  };
+  const bindOlder: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinOlder) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const header = root?.querySelector("[data-alpha-messages-header]");
+      const viewport = button.closest("[data-alpha-messages-threads]");
+      const list = viewport?.querySelector("ul");
+      const before = currentMessages(runtime);
+      const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+      const held = readInbox();
+      if (!root || !header || !list || !ordinaryThreads(before) || !before.moreThreads || held.sought !== ""
+        || messagesListVisit(before) !== listVisit || held.threads !== threads || held.threadsNext === undefined
+        || before.threads !== list.children.length || before.threads !== threads.length) return undefined;
+      const prefix = Array.from(list.children);
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        const arrived = readInbox();
+        return anchor === root && root.contains(header) && root.contains(list) && ordinaryThreads(after)
+          && after.list.ticket === before.list.ticket + 1 && after.newDraft.visit === before.newDraft.visit
+          && after.sms.grant === before.sms.grant && arrived.sought === ""
+          && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after)
+          && after.threads === list.children.length && after.threads === arrived.threads.length
+          && threads.every((row, index) => arrived.threads[index]?.id === row.id && list.children[index] === prefix[index])
+          && (after.moreThreads ? after.threads > prefix.length && arrived.threadsNext !== undefined && arrived.threadsNext !== held.threadsNext
+            : arrived.threadsNext === undefined);
+      };
+    }, listVisit);
+  };
+  const bindClearSearch: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinClearSearch) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const header = button.closest("[data-alpha-messages-search-header]");
+      const input = header?.querySelector<HTMLInputElement>("input[type=search]");
+      const viewport = root?.querySelector("[data-alpha-messages-threads]");
+      const before = currentMessages(runtime);
+      const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+      if (!root || !header || !input || !viewport || !readySearch(before) || !before.sought || before.list.ticket !== state.list.ticket
+        || searchGenRef.current !== searchGeneration || input.value !== query || readInbox().sought !== query) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        const shown = readInbox();
+        return anchor === header && header.contains(input) && root.contains(viewport) && input.value === ""
+          && readySearch(after) && !after.sought && after.chip === before.chip && after.sms.grant === before.sms.grant
+          && after.list.ticket === before.list.ticket + 1 && searchGenRef.current === searchGeneration + 1 && shown.sought === ""
+          && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
+      };
+    }, searchRevision);
+  };
+  const bindRetry: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !failedAtRoot) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const header = root?.querySelector("[data-alpha-messages-search-header],[data-alpha-messages-header]");
+      const input = header?.querySelector<HTMLInputElement>("input[type=search]") ?? null;
+      const viewport = button.closest("[data-alpha-messages-threads]");
+      const before = currentMessages(runtime);
+      const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+      const soughtText = readInbox().sought;
+      if (!root || !header || !viewport || !retryableThreads(before) || before.searching !== searching || before.list.ticket !== state.list.ticket
+        || searchGenRef.current !== searchGeneration || (searching && input?.value !== soughtText)) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        const shown = readInbox();
+        return (anchor === root || anchor === header) && root.contains(header) && root.contains(viewport)
+          && (input === null || (header.contains(input) && input.value === soughtText)) && shown.sought === soughtText
+          && (searching ? readySearch(after) : ordinaryThreads(after)) && after.sought === before.sought && after.chip === before.chip
+          && after.list.ticket === before.list.ticket + 1 && after.sms.grant === before.sms.grant && searchGenRef.current === searchGeneration
+          && viewport.getAttribute("data-alpha-messages-list-read") === String(after.list.ticket)
+          && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
+      };
+    }, searchRevision, "read");
+  };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
     if (handoff?.phase === "OpenFailed") {
@@ -243,17 +391,26 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   return (
     <>
       {searching ? (
-        <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header data-alpha-thin-layer={thinSearch ? "messages-search" : undefined}>
+        <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header
+          data-alpha-thin-layer={thinSearch && !failedAtRoot ? messagesSearchLayer : undefined}
+          data-alpha-thin-ready={standalone && readySearch(state) && !state.sought && query === "" ? clearedSearch : undefined}>
           {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-thin-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
-            <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-thin-control="" placeholder="Search conversations" value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none" />
+            <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-thin-control="" placeholder="Search conversations"
+              value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none"
+              clearButtonProps={thinClearSearch ? { ref: bindClearSearch, "data-alpha-thin-control": messagesSearchLayer,
+                "data-alpha-thin-ready": clearedSearch, "data-consequence": "none" } : undefined} />
           </div>
         </header>
       ) : (
-        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header="" data-alpha-thin-layer={thinSearch ? "messages-list" : undefined}
+        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header=""
+          data-alpha-thin-layer={!listAtRoot && !failedAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
+          data-alpha-messages-list-visit={listAtRoot ? undefined : listVisit}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
-          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control="messages-search" onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
-          {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
+          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control={messagesSearchLayer} onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
+          {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new
+            ref={thinNew ? bindNew : undefined} data-alpha-thin-control={thinNew ? messagesDraftLayer : undefined}
+            disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
         </AppHeader>
       )}
       {(draftOpening === "Opening" || handoffOpening) && <div className="flex items-center gap-2 px-4 py-1 text-caption text-muted-foreground"><Spinner size="sm" label="Opening draft" /><span>Opening draft</span></div>}
@@ -269,16 +426,21 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
             {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
             {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
           </div>
-          <div data-alpha-messages-threads className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
+          <div data-alpha-messages-threads data-alpha-messages-list-read={state.list.status === "Loaded" ? state.list.ticket : undefined}
+            className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
             {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
-            {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can({ type: "retryThreads" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "retryThreads" })}>Retry</Button>}>Couldn’t load conversations</Banner>}
+            {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can(retryThreads) && <Button size="sm" variant="outline"
+              ref={failedAtRoot ? bindRetry : undefined} data-alpha-thin-control={failedAtRoot ? searching ? messagesSearchLayer : messagesListLayer : undefined}
+              onClick={() => void send(retryThreads)}>Retry</Button>}>Couldn’t load conversations</Banner>}
             {(noThreads(state) || noMatches(state)) && <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />}
             {state.threads > 0 && (
-              <ul aria-label="Conversations">
+              <ul aria-label="Conversations" data-screen-withheld={standalone ? "" : undefined}>
                 {threads.map((row) => <ThreadItem key={row.id} row={row} names={names} when={shortWhen(row.date, now)} openable={openable} open={open} />)}
               </ul>
             )}
-            {can({ type: "olderThreads" }) && <div className="grid place-items-center py-2"><Button size="icon" variant="secondary" aria-label="Older conversations" onClick={() => void send({ type: "olderThreads" })}><ChevronDown className="size-5" /></Button></div>}
+            {can(olderThreads) && <div className="grid place-items-center py-2"><Button size="icon" variant="secondary" aria-label="Older conversations"
+              ref={thinOlder ? bindOlder : undefined} data-alpha-thin-control={thinOlder ? messagesListLayer : undefined}
+              data-alpha-thin-ready={thinOlder ? loadedThreads : undefined} onClick={() => void send(olderThreads)}><ChevronDown className="size-5" /></Button></div>}
           </div>
         </>
       )}
@@ -451,6 +613,8 @@ const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenL
 /** One conversation: provider rows, their actions, and the draft belonging to this exact thread. */
 function Conversation({ runtime, messages: { state, can, send }, onOpenLink, view }: MessagesProps & { messages: MessagesUI; view: HTMLElement | null }) {
   const phone = usePhone(runtime, phoneLook, shallow).state;
+  const standalone = use(StandaloneView) === "Messages";
+  const reply = useComposer(runtime).state;
   const contactsOffered = useShell(runtime, contactsOf).state;
   const [selected, setSelected] = useState("");
   const cancelFocusRef = useRef<{ id: string; element: HTMLElement } | undefined>(undefined);
@@ -526,6 +690,46 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const people = { type: "openPeople", count: addresses.length } as const;
   const unnamed = addresses.length === 1 && naming && nameFor(addresses[0] ?? "", names) === undefined;
   const openTitle = contactsOffered && (several ? can(people) && (() => void send(people)) : can(person(0)) && (() => void send(person(0))));
+  const showsOrdinary = standalone && conversationId !== "" && addresses.length === 1
+    && messageRecipients(addresses[0] ?? "").length === 1 && !shortCode(addresses[0] ?? "")
+    && conversationIsReady(state, state.thread, state.page.ticket) && messagesThread === state.thread
+    && rows.length > 0 && !rows.some(privatePhoneMessage) && selected === "";
+  const witnessedReply = (candidate: ComposerState) => reply !== undefined && settledTextReply(candidate, state.thread)
+    && (candidate.slot.author === "Nobody" || candidate.slot.author === "OwnerWrote") && candidate.slot.author === reply.slot.author
+    && candidate.slot.draft.base === reply.slot.draft.base && candidate.slot.draft.edits === reply.slot.draft.edits;
+  const thinBack = showsOrdinary && reply !== undefined && witnessedReply(reply) && can({ type: "back" });
+  const currentConversation = () => {
+    const live = currentMessages(runtime);
+    const inbox = runtime.runSync(Effect.flatMap(Inbox, (owner) => owner.get()));
+    return showsOrdinary && conversationIsReady(live, state.thread, state.page.ticket)
+      && inbox.messagesThread === state.thread && inbox.messages.length > 0 && !inbox.messages.some(privatePhoneMessage)
+      && inbox.chosen === "" && inbox.copyRequest === undefined && inbox.deleteTarget === undefined ? live : undefined;
+  };
+  const bindBack: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinBack || !reply) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const field = button.closest("[data-alpha-messages-conversation]")?.querySelector<HTMLTextAreaElement>(replyField);
+      const live = currentConversation();
+      const currentDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+      const draft = currentDraft();
+      if (!root || !field || root.querySelector("[data-alpha-bar-recorder]") !== null
+        || !witnessedReply(draft) || !live) return undefined;
+      const keepsText = draft.slot.author === "OwnerWrote";
+      const matchesReply = keepsText ? runtime.runSync(Effect.flatMap(Drafts, (drafts) => Effect.map(drafts.text(state.thread), (body) => {
+        const saved = drafts.conversations.reference(state.thread);
+        return body !== "" && body === field.value && saved?.source.kind === "thread" && saved.revision === draft.slot.draft.base;
+      }))) : field.value === "";
+      if (!matchesReply) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        return !button.isConnected && !field.isConnected && anchor.closest("[data-alpha-messages]") === root
+          && (!keepsText || currentDraft().thread === 0)
+          && readyThreads(after) && after.list.ticket === live.list.ticket + 1
+          && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after);
+      };
+    }, `${state.thread}:${state.page.ticket}:${reply.slot.author}:${reply.slot.draft.base}:${reply.slot.draft.edits}`);
+  };
   const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);
   const confirm = { type: "confirmDelete", clear: phone.clear } as const;
@@ -562,10 +766,13 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     } : undefined,
   } : undefined;
   return (
-    <>
+    <div data-alpha-messages-conversation="" className="flex min-h-0 flex-1 flex-col"
+      data-alpha-thin-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-thin-describe={showsOrdinary ? "" : undefined}>
       <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
-        {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back" onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
-        <h1 className="flex min-w-0 flex-1 text-lg font-bold">
+        {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back"
+          ref={thinBack ? bindBack : undefined} data-alpha-thin-control={thinBack ? messagesListLayer : undefined}
+          onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
+        <h1 data-screen-withheld={standalone ? "" : undefined} className="flex min-w-0 flex-1 text-lg font-bold">
           <button type="button" disabled={!openTitle} onClick={openTitle || undefined}
             aria-description={!openTitle ? undefined : several ? "Shows the people in it" : unnamed ? "Adds the number to contacts" : "Opens the contact"}
             className={cn(focusRing, "flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-tile pr-2 text-left disabled:opacity-100")}>
@@ -575,7 +782,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             {openTitle && <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
           </button>
         </h1>
-        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
+        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld={standalone ? "" : undefined}
+          aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
       </header>
       {unnamed && contactsOffered && !shortCode(addresses[0] ?? "") && can(person(0)) && (
         <div className="flex shrink-0 px-4 pb-2 pl-14">
@@ -644,13 +852,17 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
           void send(confirm);
         }}
         onCloseAutoFocus={focusAfterCancel} />
-      <Compose runtime={runtime} title={title} labels={labels} addresses={addresses} thread={state.thread} />
-    </>
+      <Compose runtime={runtime} title={title} labels={labels} addresses={addresses} thread={state.thread}
+        currentReply={showsOrdinary ? () => currentConversation() !== undefined : undefined} />
+    </div>
   );
 }
 
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
-function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & { title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number }) {
+function Compose({ runtime, title, labels, addresses, thread, currentReply }: MessagesProps & {
+  title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number; currentReply?: (() => boolean) | undefined;
+}) {
+  const standalone = use(StandaloneView) === "Messages";
   const composer = useComposer(runtime, wholeComposer, besideTheEdits);
   const phone = usePhone(runtime, phoneLook, shallow).state;
   const dock = useCommsDock(runtime);
@@ -717,6 +929,42 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   const handoff = { type: "handOff", supported: sendNow.supported } as const;
   const recorder = voice.state?.recorder;
   const recording = recorder?.field === "MessagesBar" && recorder.stage !== "Closed";
+  const thinReply = currentReply !== undefined && phone.clear && !phone.live && !dock.open && !recording && editable && text === "" && settledEmptyReply(state, thread);
+  const bindReply: RefCallback<HTMLTextAreaElement> = (element) => {
+    fieldRef.current = element;
+    if (!element) return;
+    if (focusRef.current) { focusRef.current = false; element.focus(); }
+    if (!thinReply) return;
+    const base = state.slot.draft.base;
+    const edits = state.slot.draft.edits;
+    const detach = bindScreenFill(element, (value) => {
+      const conversation = element.closest("[data-alpha-messages-conversation]");
+      const liveDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+      const body = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread)));
+      const here = () => conversation?.contains(element) === true && element.isConnected
+        && fieldRef.current === element && currentReply?.() === true;
+      const ready = () => {
+        if (!here() || !element.hasAttribute("data-alpha-thin-control") || element.readOnly || element.value !== "" || body() !== "") return false;
+        const live = liveDraft();
+        return settledEmptyReply(live, thread) && live.slot.draft.base === base && live.slot.draft.edits === edits
+          && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
+      };
+      if (value.trim() === "" || value.length > element.maxLength || !ready()) return undefined;
+      let staged = false;
+      return {
+        retainedField: true,
+        apply: () => { void runtime.runPromise(writeMessageDraft(thread, value, Effect.sync(ready))).then((result) => { staged = result; }, () => undefined); },
+        confirmed: () => {
+          if (!staged || !here() || element.value !== value || body() !== value) return false;
+          const live = liveDraft();
+          return live.thread === thread && live.slot.author === "OwnerWrote" && live.slot.draft.sync === "Kept" && !live.saveFailed
+            && live.slot.draft.base === base + 1 && live.slot.draft.edits === edits + 1 && live.pictures === 0 && live.savedPictures === 0
+            && live.pendingClear.id === 0 && !heldReply(live);
+        },
+      };
+    });
+    return () => { detach(); if (fieldRef.current === element) fieldRef.current = null; };
+  };
   const { retry, discard, stop } = recorderEvents;
   const messageForm = recording ? (
     <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
@@ -729,10 +977,9 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
     <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
       <MessageAttachmentsMenu media={canPicture ? media : undefined} />
       <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
-        ref={(element) => {
-          fieldRef.current = element;
-          if (element && focusRef.current) { focusRef.current = false; element.focus(); }
-        }}
+        data-screen-label={standalone ? "Message" : undefined} data-screen-value-withheld={standalone ? "" : undefined}
+        data-alpha-thin-control={thinReply ? "" : undefined}
+        data-alpha-draft-revision={thinReply ? `${state.slot.draft.base}:${state.slot.draft.edits}` : undefined} ref={bindReply}
         onChange={(event) => type(event.target.value)} />
       {([["Attach a picture", picturesInputRef, false], ["Take a picture", cameraInputRef, true]] as const).map(([label, input, camera]) => (
         <Input key={label} ref={input} hidden className="hidden" type="file" aria-label={label} multiple={!camera} capture={camera ? "environment" : undefined} accept={MMS_ATTACHMENT_TYPES.join(",")} disabled={!canPicture} onChange={(event) => {
@@ -748,7 +995,8 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   return (
     <>
       {draft && (
-        <div data-alpha-draft-bubble={alpha ? "alpha" : "owner"} role="group" aria-label={alpha ? `Message draft to ${addressed}` : "Your draft, not sent"}
+        <div data-alpha-draft-bubble={alpha ? "alpha" : "owner"} data-screen-withheld={standalone ? "" : undefined}
+          role="group" aria-label={alpha ? `Message draft to ${addressed}` : "Your draft, not sent"}
           className={`mx-3 my-2 flex max-h-[55%] max-w-[84%] min-h-0 shrink flex-col gap-2 self-end overflow-y-auto rounded-xl rounded-br-box border-[1.5px] border-dashed px-3.5 py-2.5 wrap-anywhere text-foreground ${alpha ? "border-alpha bg-background" : "border-muted-foreground bg-secondary"}`}>
           <span aria-hidden className="flex items-center gap-1.5 text-xs text-muted-foreground">
             {alpha && <span className="inline-flex size-4.5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-alpha text-alpha-foreground"><Mark aria-hidden className="size-[118%]" /></span>}
@@ -809,7 +1057,7 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
         })}
         {can(handoff) && <button type="button" className={textLink} onClick={() => void send(handoff)}>{pictures.length > 0 ? "Review text in messaging app" : "Review in messaging app"}</button>}
       </div>
-      <CommsBar runtime={runtime} person={person} closed={messageForm} />
+      <CommsBar runtime={runtime} person={person} messageDraft closed={messageForm} />
     </>
   );
 }
@@ -894,6 +1142,82 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
   );
 }
 
+function bindNewMessageMore({
+  button, runtime, inputRef, saves, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, readyPicker,
+}: {
+  readonly button: HTMLButtonElement | null;
+  readonly runtime: MessagesProps["runtime"];
+  readonly inputRef: { readonly current: HTMLInputElement | null };
+  readonly saves: { snapshot(): NewTextSave | undefined };
+  readonly state: MessagesState;
+  readonly kept: { readonly revision: number; readonly body: string; readonly recipients: string; readonly pictures: ReadonlyArray<unknown> };
+  readonly choices: ReadonlyArray<unknown>;
+  readonly rows: ReadonlyArray<{ readonly contact: { readonly id: string }; readonly phone: string }>;
+  readonly thinMore: boolean;
+  readonly draftWitness: string | undefined;
+  readonly readNewDraft: () => { readonly revision: number; readonly body: string; readonly recipients: string; readonly pictures: ReadonlyArray<unknown> };
+  readonly readyPicker: (page: MessagesState) => boolean;
+}) {
+  if (!button || !thinMore || draftWitness === undefined) return;
+  return thinScreenDestination(button, () => {
+    const panel = button.closest("[data-alpha-messages-draft-visit]");
+    const viewport = button.closest("[data-alpha-messages-picks]");
+    const list = viewport?.querySelector("[data-alpha-messages-contact-picker]");
+    const to = inputRef.current;
+    if (!panel || !viewport || !list || !to) return undefined;
+    const retainsDraft = () => {
+      const draft = readNewDraft();
+      return inputRef.current === to && panel.contains(to) && to.value === "" && saves.snapshot() === undefined
+        && panel.getAttribute("data-alpha-draft-revision") === draftWitness && draft.recipients === "" && draft.pictures.length === 0
+        && draft.revision === kept.revision && draft.body === kept.body;
+    };
+    const before = currentMessages(runtime);
+    const readChoices = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+    const held = readChoices();
+    if (!retainsDraft() || !readyPicker(before) || !before.moreChoices || before.picker.ticket !== state.picker.ticket
+      || held.typed !== "" || held.choicesNext === undefined || held.choices !== choices || before.choices !== choices.length
+      || list.children.length !== rows.length) return undefined;
+    const prefix = Array.from(list.children);
+    return (anchor) => {
+      const after = currentMessages(runtime);
+      const arrived = readChoices();
+      const shown = arrived.choices.flatMap((contact) => contact.phones.map((phone) => ({ contact, phone })));
+      const more = viewport.querySelector("[data-alpha-messages-more-contacts]");
+      return anchor === panel && panel.contains(viewport) && viewport.contains(list) && retainsDraft() && readyPicker(after)
+        && after.picker.ticket === before.picker.ticket + 1 && arrived.typed === "" && after.choices === arrived.choices.length
+        && list.children.length === shown.length
+        && rows.every(({ contact, phone }, index) => shown[index]?.contact.id === contact.id && shown[index].phone === phone && list.children[index] === prefix[index])
+        && (after.moreChoices ? more !== null && shown.length > prefix.length && arrived.choicesNext !== undefined && arrived.choicesNext !== held.choicesNext
+          : more === null && arrived.choicesNext === undefined);
+    };
+  }, `${draftWitness}:${state.picker.ticket}`);
+}
+
+function bindNewMessageBack({ button, runtime, saves, fresh, draftWitness, sameDraft }: {
+  readonly button: HTMLButtonElement | null;
+  readonly runtime: MessagesProps["runtime"];
+  readonly saves: { snapshot(): NewTextSave | undefined };
+  readonly fresh: MessagesState["newDraft"];
+  readonly draftWitness: string | undefined;
+  readonly sameDraft: (page: MessagesState) => boolean;
+}) {
+  if (!button || draftWitness === undefined) return;
+  return thinScreenDestination(button, () => {
+    const root = button.closest("[data-alpha-messages]");
+    const source = button.closest("[data-alpha-messages-draft-visit]");
+    const before = currentMessages(runtime);
+    if (!root || !source || !sameDraft(before) || before.newDraft.picking !== fresh.picking || saves.snapshot() !== undefined) return undefined;
+    return (anchor) => {
+      if (anchor.closest("[data-alpha-messages]") !== root) return false;
+      const after = currentMessages(runtime);
+      return fresh.picking
+        ? anchor === source && sameDraft(after) && !after.newDraft.picking
+        : !source.isConnected && after.newDraft.visit === fresh.visit && after.list.ticket === before.list.ticket + 1
+          && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after);
+    };
+  }, draftWitness);
+}
+
 /**
  * The owner's New message: its recipients as tags over the contacts the phone holds now, and its own draft below.
  * Each tag is a contact's name, or the number no contact holds; the contacts are read again whenever To opens.
@@ -901,7 +1225,10 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
 function NewMessage({ runtime, messages: { state, can, send }, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
   const composer = useComposer(runtime);
   const texts = useTexts(runtime);
-  const [query, setQuery] = useState(() => typedOf(texts.snapshot()));
+  const standalone = use(StandaloneView) === "Messages";
+  const [queryDraft, setQueryDraft] = useState(() => ({ text: typedOf(texts.snapshot()), revision: 0 }));
+  const { text: query, revision: queryRevision } = queryDraft;
+  const setQuery = (text: string) => setQueryDraft((old) => old.text === text ? old : { text, revision: old.revision + 1 });
   const [selected, setSelected] = useState<string>();
   const [saves] = useState(() => externalStore<NewTextSave | undefined>(undefined));
   const textSave = useStore(saves);
@@ -940,7 +1267,8 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   };
   if (!state || !fresh) return null;
   const editable = !composer.state || !newDraftHeld(composer.state, fresh.revision);
-  const kept = runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
+  const readNewDraft = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
+  const kept = readNewDraft();
   const chosen = messageRecipients(textSave?.edit.to ?? prefill?.address ?? kept.recipients);
   const picked = (number: string) => chosen.some((one) => sameNumber(one, number));
   const holder = (number: string) => choices.find((contact) => contact.phones.some((phone) => sameNumber(phone, number)));
@@ -952,6 +1280,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const showList = fresh.picking || chosen.length === 0;
   const openContacts = { type: "openNewContacts", visit: fresh.visit } as const;
   const closeContacts = { type: "closeNewContacts", visit: fresh.visit } as const;
+  const loadMore = { type: "loadMoreChoices" } as const;
   const lookFor = (text: string, typing: boolean) => {
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.trim() })));
     const find = typing ? { type: "typeChoices", now: untimed } as const : { type: "findChoices" } as const;
@@ -998,6 +1327,67 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     if (/[,;]/u.test(text)) commit(text);
     else search(text, true);
   };
+  const thinDraft = standalone && state.front && editable && handoff === undefined && textSave === undefined;
+  const draftWitnessAt = (revision: number) => `${fresh.visit}:${revision}:${fresh.picking}:${queryRevision}`;
+  const draftWitness = thinDraft ? draftWitnessAt(fresh.revision) : undefined;
+  const isUnaddressedTextDraft = (draft: typeof kept) => draft.recipients === "" && draft.pictures.length === 0;
+  const thinBody = thinDraft && fresh.recipient === 0 && query === "" && kept.revision === fresh.revision && kept.body === "" && isUnaddressedTextDraft(kept);
+  const sameDraft = (page: MessagesState) => page.front && page.pane === "New"
+    && page.newDraft.visit === fresh.visit && page.newDraft.revision === fresh.revision;
+  const readyPicker = (page: MessagesState) => sameDraft(page) && page.newDraft.picking === fresh.picking && page.newDraft.recipient === 0
+    && page.picker.status === "Loaded" && page.book.grant === "Granted";
+  const thinPicker = thinDraft && query === "" && kept.revision === fresh.revision && isUnaddressedTextDraft(kept) && readyPicker(state);
+  const thinMore = thinPicker && can(loadMore) && rows.length > 0;
+  const bindTo: RefCallback<HTMLInputElement> = (input) => {
+    inputRef.current = input;
+    if (!input || !thinDraft) return;
+    const live = () => input.isConnected && inputRef.current === input && sameDraft(currentMessages(runtime)) && saves.snapshot() === undefined;
+    const detach = bindScreenFill(input, (value) => /[,;]/u.test(value) || value.length > input.maxLength || !live() ? undefined : {
+      apply: () => typing(value),
+      confirmed: () => live() && input.value === value,
+    });
+    return () => { detach(); if (inputRef.current === input) inputRef.current = null; };
+  };
+  const bindBody: RefCallback<HTMLTextAreaElement> = (field) => {
+    messageRef.current = field;
+    if (!field || !thinBody || draftWitness === undefined) return;
+    const detach = bindScreenFill(field, (value) => {
+      const panel = field.closest("[data-alpha-messages-draft-visit]");
+      const to = inputRef.current;
+      const here = () => panel?.contains(field) === true && to !== null && panel.contains(to)
+        && messageRef.current === field && inputRef.current === to && field.isConnected && to.value === "" && saves.snapshot() === undefined;
+      const ready = () => {
+        if (!here() || panel?.getAttribute("data-alpha-draft-revision") !== draftWitness || field.readOnly || field.value !== "") return false;
+        const live = currentMessages(runtime);
+        const draft = readNewDraft();
+        return sameDraft(live) && live.newDraft.recipient === 0 && live.newDraft.picking === fresh.picking
+          && draft.revision === fresh.revision && draft.body === "" && isUnaddressedTextDraft(draft)
+          && !liveCall(runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())));
+      };
+      if (value.trim() === "" || value.length > field.maxLength || !ready()) return undefined;
+      let saved = false;
+      return {
+        retainedField: true,
+        apply: () => { void runtime.runPromise(editNewMessage(fresh.visit, { body: value }, { revision: fresh.revision, picking: fresh.picking }, Effect.sync(ready)))
+          .then((result) => { saved = result; }, () => undefined); },
+        confirmed: () => {
+          if (!saved || !here() || field.value !== value || panel?.getAttribute("data-alpha-draft-revision") !== draftWitnessAt(fresh.revision + 1)) return false;
+          const live = currentMessages(runtime);
+          const draft = readNewDraft();
+          return live.front && live.pane === "New" && live.newDraft.visit === fresh.visit && live.newDraft.picking === fresh.picking
+            && live.newDraft.recipient === 0 && live.newDraft.revision === fresh.revision + 1
+            && draft.revision === live.newDraft.revision && draft.body === value && isUnaddressedTextDraft(draft);
+        },
+      };
+    });
+    return () => { detach(); if (messageRef.current === field) messageRef.current = null; };
+  };
+  const bindMore: RefCallback<HTMLButtonElement> = (button) => bindNewMessageMore({
+    button, runtime, inputRef, saves, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, readyPicker,
+  });
+  const bindBack: RefCallback<HTMLButtonElement> = (button) => bindNewMessageBack({
+    button, runtime, saves, fresh, draftWitness, sameDraft,
+  });
   // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
   const pressed = (key: "Backspace" | "Other") => {
     const change = tagChangeAfter(tags.length, selected !== undefined, query !== "", key === "Backspace" ? "Backspace" : "OtherKey");
@@ -1014,10 +1404,15 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const allow = { type: "allow", need: "ContactsAccess" } as const;
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
-    <>
+    <div className="flex min-h-0 flex-1 flex-col" data-alpha-thin-layer={thinDraft ? messagesDraftLayer : undefined}
+      data-alpha-draft-revision={draftWitness} data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}
+      data-alpha-thin-ready={thinPicker ? loadedContacts : undefined}>
       <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
-        {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"} onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
-        <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable} inputRef={inputRef}
+        {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"}
+          ref={thinDraft ? bindBack : undefined} data-alpha-thin-control={thinDraft ? fresh.picking ? messagesDraftLayer : messagesListLayer : undefined}
+          onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
+        <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable}
+          inputRef={thinDraft ? bindTo : inputRef} screenControl={thinDraft}
           onQuery={typing}
           onSelect={(key) => { setSelected(key); inputRef.current?.focus(); }}
           onRemove={remove} onKey={pressed} onCommit={commit}
@@ -1036,7 +1431,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
           {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
           {noChoices(state) && !offerTyped && <EmptyState title={looked === "" ? "No contacts with a number" : "No matching contacts"} />}
           {state.choices > 0 && (
-            <ul aria-label="Contacts" data-alpha-messages-contact-picker>
+            <ul aria-label="Contacts" data-alpha-messages-contact-picker data-screen-withheld={standalone ? "" : undefined}>
               {rows.map(({ contact, phone, on }) => (
                 <li key={`${contact.id}:${phone}`}>
                   <button type="button" className={contactRow} aria-pressed={on} aria-label={contact.name} aria-description={displayNumber(phone)} disabled={!editable || full && !on}
@@ -1050,10 +1445,13 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
               ))}
             </ul>
           )}
-          {can({ type: "loadMoreChoices" }) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send({ type: "loadMoreChoices" })}>More contacts</button>}
+          {can(loadMore) && <button type="button" className={`${textLink} mx-4`} data-alpha-messages-more-contacts=""
+            ref={thinMore ? bindMore : undefined} data-alpha-thin-control={thinMore ? messagesDraftLayer : undefined}
+            data-alpha-thin-ready={thinMore ? loadedContacts : undefined} onClick={() => void send(loadMore)}>More contacts</button>}
         </>}
       </div>
-      <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={contactsAllowed} draft={kept} textarea={messageRef} labels={tags.map((tag) => tag.label)}
+      <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={contactsAllowed} draft={kept} textarea={messageRef}
+        screenBody={thinBody ? bindBody : undefined} labels={tags.map((tag) => tag.label)}
         body={textSave?.edit.body ?? kept.body} saveStatus={textSave?.status ?? (prefill?.phase === "Saving" ? "Saving" : prefill?.phase === "SaveFailed" ? "Failed" : undefined)} textIsSaved={textIsSaved}
         onFocus={() => {
           if (typedNumber !== undefined) add(typedNumber);
@@ -1067,6 +1465,6 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
           if (textSave?.status === "Failed") saveText(fresh.visit, {});
           else if (prefill?.phase === "SaveFailed") void runtime.runPromise(retryMessageHandoff(prefill)).catch(() => false);
         }} />
-    </>
+    </div>
   );
 }

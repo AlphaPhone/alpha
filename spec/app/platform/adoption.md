@@ -62,7 +62,9 @@ reached it by, `AlphaConnection`, which now answers only `secureRead` and a
 the earlier page itself kept, the drafts and pending records the table
 gives to an area to move. It refuses every other call and slot: the Cloud
 sign-in, the phone's enrolment and the phone's own journals are never
-handed to the page. A value is read under the byte limit the earlier
+handed to the page. Earlier Messages drafts use the dedicated composer
+port, which binds reads and exact retirement to the current owner visit.
+A value is read under the byte limit the earlier
 Alpha gave its slot; one over it, a file the key does not open, or a key
 the phone no longer holds is a failed reading, and the value stays where
 it is. Reading never creates the key or the store; only this Alpha's Notes
@@ -117,7 +119,7 @@ pure def lawAJournalHeldOnlyInTheEarlierStoreIsNeverReadAsEmpty(copied: bool): b
 | `sms-send-ledger:v1:device`, `alpha-sms-operation:v1:…` | [Messages](../messages/) | moved the first time it is read |
 | `workflow-notice-delivery:v1`, `workflow-approval-notices:v1`, `workflow-notice-taps:v1`, `workflow-notice-owner:v1` | [Notices](../notices/) | moved the first time it is read |
 | `inbox-drafts:v1:…`, `inbox-operation:v1:…` | [Inbox](../inbox/) | the area's to move, through `AlphaConnection` |
-| `sms-draft:v1:new`, `sms-draft:v1:thread:…` | [Messages](../messages/) | the area's to move, through `AlphaConnection` |
+| `sms-draft:v1:new`, `sms-draft:v1:thread:…` | [Messages](../messages/) | the owner's composer moves the exact draft through its dedicated legacy port |
 | `alpha-sms-operation:claim:v1:…` | [Messages](../messages/) | left unread: this Alpha sends a text the owner approved in a chat under that approval's own number, so an approval names one send only, and the journal, moved, refuses a number it holds |
 | `assistant-draft:v1:…`, `alpha-proposal:v1`, `stage-session:v1` | [Assistant](../assistant/) | the area's to move, through `AlphaConnection` |
 | `workflow-draft:v1:…`, `clock-handoff:v1:device` | [Workflows](../workflows/) | the area's to move, through `AlphaConnection` |

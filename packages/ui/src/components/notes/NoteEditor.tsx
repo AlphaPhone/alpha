@@ -34,6 +34,7 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   backLayer?: string;
   /** Ends writing and leaves the note for the list. */
   onDone?: () => void;
+  doneButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string };
 };
 
 export type NoteChecklistProps = {
@@ -46,6 +47,7 @@ export type NoteChecklistProps = {
   onItem?: (index: number, item: NoteEditorItem) => void;
   onRemoveItem?: (index: number) => void;
   onNext?: (text: string) => void;
+  nextInputProps?: ComponentProps<"input"> & { readonly [name: `data-${string}`]: string | number | undefined };
   /** Adds what is typed as the next item. */
   onAddItem?: () => void;
 };
@@ -88,7 +90,7 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
 });
 
 /** A checklist's items in a `NoteEditor`, and the field for the next one. */
-export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, onNext, onAddItem }: NoteChecklistProps) {
+export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, onNext, nextInputProps, onAddItem }: NoteChecklistProps) {
   return (
     <div className={cn(dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y overflow-y-auto px-3 pt-2")}>
       {items.map((item, index) => (
@@ -99,6 +101,7 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
           <Plus aria-hidden className="size-5" />
         </button>
         <input
+          {...nextInputProps}
           aria-label="New item"
           placeholder="Add item"
           value={next}
@@ -118,7 +121,7 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
 }
 
 /** Writing a text note or a checklist: its title, then its words or its items, under Back, the format, its actions and Done. */
-export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, onBack, onDone, backLayer, className, ...props }: NoteEditorProps) {
+export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, onBack, onDone, doneButtonProps, backLayer, className, ...props }: NoteEditorProps) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} aria-label="New note" className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
@@ -131,7 +134,7 @@ export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat
           </button>
         )}
         {menu || <button type="button" aria-label="More" disabled className={iconButton}><Ellipsis aria-hidden className="size-5.5" /></button>}
-        <button type="button" disabled={onDone === undefined} onClick={onDone} className={cn(focusRing, "min-h-11 rounded-full px-3 font-semibold text-foreground active:bg-accent disabled:opacity-40")}>Done</button>
+        <button type="button" disabled={onDone === undefined} onClick={onDone} {...doneButtonProps} className={cn(focusRing, "min-h-11 rounded-full px-3 font-semibold text-foreground active:bg-accent disabled:opacity-40")}>Done</button>
       </div>
       {status && <div role="status" aria-live="polite" className="px-6 pb-1 text-xs text-muted-foreground">{status}</div>}
       {feedback == null ? null : <div className="mx-auto w-full max-w-3xl shrink-0 px-6">{feedback}</div>}

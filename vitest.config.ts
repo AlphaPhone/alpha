@@ -10,6 +10,7 @@ export default project({
     "vibestack/emulate/test/*.test.ts",
     "vibestack/qa/test/*.test.ts",
     "vibestack/remote/test/*.test.ts",
+    "test/*.test.ts",
   ],
   generated: false,
 });

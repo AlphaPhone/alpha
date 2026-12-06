@@ -2,7 +2,7 @@
 import { Button, Input, Mark, cn, useAssistantBarDrag } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { ArrowUp, Mic } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine as ShellMachine, canGoBack } from "../../gen/app__shell.effect.vibe";
 import type { Shell } from "../../gen/app__shell.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
@@ -11,7 +11,7 @@ import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as CommsMachine } from "../../gen/app__phone__comms.effect.vibe";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import { openAlphaOverlay } from "../platform/index.vibe";
-import { currentSurface } from "../surface.ts";
+import { StandaloneView, currentSurface } from "../surface.ts";
 import { Dialer, type Dialing } from "./phone.vibe";
 import { CommsPrompts, commsHeld } from "./comms.vibe";
 import { shallow, useStore, useTyped } from "../runtime/ui.tsx";
@@ -36,6 +36,7 @@ export interface CommsBarProps {
   runtime: DockRuntime;
   /** What the owner can write or do while the sheet is closed. */
   closed?: ReactNode | ((ask: (query: string) => void, talk: (() => void) | undefined) => ReactNode);
+  messageDraft?: boolean;
   /** An app's actions beside the closed Ask Alpha field. */
   actions?: ReactNode;
   /** The person this view is about. */
@@ -92,7 +93,9 @@ function clearPhoneFilter(runtime: DockRuntime) {
  * The owner side of the dock. While the sheet is open, Ask Alpha supplies the only composer.
  * @model spec/app/phone/comms.md
  */
-export function CommsBar({ runtime, closed, person, actions, onBeforeOpen }: CommsBarProps) {
+export function CommsBar({ runtime, closed, person, actions, onBeforeOpen, messageDraft = false }: CommsBarProps) {
+  const standaloneView = use(StandaloneView);
+  const draftOnly = standaloneView === "Messages" && messageDraft;
   const comms = useComms(runtime);
   const shell = useShell(runtime, barOf, shallow);
   const holdRef = useRef<{ id: number; x: number; y: number; cancel: () => void }>(undefined);
@@ -143,9 +146,9 @@ export function CommsBar({ runtime, closed, person, actions, onBeforeOpen }: Com
   const phone = view === "Phone";
   const placeholder = phone ? "Call or ask" : person ? `Ask about ${person.label.split(" ")[0]}` : "Ask Alpha";
   return (
-    <div data-alpha-comms-dock="" data-host-chrome="" className={cn("sticky bottom-0 z-dock mx-[3.9%] mt-auto mb-[max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))] flex min-h-[clamp(4rem,18vw,4.625rem)] shrink-0 items-center gap-1 rounded-dock bg-secondary py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark",
+    <div data-alpha-comms-dock="" data-alpha-standalone-draft={draftOnly ? "" : undefined} data-host-chrome="" className={cn("sticky bottom-0 z-dock mx-[3.9%] mt-auto mb-[max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))] flex min-h-[clamp(4rem,18vw,4.625rem)] shrink-0 items-center gap-1 rounded-dock bg-secondary py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark",
       person && !closed && "shadow-none ring-[1.5px] ring-primary ring-inset dark:shadow-none")} {...(opening ? pull : {})}>
-      <Button ref={holdButton} size="icon" aria-label="Open Alpha" className="size-11 shrink-0 touch-none overflow-hidden bg-alpha text-alpha-foreground hover:bg-alpha/90" disabled={!opening}
+      {!draftOnly && <Button ref={holdButton} size="icon" aria-label="Open Alpha" className="size-11 shrink-0 touch-none overflow-hidden bg-alpha text-alpha-foreground hover:bg-alpha/90" disabled={!opening}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
           release();
@@ -170,7 +173,7 @@ export function CommsBar({ runtime, closed, person, actions, onBeforeOpen }: Com
         onClick={(event) => {
           if (event.detail === 0 || !skipTapRef.current) void open();
           skipTapRef.current = false;
-        }}><Mark className="size-[118%]" aria-hidden /></Button>
+        }}><Mark className="size-[118%]" aria-hidden /></Button>}
       {opening && actions}
       {typeof closed === "function" ? closed((query) => void open(query), talk) : closed ?? <CommsQuery runtime={runtime} phone={phone} placeholder={placeholder} onAsk={(query) => void open(query)} onTalk={talk} />}
     </div>

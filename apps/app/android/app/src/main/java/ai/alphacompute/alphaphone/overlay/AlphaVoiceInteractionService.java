@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.MainActivity;
+import android.content.ComponentName;
 import android.content.Context;
 import android.os.Bundle;
 import android.service.voice.VoiceInteractionService;
@@ -14,6 +15,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
     public static final String EXTRA_ENTRY_SOURCE = "alpha.overlay.entrySource";
     public static final String EXTRA_START_VOICE = "alpha.overlay.startVoice";
     public static final String EXTRA_INITIAL_QUERY = "alpha.overlay.initialQuery";
+    private static final String FLOATING_ENTRY = "alpha.overlay.floatingEntry";
 
     private static volatile WeakReference<AlphaVoiceInteractionService> liveService = new WeakReference<>(null);
 
@@ -32,6 +34,24 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
             liveService = new WeakReference<>(null);
         }
         super.onShutdown();
+    }
+
+    static boolean showFloatingScreen(Context context, String entry) {
+        AlphaVoiceInteractionService service = liveService.get();
+        if (service == null) return false;
+        try {
+            if (!isActiveService(context, new ComponentName(context, AlphaVoiceInteractionService.class))) return false;
+            Bundle args = new Bundle();
+            args.putString(FLOATING_ENTRY, entry);
+            service.showSession(args, VoiceInteractionSession.SHOW_WITH_ASSIST);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    static String floatingEntry(Bundle args) {
+        return args == null ? null : args.getString(FLOATING_ENTRY);
     }
 
     /** Shows only an already-bound {@link VoiceInteractionSession} overlay, returning {@code false} when unbound. */

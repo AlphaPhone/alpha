@@ -30,7 +30,7 @@
     "selftest:examples:order": "node --test --test-name-pattern=\"^the standalone examples the order example \" vibestack/selftests/examples.ts",
     "build": "node vibestack/spec.ts tasks vibestack-studio#build && node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && vibelang -p tsconfig.build.json && node -e \"fs.chmodSync('dist/spec.js', 0o755); fs.mkdirSync('dist/proof', { recursive: true }); fs.copyFileSync('vibestack/proof/lib.dfy', 'dist/proof/lib.dfy'); fs.cpSync('vibestack/std', 'dist/std', { recursive: true }); fs.copyFileSync('vibestack/conformance.ts', 'dist/conformance.ts'); fs.copyFileSync('vibestack/machine.ts', 'dist/machine.ts'); fs.mkdirSync('dist/remote', { recursive: true }); for (const asset of ['bootstrap.sh', 'shim.sh']) fs.copyFileSync('vibestack/remote/' + asset, 'dist/remote/' + asset)\" && node vibestack/studio/pack-page.ts",
     "pnpm:devPreinstall": "node vibestack/skill-links.ts",
-    "prepare": "node vibestack/spec.ts gen --install --skip-gen-on-pack //#build",
+    "prepare": "node vibestack/spec.ts gen --install --skip-gen-on-pack //#build && node scripts/merge-spec-lock.mjs --install",
     "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
     "test": "vitest run",
     "test:browser": "node vibestack/spec.ts tasks test:browser",

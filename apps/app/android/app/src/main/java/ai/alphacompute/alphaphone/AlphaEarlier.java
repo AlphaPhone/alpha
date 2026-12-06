@@ -20,7 +20,7 @@ final class AlphaEarlier {
 
  /** The earlier page's own drafts and pending records, which an area of this Alpha moves through `AlphaConnection`. */
  static final Pattern PAGE_SLOTS = Pattern.compile(String.join("|",
-  "inbox-drafts:v1:[\\s\\S]*", "inbox-operation:v1:" + DIGEST, SMS_DRAFT,
+  "inbox-drafts:v1:[\\s\\S]*", "inbox-operation:v1:" + DIGEST,
   "assistant-draft:v1:" + DIGEST, "alpha-proposal:v1", "stage-session:v1",
   "workflow-draft:v1:" + DIGEST, "clock-handoff:v1:device",
   "reminder-creations:v1:device", "reminder-deletions:v1:device", "calendar-linked-sync:v1:" + DIGEST,

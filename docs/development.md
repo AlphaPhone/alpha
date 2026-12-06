@@ -14,6 +14,12 @@ pnpm install
 pnpm eliza
 ```
 
+`pnpm install` also registers the local `spec/lock.json` 3-way git merge driver (`merge.spec-lock` in `.gitattributes`) via `prepare` so parallel PRs editing disjoint specs merge cleanly. In a clone or worktree where `pnpm install` has not run yet, register it once with:
+
+```sh
+node scripts/merge-spec-lock.mjs --install
+```
+
 `eliza.lock.json` pins the reviewed upstream `elizaOS/eliza` `develop` commit. Never edit `.eliza`
 directly; land shared changes upstream and advance the pin with `pnpm cli eliza-pin` (the newest
 `develop` commit, or `--commit SHA`). It writes `eliza.lock.json`, runs `pnpm eliza` and regenerates

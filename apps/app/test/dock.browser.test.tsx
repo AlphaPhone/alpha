@@ -86,11 +86,19 @@ async function minimizedInPlace(width: number, height: number) {
 }
 
 describe("Ask Alpha dock", () => {
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/previous.md, "Story: Leave the notes from before"
   it('Ask about the Notes menu (spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
+    const title = "Private earlier memo";
+    const body = "Private words kept from before";
+    const deleted = "Private old deleted note";
+    world.notes.previous = {
+      records: [{ id: "launcher-earlier-note", kind: "text", title, body }],
+      trash: [{ id: "launcher-earlier-trash", kind: "text", title: deleted, body: "Other private words" }],
+      failing: false,
+    };
     const review = textReview(world.notes.owner, "press-notes-new-folder", { type: "screen_press", label: "New folder" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Notes"));
@@ -148,6 +156,41 @@ describe("Ask Alpha dock", () => {
     expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "New folder", role: "button" })]));
     await expect.element(menu).not.toBeInTheDocument();
     await expect.element(draft).toBeVisible();
+
+    const minimize = async () => {
+      await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    };
+    await minimize();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(draft).not.toBeInTheDocument();
+    await opener.click();
+    await expect.element(actions.getByRole("menuitem", { name: "Previous notes", exact: true })).toBeVisible();
+    await openConversation();
+    const earlier = textReview(world.notes.owner, "press-previous-notes", { type: "screen_press", label: "Previous notes" });
+    world.telephony.textReview = earlier;
+    world.ask.nextReplyChunks = ["Opening Previous notes."];
+    world.ask.nextActions = () => bindDirect(world, earlier);
+    await composer.fill("Press Previous notes");
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, earlier).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-previous-notes" })]);
+    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Previous notes", role: "button" })]));
+
+    const row = page.getByRole("button", { name: new RegExp(title, "u") });
+    await expect.element(row).toBeVisible();
+    await expect.element(page.getByText(deleted, { exact: true })).toBeVisible();
+    const observed = () => {
+      const shown = seeScreen(document);
+      return { heading: shown?.heading, text: shown?.text, controls: shown?.controls.map(({ control }) => control.label) };
+    };
+    expect(observed().controls).toContain("Return to Notes");
+    expect(JSON.stringify(observed())).not.toMatch(/Private/u);
+    await minimize();
+    await row.click();
+    await expect.element(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect.element(page.getByRole("article").getByText(body, { exact: true })).toBeVisible();
+    expect(observed().controls).toContain("Back to previous notes");
+    expect(JSON.stringify(observed())).not.toMatch(/Private/u);
   });
 
   // spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"

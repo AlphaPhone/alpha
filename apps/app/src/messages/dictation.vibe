@@ -95,5 +95,5 @@ export effect function dictateNewMessage(visit: number, revision: number): void!
       && !liveCall(try phone.get()) && (try device.showing())
   }
   const before = effect { return (try drafts.newDraft()).body }
-  try dictateInto(editableHere, before, (body) => editNewMessage(visit, { body }, revision, picking), "starting New message dictation")
+  try dictateInto(editableHere, before, (body) => editNewMessage(visit, { body }, { revision, picking }), "starting New message dictation")
 }

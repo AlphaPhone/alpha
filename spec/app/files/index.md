@@ -362,6 +362,18 @@ change is in the owner's hands; otherwise Files stays as it is and the agent
 is told the place did not open. An opened place is reported after its own
 listing has loaded. The receipt identifies the place only.
 
+In standalone Files, Ask Alpha can press the visible All files button or
+one of the fixed category buttons on the settled start page. It can press
+Back in an ordinary settled category or folder when Back stays inside
+Files. The receipt waits for the expected new place to be mounted and its
+own listing to settle, or for the start page to be mounted again. The
+screen offer includes fixed control names and carries no volume names,
+paths, or listed file and folder names.
+
+In the options menu of an ordinary settled nested folder, Browse storage
+returns to the start page in one press. Ask Alpha confirms when the same
+Files view shows the ready start page with its retained storage read.
+
 ```quint
 pure def canOpenVolume(s: Files, target: int, by: Actor): bool =
   by == Owner and browse(s) == AtTop and s.volumes.some(v => v.id == target)
@@ -451,6 +463,12 @@ pure def sometimesFilesWasHandedDownloads(s: Files): bool = s.handed and browse(
 
 ### The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed
 
+Ask Alpha can press the existing Details button for the one marked item in
+an ordinary settled standalone Files folder. Its offer for that card uses
+the fixed File details title and Close details control. Closing returns to
+the same marked item and mounted listing without another storage operation.
+The item's name, path, modified time and size remain in the owner's view.
+
 ```quint
 pure def canShowDetails(s: Files, target: int, by: Actor): bool =
   by == Owner and browse(s) == Showing and has(s.items, target) and s.details != target
@@ -514,6 +532,21 @@ The owner asks to refresh, or the phone says the storage changed. At the top
 this measures the volumes and categories again. In a folder or category the
 answer keeps the selection that is still listed, and a delete confirmation
 whose items changed stops counting.
+
+Ask Alpha can press the visible Refresh in standalone Files tools on the
+settled start page or in a normal folder. It confirms the latest requested
+read only when the same mounted page shows the result, without changing
+any files or exposing names from the page.
+
+The same Refresh can retry a failed listing while Files still shows the
+ordinary nested folder with storage access. It confirms only the next
+loaded listing in that same mounted folder. A repeated failure keeps the
+folder's error visible and produces no successful receipt.
+
+When an allowed storage read fails on the standalone Files start page, Ask
+Alpha can press the visible Retry. It confirms only that attempt's loaded
+result on the same mounted page. A second failed read leaves the error on
+screen and does not produce a successful receipt.
 
 ```quint
 pure def canRefresh(s: Files, by: Actor): bool = by != Agent and allowed(s) and s.open
@@ -608,11 +641,12 @@ pure def sometimesInsideAFolder(s: Files): bool = browse(s) == Showing and s.tra
 
 ### The owner chooses a grid or a list, and a sort; choosing the same sort again reverses it
 
-In a standalone folder showing files without a filter, Ask Alpha can press
-Grid view or List view. It confirms the new display in the same folder with
-the same rows in order. Ask Alpha can also press a different sort shown in
-Files options and confirms its chosen direction and the reordered rows of
-that same listing. File names stay out of these offers.
+In standalone Files, Ask Alpha can press Grid view or List view in a folder
+or category showing unfiltered file rows or folder groups. It confirms the
+new display in the same place with the same rows in order. In a folder,
+Ask Alpha can also press a different sort shown in Files options and
+confirms its chosen direction and the reordered rows of that same listing.
+File and folder names stay out of these offers.
 
 ```quint
 pure def canShowAs(s: Files, layout: Layout, by: Actor): bool = by == Owner and layout != s.layout
@@ -995,6 +1029,25 @@ also opens the item or toggles it off when the owner lifts their finger.
 Each row also has a keyboard-accessible way to select it. Staging a previewed
 file from an idle, unselected folder may open the Move to sheet for that file
 in the same step.
+
+In a settled standalone Files folder with one or more items selected, Ask Alpha
+can see File selection and press Cancel selection through the visible Cancel
+button. The receipt waits for the same folder and listing to return with the
+selection cleared. The offer carries neither file names nor selection details.
+When one item is marked, the visible Rename still opens its draft. Cancel
+from the Rename draft or a Copy to or Move to sheet leaves the same selection.
+
+In an ordinary nested folder with a settled nonempty listing, Select in
+Files options opens the mode for choosing items. Ask Alpha can press Select
+and then the visible Cancel while no item is marked. Its receipt checks the
+same mounted folder and rows in each mode without picking a file or changing
+storage. An offer from the empty selection only applies to that visit.
+
+On a settled, complete listing in a nested standalone Files folder, Ask
+Alpha can press Select all while choosing items if any listed item is still
+unmarked. The receipt checks the same mounted listing and every row marked.
+An empty, fully marked, filtered or partial listing has no Select all offer.
+The press uses the listing already shown without another storage operation.
 
 ```quint
 pure def selected(picked: List[int], s: Files): Files =

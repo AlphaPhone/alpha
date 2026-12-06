@@ -12,7 +12,9 @@ export type SearchFieldProps = Omit<InputProps, "type" | "value" | "defaultValue
   /** The accessible name of the clear button. */
   clearLabel?: string;
   /** Attaches a reference or a screen-action marker to the clear button. */
-  clearButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & { "data-alpha-thin-control"?: string; "data-consequence"?: "none" };
+  clearButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & {
+    "data-alpha-thin-control"?: string; "data-alpha-thin-ready"?: string; "data-consequence"?: "none";
+  };
   /** Keeps the clear button while the field is empty, as a list's own search in the header does. */
   keepClear?: boolean;
 };

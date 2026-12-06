@@ -47,10 +47,12 @@ export function Network({ runtime, common }: PhoneProps) {
   const stored = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
   if (!state) return null;
   const networks = state.scan === "Found" ? stored : [];
+  const settled = [state.scanning.read.status, state.reading.read.status].every((status) => status === "Loaded" || status === "Failed");
   const rescan = { type: "rescan", at: untimed } as const;
   return (
     <SettingsNetworkPage
       {...common}
+      backRef={settled ? common.networkBack : undefined}
       online={onlines[state.online]}
       reading={state.reading.read.status === "Loading"}
       scan={scans[state.scan]}

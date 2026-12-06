@@ -4,7 +4,7 @@ import type { TelephonySubscription } from "@elizaos/os-bridges";
 import { Button, cn, Input, MessageAttachmentsMenu, MessagePictureChip, Spinner, Textarea } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUp, Mic, RefreshCw, Square, X } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import { use, useCallback, useMemo, useRef, useState, type RefCallback, type RefObject } from "react";
 import type { NewDraft } from "../../gen/app__messages.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
 import { busy, uncertain } from "../../gen/app__messages__sending.ts";
@@ -13,6 +13,7 @@ import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { CommsBar } from "../comms/ui.tsx";
 import { addressees, callerInitials, writingTo } from "../comms/index.vibe";
 import { shallow } from "../runtime/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { phoneLook, recorderEvents, recorderLook } from "./bar.ts";
 import { Drafts, attachNewPictures, editNewMessage, handOffNewMessage, messageRecipients, newDraftHeld, requestNewAccess, sameSubscription, sendNewMessage, supported, type NewMessageDraft } from "./composer.vibe";
 import { dictateNewMessage } from "./dictation.vibe";
@@ -27,6 +28,7 @@ interface NewMessageDockProps {
   readonly contactsAllowed: boolean;
   readonly draft: NewMessageDraft;
   readonly textarea: RefObject<HTMLTextAreaElement | null>;
+  readonly screenBody?: RefCallback<HTMLTextAreaElement> | undefined;
   readonly labels: ReadonlyArray<string>;
   readonly body: string;
   readonly saveStatus: "Saving" | "Failed" | undefined;
@@ -38,7 +40,8 @@ interface NewMessageDockProps {
   readonly onRetrySave: () => void;
 }
 
-export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textarea, labels, body, saveStatus, textIsSaved, onBody, onFocus, closeContacts, addressing, onRetrySave }: NewMessageDockProps) {
+export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textarea, screenBody, labels, body, saveStatus, textIsSaved, onBody, onFocus, closeContacts, addressing, onRetrySave }: NewMessageDockProps) {
+  const standalone = use(StandaloneView) === "Messages";
   const composer = useComposer(runtime);
   const phone = usePhone(runtime, phoneLook, shallow);
   const voice = useVoice(runtime, recorderLook, shallow);
@@ -62,6 +65,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   const editable = !newDraftHeld(state, revision);
   const hasContent = Boolean(body.trim()) || draft.pictures.length > 0;
   const saved = saveStatus === undefined && draft.revision === revision && body === draft.body;
+  const thinBody = screenBody !== undefined && saved && editable && !phone.state.live;
   const sending = state.newSend.revision === revision && busy(state.outgoing);
   const checking = state.newSend.revision === revision && uncertain(state.outgoing);
   const supportedSend = runtime.runSync(supported(addresses.length, draft.pictures.length));
@@ -98,9 +102,9 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
           disabled={!editable || state.simInfo.grant !== "Granted"} onClick={() => setSelected(sim)}>{sim.displayName || `SIM ${sim.slot + 1}`}</Button>)}
       </div>}
       {draft.pictures.map((picture) => <MessagePictureChip key={picture.name} name={picture.name} disabled={!editable || !saved}
-        onRemove={() => { if (textIsSaved()) void runtime.runPromise(editNewMessage(visit, { pictures: draft.pictures.filter((one) => one !== picture) }, revision)); }} />)}
+        onRemove={() => { if (textIsSaved()) void runtime.runPromise(editNewMessage(visit, { pictures: draft.pictures.filter((one) => one !== picture) }, { revision })); }} />)}
     </div>
-    <CommsBar runtime={runtime} {...(title ? { person: { label: title, initials: callerInitials(title) } } : {})} closed={recording ? (
+    <CommsBar runtime={runtime} messageDraft {...(title ? { person: { label: title, initials: callerInitials(title) } } : {})} closed={recording ? (
       <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
         <span className="min-w-0 flex-1"><span role="status" className="sr-only">{recorder.stage === "Recording" ? "Recording" : recorder.stage === "Recorded" ? "Couldn’t transcribe" : recorder.stage === "Transcribing" ? "Transcribing" : "Starting microphone"}</span></span>
         {voice.state?.retry && <Button variant="ghost" size="icon" aria-label="Try transcription again" onClick={() => void voice.send(retry)}><RefreshCw /></Button>}
@@ -110,7 +114,8 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
     ) : (
       <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
         <MessageAttachmentsMenu media={canPicture ? media : undefined} />
-        <Textarea ref={textarea} rows={1} aria-label={label} placeholder={label} value={body} maxLength={MMS_MAX_BODY} readOnly={!editable}
+        <Textarea ref={thinBody ? screenBody : textarea} rows={1} aria-label={label} placeholder={label} value={body} maxLength={MMS_MAX_BODY} readOnly={!editable}
+          data-screen-value-withheld={standalone ? "" : undefined} data-alpha-thin-control={thinBody ? "" : undefined}
           onChange={(event) => onBody(event.currentTarget.value)} onFocus={onFocus}
           className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 text-body leading-field shadow-none focus-visible:outline-none" />
         {([["Attach a picture", picturesRef, false], ["Take a picture", cameraRef, true]] as const).map(([name, input, capture]) => <Input

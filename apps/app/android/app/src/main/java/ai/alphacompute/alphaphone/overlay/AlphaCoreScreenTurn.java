@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.ThinNotesObservation;
+import android.os.SystemClock;
 import java.util.UUID;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +23,7 @@ final class AlphaCoreScreenTurn {
     }
 
     private final JSONObject input;
+    private final long deadline = SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS;
     private final BooleanSupplier current;
     private final Consumer<String> preview;
     private final Review review;
@@ -51,7 +54,9 @@ final class AlphaCoreScreenTurn {
 
     String id() { return id; }
 
-    boolean current() { return !result.isDone() && current.getAsBoolean(); }
+    long remainingMillis() { return Math.max(0, deadline - SystemClock.elapsedRealtime()); }
+
+    boolean current() { return !result.isDone() && remainingMillis() > 0 && current.getAsBoolean(); }
 
     Runnable yieldFocus() { return current() ? yieldFocus.get() : null; }
 

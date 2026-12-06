@@ -41,7 +41,8 @@ import org.json.JSONObject;
 final class AlphaNativeScreen {
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final long CALL_TIMEOUT_MS = 5_000;
-    private static final long LEASE_DURATION_MS = 120_000;
+    private static final long MEDIA_START_CALL_TIMEOUT_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS
+        + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
@@ -280,11 +281,15 @@ final class AlphaNativeScreen {
             return (value == null ? "Press" : "Fill") + " “" + control.label() + "”";
         }
 
-        String draftReviewDetail(String app) {
-            if (value == null) return "Notes\n\nGoing back can save changes to the note.";
+        String draftReviewDetail(String app, String layer) {
+            if (value == null) return "notes".equals(app) && "Done".equals(control.label())
+                ? "Notes\n\nDone closes the editor and can save the current changes."
+                : "Notes\n\nGoing back can save changes to the note.";
             String text = value.isEmpty() ? "Clear the field." : value;
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
             if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";
+            if ("messages".equals(app)) return text + "\n\nMessages\n\n" + ("messages-new".equals(layer)
+                ? "This saves an unaddressed New message draft." : "This saves an unsent draft in the current conversation.");
             String label = "slack".equals(app) ? "Slack" : "Telegram";
             return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
         }
@@ -406,7 +411,7 @@ final class AlphaNativeScreen {
         clearLease();
         requestOffer(target, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
-                lease = newLease(target, offer, SystemClock.elapsedRealtime() + LEASE_DURATION_MS);
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
@@ -427,7 +432,7 @@ final class AlphaNativeScreen {
                 return;
             }
             try {
-                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : LEASE_DURATION_MS);
+                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : ThinNotesObservation.ACTION_TURN_LIMIT_MS);
                 if (!offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires);
                     prefetched = lease;
@@ -494,7 +499,7 @@ final class AlphaNativeScreen {
         }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.PREPARE, action.reviewId());
-        dispatch(action.action(), arguments, result -> {
+        dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
             try {
                 ReviewPreview preview = hasLease(leaseId) && lease == offered ? ReviewPreview.parse(result) : null;
@@ -524,7 +529,7 @@ final class AlphaNativeScreen {
         }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.COMMIT, nonce);
-        dispatch(pending.action(), arguments, result -> {
+        dispatch(pending.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
             completeAction(result, reply, unconfirmed);
         }, () -> {
@@ -533,7 +538,7 @@ final class AlphaNativeScreen {
         });
     }
 
-    String reviewedDraftApp(Operation operation) {
+    String reviewedDraftDetail(Operation operation) {
         Lease offered = lease;
         if (operation == null || offered == null || !hasLease(operation.lease())) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
@@ -545,7 +550,7 @@ final class AlphaNativeScreen {
         return action != null && action.controlId() != null && !action.disabled()
             && (operation.value() == null || ThinNotesObservation.acceptsInput(
                 profile, offered.offer().layer(), control.role(), control.label(), operation.value()))
-            ? offered.offer().view() : null;
+            ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
     }
 
     void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview,
@@ -579,7 +584,9 @@ final class AlphaNativeScreen {
             reply.accept(false);
             return;
         }
-        dispatch(action.action(), action.arguments(operation.value(), needsReview), result -> {
+        long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
+            ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
+        dispatch(action.action(), action.arguments(operation.value(), needsReview), timeout, result -> {
             restoreFocus.run();
             completeAction(result, reply, unconfirmed);
         }, () -> {
@@ -601,7 +608,7 @@ final class AlphaNativeScreen {
         else unconfirmed.run();
     }
 
-    private void dispatch(DirectAction action, Bundle arguments, Consumer<Bundle> reply, Runnable unconfirmed) {
+    private void dispatch(DirectAction action, Bundle arguments, long timeoutMs, Consumer<Bundle> reply, Runnable unconfirmed) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelAction = null;
@@ -609,7 +616,7 @@ final class AlphaNativeScreen {
             unconfirmed.run();
         };
         cancelAction = timeout;
-        handler.postDelayed(timeout, CALL_TIMEOUT_MS);
+        handler.postDelayed(timeout, timeoutMs);
         try {
             session.performDirectAction(action, arguments, signal, context.getMainExecutor(), result -> {
                 if (cancelAction != timeout) return;

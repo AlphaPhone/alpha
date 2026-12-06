@@ -291,6 +291,7 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
       "ai.alphacompute.thinapp.ThinTelephonyPlugin",
       "ai.alphacompute.thinapp.ThinContactsPlugin",
       "ai.alphacompute.thinapp.ThinTelephonyActionJournalPlugin",
+      "ai.alphacompute.thinapp.RemoteLegacyMessagesDraftPlugin",
     ],
   },
   contacts: {
