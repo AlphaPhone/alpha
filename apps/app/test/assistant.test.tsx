@@ -295,7 +295,7 @@ it('Waits for the resident owner before accepting the first phone draft (spec/ap
   expect({ accepted, afterLookup: composerText(), signedIn: world.signedIn }).toEqual({ accepted: undefined, afterLookup: "", signedIn: false });
   write("My verified local draft");
   await until(alpha, runtime, Composer, (state) => state.editor.text && state.draft.sync === "Kept");
-  expect(JSON.parse(world.ask.drafts.get(draftKey(world.notes.ownerIdentity, world.notes.owner)) ?? "{}").text).toBe("My verified local draft");
+  expect(JSON.parse(world.ask.drafts.get(draftKey(world.notes.ownerIdentity, world.notes.owner)) ?? "{}")).toMatchObject({ text: "My verified local draft", sending: false });
 });
 
 it('Keeps unverified scratch separate when the resident owner returns (spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand")', async () => {
