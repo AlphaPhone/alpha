@@ -422,6 +422,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
     }
 
+    @Test public void admitsOnlyTheSignedInboxListPageButton() {
+        var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-list","revision":12,"controls":[
+            {"role":"button","label":"Load more","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        var page = ThinNotesObservation.offer(inbox, offered);
+        assertNotNull(page);
+        assertEquals(List.of("Load more"), page.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.loadsMoreInbox(inbox, page.layer(), page.controls().get(0).role(), page.controls().get(0).label()));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-list", "inbox-folders")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace(",\"id\"", ",\"consequence\":\"outward\",\"id\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

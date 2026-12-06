@@ -20,7 +20,7 @@ const emptyIn = {
   incoming: "empty", sent: "emptySent", archived: "emptyArchive", trashed: "emptyTrash", drafts: "emptyDrafts", starred: "noResults", allMail: "noResults", spam: "noResults",
 } as const satisfies Record<InboxListScreenProps["folder"], InboxListStateKind>;
 
-export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "onLoadMore" | "loadingMore"> &
+export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "onLoadMore" | "thinLoadMore" | "loadingMore"> &
   Pick<InboxFolderBarProps, "folder" | "unavailable"> &
   Pick<InboxSearchBarProps, "onSearch"> &
   {
@@ -111,7 +111,7 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
  * @model spec/app/inbox/index.md
  */
 export function InboxListScreen({
-  account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch,
+  account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch, thinLoadMore,
   notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
   onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
@@ -203,7 +203,7 @@ export function InboxListScreen({
       {chooser ? <div className="pt-2">{chooser}</div>
         : rows.length === 0 && loading ? <InboxListState kind="loading" />
         : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} />
-        : <InboxList rows={rows} searching={searching} loading={loading} onLoadMore={onLoadMore} loadingMore={loadingMore} />}
+        : <InboxList rows={rows} searching={searching} loading={loading} onLoadMore={onLoadMore} thinLoadMore={thinLoadMore} loadingMore={loadingMore} />}
     </Screen>
   );
 }

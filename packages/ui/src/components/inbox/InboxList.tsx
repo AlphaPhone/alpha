@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type RefCallback } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { InboxMessageRow, type InboxMessageRowProps } from "./InboxMessageRow.tsx";
 
@@ -19,6 +19,8 @@ export type InboxListProps = {
   loading?: boolean;
   /** Reads the next page; offered only while the list has a page cursor left and mail can be read, so the last page and a saved list leave it out. */
   onLoadMore?: () => void;
+  /** Binds the actual Load more button on a current standalone list. */
+  thinLoadMore?: RefCallback<HTMLButtonElement> | undefined;
   /** The next page is being read: Load more says so and refuses. */
   loadingMore?: boolean;
 };
@@ -28,7 +30,7 @@ export type InboxListProps = {
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxList({ rows, searching = false, loading = false, onLoadMore, loadingMore = false }: InboxListProps) {
+export function InboxList({ rows, searching = false, loading = false, onLoadMore, thinLoadMore, loadingMore = false }: InboxListProps) {
   return (
     <div className={cn("-mx-4 flex flex-col @min-[760px]:mx-1", searching && "pt-1.5")}>
       <ul aria-label="Email messages" aria-busy={loading || undefined} className="flex flex-col">
@@ -38,6 +40,8 @@ export function InboxList({ rows, searching = false, loading = false, onLoadMore
       </ul>
       {onLoadMore ? (
         <button
+          ref={thinLoadMore}
+          data-alpha-thin-control={thinLoadMore === undefined ? undefined : "inbox-list"}
           type="button"
           aria-busy={loadingMore}
           aria-live="polite"

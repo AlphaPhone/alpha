@@ -131,6 +131,11 @@ public final class ThinNotesObservation {
             && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
     }
 
+    public static boolean loadsMoreInbox(Profile profile, String layer, String role, String label) {
+        return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "inbox-list".equals(layer) && "button".equals(role) && "Load more".equals(label);
+    }
+
     public static boolean refreshesFiles(Profile profile, String layer, String role, String label) {
         return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "button".equals(role)
             && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
@@ -524,6 +529,8 @@ public final class ThinNotesObservation {
                     || (inboxAttachment && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close".equals(label)))
                     || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
                         || "field".equals(role) && "Search mail".equals(label))))
+                    || ("inbox".equals(profile.app().id()) && "Load more".equals(label)
+                        && (id == null || disabled || consequence != null || !loadsMoreInbox(profile, layer, role, label)))
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
                         || "field".equals(role) && "To".equals(label) || messageDraftField(profile, layer, role, label)
                         || (!disabled && consequence == null && loadsMoreMessageContacts(profile, layer, role, label)))))

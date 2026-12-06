@@ -7,7 +7,7 @@ import {
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
 import { type ReactNode, type RefCallback, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type Folder, type Mailbox, accessOf, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
+import { type Folder, type Mailbox, accessOf, loadMore, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
@@ -321,6 +321,10 @@ function localSearchReady(list: Mailbox): boolean {
   const { account, folder, query } = list.selected;
   return account !== 0 && folder !== "DraftsFolder" && query === "" && list.list.status === "Loaded"
     && !list.saved && list.chosen.length === 0 && readable(list) && searchableIn(folder, list);
+}
+
+function pagedListReady(list: Mailbox): boolean {
+  return localSearchReady(list) && !searchOpen(list) && list.accounts.status === "Loaded" && list.failure === "Fine" && list.pages > 0 && !list.further;
 }
 
 function messageVisitOf({ account, message, body, revision, fromPhone }: MessageView, card: MailCard | undefined): string {
@@ -751,6 +755,51 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       confirmed: () => current() && input.value === value,
     } : undefined);
   };
+  const nextPage = { type: "loadMore" } as const;
+  const pagingVisit = listVisit !== undefined && !canvas.launcher && !readerOpen && !covered && !selecting
+    && changes.state?.review.showing === false && hidden.size === 0 && pagedListReady(state) && can(nextPage)
+    ? JSON.stringify([listVisit, state.cursor, state.revision]) : undefined;
+  let pagingGuard: ((current: Mailbox) => boolean) | undefined;
+  const requestNextPage = () => {
+    const guard = pagingGuard;
+    pagingGuard = undefined;
+    if (guard !== undefined) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(nextPage, guard)));
+    else if (can(nextPage)) void send(nextPage);
+  };
+  const bindNextPage: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || pagingVisit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const pane = retainedListRef.current;
+      const viewport = pane?.querySelector("ul[aria-label='Email messages']");
+      if (!pane?.contains(button) || !viewport || pane.inert || pane.dataset.alphaThinReady !== listVisit) return undefined;
+      const machine = runtime.runSync(List);
+      const before = runtime.runSync(machine.get());
+      const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
+      const sameFolder = (current: Mailbox) => retainedListRef.current === pane && !pane.inert && viewport.isConnected && pane.contains(viewport)
+        && grant !== undefined && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(account) === generation
+        && mail.grant(account) === grant && current.selected.account === account && current.selected.folder === folder && pagedListReady(current);
+      const renderedRows = (current: Mailbox) => {
+        const rows = Array.from(viewport.children);
+        const accepted = mail.shown(current);
+        return rows.length === accepted.length && rows.every((row, index) => row.getAttribute("data-inbox-row") === String(accepted[index]?.message))
+          ? rows : undefined;
+      };
+      const original = renderedRows(before);
+      const current = (now: Mailbox) => sameFolder(now) && pane.contains(button) && !button.disabled
+        && listVisitOf(now, owner, generation) === listVisit && now.cursor === state.cursor && now.revision === state.revision;
+      if (!original || original.length === 0 || !current(before)) return undefined;
+      const ticket = loadMore(before).state.list.ticket;
+      pagingGuard = current;
+      return (anchor) => {
+        const after = runtime.runSync(machine.get());
+        if (anchor !== pane || !sameFolder(after) || after.list.ticket !== ticket || !after.spent.includes(before.cursor)
+          || after.pages !== before.pages + 1 || after.revision !== before.revision + 1 || after.total <= before.total
+          || pane.dataset.alphaThinReady !== listVisitOf(after, owner, generation)) return false;
+        const rows = renderedRows(after);
+        return rows !== undefined && rows.length > original.length && original.every((row) => rows.includes(row));
+      };
+    }, pagingVisit, "read");
+  };
   const clearSelection = () => {
     for (const message of chosenMessages) void send({ type: "unchoose", message });
   };
@@ -861,7 +910,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
             ? shelved.flatMap(({ id, onOpen }) => onOpen ? [{ id, onOpen }] : []) : undefined}
           rows={rows}
           loading={state.list.status === "Loading" && !state.further}
-          onLoadMore={can({ type: "loadMore" }) ? () => void send({ type: "loadMore" }) : undefined}
+          onLoadMore={can(nextPage) ? requestNextPage : undefined}
+          thinLoadMore={pagingVisit === undefined ? undefined : bindNextPage}
           loadingMore={state.list.status === "Loading" && state.further}
         />
         </div>

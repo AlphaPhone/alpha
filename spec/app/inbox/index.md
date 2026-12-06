@@ -379,6 +379,11 @@ pure def sometimesSpamIsUnavailable(s: Mailbox): bool = readable(s) and not(s.se
 > As the owner, I want more messages when I ask for them, without the same
 > page twice or a list that never ends.
 
+In standalone Inbox, Ask Alpha can press Load more on a fresh, ordinary
+mail folder. The action is confirmed when the current page request has
+added messages to the same displayed folder and its prior messages remain.
+The account, page cursor and messages stay with the owner.
+
 ### More messages are read with the page cursor, which is given up as its page is asked
 
 Whether or not the page arrives, the cursor is spent. After a failed page,

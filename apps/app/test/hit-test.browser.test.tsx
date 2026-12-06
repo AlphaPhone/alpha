@@ -23,6 +23,7 @@ import { offer, say } from "../src/notices/toasts.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
+import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
@@ -1465,6 +1466,62 @@ describe("Browser hit-test", () => {
     await expect.element(subject).toHaveValue(words.subject);
     await expect.element(message).toHaveValue(words.message);
     expect([world.inbox.drafts.size, world.inbox.changes, world.inbox.attached]).toEqual([0, [], []]);
+  }, 30_000);
+
+  it('Reads further back in standalone Inbox (spec/app/inbox/index.md, "Story: Read further back")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Private Inbox newsletter ${at}`, ["INBOX"]));
+    const { cloud } = services(world);
+    const heldPage = Promise.withResolvers<void>();
+    await openOver(fakeWorld(world, { cloud: async (request) => {
+      const url = new URL(request.url);
+      const answer = await cloud(request);
+      if (url.pathname.endsWith("/gmail/search") && url.searchParams.get("pageToken") === "p25") await heldPage.promise;
+      return answer;
+    } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
+    const messages = page.getByRole("list", { name: "Email messages" });
+    const more = page.getByRole("button", { name: "Load more", exact: true });
+    const lastMessage = messages.getByRole("button", { name: /Private Inbox newsletter 30/ });
+    const offerPage = async () => {
+      await expect.element(more).toBeEnabled();
+      more.element().scrollIntoView({ block: "center" });
+      await expect.element(more).toBeVisible();
+      expect(messages.element().children).toHaveLength(25);
+      const offered = thinOffer();
+      expect(offered).toMatchObject({ view: "inbox", layer: "inbox-list", controls: expect.arrayContaining([
+        expect.objectContaining({ role: "button", label: "Load more", id: expect.any(String) }),
+      ]) });
+      expect(JSON.stringify(offered)).not.toMatch(/Private Inbox newsletter|g30|p25|@mail.test/u);
+      return offered?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    };
+    try {
+      const stale = await offerPage();
+      await page.getByRole("button", { name: "Sent", exact: true }).click();
+      await expect.element(more).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "Inbox", exact: true }).click();
+      await expect.element(more).toBeEnabled();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const current = await offerPage();
+      const mounted = messages.element();
+      const original = Array.from(mounted.children);
+      expect(thinBridge()?.perform(current)).toBe("pending");
+      expect(thinBridge()?.status(current)).toBe("pending");
+      expect(mounted.children).toHaveLength(25);
+      await expect.element(lastMessage).not.toBeInTheDocument();
+      await expect.poll(() => world.inbox.pageReads.some(({ query, cursor }) => query === "in:inbox" && cursor === "p25")).toBe(true);
+      heldPage.resolve();
+      await expect.poll(() => thinBridge()?.status(current)).toBe("applied");
+      expect(messages.element()).toBe(mounted);
+      expect(Array.from(mounted.children).slice(0, 25)).toEqual(original);
+      expect(mounted.children).toHaveLength(28);
+      await expect.element(lastMessage).toBeVisible();
+      await expect.element(more).not.toBeInTheDocument();
+      expect(thinBridge()?.perform(current)).toBe("refused");
+      expect([world.inbox.changes, world.inbox.attachmentReads, world.inbox.attached]).toEqual([[], [], []]);
+    } finally {
+      heldPage.resolve();
+    }
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/index.md, "Story: See my mail"
