@@ -30,7 +30,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let layout = "Grid view";
   let search = "";
   let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" = "notes";
-  let notesEditor = false;
+  let notesEditor: "Text" | "Checklist" | undefined;
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
   const draftThrough = {
@@ -94,7 +94,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
-        } : notesEditor ? {
+        } : notesEditor === "Checklist" ? {
+          view: "notes", layer: "notes-checklist-draft", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
+          controls: [{ role: "button", label: "Done", consequence: "destructive" }],
+        } : notesEditor === "Text" ? {
           view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
         } : {
@@ -109,7 +112,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (view === "workflows" && asked.role === "field" && asked.label === workflowPromptLabel && asked.value !== undefined) workflowPrompt = asked.value;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
-        else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
+        else if (notesEditor === "Text" && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
+        else if (notesEditor === "Checklist" && asked.role === "button" && asked.label === "Done" && asked.value === undefined) notesEditor = undefined;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return { applied: false };
@@ -201,7 +205,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     for (const privateValue of [draftName, ...prepared]) expect(reviewTurn?.asked).not.toContain(privateValue);
 
     view = "notes";
-    notesEditor = true;
+    notesEditor = "Text";
     askFirst = false;
     const existingTitle = noteTitle;
     const title = "Draft from Ask Alpha";
@@ -221,6 +225,19 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const noteTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
+
+    notesEditor = "Checklist";
+    card = undefined;
+    const closeCount = actions.length;
+    await prompt("finish-checklist", "Press Done in Notes", { type: "screen_press", label: "Done" });
+    const exactDone = { lease, role: "button", label: "Done" };
+    await onScreen(() => expect(card).toMatchObject({ id: "finish-checklist", title: "Press “Done”", action: exactDone }), 60_000);
+    expect(notesEditor).toBe("Checklist");
+    expect(actions).toHaveLength(closeCount);
+    approve?.({ approved: true });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "finish-checklist" && kind === "finished")).toBeDefined(), 60_000);
+    expect(actions.slice(closeCount)).toEqual([exactDone]);
+    expect(notesEditor).toBeUndefined();
 
     for (const app of ["slack", "telegram", "maps"] as const) {
       view = app;

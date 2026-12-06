@@ -557,6 +557,10 @@ An owner-opened saved checklist can offer New item and More. Filling New
 item confirms the pending field without adding a row or saving the note.
 More opens the same Note actions menu as a saved text note and keeps the
 pending item. An owner edit to the pending field requires a new offer.
+Done in a saved text note or checklist requires approval because closing
+can save changes. The approved action uses the editor's own Done button
+and confirms the return to the same Notes list. It does not report the
+outcome of a save.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
 In the current saved plain-text editor, Ask Alpha can press More and

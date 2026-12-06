@@ -303,6 +303,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
         boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
         boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id())
+            || (reviewed && ThinNotesObservation.finishesNotesEditor(offered.profile(), offered.offer().layer(), target.role(), target.label()))
             || ThinNotesObservation.opensLocalMessageDraft(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.savesNewMessageBody(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.loadsMoreMessageContacts(offered.profile(), offered.offer().layer(), target.role(), target.label())

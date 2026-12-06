@@ -204,7 +204,7 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions ? 4 : notesFolderRename || notesDetail || notesChecklist ? 2 : 1))) return null;
+                    || controls.length() > (notesOptions ? 4 : notesChecklist ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
             if ((notesSelection && controls.length() != 1) || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
@@ -468,13 +468,16 @@ public final class ThinNotesObservation {
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
+                boolean notesDone = finishesNotesEditor(profile, layer, role, label);
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
-                    || (((notesChecklist && !notesMore) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
+                    || (((notesChecklist && !notesMore && !notesDone) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
+                    || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
+                        && (!notesDone || id == null || disabled || !"destructive".equals(consequence)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (notesBack != null && !notesMore && (id == null || !"button".equals(role) || !notesBack.equals(label)
@@ -601,6 +604,7 @@ public final class ThinNotesObservation {
         if (messageComposer(profile, layer)) {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
+        if (finishesNotesEditor(profile, layer, role, label)) return "destructive";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
         return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
@@ -608,6 +612,11 @@ public final class ThinNotesObservation {
 
     private static boolean notesEditor(Profile profile, String layer) {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
+    }
+
+    public static boolean finishesNotesEditor(Profile profile, String layer, String role, String label) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
+            && ("notes-editor".equals(layer) || "notes-checklist-draft".equals(layer)) && "button".equals(role) && "Done".equals(label);
     }
 
     private static boolean notesChecklistItem(Profile profile, String layer, String role, String label) {

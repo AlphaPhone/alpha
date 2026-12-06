@@ -1717,6 +1717,35 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void admitsOnlyReviewedDoneInSavedNotesEditorLayers() {
+        var policy = AlphaSuitePolicy.defaults();
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String id = "d54c40df-7eb4-4cfe-ad11-6095294b63c7";
+        String shape = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"%s","revision":8,
+             "controls":[{"role":"button","label":"Done","consequence":"destructive","id":"%s"}]}
+            """;
+        for (String layer : List.of("notes-editor", "notes-checklist-draft")) {
+            String offered = shape.formatted(layer, id);
+            var approved = ThinNotesObservation.offer(notes, offered);
+            assertNotNull(approved);
+            assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Done", "destructive", false)), approved.controls());
+            assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(notes, layer, "button", "Done"));
+            assertTrue(ThinNotesObservation.finishesNotesEditor(notes, layer, "button", "Done"));
+            assertFalse(ThinNotesObservation.finishesNotesEditor(notes, layer, "field", "Done"));
+            assertFalse(ThinNotesObservation.finishesNotesEditor(notes, layer, "button", "Back to notes"));
+            assertFalse(ThinNotesObservation.finishesNotesEditor(wrongCarrier, layer, "button", "Done"));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+            assertNull(ThinNotesObservation.offer(notes, offered.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(notes, offered.replace("\"consequence\":\"destructive\",", "")));
+            assertNull(ThinNotesObservation.offer(notes, offered.replace(",\"id\":\"" + id + "\"", "")));
+            assertNull(ThinNotesObservation.offer(notes, offered.replace("\"label\":\"Done\"", "\"label\":\"Done\",\"value\":\"Private item\"")));
+        }
+        assertFalse(ThinNotesObservation.finishesNotesEditor(notes, "notes-selection", "button", "Done"));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-selection", id)));
+    }
+
     @Test public void admitsOnlyThePendingFieldAndMoreOfASignedNotesChecklist() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);

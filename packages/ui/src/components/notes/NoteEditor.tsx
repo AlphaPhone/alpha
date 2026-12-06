@@ -34,6 +34,7 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   backLayer?: string;
   /** Ends writing and leaves the note for the list. */
   onDone?: () => void;
+  doneButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string };
 };
 
 export type NoteChecklistProps = {
@@ -120,7 +121,7 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
 }
 
 /** Writing a text note or a checklist: its title, then its words or its items, under Back, the format, its actions and Done. */
-export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, onBack, onDone, backLayer, className, ...props }: NoteEditorProps) {
+export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, onBack, onDone, doneButtonProps, backLayer, className, ...props }: NoteEditorProps) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} aria-label="New note" className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
@@ -133,7 +134,7 @@ export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat
           </button>
         )}
         {menu || <button type="button" aria-label="More" disabled className={iconButton}><Ellipsis aria-hidden className="size-5.5" /></button>}
-        <button type="button" disabled={onDone === undefined} onClick={onDone} className={cn(focusRing, "min-h-11 rounded-full px-3 font-semibold text-foreground active:bg-accent disabled:opacity-40")}>Done</button>
+        <button type="button" disabled={onDone === undefined} onClick={onDone} {...doneButtonProps} className={cn(focusRing, "min-h-11 rounded-full px-3 font-semibold text-foreground active:bg-accent disabled:opacity-40")}>Done</button>
       </div>
       {status && <div role="status" aria-live="polite" className="px-6 pb-1 text-xs text-muted-foreground">{status}</div>}
       {feedback == null ? null : <div className="mx-auto w-full max-w-3xl shrink-0 px-6">{feedback}</div>}

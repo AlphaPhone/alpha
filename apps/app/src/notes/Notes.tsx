@@ -110,6 +110,11 @@ type PendingValue = { readonly text: string; readonly revision: number };
 type Pending = Readable<PendingValue> & { readonly set: (text: string) => void };
 type FieldProps = { readonly drafts: Drafts; readonly edit: Edit; readonly locked: boolean };
 
+function pendingItemAt(editor: Element, pending: PendingValue): HTMLInputElement | null {
+  const field = editor.querySelector<HTMLInputElement>('input[aria-label="New item"]');
+  return field && field.value === pending.text && field.dataset.alphaDraftRevision === String(pending.revision) ? field : null;
+}
+
 /** What `read` makes of the draft in the editor, drawn again only when that changes. */
 function useDraft<T>(drafts: Drafts, read: (draft: DraftWords | undefined) => T): T {
   const now = () => read(drafts.snapshot().draft);
@@ -205,7 +210,11 @@ function useOrganise(runtime: Runtime, note: number) {
 }
 
 /** The open note's editor: drawn again as its own draft and editor change, never because the list behind it did, and never for a key typed in it. */
-const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonly runtime: Runtime; readonly creation: string }) {
+const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNotesReturn }: {
+  readonly runtime: Runtime;
+  readonly creation: string;
+  readonly captureNotesReturn: CaptureNotesReturn;
+}) {
   const content = useMemo(() => runtime.runSync(NoteContent), [runtime]);
   const writer = useMemo(() => runtime.runSync(NoteEditor), [runtime]);
   const kind = useDraft(content, kindOfDraft);
@@ -265,18 +274,40 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
     && state.link.tie === "NoLink" && !state.gone && !state.deleting && !state.failed && state.draft.sync === "Kept";
   const savedDraft = ordinarySavedNote(current) ? content.snapshot().draft : undefined;
   const heldDraft = savedDraft?.creation === creation && savedDraft.kind === kind && savedDraft.id !== "" ? savedDraft : undefined;
+  const readEditor = () => runtime.runSync(EditorMachine.use((machine) => machine.get()));
   const exactEditor = () => {
-    const latest = runtime.runSync(EditorMachine.use((machine) => machine.get()));
+    const latest = readEditor();
     return heldDraft !== undefined && ordinarySavedNote(latest) && latest.owner === current.owner && latest.note === current.note && latest.kind === kind
       && latest.ticket === current.ticket && latest.draft.base === current.draft.base && latest.draft.edits === current.draft.edits
       && content.snapshot().draft === heldDraft;
   };
   const readActions = () => runtime.runSync(ActionsMachine.use((machine) => machine.get()));
-  const currentChecklist = checklist && heldDraft && editable && !reviewed && !menuOpen ? () => {
+  const noMenu = () => {
     const menuState = readActions();
-    return exactEditor() && moreRef.current?.getAttribute("aria-expanded") !== "true"
+    return moreRef.current?.getAttribute("aria-expanded") !== "true"
       && (menuState.owner !== current.owner || menuState.note !== current.note || (!menuState.open && !menuState.sharing));
-  } : undefined;
+  };
+  const currentChecklist = checklist && heldDraft && editable && !reviewed && !menuOpen
+    ? () => exactEditor() && noMenu() : undefined;
+  const offerDone = close !== undefined && heldDraft !== undefined && (thinDraft || currentChecklist !== undefined);
+  const bindDone = (button: HTMLButtonElement | null) => {
+    if (!button || !offerDone || !heldDraft) return;
+    return thinScreenDestination(button, () => {
+      const editor = button.closest('[data-alpha-subview="notes-editor"]');
+      if (!editor || !exactEditor() || !noMenu() || !Editor.canClose(readEditor())) return undefined;
+      const next = pending.snapshot();
+      if (checklist && !pendingItemAt(editor, next)) return undefined;
+      const appending = checklist && next.text.trim() !== "";
+      const returned = captureNotesReturn(current.owner, "Loaded", appending);
+      if (!returned) return undefined;
+      return (anchor) => {
+        const latest = readEditor();
+        const item = pending.snapshot();
+        return !editor.isConnected && !latest.showing && latest.owner === current.owner && returned(anchor)
+          && (appending ? item.text === "" && item.revision === next.revision + 1 : item === next);
+      };
+    }, heldDraft, "local-draft");
+  };
   const offerMore = heldDraft !== undefined && (thinDraft || currentChecklist !== undefined) && actions.can(sharing, "Owner");
   const describeActions = heldDraft !== undefined && (kind === "Text" || checklist) && menuBound && actionsState.open && !reviewed;
   const bindMore = (trigger: HTMLButtonElement | null) => {
@@ -287,8 +318,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
       if (!editor || !exactEditor() || trigger.getAttribute("aria-expanded") !== "false" || actionsRef.current !== null
         || !canOpenMenu(readActions(), sharing.note, sharing.revision, sharing.link, sharing.saved, "Owner")) return undefined;
       const next = pending.snapshot();
-      const field = checklist ? editor.querySelector<HTMLInputElement>('input[aria-label="New item"]') : undefined;
-      if (checklist && (!field || field.value !== next.text || field.dataset.alphaDraftRevision !== String(next.revision))) return undefined;
+      const field = checklist ? pendingItemAt(editor, next) : null;
+      if (checklist && !field) return undefined;
       return (anchor) => {
         const opened = readActions();
         return exactEditor() && editor.contains(trigger) && anchor === actionsRef.current && showsNoteActions(trigger, anchor)
@@ -371,6 +402,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
       } : undefined}
       onBack={close}
       onDone={close}
+      doneButtonProps={offerDone ? { ref: bindDone, "data-alpha-thin-control": "notes-list" } : undefined}
       feedback={<>
         <TransferNotice runtime={runtime} />
         <NoteSharePanel open={reviewed}
@@ -394,7 +426,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   );
 });
 
-type CaptureNotesReturn = (owner: number, requiredRead?: Notes.Notes["read"]["status"]) => ((anchor: Element) => boolean) | undefined;
+type CaptureNotesReturn = (owner: number, requiredRead?: Notes.Notes["read"]["status"], expectRefresh?: boolean) => ((anchor: Element) => boolean) | undefined;
 type NoteDetailProps = {
   readonly runtime: Runtime;
   readonly collection: Collection;
@@ -813,29 +845,30 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const optionsRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  const state = list.state;
-  const writing = editor.state;
-  if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
-  const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
-  const can = (event: Notes.Event) => list.can(event, "Owner");
-  const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
-  const captureNotesReturn: CaptureNotesReturn = (owner, requiredRead) => {
+  const read = useCallback(() => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get())), [runtime]);
+  const captureNotesReturn = useCallback<CaptureNotesReturn>((owner, requiredRead, expectRefresh = false) => {
     const shelf = listRef.current;
     const before = read();
     if (!shelf?.isConnected || before.owner !== owner || (requiredRead !== undefined && before.read.status !== requiredRead)) return undefined;
     return (anchor: Element) => {
       const after = read();
       return anchor === shelf && listRef.current === shelf && after.owner === owner && after.shelf === before.shelf && after.filter === before.filter
-        && after.read.ticket === before.read.ticket && after.read.status === before.read.status;
+        && (after.read.ticket === before.read.ticket || (expectRefresh && after.read.ticket === before.read.ticket + 1))
+        && after.read.status === before.read.status;
     };
-  };
+  }, [read]);
+  const state = list.state;
+  const writing = editor.state;
+  if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
+  const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
+  const can = (event: Notes.Event) => list.can(event, "Owner");
   const captureDetailReturn = state.read.status === "Loaded" ? captureNotesReturn : undefined;
   const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} captureNotesReturn={captureNotesReturn} /> }
     : bin.state?.showing ? { key: "trash", page: <RecentlyDeleted runtime={runtime} collection={collection} captureNotesReturn={captureNotesReturn} /> }
     : links.state?.showing ? { key: "link", page: <LinkedNote runtime={runtime} collection={collection} captureNotesReturn={captureDetailReturn} /> }
     : voice.state?.showing ? { key: "voice", page: <VoiceNote runtime={runtime} collection={collection} captureNotesReturn={captureDetailReturn} /> }
     : writing.showing && creation !== undefined ? { key: `note-${creation}`, page: <>
-      <EditorScreen key={creation} runtime={runtime} creation={creation} />
+      <EditorScreen key={creation} runtime={runtime} creation={creation} captureNotesReturn={captureNotesReturn} />
       {bin.state?.question === "AskFull" && <RecentlyDeleted runtime={runtime} collection={collection} />}
     </> } : undefined;
   if (over === undefined && recorder.state !== undefined && unfinished(recorder.state)) return <Recording runtime={runtime} />;
