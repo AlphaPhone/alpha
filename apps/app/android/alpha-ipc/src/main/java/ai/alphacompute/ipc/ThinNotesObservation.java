@@ -251,6 +251,7 @@ public final class ThinNotesObservation {
             boolean notesVoicePlayback = "notes-voice-playback".equals(layer);
             boolean notesTranscribing = "notes-voice-transcribing".equals(layer);
             boolean notesTranscriptReview = "notes-voice-transcript-review".equals(layer);
+            boolean notesPreviousFailed = "notes-previous-failed".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             boolean notesVoice = "notes-voice-note".equals(layer);
             boolean notesDetail = "notes-linked-note".equals(layer) || notesVoice;
@@ -260,9 +261,9 @@ public final class ThinNotesObservation {
                 case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscribing || notesTranscriptReview)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscribing || notesTranscriptReview || notesPreviousFailed)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions || notesVoice ? 4 : notesFolderRename || notesDetail || notesVoicePlayback ? 2 : 1))) return null;
+                    || controls.length() > (notesOptions || notesVoice ? 4 : notesFolderRename || notesDetail || notesVoicePlayback || notesPreviousFailed ? 2 : 1))) return null;
             if (notesChecklist && !notesChecklistView(profile, layer)) return null;
             if (((notesSelection || notesShare || notesTranscribing || notesTranscriptReview) && controls.length() != 1)
                 || ((notesDetail || notesVoicePlayback) && controls.length() == 0)) return null;
@@ -434,6 +435,7 @@ public final class ThinNotesObservation {
                 case "notes-voice-note", "notes-voice-playback" -> "Voice note";
                 case "notes-voice-transcribing" -> "Voice transcription";
                 case "notes-voice-transcript-review" -> "Review transcript";
+                case "notes-previous-failed" -> "Couldn't load previous notes";
                 case "notes-previous-list" -> "Previous notes";
                 case "notes-previous-note" -> "Previous note";
                 case "notes-trash" -> "Recently deleted";
@@ -607,6 +609,8 @@ public final class ThinNotesObservation {
                 boolean recognitionButton = "Generate transcript".equals(label) || "Try again".equals(label);
                 boolean notesStartTranscript = notesVoice && recognitionButton && "button".equals(role)
                     && id != null && !disabled && consequence == null;
+                boolean notesRetryEarlier = notesPreviousFailed && "Try again".equals(label) && "button".equals(role)
+                    && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
@@ -635,7 +639,9 @@ public final class ThinNotesObservation {
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (VIEW.equals(profile.app().id()) && "Play recording".equals(label) && !notesPlay)
                     || (VIEW.equals(profile.app().id()) && "Review transcript".equals(label) && !notesOpenTranscript)
-                    || (VIEW.equals(profile.app().id()) && recognitionButton && !notesStartTranscript)
+                    || (VIEW.equals(profile.app().id()) && recognitionButton && !notesStartTranscript && !notesRetryEarlier)
+                    || (notesPreviousFailed && !notesRetryEarlier && (id == null || disabled || consequence != null
+                        || !"button".equals(role) || !"Return to Notes".equals(label)))
                     || (notesBack != null && !notesMore && !notesPlay && !notesOpenTranscript && !notesStartTranscript && (id == null || !"button".equals(role) || !notesBack.equals(label)
                         || (notesDetail && (disabled || consequence != null))))
                     || (VIEW.equals(profile.app().id()) && "More".equals(label) && !notesMore)
@@ -764,7 +770,7 @@ public final class ThinNotesObservation {
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if (notesVoicePlayback && (allowed.stream().noneMatch(control -> "Stop recording playback".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
-            if ((notesChecklist || notesEditor(profile, layer))
+            if ((notesChecklist || notesPreviousFailed || notesEditor(profile, layer))
                 && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
             if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))

@@ -598,6 +598,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(host.alphaThinScreen).toBeUndefined();
 });
 
+// spec/app/notes/previous.md, "Story: Look at the notes from before"
 it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -605,8 +606,9 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   holdHomeRole(world);
   const title = "Private earlier Launcher memo";
   const body = "Private text from the earlier library";
-  world.notes.previous = { records: [{ id: "old-launcher", kind: "text", title, body }], trash: [], failing: false };
-  const review = textReview(world.notes.owner, "hidden-earlier-return", { type: "screen_press", label: "Back to previous notes" });
+  const store = { records: [{ id: "old-launcher", kind: "text" as const, title, body }], trash: [], failing: true };
+  world.notes.previous = store;
+  const review = textReview(world.notes.owner, "failed-earlier-retry", { type: "screen_press", label: "Try again" });
   world.telephony.textReview = review;
   const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
   const asking = assistant.runtime(alpha);
@@ -619,12 +621,8 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   const original = options.element();
   await options.click();
   await page.getByRole("menuitem", { name: "Previous notes", exact: true }).click();
-  const earlier = page.getByRole("button", { name: new RegExp(title, "u") });
-  await expect.element(earlier).toBeVisible();
-  const earlierList = earlier.element().closest("section");
-  if (earlierList === null) throw new Error("Previous notes did not render its list");
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askToPress = async (label: "Back to previous notes" | "Return to Notes", id: string) => {
+  const askToPress = async (label: "Back to previous notes" | "Return to Notes" | "Try again", id: string) => {
     const open = ask.getByRole("button", { name: "Open conversation", exact: true });
     if (open.query() !== null) await open.click();
     await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
@@ -637,10 +635,25 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
     };
     await ask.getByRole("button", { name: "Send", exact: true }).click();
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
-    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", [{ role: "button", label }]);
+    const observed = (label === "Try again" ? ["Return to Notes", label] : [label]).map((name) => ({ role: "button", label: name }));
+    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", observed);
     expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private/u);
   };
-  const article = page.getByRole("region", { name: "Previous notes", exact: true }).getByRole("article");
+  const previous = page.getByRole("region", { name: "Previous notes", exact: true });
+  await expect.element(previous.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
+  const earlierList = previous.element();
+  await askToPress("Try again", review.proposal.id);
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "unknown" }));
+  await expect.element(previous.getByText("Couldn't load previous notes", { exact: false })).toBeVisible();
+  store.failing = false;
+  await askToPress("Try again", "loaded-earlier-retry");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "loaded-earlier-retry", outcome: "applied" }));
+  const earlier = page.getByRole("button", { name: new RegExp(title, "u") });
+  await expect.element(earlier).toBeVisible();
+  expect(previous.element()).toBe(earlierList);
+  const article = previous.getByRole("article");
+  const minimize = ask.getByRole("button", { name: "Minimize chat", exact: true });
+  if (minimize.query() !== null) await minimize.click();
   await earlier.click();
   await expect.element(article.getByText(body, { exact: true })).toBeVisible();
   const held = earlierList.ownerDocument.createElement("style");
@@ -648,14 +661,13 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   earlierList.setAttribute("data-test-held-earlier", "");
   earlierList.ownerDocument.head.append(held);
   try {
-    await askToPress("Back to previous notes", review.proposal.id);
+    await askToPress("Back to previous notes", "hidden-earlier-return");
     await expect.element(article).not.toBeInTheDocument();
-    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "unknown" }));
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "hidden-earlier-return", outcome: "unknown" }));
   } finally {
     held.remove();
     earlierList.removeAttribute("data-test-held-earlier");
   }
-  const minimize = ask.getByRole("button", { name: "Minimize chat", exact: true });
   if (minimize.query() !== null) await minimize.click();
   await earlier.click();
   await expect.element(article.getByText(body, { exact: true })).toBeVisible();
@@ -678,11 +690,12 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   const title = "Private earlier memo";
   const body = "Private words kept from before";
   const deleted = "Private old deleted note";
-  world.notes.previous = {
-    records: [{ id: "old-1", kind: "text", title, body }],
-    trash: [{ id: "old-trash-1", kind: "text", title: deleted, body: "Other private words" }],
-    failing: false,
+  const store = {
+    records: [{ id: "old-1", kind: "text" as const, title, body }],
+    trash: [{ id: "old-trash-1", kind: "text" as const, title: deleted, body: "Other private words" }],
+    failing: true,
   };
+  world.notes.previous = store;
   const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeEnabled();
@@ -692,6 +705,21 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await expect.element(previous).toBeEnabled();
   expect(read()?.offer?.controls.some(({ label }) => label === "Previous notes")).toBe(false);
   await previous.click();
+  await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
+  const failure = read()?.offer;
+  expect(failure).toMatchObject({ layer: "notes-previous-failed", controls: [
+    { id: expect.any(String), role: "button", label: "Return to Notes" }, { id: expect.any(String), role: "button", label: "Try again" },
+  ] });
+  expect(JSON.stringify(failure)).not.toMatch(/Private/u);
+  const earlierRetry = failure?.controls[1]?.id ?? "";
+  await pressNamed("Return to Notes");
+  expect(options.element()).toBe(original);
+  await options.click();
+  await previous.click();
+  await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
+  expect(host.alphaThinScreen?.perform(earlierRetry)).toBe("refused");
+  store.failing = false;
+  await pressNamed("Try again");
 
   const earlier = page.getByRole("button", { name: new RegExp(title, "u") });
   await expect.element(earlier).toBeVisible();

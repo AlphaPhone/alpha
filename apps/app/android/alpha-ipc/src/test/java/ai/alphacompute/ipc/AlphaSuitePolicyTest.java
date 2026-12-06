@@ -2645,7 +2645,7 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void admitsOnlyBackAndFixedTitlesForPreviousNotesAndTrash() {
+    @Test public void admitsOnlyBackRetryAndFixedTitlesForPreviousNotesAndTrash() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
         String panel = """
@@ -2657,6 +2657,20 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Previous notes", list.publicTitle());
         assertEquals("Return to Notes", list.controls().getFirst().label());
         assertNull(ThinNotesObservation.offer(wrongCarrier, panel));
+
+        String retry = """
+            ,{"role":"button","label":"Try again","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]
+            """;
+        String failed = panel.replace("notes-previous-list", "notes-previous-failed").replace("]", retry.trim());
+        var failure = ThinNotesObservation.offer(notes, failed);
+        assertNotNull(failure);
+        assertEquals("Couldn't load previous notes", failure.publicTitle());
+        assertEquals(List.of("Return to Notes", "Try again"), failure.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, failed));
+        assertNull(ThinNotesObservation.offer(notes, failed.replace("Try again", "Private recovered note")));
+        assertNull(ThinNotesObservation.offer(notes, failed.replace("Try again", "Return to Notes")));
+        assertNull(ThinNotesObservation.offer(notes, failed.replace("Try again", "Generate transcript")));
+        assertNull(ThinNotesObservation.offer(notes, failed.replace("notes-previous-failed", "notes-previous-list")));
 
         String detail = panel.replace("notes-previous-list", "notes-previous-note").replace("Return to Notes", "Back to previous notes");
         var note = ThinNotesObservation.offer(notes, detail);

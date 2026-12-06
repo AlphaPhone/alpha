@@ -10,6 +10,11 @@ request, and never changed.
 > agent kept them, those in their old Recently deleted too, without risk of
 > changing them.
 
+When Previous notes cannot load, Ask Alpha can describe the failure and
+press the visible Try again. It confirms only a matching read that returns
+to the same Previous notes list. Older notes and Recently deleted entries
+stay private. Return to Notes also works from the failed view.
+
 ### The notes from before hold the owner, whether the phone has any, whether they are showing, their reading, the notes and old deleted notes read, and the one open
 
 ```quint
