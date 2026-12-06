@@ -676,6 +676,11 @@ installation and removal controls stay with the owner. Ask Alpha can use
 Back from either uncovered page.
 Private setting values, package audit details and installation errors stay
 in native Settings.
+In native Messages, Attach opens the options on the current ordinary
+conversation. The options offer Close attachments. Alpha waits for the
+sheet to appear or for the same composer to return, with the unsent
+message intact. The options never offer an attachment send, expose
+conversation contents or bypass withholding for verification messages.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and

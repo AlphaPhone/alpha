@@ -687,7 +687,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-move-to", "Move to"],
   ])],
   ["inbox", new Map([["inbox-list", "Message list"], ["inbox-list-unreachable", "Gmail connection error"], ["inbox-message", "Message details"], ["inbox-search", "Search mail"], ["inbox-attachment", "Attachment"], ["inbox-options", "Mail options"]])],
-  ["messages", new Map([["messages-new", "New message"], ["messages-conversation", "Conversation"]])],
+  ["messages", new Map([["messages-new", "New message"], ["messages-conversation", "Conversation"], ["messages-attachments", "Attachments"]])],
   ["maps", new Map([
     ["maps-search", "Map search"],
     ["maps-credits", "Map credits"],
