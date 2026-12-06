@@ -398,7 +398,7 @@ public final class ThinNotesObservation {
             if (fileTrashCancel && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview) && (!files || !APP_ACTION.equals(profile.carrier())
-                || controls.length() != (fileSearchableReview ? 1 : 0))) return null;
+                || (fileSearchableReview ? controls.length() != 1 : controls.length() > 1))) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
@@ -691,6 +691,7 @@ public final class ThinNotesObservation {
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
+                    || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Searchable PDF".equals(label)))
                     || (fileSearchableReview && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel searchable PDF".equals(label)))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
                         || !(index == 0 && "field".equals(role) && "Name".equals(label) || index == 1 && "button".equals(role) && "Cancel".equals(label))))

@@ -1,5 +1,11 @@
 // spec/app/files/scan.md, "Story: Arrange the pages"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"
 import { cn } from "@repo/ui";
+import type { Scan } from "../../gen/app__files__scan.ts";
+
+/** The captured scanner pages, independent of generated snapshot object identity. */
+export function scanPageVersions(pages: Scan["pages"]): string {
+  return pages.map(({ image, camera, text, blank, edits, links }) => [image, camera, text, blank, edits, links].join(":")).join("/");
+}
 
 /** The scanner's dialogs: a card centred on the screen, 20px in, its parts 16px apart. */
 export const scanPanel = cn("top-1/2 bottom-auto max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_24px)] -translate-y-1/2 gap-4 rounded-panel p-5 text-md leading-details");

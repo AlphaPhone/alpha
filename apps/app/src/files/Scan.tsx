@@ -1,19 +1,22 @@
 // spec/app/files/scan.md, "Story: Arrange the pages"; spec/app/files/scan.md, "Story: Keep the scan as I work"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"; spec/app/files/scan.md, "The owner removes a page or moves it one place earlier or later"
 import { Alert, Button, Input, Dialog, DialogContent, DialogTitle, DialogTrigger, DialogClose, cn, focusRing } from "@repo/ui";
-import { Effect, type Layer } from "effect";
+import { Effect, Exit, type Layer } from "effect";
 import { ArrowDown, ArrowUp, Camera, Crop, ImagePlus, Trash2 } from "lucide-react";
-import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useMachine as useCorrection } from "../../gen/app__files__correction.react.ts";
 import { useMachine } from "../../gen/app__files__scan.react.ts";
 import { pageLimit } from "../../gen/app__files__scanDraft.ts";
 import type { Page } from "../../gen/app__files__scanDraft.ts";
-import type { Event } from "../../gen/app__files__scan.ts";
+import { canStartSearch, currentSearch, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
+import { Machine } from "../../gen/app__files__scan.effect.vibe";
+import { bindScreenPressVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { scanNoteLimit } from "./entries.vibe";
 import { ScanCorrection } from "./ScanCorrection.tsx";
-import { ScanSearchable } from "./ScanSearchable.tsx";
+import { ScanSearchable, searchableReviewLayer } from "./ScanSearchable.tsx";
 import { ScanAssets, addScanImage, editScanLine, noteContent, reviewCalendarEvent, type scan } from "./scan.vibe";
-import { scanActions, scanButton, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle } from "./scan-dialog.ts";
+import { scanActions, scanButton, scanPageVersions, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
@@ -96,6 +99,10 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
   const scanner = useRef<HTMLDivElement>(null);
+  const pageVersions = state === undefined ? "" : scanPageVersions(state.pages);
+  const searchVisit = useMemo(() => ({ pageVersions, ticket: state?.search.ticket, origin: state?.origin, images: state?.images,
+    attempt: state?.pdf.id, outcome: state?.pdf.outcome }),
+  [pageVersions, state?.search.ticket, state?.origin, state?.images, state?.pdf.id, state?.pdf.outcome]);
   if (!state?.open) return null;
   const allowed = (event: Event) => can(event, "Owner");
   const fire = (event: Event) => { if (allowed(event)) void send(event, From.owner); };
@@ -111,6 +118,44 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const canLoadDraft = allowed({ type: "askToResume" });
   const canDeleteDraft = allowed({ type: "discardDraft" });
   const searchable = allowed({ type: "startSearch" });
+  const captureSearch = (button: HTMLButtonElement) => {
+    const parent = scanner.current;
+    if (parent === null) return undefined;
+    const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
+    const ticket = state.search.ticket + 1;
+    const sameScan = (latest: Scanner) => scanner.current === parent && parent.isConnected && latest.open
+      && latest.origin === searchVisit.origin && latest.images === searchVisit.images && scanPageVersions(latest.pages) === pageVersions
+      && latest.pdf.id === searchVisit.attempt && latest.pdf.outcome === searchVisit.outcome;
+    const current = (latest: Scanner) => sameScan(latest) && latest.search.ticket === state.search.ticket
+      && canStartSearch(latest, "Owner") && button.isConnected && !button.disabled && parent.contains(button)
+      && seeScreen(button.ownerDocument)?.root === parent;
+    if (!current(read())) return undefined;
+    const arrived = (anchor: Element) => {
+      const latest = read();
+      return sameScan(latest) && currentSearch(latest, ticket) && latest.search.stage !== "SearchClosed"
+        && anchor.getAttribute("data-alpha-thin-layer") === searchableReviewLayer
+        && anchor.getAttribute("data-alpha-search-ticket") === String(ticket);
+    };
+    return { current, arrived };
+  };
+  const bindSearch = (button: HTMLButtonElement | null) => {
+    if (!button || !searchable) return;
+    const disposeVisit = bindScreenPressVisit(button, searchVisit);
+    const disposeDestination = thinScreenDestination(button, () => captureSearch(button)?.arrived, searchVisit, "read");
+    return () => { disposeVisit(); disposeDestination(); };
+  };
+  const openSearch = (button: HTMLButtonElement) => {
+    const source = captureSearch(button);
+    if (!source) {
+      reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    const result = runtime.runPromiseExit(Machine.use((machine) => machine.send({ type: "startSearch" }, From.owner, source.current)));
+    reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
+      const view = seeScreen(button.ownerDocument);
+      return view?.root !== undefined && source.arrived(view.root);
+    } : false));
+  };
   const links = state.text.links.showing
     ? runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.words(state.text.linksOf.image, state.text.linksOf.edits)))?.links ?? []
     : [];
@@ -119,8 +164,9 @@ export function Scan({ runtime }: Shown<Runtime>) {
   return (
     <>
     <Dialog open onOpenChange={(open) => { if (!open) fire({ type: "close" }); }}>
-      <DialogContent ref={scanner} data-alpha-thin-layer={scannerLayer} data-alpha-thin-describe="" aria-describedby={undefined}
-        closeLabel={selectedImage ? "Cancel scan" : "Close document"} className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
+      <DialogContent ref={scanner} data-alpha-thin-layer={scannerLayer} data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable}
+        closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={{ "data-screen-withheld": "" }}
+        className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
         <DialogTitle className={cn("shrink-0", scanTitle)}>{selectedImage ? "Scan text" : "Scan document"}</DialogTitle>
         <div role="region" aria-label="Review details" data-screen-withheld="" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
           <p className="text-sm leading-details text-muted-foreground">
@@ -244,9 +290,10 @@ export function Scan({ runtime }: Shown<Runtime>) {
           )}
         </div>
         {(canExport || busy) && (
-          <div className={scanActions} data-screen-withheld="">
-            <Button className={scanPrimary} loading={busy} onClick={() => fire({ type: "exportPdf" })}>{selectedImage ? "Save photo PDF" : "Save PDF"}</Button>
-            {searchable && <Button variant="ghost" className={scanQuiet} onClick={() => fire({ type: "startSearch" })}>Searchable PDF</Button>}
+          <div className={scanActions}>
+            <Button data-screen-withheld="" className={scanPrimary} loading={busy} onClick={() => fire({ type: "exportPdf" })}>{selectedImage ? "Save photo PDF" : "Save PDF"}</Button>
+            {searchable && <Button ref={bindSearch} data-alpha-thin-control={searchableReviewLayer} data-screen-press-receipt=""
+              variant="ghost" className={scanQuiet} onClick={(event) => openSearch(event.currentTarget)}>Searchable PDF</Button>}
           </div>
         )}
       </DialogContent>

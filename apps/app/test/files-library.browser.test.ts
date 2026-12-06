@@ -554,7 +554,7 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
+it.each(["Launcher", "standalone Files"] as const)('Opens and cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
   await page.viewport(390, 844);
   const standalone = surface === "standalone Files";
   const retained = "Private recognized scan text";
@@ -570,7 +570,8 @@ it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF rev
   if (!standalone) holdHomeRole(world);
   world.files.scanSaves = "confirmed";
   const review = textReview(world.notes.owner, "cancel-searchable-pdf", { type: "screen_press", label: "Cancel searchable PDF" });
-  world.telephony.textReview = review;
+  const start = textReview(world.notes.owner, "open-searchable-pdf", { type: "screen_press", label: "Searchable PDF" });
+  world.telephony.textReview = start;
   const { alpha } = standalone
     ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
     : await open(world, only("home", "assistant", "notice", "view:Files"));
@@ -594,14 +595,41 @@ it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF rev
     const keptPage = scanner.getByRole("img", { name: "Document page 1", exact: true }).element();
     const storageBefore = [...world.files.stored];
     const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
-    await openReview();
+    await expect.element(scanner.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const ask = async (scope: typeof scanner, words: string, proposed: typeof review) => {
+      world.telephony.textReview = proposed;
+      const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
+      await expect.element(dock).toBeVisible();
+      const open = dock.getByRole("button", { name: "Open conversation" });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(words);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Working on the scan."];
+      world.ask.nextActions = () => bindDirect(world, proposed);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    if (standalone) {
+      const opened = bridge?.read()?.offer;
+      expect(opened).toMatchObject({ layer: "files-scan-document",
+        controls: [{ role: "button", label: "Searchable PDF", id: expect.any(String) }] });
+      const id = opened?.controls[0]?.id ?? "";
+      const receipt = bridge?.perform(id);
+      await expect.poll(() => receipt === "pending" ? bridge?.status(id) : receipt).toBe("applied");
+    } else {
+      await ask(scanner, "Press Searchable PDF", start);
+      await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-searchable-pdf" })]);
+      expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: [
+        expect.objectContaining({ label: "Searchable PDF", role: "button" }),
+      ] } });
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Private|Save PDF|Resume draft|Document page/u);
+    }
     const dialog = page.getByRole("dialog", { name: "Review text", exact: true });
     const text = dialog.getByRole("textbox", { name: "Page 1 line 1", exact: true });
     await expect.element(text).toHaveValue(retained);
     await expect.element(dialog.getByRole("button", { name: /reviewed searchable PDF/u })).toBeEnabled();
     const shown = dialog.element();
     if (standalone) {
-      const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
       const offer = () => bridge?.read()?.offer;
       const initial = offer();
       expect(initial).toMatchObject({ layer: "files-scan-searchable-review", controls: [{ role: "button", label: "Cancel searchable PDF", id: expect.any(String) }] });
@@ -613,17 +641,10 @@ it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF rev
       expect(id).not.toBe("");
       const started = bridge?.perform(id);
       await expect.poll(() => started === "pending" ? bridge?.status(id) : started).toBe("applied");
-      expect(offer()).toMatchObject({ layer: "files-scan-document", controls: [] });
+      expect(offer()?.controls.map(({ label }) => label)).toEqual(["Searchable PDF"]);
     } else {
       await text.fill(changed);
-      const dock = dialog.getByRole("region", { name: "Ask Alpha", exact: true });
-      await expect.element(dock).toBeVisible();
-      await dock.getByRole("button", { name: "Open conversation" }).click();
-      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel searchable PDF");
-      world.ask.metadata = [];
-      world.ask.nextReplyChunks = ["Closing the review."];
-      world.ask.nextActions = () => bindDirect(world, review);
-      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await ask(dialog, "Press Cancel searchable PDF", review);
       await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-searchable-pdf" })]);
       const metadata = world.ask.metadata.at(-1);
       expect(metadata).toMatchObject({ screen: { view: "files", layer: "Review text", controls: [

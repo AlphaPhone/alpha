@@ -880,6 +880,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Move to is open in Files. I can see Cancel." },
         { view: "files", layer: "files-move-to", title: "Private move destination", button: "Cancel",
           reply: "In Files, I can see Cancel." },
+        { view: "files", layer: "files-scan-document", title: "Scan document", button: "Searchable PDF",
+          reply: "Scan document is open in Files. I can see Searchable PDF." },
         { view: "files", layer: "files-scan-searchable-review", title: "Review text", button: "Cancel searchable PDF",
           reply: "Review text is open in Files. I can see Cancel searchable PDF." },
         { view: "files", layer: "files-scan-searchable-review", title: "Private scan OCR text", button: "Cancel searchable PDF",

@@ -511,10 +511,12 @@ Keep text is an explicit draft edit. Save PDF starts the ordinary numbered
 save with the reviewed layer. Only a confirmed or unconfirmed write can
 then keep that layer in the draft. A refusal leaves the review available.
 
-Ask Alpha sees the scanner's public title and, in an open searchable PDF
-review before saving, the title and Cancel searchable PDF. The same owner
-handler retires the current text review. Ask Alpha confirms it when that
-review closes and the same scanner and ordered pages are shown again.
+Ask Alpha sees the scanner's public title and can press Searchable PDF
+when the owner can. The same owner handler starts the next text review.
+Ask Alpha confirms the press when that review and its Cancel searchable PDF
+button are shown over the same scanner and ordered pages. The same owner
+Cancel handler retires that review. Ask Alpha confirms it when the review
+closes and the same scanner and ordered pages are shown again.
 The page images, recognized text, draft text fields, and save controls stay
 in the owner's view.
 

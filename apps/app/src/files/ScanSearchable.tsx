@@ -11,10 +11,10 @@ import { native } from "../platform/index.vibe";
 import { From } from "../runtime/index.vibe";
 import type { Shown, Resident } from "../runtime/ui.tsx";
 import { ScanAssets, confirmSearch, searchWords, type SearchLine, type scan } from "./scan.vibe";
-import { scanActions, scanButton, scanPanel, scanPrimary, scanText, scanTitle } from "./scan-dialog.ts";
+import { scanActions, scanButton, scanPageVersions, scanPanel, scanPrimary, scanText, scanTitle } from "./scan-dialog.ts";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
-const reviewLayer = "files-scan-searchable-review";
+export const searchableReviewLayer = "files-scan-searchable-review";
 const saveProblems = {
   NoProblem: undefined,
   TooLarge: "Document too large",
@@ -23,21 +23,17 @@ const saveProblems = {
 } satisfies Record<Scan["problem"], string | undefined>;
 type ReviewProps = { readonly state: Scan; readonly scanner: RefObject<HTMLDivElement | null>; readonly layer: string };
 
-function pageVersions(pages: Scan["pages"]): string {
-  return pages.map(({ image, camera, text, blank, edits, links }) => [image, camera, text, blank, edits, links].join(":")).join("/");
-}
-
 function captureCancel(button: HTMLButtonElement, { state, scanner, layer }: ReviewProps,
   runtime: Shown<Runtime>["runtime"]) {
-  const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${reviewLayer}']`);
+  const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${searchableReviewLayer}']`);
   const parent = scanner.current;
   if (dialog === null || parent === null) return undefined;
   const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
-  const pages = pageVersions(state.pages);
+  const pages = scanPageVersions(state.pages);
   const { search, pdf } = state;
   const sameScan = (latest: Scan) => scanner.current === parent && parent.isConnected
     && parent.getAttribute("data-alpha-thin-layer") === layer && latest.open && latest.origin === state.origin
-    && latest.images === state.images && pageVersions(latest.pages) === pages
+    && latest.images === state.images && scanPageVersions(latest.pages) === pages
     && latest.pdf.id === pdf.id && latest.pdf.outcome === pdf.outcome;
   const current = (latest: Scan) => sameScan(latest) && currentSearch(latest, search.ticket)
     && latest.search.stage === search.stage && latest.search.tried === search.tried
@@ -86,7 +82,8 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent aria-label="Review searchable PDF" aria-describedby={undefined} withAskAlpha={offersCancel}
-        data-alpha-thin-layer={offersCancel ? reviewLayer : undefined} data-screen-withheld={offersCancel ? undefined : ""}
+        data-alpha-thin-layer={offersCancel ? searchableReviewLayer : undefined} data-screen-withheld={offersCancel ? undefined : ""}
+        data-alpha-search-ticket={offersCancel ? search.ticket : undefined}
         className={cn(scanPanel, "inset-x-0 w-[calc(100%_-_38px)] max-w-[35rem] shrink-0 overflow-hidden bg-background text-foreground")}>
         <div className="mt-4 flex shrink-0 items-center justify-between gap-3">
           <DialogTitle className={scanTitle}>Review text</DialogTitle>
