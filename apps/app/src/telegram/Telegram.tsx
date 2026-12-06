@@ -73,6 +73,7 @@ import {
 } from "./Stage2Sheets.tsx";
 import {
   TelegramDesk,
+  type TelegramListSearchRead,
   type TelegramMedia,
   type TelegramMediaEntry,
   type TelegramPhotos,
@@ -445,7 +446,6 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
     <Tabs value={activeValue} onValueChange={selectValue}>
       <TabsList
         aria-label="Chat filters"
-        data-alpha-thin-layer="telegram-chat-filters"
         className="-mx-4 w-[calc(100%+2rem)] touch-pan-x snap-x snap-proximity flex-nowrap gap-1.5 overflow-x-auto rounded-none bg-transparent px-3 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {PRIMARY_FILTERS.map((tab) => (
@@ -497,9 +497,17 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
   );
 }
 
-function telegramListVisit({ status, list: { state } }: TelegramShown): string | undefined {
-  return status?.auth.stage === "Authenticated" && status.user !== undefined && state.list.status === "Loaded" && state.selected.query === ""
-    ? JSON.stringify([status.user.id, status.auth.account, status.auth.credentialRev, state.selected.tab, state.selected.folderId, state.list.ticket])
+function telegramListIdentity({ status, list: { state } }: TelegramShown) {
+  return status?.auth.stage === "Authenticated" && status.user !== undefined
+    ? [status.user.id, status.auth.account, status.auth.credentialRev, state.selected.tab, state.selected.folderId] as const
+    : undefined;
+}
+
+function telegramListVisit(shown: TelegramShown): string | undefined {
+  const identity = telegramListIdentity(shown);
+  const state = shown.list.state;
+  return identity !== undefined && state.list.status === "Loaded" && state.selected.query === ""
+    ? JSON.stringify([...identity, state.list.ticket])
     : undefined;
 }
 
@@ -513,8 +521,9 @@ function telegramChatVisit({ status, conversation: { state }, proposal }: Telegr
 function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined; onSignOut: () => void; thinList?: string;
 }) {
+  const standalone = use(StandaloneView) === "Telegram";
   const bindList = useMessagingListVisit(thinList);
-  const [query, setQuery] = useState("");
+  const [{ query, revision: queryRevision }, setDraftQuery] = useState<ChatSearch>({ query: "", revision: 0 });
   const [finding, setFinding] = useState(false);
   const [editingMe, setEditingMe] = useState(false);
   const [name, setName] = useState("");
@@ -535,6 +544,64 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
     }
   }, [ownerPeer, runtime, shown.meAbout]);
   const searching = state.selected.query !== "";
+  const identity = telegramListIdentity(shown);
+  const searchOwner = identity === undefined ? undefined : JSON.stringify(identity.slice(0, 3));
+  const searchScope = standalone && identity !== undefined && shown.proposal === undefined && shown.conversation.state.chat === ""
+    && !finding && !editingMe ? JSON.stringify(identity) : undefined;
+  const searchVisit = (ticket: number, revision: number) => `${ticket}:${revision}`;
+  const searchRevision = searchScope === undefined ? undefined : searchVisit(state.list.ticket, queryRevision);
+  const readTicket = state.list.status === "Loaded" ? String(state.list.ticket) : undefined;
+  const offersSearch = searchScope !== undefined && readTicket !== undefined && query.trim() === state.selected.query;
+  const typeQuery = (next: string) => setDraftQuery((draft) => ({ query: next, revision: draft.revision + 1 }));
+  let clearRead: TelegramListSearchRead | undefined;
+  const changeSearch = (next: string, read = clearRead) => {
+    clearRead = undefined;
+    typeQuery(next);
+    run(runtime, (d) => d.search(next, read));
+  };
+  const prepareSearch = (input: HTMLInputElement, next: string) => {
+    const panel = input.closest("[data-alpha-telegram-list]");
+    if (!panel || !offersSearch || searchRevision === undefined || input.value !== query || next.length > 4_000) return undefined;
+    const expected = next.trim();
+    if (!desk.listCan({ type: "search", query: expected })) return undefined;
+    const sameList = (latest: TelegramShown) => latest.conversation.state.chat === "" && latest.proposal === undefined
+      && JSON.stringify(telegramListIdentity(latest)) === searchScope && panel.isConnected && panel.contains(input)
+      && panel.ownerDocument.visibilityState === "visible" && panel.closest("[hidden],[inert],[aria-hidden='true']") === null;
+    const current = () => {
+      const latest = desk.shown.get();
+      const active = latest.list.state;
+      return sameList(latest) && active.list.status === "Loaded" && active.list.ticket === state.list.ticket
+        && active.selected.query === state.selected.query;
+    };
+    if (!current() || panel.getAttribute("data-alpha-draft-revision") !== searchRevision) return undefined;
+    let ticket: number | undefined;
+    const read: TelegramListSearchRead = { current, started: (issued) => { ticket = issued; } };
+    const confirmed = () => {
+      const latest = desk.shown.get();
+      const active = latest.list.state;
+      const result = panel.querySelector("[data-alpha-telegram-list-read]");
+      return ticket !== undefined && sameList(latest) && active.list.ticket === ticket && active.list.status === "Loaded"
+        && active.selected.query === expected && input.value === next
+        && panel.getAttribute("data-alpha-draft-revision") === searchVisit(ticket, queryRevision + 1)
+        && (expected !== "" || latest.found === undefined) && result !== null && result.getAttribute("data-alpha-telegram-list-read") === String(ticket)
+        && (result.checkVisibility?.() ?? result.getClientRects().length > 0);
+    };
+    return { panel, read, confirmed };
+  };
+  const bindSearch = (input: HTMLInputElement | null) => input === null ? undefined : bindScreenFill(input, (next) => {
+    const pending = prepareSearch(input, next);
+    return pending && { apply: () => changeSearch(next, pending.read), confirmed: pending.confirmed, retainedField: true };
+  });
+  const bindClearSearch = (button: HTMLButtonElement | null) => {
+    if (!button) return undefined;
+    return thinScreenDestination(button, () => {
+      const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
+      const pending = input && prepareSearch(input, "");
+      if (!pending || !pending.panel.contains(button)) return undefined;
+      clearRead = pending.read;
+      return (shown) => shown === pending.panel && !button.isConnected && pending.confirmed();
+    }, JSON.stringify([searchScope, searchRevision]), "read");
+  };
   const conversation = shown.conversation.state;
   const entries = useMemo(() => chats.map((chat): ChatListEntry => {
     const saved = isSavedMessages(chat.chat, selfUserId);
@@ -584,20 +651,24 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
       )}
       className={launcherTop}
       data-alpha-telegram-list
+      data-alpha-thin-layer="telegram-chat-filters"
+      data-alpha-draft-revision={searchRevision}
     >
       <Proposal runtime={runtime} shown={shown} />
       <SearchField
+        key={standalone ? searchOwner : undefined}
+        ref={offersSearch ? bindSearch : undefined}
         aria-label="Search Telegram"
         placeholder="Search"
         value={query}
         clearLabel="Clear search"
+        clearButtonProps={offersSearch && searching ? { ref: bindClearSearch, "data-alpha-thin-control": "telegram-chat-filters", "data-consequence": "none" } : undefined}
         className="-mx-1 [&_input]:h-10"
-        onValueChange={(next) => {
-          setQuery(next);
-          run(runtime, (d) => d.search(next));
-        }}
+        data-alpha-thin-control={offersSearch ? "" : undefined}
+        data-screen-value-withheld={standalone ? "" : undefined}
+        onValueChange={changeSearch}
       />
-      <ChatFilters runtime={runtime} desk={desk} shown={shown} onClearQuery={() => setQuery("")} />
+      <ChatFilters runtime={runtime} desk={desk} shown={shown} onClearQuery={() => typeQuery("")} />
       {state.failure === "Offline" || state.failure === "Unreachable" ? (
         <Banner
           variant="destructive"
@@ -612,11 +683,12 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
           <Skeleton className="h-16 w-full rounded-lg" />
         </div>
       ) : list.chats.length === 0 && !searching ? (
-        <EmptyState title="No chats" icon={<MessageSquare />} />
+        <EmptyState title="No chats" icon={<MessageSquare />} data-alpha-telegram-list-read={readTicket} />
       ) : list.chats.length === 0 && searching && (shown.found?.messages.length ?? 0) === 0 ? (
-        <EmptyState title="No results" icon={<MessageSquare />} />
+        <EmptyState title="No results" icon={<MessageSquare />} data-alpha-telegram-list-read={readTicket} />
       ) : (
-        <ChatList aria-label="Telegram chats" dividers edgeToEdge avatarSize="large" className="-mx-4" entries={entries} onSelect={openChat} />
+        <ChatList aria-label="Telegram chats" dividers edgeToEdge avatarSize="large" className="-mx-4" entries={entries} onSelect={openChat}
+          data-alpha-telegram-list-read={readTicket} />
       )}
       {searching && (shown.found?.messages.length ?? 0) > 0 ? (
         <ul aria-label="Messages" className="-mx-4 flex flex-col divide-y divide-border/50">

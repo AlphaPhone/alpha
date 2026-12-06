@@ -299,6 +299,29 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, single.formatted("telegram-chat-filters", "Chat options")));
     }
 
+    @Test public void admitsTelegramListSearchWithItsPublicFilters() {
+        var policy = AlphaSuitePolicy.defaults();
+        var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(telegram.app(), ThinNotesObservation.ACTION);
+        String wire = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-chat-filters","revision":8,"controls":[
+             {"role":"field","label":"Search Telegram","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+             {"role":"button","label":"Clear search","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+             {"role":"tab","label":"All"},{"role":"tab","label":"Unread","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var offer = ThinNotesObservation.offer(telegram, wire);
+        assertNotNull(offer);
+        assertEquals(List.of("Search Telegram", "Clear search", "All", "Unread"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.readsTelegramListSearch(telegram, offer.layer(), "field", "Search Telegram"));
+        assertTrue(ThinNotesObservation.readsTelegramListSearch(telegram, offer.layer(), "button", "Clear search"));
+        assertFalse(ThinNotesObservation.acceptsInput(telegram, offer.layer(), "field", "Search Telegram", "first\nsecond"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, wire));
+        assertNull(ThinNotesObservation.offer(telegram, wire.replace("telegram-chat-filters", "telegram-chat-search")));
+        assertNull(ThinNotesObservation.offer(telegram, wire.replace("Unread", "Private folder")));
+        assertNull(ThinNotesObservation.offer(telegram, wire.replace("\"label\":\"Search Telegram\"", "\"label\":\"Search Telegram\",\"value\":\"private query\"")));
+        assertNull(ThinNotesObservation.offer(telegram, wire.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

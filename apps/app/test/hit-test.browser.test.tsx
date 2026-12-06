@@ -4710,9 +4710,105 @@ describe("Browser hit-test", () => {
       await lateSearch.promise;
       lateReply.resolve();
     };
-    const telegramApp = await openOver(fakeWorld(telegram), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
+    const { agent: telegramAgent } = services(telegram);
+    const filteredSearch = Promise.withResolvers<void>();
+    const filteredAnswer = Promise.withResolvers<void>();
+    const clearedList = Promise.withResolvers<void>();
+    const listSearches: string[] = [];
+    const clearFilters: string[] = [];
+    let holdClearList = false;
+    const telegramApp = await openOver(fakeWorld(telegram, { agent: async (request) => {
+      const url = new URL(request.url);
+      const query = url.searchParams.get("query") ?? "";
+      if (url.pathname === "/api/telegram/account/search" && !url.searchParams.get("chat")) {
+        listSearches.push(query);
+        if (query === title) {
+          await filteredSearch.promise;
+          const answer = await telegramAgent(request);
+          filteredAnswer.resolve();
+          return answer;
+        }
+      }
+      if (holdClearList && url.pathname === "/api/telegram/account/chats" && query === "") {
+        clearFilters.push(url.searchParams.get("filter") ?? "all");
+        await clearedList.promise;
+      }
+      return telegramAgent(request);
+    } }), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
     const contact = page.getByRole("button", { name: new RegExp(title) });
     await expect.element(contact).toBeVisible();
+    const listSearch = page.getByRole("searchbox", { name: "Search Telegram", exact: true });
+    const clearListSearch = page.getByRole("button", { name: "Clear search", exact: true });
+    await expect.element(listSearch).toBeEnabled();
+    const retainedListInput = listSearch.element();
+    const retainedList = retainedListInput.closest("[data-alpha-telegram-list]");
+    const mainOffer = thinOffer();
+    const offeredListSearch = mainOffer?.controls.find(({ label }) => label === "Search Telegram");
+    const mainTab = page.getByRole("tab", { name: "All", exact: true });
+    const otherChat = page.getByRole("button", { name: new RegExp(channelTitle) });
+    expect(mainOffer).toMatchObject({ layer: "telegram-chat-filters", controls: expect.arrayContaining([
+      { role: "field", label: "Search Telegram", id: expect.any(String) },
+      { role: "tab", label: "Unread", id: expect.any(String) },
+    ]) });
+    try {
+      const fillList = offeredListSearch?.id ?? "";
+      expect(thinBridge()?.perform(fillList, title)).toBe("pending");
+      await expect.element(listSearch).toHaveValue(title);
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => listSearches).toEqual([title]);
+      await expect.poll(() => thinBridge()?.status(fillList), { timeout: 4_000 }).toBe("applied");
+      await expect.element(contact).toBeVisible();
+      await expect.element(otherChat).not.toBeInTheDocument();
+      await expect.element(clearListSearch).toBeEnabled();
+      const filtered = thinOffer();
+      const olderClear = filtered?.controls.find(({ label }) => label === "Clear search");
+      expect(olderClear).toMatchObject({ role: "button", label: "Clear search", id: expect.any(String) });
+      expect(JSON.stringify(filtered)).not.toMatch(/Fixture confidential|701067|701073|user:82|channel:92/u);
+      await listSearch.fill("Different owner draft");
+      await listSearch.fill(title);
+      expect(thinBridge()?.perform(olderClear?.id ?? "")).toBe("refused");
+
+      const currentClear = thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+      expect(currentClear).not.toBe("");
+      holdClearList = true;
+      expect(thinBridge()?.perform(currentClear)).toBe("pending");
+      await expect.element(listSearch).toHaveValue("");
+      await expect.poll(() => clearFilters).toEqual(["all"]);
+      expect(thinBridge()?.status(currentClear)).toBe("pending");
+      await expect.element(otherChat).not.toBeInTheDocument();
+      clearedList.resolve();
+      await expect.poll(() => thinBridge()?.status(currentClear), { timeout: 4_000 }).toBe("applied");
+      await expect.element(otherChat).toBeVisible();
+      await expect.element(contact).toBeVisible();
+      await expect.element(mainTab).toHaveAttribute("aria-selected", "true");
+      await expect.element(clearListSearch).not.toBeInTheDocument();
+      expect(listSearch.element()).toBe(retainedListInput);
+      expect(listSearch.element().closest("[data-alpha-telegram-list]")).toBe(retainedList);
+    } finally {
+      holdClearList = false;
+      clearedList.resolve();
+      filteredSearch.resolve();
+    }
+    await filteredAnswer.promise;
+    await later(telegramApp.alpha, 1);
+    const afterClearingList = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    expect([afterClearingList.list.state.selected.query, afterClearingList.found, listSearches, clearFilters, tg.read, tg.sent])
+      .toEqual(["", undefined, [title], ["all"], [], []]);
+    const beforeSwitch = thinOffer()?.controls.find(({ label }) => label === "Search Telegram")?.id ?? "";
+    expect(beforeSwitch).not.toBe("");
+    const switchTelegramAccount = async (account: number) => {
+      tg.status = { ...tg.status, auth: { ...tg.status.auth, account } };
+      await telegramApp.alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, (desk) => desk.look()));
+      await expect.poll(() => telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => {
+        const latest = desk.shown.get();
+        return [latest.status?.auth.account, latest.list.state.list.status];
+      }))).toEqual([account, "Loaded"]);
+      await expect.element(contact).toBeVisible();
+    };
+    await switchTelegramAccount(701071);
+    expect(thinBridge()?.perform(beforeSwitch, "Old account draft")).toBe("refused");
+    await expect.element(listSearch).toHaveValue("");
+    await switchTelegramAccount(701067);
     const unread = page.getByRole("tab", { name: "Unread", exact: true });
     expect(JSON.stringify(thinOffer())).not.toContain(title);
     await actThin("Unread");

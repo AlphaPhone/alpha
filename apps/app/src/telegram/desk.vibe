@@ -53,6 +53,11 @@ export type TelegramMediaEntry =
   | { readonly status: "unavailable"; readonly id: string }
 export type TelegramMedia = ReadonlyMap<string, TelegramMediaEntry>
 
+export interface TelegramListSearchRead {
+  current(): boolean
+  started(ticket: number): void
+}
+
 /** The owner's Telegram account as the agent holds it, and what the Telegram screen shows of it. */
 export service TelegramDesk {
   readonly shown: Shelf<TelegramShown>
@@ -67,7 +72,7 @@ export service TelegramDesk {
   step(step: TelegramStep): void!!
   signOut(): void!!
   /** Search the chats and messages for what the owner typed, once typing pauses. */
-  search(text: string): void!!
+  search(text: string, read?: TelegramListSearchRead): void!!
   /** Search messages inside one open chat via the existing `/api/telegram/account/search?chat=...` route. */
   searchChat(chat: string, text: string): void!!
   /** Clears in-chat search results and cancels any pending debounced in-chat search. */
@@ -595,16 +600,27 @@ const made = effect {
       if (current()) try show({ chatFound, chatSearching: false })
     },
     // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
-    effect search(text) {
+    effect search(text, read) {
+      if (read?.current() === false) return
       typed += 1
       const mine = typed
       const query = text.trim()
       const wait = telegramSearchWait(query)
       if (wait > 0) try time.until((try time.now()) + wait)
-      if (!telegramSearchGoesOut(mine, typed)) return
+      if (!telegramSearchGoesOut(mine, typed) || read?.current() === false) return
       const searching = { type: "search", query } as const
+      const visible = shown.get().list.state
+      const enabled = ChatListMachine.enabled(visible, searching)
+      if (read !== undefined) {
+        const actual = (try lists.view()).state
+        if (!enabled || actual.list.status !== "Loaded" || actual.list.ticket !== visible.list.ticket
+          || actual.credentialRev !== visible.credentialRev || !read.current()) return
+        const issued = ChatListMachine.search(actual, query).out.find((request) => request.tag === "ReadChats")
+        if (issued === undefined) return
+        read.started(issued.ticket)
+      }
       const listed = effect {
-        if (ChatListMachine.enabled(shown.get().list.state, searching)) try lists.send(searching)
+        if (enabled) try lists.send(searching)
         try show({})
       }
       const matched = effect {

@@ -76,6 +76,12 @@ or a filter or folder chosen, shows the chats at once: a search waits the
 whole typing pause when something is typed, and not at all when it is
 cleared.
 
+On the standalone linked chat list, Ask Alpha can fill Search Telegram
+or press Clear search alongside the public filters. Telegram confirms the
+field and accepted chat-list read in that same account and filter. Clearing
+restores the unfiltered result for that filter and retires older matches.
+The screen offer carries no account, query or results.
+
 In a settled authenticated chat in standalone Telegram, Ask Alpha can
 open Chat options, press Search in chat, fill that field, press Clear chat
 search, or press Close chat search. The query uses the open chat's existing
