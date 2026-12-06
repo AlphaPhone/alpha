@@ -6317,7 +6317,8 @@ describe("Browser hit-test", () => {
     expect(slack.slack.posted).toEqual([]);
   }, 30_000);
 
-  it('Works only the public Wallet tabs and withholds a real transfer sheet (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/wallet/transfer.md, "Story: Send")', async () => {
+  // spec/app/wallet/transfer.md, "Story: Send"
+  it('Works the public Wallet tabs (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.wallet.custody = "ready";
