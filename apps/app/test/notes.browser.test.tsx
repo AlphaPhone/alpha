@@ -1030,7 +1030,8 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     delete world.notes.interactGate;
     itemGate.resolve();
   }
-  const expectedRows = (Array.isArray(itemsBeforeEdit) ? itemsBeforeEdit : []).map((row, index) => index === 1 ? { ...row, t: duplicateText } : row);
+  const expectedRows = (Array.isArray(itemsBeforeEdit) ? itemsBeforeEdit : []).map((row, index) =>
+    index === 1 && typeof row === "object" && row !== null ? { ...row, t: duplicateText } : row);
   await expect.poll(() => savedChecklist()?.format?.data.items).toEqual(expectedRows);
   expect(world.notes.revision).toBe(revision + 5);
   await expect.element(format).toBeEnabled();
