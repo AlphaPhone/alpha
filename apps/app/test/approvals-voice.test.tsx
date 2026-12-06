@@ -260,10 +260,9 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => speak(world, "What's next on my calendar?"));
     await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
-    expect(review.receipts).toEqual([expect.objectContaining({
-      outcome: "applied", operationId: "voice-next",
-      result: expect.objectContaining({ kind: "calendar_read_next", event: { title: "Dentist", start: new Date(soon).toISOString(), end: new Date(soon + 1_800_000).toISOString(), allDay: false, timing: "upcoming", timeZone: expect.any(String) } }),
-    })]);
+    const timeZone: unknown = expect.any(String);
+    const result: unknown = expect.objectContaining({ kind: "calendar_read_next", event: { title: "Dentist", start: new Date(soon).toISOString(), end: new Date(soon + 1_800_000).toISOString(), allDay: false, timing: "upcoming", timeZone } });
+    expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "voice-next", result })]);
     expect(world.calendar.reviewed).toEqual([]);
     expect(world.voice.spoken.some((said) => said.text.includes("The reviewed read answered the original request."))).toBe(true);
   });
