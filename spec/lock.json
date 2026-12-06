@@ -4292,12 +4292,12 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "9104cd9e3ea6",
+        "3c7e089ebeb1",
         "0a3ce493d470",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "f11511e2aa4d",
+        "db3bbe97056f",
         "431690944116",
         "8cbb47cb23e8"
       ],
@@ -21435,7 +21435,7 @@
     },
     "spec/app/shell/gestures.md": {
       "@document": [
-        "841a722915d4"
+        "79c072a8b2fb"
       ],
       "## Story: Swipe the way the phone expects": [
         "6030818231d4"
