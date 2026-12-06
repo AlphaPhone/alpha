@@ -33,6 +33,11 @@ Repeat choice. Calendar confirms the choice only when the same draft shows
 and keeps it. The choice changes the draft, which the owner can leave and
 resume without scheduling an event or opening Android Calendar.
 
+Ask Alpha can choose This phone's calendar from an ordinary new event
+draft while the phone calendar is already available and allowed. Calendar
+keeps that destination in the same draft without asking for access or
+saving an event.
+
 The owner can open an existing event and use Ask Alpha to enter its
 ordinary local editor. Fields the form can change carry their fixed
 labels. Back returns to the same event and keeps any draft as Calendar

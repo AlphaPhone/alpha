@@ -574,6 +574,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "New event is open in Calendar. I can see Back to calendar." },
         { view: "calendar", layer: "calendar-new-event", title: "Private draft title", button: "Back to calendar",
           reply: "In Calendar, I can see Back to calendar." },
+        { view: "calendar", layer: "calendar-new-event", title: "New event", toggle: "This phone's calendar",
+          reply: "New event is open in Calendar. I can see This phone's calendar." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Voicemail playback", button: "Pause",
           reply: "Voicemail playback is open in Phone. I can see Pause." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Private caller fixture", button: "Play",
@@ -743,7 +745,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];
-      for (const [index, { view, layer, title, button, field, reply, question }] of visibleScreens.entries()) {
+      for (const [index, { view, layer, title, button, field, toggle, reply, question }] of visibleScreens.entries()) {
         const revision = index + 3;
         const answer = await agentStream(agent, `/api/conversations/${panels.id}/messages/stream`, {
           text: question ?? visibleQuestion,
@@ -752,6 +754,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             screen: { view, layer, revision, controls: [
               ...(button === undefined ? [] : [{ role: "button" as const, label: button }]),
               ...(field === undefined ? [] : [{ role: "field" as const, label: field }]),
+              ...(toggle === undefined ? [] : [{ role: "toggle" as const, label: toggle }]),
             ],
               text: title, truncated: false },
           }, { optionalFields: true }),

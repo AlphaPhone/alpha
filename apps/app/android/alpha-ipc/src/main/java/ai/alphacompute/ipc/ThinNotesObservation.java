@@ -308,7 +308,7 @@ public final class ThinNotesObservation {
                 if (browserLibrary && !("tab".equals(role) && ("Bookmarks".equals(label) || "History".equals(label)))
                     && !("button".equals(role) && ("Back to page".equals(label) || "Retry".equals(label)))) return null;
                 if (calendarNewEvent && switch (label) {
-                    case "Once", "Daily", "Weekdays", "Weekly" -> !"toggle".equals(role);
+                    case "Once", "Daily", "Weekdays", "Weekly", "This phone's calendar" -> !"toggle".equals(role);
                     default -> false;
                 }) return null;
                 if (remindersOverview && (("Search reminders".equals(label) && !"field".equals(role))
@@ -365,6 +365,7 @@ public final class ThinNotesObservation {
                         && !("button".equals(role) && ("Clear".equals(label) || "Close add city".equals(label)))))
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || (mapsSearch && "Clear search".equals(label) && id == null)
+                    || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
