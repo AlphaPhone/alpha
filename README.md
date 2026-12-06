@@ -174,6 +174,12 @@ checks for ARM64 and x86-64.
 The `943395b3a2` Launcher with `--view-tasks` also passed those checks, with
 the per-view activity aliases present in the APK manifest. Its SHA-256 is
 `7f13dc4c64b8547a4f23ad54648f7a5708b614d3ec344ed59da8028fd650e5cc`.
+On the dedicated Android 35 lab device, the lab-signed copy ran as the
+elected Home. Tapping Clock on its Home grid opened `views.Clock` in a
+separate foreground Android task and showed World Clock. Returning Home
+restored the original Launcher task. Android 35 enforces the Launcher’s
+portrait activity declaration, so the quiet side-by-side Home editing
+journey is exercised separately in the browser.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
