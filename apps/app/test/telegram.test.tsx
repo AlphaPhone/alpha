@@ -4,14 +4,17 @@ import { Effect } from "effect";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { mounts } from "../src/areas.ts";
 import { screenShown } from "../src/assistant/screen-control.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
+import { mountsFor } from "../src/surface.ts";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, openOver, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -1073,5 +1076,22 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(document.querySelector('[data-telegram-inline-keyboard="401"]')).toBeNull();
     expect(world.telegram.botCommandReads).not.toContain("user:777000");
     expect(world.telegram.mediaReads.some((key) => key.startsWith("user:777000:"))).toBe(false);
+  });
+
+  it("exits the loading spinner with a retry state when the agent is unreachable and hides the dead root back button in standalone mode", async () => {
+    const world = { ...scene(), phone: true };
+    world.telegram.unreachable = true;
+    const surface = { mode: "app", view: "Telegram" } as const;
+    await openOver(fakeWorld(world), mountsFor(surface, mounts), { surface, world });
+    await vi.waitFor(() => expect(shownText()).toContain("Telegram unreachable"));
+    expect(document.querySelector('[aria-label="Loading Telegram"]')).toBeNull();
+    expect(button("Try again")).toBeDefined();
+    expect(button(/^Back/)).toBeUndefined();
+
+    world.telegram.unreachable = false;
+    await press("Try again");
+    await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
+    expect(shownText()).not.toContain("Telegram unreachable");
+    expect(button(/^Back/)).toBeUndefined();
   });
 });

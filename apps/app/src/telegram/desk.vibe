@@ -23,6 +23,8 @@ export interface TelegramShown {
   readonly status: Status | undefined
   /** Whether the agent answered that it has no Telegram account routes, as an agent without eliza's Telegram module does. */
   readonly absent: boolean
+  /** Whether the last status check failed because the resident agent could not be reached. */
+  readonly unreachable: boolean
   readonly asking: boolean
   readonly list: ChatListView
   readonly conversation: ConversationView
@@ -488,7 +490,7 @@ const made = effect {
   const lists: ChatListScreen = try chatListScreen(client)
   const chats: ConversationScreen = try conversationScreen(client)
   const shown = createShelf<TelegramShown>({
-    status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
+    status: undefined, absent: false, unreachable: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
     profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [],
   })
   const photos = createShelf<TelegramPhotos>(new Map())
@@ -548,6 +550,7 @@ const made = effect {
     try show({
       status,
       absent: false,
+      unreachable: false,
       ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
       proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending,
     })
@@ -570,9 +573,12 @@ const made = effect {
   effect function look(): void!! {
     const generation = photoGeneration
     const status = client.status() catch effect (failure) => {
-      if (generation === photoGeneration && failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
+      if (generation !== photoGeneration) return undefined
+      if (failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
         if (setPhotoAccount("")) typed += 1
-        try show({ status: undefined, absent: true, found: undefined, person: undefined, openedFrom: undefined })
+        try show({ status: undefined, absent: true, unreachable: false, found: undefined, person: undefined, openedFrom: undefined })
+      } else {
+        try show({ unreachable: true })
       }
       return undefined
     }

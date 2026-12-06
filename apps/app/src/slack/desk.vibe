@@ -41,6 +41,8 @@ export type SlackCommandFeedback =
 export interface SlackShown {
   readonly screen: SlackScreen
   readonly signIn: "available" | "unconfigured" | "unknown"
+  /** Whether the last workspace lookup failed because the resident agent could not be reached. */
+  readonly unreachable: boolean
   readonly accounts: readonly SlackAccountView[]
   readonly joining: boolean
   readonly trouble: string | undefined
@@ -70,7 +72,7 @@ const emptyWorkspace: Partial<SlackShown> = {
 }
 
 const nothingShown: SlackShown = {
-  screen: slackScreenInitial, signIn: "unknown", accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
+  screen: slackScreenInitial, signIn: "unknown", unreachable: false, accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
   open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], commands: [], commandSending: false, commandFeedback: undefined, directory: {}, told: undefined, unreadIn: {},
   card: { connected: false, unread: 0, mentions: 0, rows: [], current: false },
 }
@@ -400,7 +402,10 @@ type SyncedAccounts = { readonly accounts: readonly SlackAccountView[]; readonly
 
 effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined)!! {
   const listed = ctx.client.accounts() catch () => undefined
-  if (listed === undefined) return undefined
+  if (listed === undefined) {
+    try ctx.show({ unreachable: true })
+    return undefined
+  }
   const before = ctx.shown.get().accounts
   const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
   const directory = Object.fromEntries(Object.entries(ctx.shown.get().directory).filter(([id]) => listedId(id)))
@@ -417,7 +422,7 @@ effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined
     const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: ctx.workspaces.of(fallback.accountId) }
     if (slackScreenEnabled(ctx.shown.get().screen, choose)) effects.push(...(try ctx.sent(choose)))
   }
-  try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory })
+  try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory, unreachable: false })
   return { accounts: listed.accounts, effects }
 }
 
