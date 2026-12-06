@@ -305,11 +305,22 @@ For a new release administrator session, use `gcloud auth application-default lo
 Terraform reads the administrator's email for Compute quota
 requests. A quota-project override on Google's identity endpoint can leave that
 contact empty and cause Google to reject the increase. Runtime authentication uses
-GitHub OIDC. The existing five secrets in the
-protected GitHub `release` environment supply both enrolled identities. They stay out of
-Terraform, service-account JSON files, VM metadata, and the host images.
-Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
-`main` commit to verify the public fingerprints.
+GitHub OIDC. The protected GitHub `release` environment holds the existing five
+launcher and OS secrets and three secrets for the APKs inside Android system modules.
+The Pixel dispatch forwards all eight names to the compute workflow and the pinned
+signer reads them in the release environment. A normal release needs no key setup.
+
+For module-key recovery only, the release administrator uses the generation-pinned,
+GCP KMS-wrapped backup and read-only verification procedure in the
+[module key handoff](https://github.com/AlphaPhone/alpha/issues/661#issuecomment-7458547170).
+`ALPHA_OS_MODULE_KEYS_PART1_B64` and `ALPHA_OS_MODULE_KEYS_PART2_B64` hold
+separately base64-encoded byte chunks of one gzip-compressed tar archive. It contains
+exactly one encrypted PKCS#8 DER file named `<role>.pk8.enc` for each of the 14
+additional module APK certificates. The independent `ALPHA_OS_MODULE_KEYS_PASSPHRASE`
+opens them in memory on the signer. Keep all private material out of logs, Terraform,
+service-account files, VM metadata and host images. Run the [custody proof](../.github/workflows/release-custody-proof.yml)
+on the reviewed main commit after recovery. Its receipt must show 26 matching key pairs
+with distinct public keys. It exposes only public fingerprints.
 
 1. Apply the release [Terraform module](../infra/pixel-release/main.tf) from either
    computer using the existing private, versioned bucket `alpha-aosp-lab-20261024-pixel-tfstate`.
@@ -343,7 +354,29 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    previous `vendor/alphaphone` stage. Keep personal home directories, SSH keys, Git
    credentials and other project data out of this disk. The source lock checks the required
    Soong patch. Build and review the host OTA tools from the admitted source, then record
-   the archive's SHA-256 independently. It must unpack `bin/sign_target_files_apks`,
+   the archive's SHA-256 independently. Build the host tools in a disposable second copy of the
+   admitted AOSP checkout. Apply [the verified-boot image staging patch](../infra/pixel-release/image/vbmeta-regular-images.patch)
+   in `build/make`. For the current tools, rebuild `add_img_to_target_files`, `build_image`,
+   `merge_target_files`, `ota_from_target_files` and `sign_target_files_apks` with Soong.
+   Each embeds the patched Python module. Replace those five binaries and the loose
+   `releasetools/verity_utils.py` in a copy of the previous archive. Verify the complete
+   member list, permissions and uncompressed hashes against the operator receipt. The other
+   484 entries retain their previous contents. Authorized operators can fetch the rebuild
+   commands, archive coordinates and per-file hashes on either computer by running
+
+   ```bash
+   gcloud storage cp 'gs://alpha-aosp-lab-20261024-pixel-tfstate/handoff/otatools/618c6cf0cc31d7bbf6b0fa530583474b39e8439a1a14fe756152243b3aea24dc/operator-11d4e6c45f6803251d1fdf77b1cc8ecfe57fd549dd7f8f6c5ed66b377655c92f.zip#1796567549170915' pixel-host-tools-operator.zip
+   printf '%s  pixel-host-tools-operator.zip\n' '11d4e6c45f6803251d1fdf77b1cc8ecfe57fd549dd7f8f6c5ed66b377655c92f' | sha256sum -c -
+   unzip -p pixel-host-tools-operator.zip operator.json
+   ```
+
+   Keep the device checkout on the input snapshot at its admitted revision.
+   The patch stages regular partition images for Android's
+   verified-boot digest calculation. It preserves the precedence of `IMAGES` over `RADIO` and
+   `PREBUILT_IMAGES`, and allows the signing job to keep its temporary filesystems mounted with
+   `nosymfollow`. Check the digest against `META/vbmeta_digest.txt` in the original target files
+   and run the complete signing and packaging rehearsal with disposable keys before enrolling
+   the rebuilt archive. It must unpack `bin/sign_target_files_apks`,
    `bin/ota_from_target_files` and `bin/img_from_target_files` with their supporting tools.
    Recover `.repo/manifest.xml` and `.repo/local_manifests/alpha-pins.xml` from the
    admitted source archive or a read-only clone of the retained builder's source tree.
@@ -438,7 +471,7 @@ operator's Google account and the reviewed bake subnet, run:
 bash infra/pixel-release/image/bake.sh bake-signer "$SIGNER_COMMIT"
 ```
 
-The command creates a fresh `alpha-owner-signer-bake-*` worker and disks outside the compiler identity’s permissions. It uses the pinned Ubuntu image and R3 snapshot,
+The command creates a fresh `alpha-owner-signer-bake-*` worker and disks outside the compiler identity’s permissions. It uses the Ubuntu image and source snapshot pinned in the signer revision,
 installs the signer checkout offline, and checks the resulting GCE image's
 `sourceDiskId` against the owner worker. Keep the reported image ID and link with
 the operator's bake log and reviewed Terraform plan. In the main-only GitHub
@@ -750,10 +783,16 @@ package versions, package digests and platform certificate digest. Record
 them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
 they are reviewed. Record development Cuttlefish boots as smoke evidence.
 
-On the controlled signing host, review the [signing request schema](https://github.com/elizaOS/eliza/blob/af3d34f32c38ebdfe8caec62b6f9e2b1ff39f644/packages/os/src/image/signing.vibe#L125-L139).
+On the controlled signing host, review the [signing request schema](https://github.com/elizaOS/eliza/blob/1db50f5b7e908cbab56dae6740683da3c346eab2/packages/os/src/image/signing.vibe#L125-L140).
 Alpha supplies its descriptor, product, channel and key manifest. Bind the
 admitted source, exact target-files hash, executable releasetools, APK signer
-map and APEX container/payload maps. Verify the retained release-tools archive
+map and APEX container/payload maps.
+
+The signer reads the trusted source-certificate fingerprints for APKs from Alpha’s
+key manifest. Its checks cover APKs in the target files and APKs inside re-signed
+Android system modules. Keep those fingerprints with the reviewed signer revision.
+
+Verify the retained release-tools archive
 digest before using the tools. Run `pnpm --filter @repo/app aosp sign --request FILE --dry-run`, then
 run the same command without `--dry-run` after the reviewed inputs pass.
 Keep the signed target-files, OTA archive, AVB public metadata and

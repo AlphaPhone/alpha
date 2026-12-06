@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-10-27",
+  "reviewedAt": "2026-12-06",
   "description": "Alpha's key list for the offline release key ceremony (`pnpm aosp keys generate`, which reads it unless given another): the APK and module certificates, APEX container and payload keys, the OTA package key releasekey and the AVB key the Pixel 10a image signing uses, plus the one Alpha application key. Names and parameters only, never key material. The ceremony's public fingerprints are recorded in apps/app/aosp/signing/public, the release descriptor (aosp/pixel10a-release.json) and the update channel (aosp/pixel10a-ota-channel.json).",
   "references": [
     "https://source.android.com/docs/core/ota/sign_builds",
@@ -13,7 +13,13 @@
       "bits": 4096,
       "consumer": "APKs signed with testkey/releasekey; OTA package signature and otacerts.zip",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "build/make/target/product/security/testkey",
+          "certificateSha256": "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc"
+        }
+      ]
     },
     {
       "name": "platform",
@@ -21,7 +27,13 @@
       "bits": 4096,
       "consumer": "Framework and platform-certificate apps",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "build/make/target/product/security/platform",
+          "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8"
+        }
+      ]
     },
     {
       "name": "shared",
@@ -30,7 +42,13 @@
       "certificateSha256": "a4b031a35fe1a9d79a2ca24efbf43145a06ff0715ddfe4b622239193def30482",
       "consumer": "Shared-UID home/contacts apps",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "build/make/target/product/security/shared",
+          "certificateSha256": "28bbfe4a7b97e74681dc55c2fbb6ccb8d6c74963733f6af6ae74d8c3a6e879fd"
+        }
+      ]
     },
     {
       "name": "media",
@@ -39,7 +57,13 @@
       "certificateSha256": "7808038475ff38f0969040ebe9deb30d7cf96fca91795272a623d76a331c0529",
       "consumer": "Media/download provider apps",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "build/make/target/product/security/media",
+          "certificateSha256": "465983f7791f2abeb43ea2cbdc7f21a8260b72bc08a55c839fc1a43bc741a81e"
+        }
+      ]
     },
     {
       "name": "networkstack",
@@ -48,7 +72,13 @@
       "certificateSha256": "6fba8451b8c342208a538c2b3a77f5361e1567901473f94f865456ce3640542a",
       "consumer": "NetworkStack module",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "build/make/target/product/security/networkstack",
+          "certificateSha256": "e1dbadce60dc080d15b58a014b0dcf9400e24de23fa00b287a5a982bfebda2ee"
+        }
+      ]
     },
     {
       "name": "sdk_sandbox",
@@ -57,7 +87,13 @@
       "certificateSha256": "faffa391d0fbbddcac89b7edcef74b8d63904cfc67f2075c41a6b29f5ddeee3d",
       "consumer": "SDK sandbox",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "build/make/target/product/security/sdk_sandbox",
+          "certificateSha256": "abf21f9e2af1d881cc673fddcefa6ed9c269a437bd64b279cf45844cfd589126"
+        }
+      ]
     },
     {
       "name": "bluetooth",
@@ -66,7 +102,14 @@
       "certificateSha256": "afa35217a7a6eece7c65887d72f5c0d58fdd5e44f015540ad963d4c7a847f292",
       "consumer": "Bluetooth module",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Bluetooth/android/app/certs/com.android.bluetooth",
+          "apk": "Bluetooth.apk",
+          "certificateSha256": "a6ccc500ff0e7421200eb66a7fe174ef1b00e52ca91727070cbedf061ff76c35"
+        }
+      ]
     },
     {
       "name": "nfc",
@@ -75,7 +118,13 @@
       "certificateSha256": "f0631050e868474c266ed226aeb970ecd7f875df1770464ca601f077b30985e9",
       "consumer": "NFC (only for devices with NFC)",
       "storage": "offline-encrypted",
-      "rotatable": false
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "build/make/target/product/security/nfc",
+          "certificateSha256": "fae9122a8721d6e2a196d2224dffcf773c9127e2bb956cbddb40b009192ffdfd"
+        }
+      ]
     },
     {
       "name": "apex",
@@ -110,6 +159,230 @@
       "consumer": "Alpha Phone launcher release and Sense listener APKs share this one certificate; apps/app/aosp/signing/release-signer.json signerSha256",
       "storage": "offline-encrypted",
       "rotatable": false
+    },
+    {
+      "name": "adservices_api",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "10a68628c78dd48a56f518334a52ba263d128285f34e870f6e897d622eefea94",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/AdServices/adservices/apk/com.android.adservices.api",
+          "apk": "AdServicesApk.apk",
+          "certificateSha256": "ccc51124be4ab8f81bca7d32f6b3eb1ae04770e5ddfcc73a0108e1f94ec9f5f2"
+        }
+      ]
+    },
+    {
+      "name": "appsearch",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "5020c5bb7866c224a7a06407970783321fc1caf12536b21536aad04e471e3d57",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/AppSearch/apk/com.android.appsearch.apk",
+          "apk": "com.android.appsearch.apk.apk",
+          "certificateSha256": "16c54228c4aaaec6e57d1699ed4a4b91928b910e2c4d50fdfbdd54fedb07ad3e"
+        }
+      ]
+    },
+    {
+      "name": "connectivity_resources",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "bce9b44993abedb2a8d7c2c1b8700870c7fa510bead887c0e545279c222e73cf",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Connectivity/service/ServiceConnectivityResources/resources-certs/com.android.connectivity.resources",
+          "apk": "ServiceConnectivityResources.apk",
+          "certificateSha256": "c97c5176edc415d188eb1f33246e956920f399857ec9112a7c1e9dd9c0793637"
+        }
+      ]
+    },
+    {
+      "name": "federatedcompute",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "3b688c996dc092f42b175b9ab82fc94b4f101dfb30dcbc19bcf72ce60f31296c",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/OnDevicePersonalization/federatedcompute/apk/com.android.federatedcompute",
+          "apk": "FederatedCompute.apk",
+          "certificateSha256": "4e2c281c185bd3849b3c13976edaa82aa7d0990a891cac907ef6ac197af30ddc"
+        }
+      ]
+    },
+    {
+      "name": "healthconnect_backuprestore",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "210560f83fbf01cb58688c53cf6a46adad05317168f7f130de94573aaac9f2ab",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/HealthFitness/backuprestore/com.android.health.connect.backuprestore",
+          "apk": "HealthConnectBackupRestore.apk",
+          "certificateSha256": "228835d76d34c0e7364f8f16b24d8892f92456c0b03d9ad57bb63878939abfb3"
+        }
+      ]
+    },
+    {
+      "name": "healthconnect_controller",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "de9933f0840ba1ca77f64480638cfc31591c3c21a3372268b1b4fce3d6e3e825",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/HealthFitness/apk/com.android.healthconnect.controller",
+          "apk": "HealthConnectController.apk",
+          "certificateSha256": "f44c79af2f4ee6c96e340e31e6124ad045fa984e0fd79927e125ac06392dd31d"
+        }
+      ]
+    },
+    {
+      "name": "hotspot2_osulogin",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "5fcb99fd98e6ee2b19bac77d3b14ad599dd0359914ec6a2bc967d5fa66c20f17",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Wifi/OsuLogin/certs/com.android.hotspot2.osulogin",
+          "apk": "OsuLogin.apk",
+          "certificateSha256": "936ef217719fcd1c387ae1f67addfdc53119c6097faec6867bfcbec14a2578de"
+        }
+      ]
+    },
+    {
+      "name": "safetycenter_resources",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "8199e95cc072520697651d5b2b95c7cd4d14e7872d79a729a2b4a0b7189a6f34",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Permission/SafetyCenter/Resources/com.android.safetycenter.resources",
+          "apk": "SafetyCenterResources.apk",
+          "certificateSha256": "366f75e331af7cd858d44815dfc1e4f403b68093b7592ed71fd682b9f3af4cf7"
+        }
+      ]
+    },
+    {
+      "name": "telecom_resources",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "03deb4057c02ce4b6a091707bbec26580f2c9072a48997a2b4ae1f72e8b1601d",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Telephony/apex/com.android.telecom.resources",
+          "apk": "TelecomServiceResources.apk",
+          "certificateSha256": "a286c79fa60febfe2faed31fe7715d639094eb36a5147588c094075a7a6ab870"
+        }
+      ]
+    },
+    {
+      "name": "telecom_ui",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "8325a7888adac9acf38c5825184b25d9d0224530045a19d5e3eb713c7f6165ce",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Telephony/apex/com.android.telecomui",
+          "apk": "TelecomUi.apk",
+          "certificateSha256": "51b89ff062be048f656cef62a76706fb4f759e968480b522e8c6f0c2065fdf98"
+        }
+      ]
+    },
+    {
+      "name": "uwb_resources",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "433d81c02860452eb4f6bfdfd0b735161325a2f7e4610afa4103ba98c443bbbf",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Uwb/service/ServiceUwbResources/resources-certs/com.android.uwb.resources",
+          "apk": "ServiceUwbResources.apk",
+          "certificateSha256": "43ddcf4e8ad93c5b86dfa6911097f22767a3859af9696abfefc0e1fe275b8ad7"
+        }
+      ]
+    },
+    {
+      "name": "webapp",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "587b31ffd918e06a19b48f4fe474d4ff80cfe2f009a9d1b684e770e8658443c6",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/WebApp/apex/com.android.webapp",
+          "apk": "WebAppService.apk",
+          "certificateSha256": "611ad5b85fff206cb284d1cc6302f3f6339c39a1bf606a0e70ae921330939b1d"
+        }
+      ]
+    },
+    {
+      "name": "wifi_dialog",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "924c7ea5b4b42eeaf25ebc69e85571ece6c0cb3617f45660051577f99cc3ee00",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Wifi/WifiDialog/certs/com.android.wifi.dialog",
+          "apk": "WifiDialog.apk",
+          "certificateSha256": "dc79bd290055f3d9add62f33a37e42fedfdc2ab10828d3a4d56d638ecebddfce"
+        }
+      ]
+    },
+    {
+      "name": "wifi_resources",
+      "kind": "x509-pk8",
+      "bits": 4096,
+      "certificateSha256": "6ff633bffded80d4aaccb53ec27db37fb020a698b5ddf3550678eaac4481c89e",
+      "consumer": "Android system module APK",
+      "storage": "offline-encrypted",
+      "rotatable": false,
+      "apkSources": [
+        {
+          "source": "packages/modules/Wifi/service/ServiceWifiResources/resources-certs/com.android.wifi.resources",
+          "apk": "ServiceWifiResources.apk",
+          "certificateSha256": "6ef8a09a1c719adcc9be004ee627a4b37cc7955f2f6e64e6b07d068f7798d384"
+        }
+      ]
     }
   ]
 }
