@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.app.DirectAction
@@ -18,18 +20,25 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import java.util.function.Consumer
 import kotlinx.coroutines.launch
 
 class NotesActivity : ComponentActivity() {
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaNotesDatabase
     private lateinit var store: NotesStore
     private lateinit var screenActions: NotesScreenActions<VoiceInteractor>
     private var topResumed = false
+    private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +46,7 @@ class NotesActivity : ComponentActivity() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "notes")
         database = AlphaNotesDatabase(applicationContext)
         store = NotesStore(
             transport = transport,
@@ -48,6 +58,13 @@ class NotesActivity : ComponentActivity() {
         setContent {
             AlphaAppTheme {
                 val uiState = store.uiState.collectAsState().value
+                val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
 
                 BackHandler(enabled = uiState.editingNoteId != null) {
                     store.closeEditor()
@@ -90,6 +107,18 @@ class NotesActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        contextPublisher.connect()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
@@ -101,11 +130,13 @@ class NotesActivity : ComponentActivity() {
     override fun onStop() {
         topResumed = false
         screenActions.invalidate()
+        contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
+        contextPublisher.close()
         database.close()
         super.onDestroy()
     }
@@ -170,6 +201,10 @@ class NotesActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            NotesAgentOpenHandler.apply(store, verified)
+            return
+        }
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
             val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()

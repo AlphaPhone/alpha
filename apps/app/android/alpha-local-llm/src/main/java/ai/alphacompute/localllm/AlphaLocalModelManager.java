@@ -650,6 +650,42 @@ public final class AlphaLocalModelManager {
             .put("activeModelId", activeModelId());
     }
 
+    /** Returns total usable device RAM in MiB reported by the metrics provider. */
+    public long totalRamMb() {
+        try {
+            return Math.max(0L, metricsProvider.totalRamMb());
+        } catch (RuntimeException unavailable) {
+            return 0L;
+        }
+    }
+
+    /** Returns available storage in MiB on the model storage filesystem. */
+    public long freeDiskMb() {
+        try {
+            return Math.max(0L, metricsProvider.freeDiskMb());
+        } catch (RuntimeException unavailable) {
+            return 0L;
+        }
+    }
+
+    /** Returns currently available device RAM in MiB, or -1 when unknown. */
+    public long availableRamMb() {
+        try {
+            return metricsProvider.availableRamMb();
+        } catch (RuntimeException unavailable) {
+            return -1L;
+        }
+    }
+
+    /** Reports whether Android currently signals a low-memory condition. */
+    public boolean isLowMemory() {
+        try {
+            return metricsProvider.isLowMemory();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     /** Returns the reason string for the most recent memory-pressure or workload eviction, or null. */
     public String lastEvictionReason() {
         return lastEvictionReason;

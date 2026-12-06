@@ -17,6 +17,7 @@ import org.json.JSONObject;
 public final class AlphaSuitePolicy {
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
+    private static final String NOTIFICATIONS_PATH = "/api/notifications";
     private static final byte[] CONTROL_RESUME_BODY = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
@@ -139,12 +140,19 @@ public final class AlphaSuitePolicy {
     public boolean isAgentUnaryRequestAllowed(
         String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
     ) {
-        if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalizePath(path))) {
+        String normalized = normalizePath(path);
+        if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalized)) {
             return isKnownPackage(packageName)
                 && "POST".equals(method)
                 && CONTROL_LEASE_PATH.equals(path)
                 && !hasBodyDescriptor
                 && Arrays.equals(CONTROL_RESUME_BODY, inlineBody);
+        }
+        if (OVERLAY_PACKAGE.equals(packageName) && NOTIFICATIONS_PATH.equals(normalized)) {
+            return isKnownPackage(packageName)
+                && "GET".equals(method)
+                && !hasBodyDescriptor
+                && (inlineBody == null || inlineBody.length == 0);
         }
         return isAgentRouteAllowed(packageName, path);
     }

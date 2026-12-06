@@ -1,8 +1,12 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -297,5 +301,72 @@ class AssistantStore(
 
     fun currentModelLabel(): String {
         return transport.connectionState.value.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    }
+}
+
+object AssistantContextBuilder {
+    fun fromState(state: AssistantUiState): ForegroundContextSnapshot {
+        val thread = state.activeThread
+        val screen = if (state.isVoiceSheetOpen) "voice" else if (thread != null) "chat" else "home"
+        return if (thread != null) {
+            ForegroundContextSnapshot(
+                view = "assistant",
+                route = "/assistant/thread/${thread.id}",
+                screen = screen,
+                focusedEntityId = thread.id,
+                summary = "Active conversation (${thread.turns.size} turns)",
+                sensitive = false,
+                metadata = mapOf(
+                    "turnCount" to thread.turns.size.toString(),
+                    "sending" to state.isSending.toString(),
+                    "voiceOpen" to state.isVoiceSheetOpen.toString(),
+                ),
+            )
+        } else {
+            ForegroundContextSnapshot(
+                view = "assistant",
+                route = "/assistant",
+                screen = screen,
+                summary = "Alpha Assistant",
+                sensitive = false,
+                metadata = mapOf(
+                    "threadCount" to state.threads.size.toString(),
+                    "sending" to state.isSending.toString(),
+                    "voiceOpen" to state.isVoiceSheetOpen.toString(),
+                ),
+            )
+        }
+    }
+}
+
+object AssistantAgentOpenHandler {
+    fun apply(store: AssistantStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "assistant")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        val explicitThreadId = when {
+            first == "thread" -> target.secondSegment()
+            else -> target.queryOrPayload("threadId", "id")
+        }
+        when {
+            first == "new" -> store.startNewThread()
+            !explicitThreadId.isNullOrBlank() -> {
+                val exists = store.uiState.value.threads.any { it.id == explicitThreadId }
+                if (!exists) {
+                    verified.reply(false, null, "NotFound")
+                    return false
+                }
+                store.selectThread(explicitThreadId)
+            }
+        }
+        val prompt = target.queryOrPayload("prompt", "draft", "text")
+        if (!prompt.isNullOrBlank()) {
+            store.applySharedDraft(prompt)
+        }
+        verified.reply(true, """{"view":"assistant"}""", null)
+        return true
     }
 }
