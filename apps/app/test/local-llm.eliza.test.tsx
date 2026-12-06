@@ -469,6 +469,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Done" },
       },
       {
+        text: "Press Done", view: "notes", layer: "notes-selection",
+        controls: [{ role: "button", label: "Done" }],
+        operation: { type: "screen_press", label: "Done" },
+      },
+      {
         text: "Press Clear filter", view: "notes", layer: "notes-list",
         controls: [{ role: "button", label: "Notes options" }, { role: "button", label: "Clear filter" }],
         operation: { type: "screen_press", label: "Clear filter" },
@@ -778,6 +783,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "notes", layer: "notes-selection-empty", title: "Select notes", button: "Done",
           reply: "Select notes is open in Notes. I can see Done." },
         { view: "notes", layer: "notes-selection-empty", title: "Private earlier selection", button: "Done",
+          reply: "In Notes, I can see Done." },
+        { view: "notes", layer: "notes-selection", title: "Select notes", button: "Done",
+          reply: "Select notes is open in Notes. I can see Done." },
+        { view: "notes", layer: "notes-selection", title: "1 selected", button: "Done",
           reply: "In Notes, I can see Done." },
         { view: "notes", layer: "notes-previous-list", title: "Previous notes", button: "Return to Notes",
           reply: "Previous notes is open in Notes. I can see Return to Notes." },

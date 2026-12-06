@@ -716,9 +716,11 @@ pure def sometimesAProposalDeclined(s: Notes): bool = s.declined and s.read.stat
 > them to Recently deleted together after reviewing my selection.
 
 In standalone Notes, Ask Alpha can press Select in Notes options and Done
-while the selection is empty. Both controls keep the same loaded shelf,
-folder, and rows. Selecting a note retires the empty-selection offer. The
-offer withholds note rows and the controls for deleting them.
+while choosing notes. Both controls keep the same loaded shelf, folder,
+and rows. A change in selected notes retires Done until the current
+selection is offered again, even when the number selected is the same.
+Only the fixed Select notes title and Done control are visible to the
+agent during selection.
 
 ### The owner selects from the visible list and reviews the selection before deleting
 

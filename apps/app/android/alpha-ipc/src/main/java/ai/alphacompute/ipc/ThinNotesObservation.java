@@ -192,17 +192,17 @@ public final class ThinNotesObservation {
             if (controls == null || controls.length() > 60) return null;
             boolean notesOptions = "notes-options".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
-            boolean notesEmptySelection = "notes-selection-empty".equals(layer);
+            boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             String notesBack = switch (layer) {
                 case "notes-previous-list" -> "Return to Notes";
                 case "notes-previous-note" -> "Back to previous notes";
                 case "notes-trash" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesEmptySelection)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                     || controls.length() > (notesOptions ? 4 : notesFolderRename ? 2 : 1))) return null;
-            if (notesEmptySelection && controls.length() != 1) return null;
+            if (notesSelection && controls.length() != 1) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
@@ -338,7 +338,7 @@ public final class ThinNotesObservation {
             String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
             String publicTitle = contactsTitle != null ? contactsTitle : switch (layer) {
                 case "notes-options" -> "Notes options";
-                case "notes-selection-empty" -> "Select notes";
+                case "notes-selection-empty", "notes-selection" -> "Select notes";
                 case "notes-folder-rename" -> "Rename folder";
                 case "notes-previous-list" -> "Previous notes";
                 case "notes-previous-note" -> "Previous note";
@@ -442,7 +442,7 @@ public final class ThinNotesObservation {
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
-                    || (notesEmptySelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
+                    || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (notesBack != null && (id == null || !"button".equals(role) || !notesBack.equals(label)))

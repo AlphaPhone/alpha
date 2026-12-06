@@ -1621,16 +1621,19 @@ public final class AlphaSuitePolicyTest {
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-selection-empty","revision":9,
              "controls":[{"role":"button","label":"Done","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
             """;
-        var selecting = ThinNotesObservation.offer(notes, emptySelection);
-        assertNotNull(selecting);
-        assertEquals("Select notes", selecting.publicTitle());
-        assertEquals(List.of("Done"), selecting.controls().stream().map(ThinNotesObservation.Control::label).toList());
-        assertNull(ThinNotesObservation.offer(wrongCarrier, emptySelection));
-        for (String label : List.of("Delete selected notes", "Select a private note")) {
-            assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("Done", label)));
+        for (String selection : List.of(emptySelection, emptySelection.replace("notes-selection-empty", "notes-selection"))) {
+            var selecting = ThinNotesObservation.offer(notes, selection);
+            assertNotNull(selecting);
+            assertEquals("Select notes", selecting.publicTitle());
+            assertEquals(List.of("Done"), selecting.controls().stream().map(ThinNotesObservation.Control::label).toList());
+            assertNull(ThinNotesObservation.offer(wrongCarrier, selection));
+            for (String label : List.of("Delete selected notes", "Select a private note", "1 selected")) {
+                assertNull(ThinNotesObservation.offer(notes, selection.replace("Done", label)));
+            }
+            assertNull(ThinNotesObservation.offer(notes, selection.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(notes, selection.replace("\"label\":\"Done\"", "\"label\":\"Done\",\"disabled\":true")));
+            assertNull(ThinNotesObservation.offer(notes, selection.replace("\"label\":\"Done\"", "\"label\":\"Done\",\"value\":\"Private note\"")));
         }
-        assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("button", "field")));
-        assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("\"label\":\"Done\"", "\"label\":\"Done\",\"disabled\":true")));
 
         String draft = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-folder-rename","revision":9,
