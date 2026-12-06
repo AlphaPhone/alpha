@@ -134,6 +134,11 @@ public final class ThinNotesObservation {
             && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
     }
 
+    public static boolean retriesCalendarDay(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "calendar".equals(profile.app().id())
+            && "calendar-day".equals(layer) && "button".equals(role) && "Retry".equals(label);
+    }
+
     public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
         return profile != null && "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
@@ -443,6 +448,8 @@ public final class ThinNotesObservation {
                     || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
                         && !("button".equals(role) && ("Clear".equals(label) || "Close add city".equals(label)))))
                     || (browserLibrary && "Retry".equals(label) && id == null)
+                    || ("calendar".equals(profile.app().id()) && "Retry".equals(label)
+                        && (id == null || disabled || consequence != null || !retriesCalendarDay(profile, layer, role, label)))
                     || (mapsSearch && "Clear search".equals(label) && id == null)
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
                     || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)

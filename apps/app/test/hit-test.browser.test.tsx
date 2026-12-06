@@ -4781,6 +4781,58 @@ describe("Browser hit-test", () => {
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 
+  // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"
+  it('Retries a failed standalone Calendar day (spec/app/calendar/index.md, "Story: See my days")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true, signedIn: false, now: new Date(2026, 10, 25, 8).getTime() };
+    world.inbox.google = undefined;
+    world.calendar.granted = true;
+    world.calendar.dayReadFails = true;
+    const title = "Private Calendar Retry event";
+    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    world.calendar.phoneEvents.push({ id: "retry-day", calendarId: "local", title, begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    const activity = calendarProviderActivity(world);
+    await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    const error = page.getByText("Couldn't load day", { exact: true });
+    const day = page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true });
+    const timeline = page.getByRole("region", { name: "Calendar timeline", exact: true });
+    await expect.element(error).toBeVisible();
+    await expect.element(retry).toBeEnabled();
+    await expect.element(day).toHaveAttribute("aria-current", "date");
+    const retained = timeline.element();
+    const ownerOffer = thinOffer();
+    expect(ownerOffer).toMatchObject({ view: "calendar", layer: "calendar-day" });
+    const offeredRetry = (offer = thinOffer()) => offer?.controls.find(({ label }) => label === "Retry");
+    const staleRetry = offeredRetry(ownerOffer);
+    expect(staleRetry).toMatchObject({ role: "button", label: "Retry", id: expect.any(String) });
+    expect(JSON.stringify(ownerOffer)).not.toContain(title);
+    const before = activity();
+    const started = before.eventReads.length;
+
+    await retry.click();
+    await expect.poll(() => world.calendar.eventReads.length).toBe(started + 1);
+    await expect.element(error).toBeVisible();
+    expect(thinBridge()?.perform(staleRetry?.id ?? "")).toBe("refused");
+    expect(world.calendar.eventReads).toHaveLength(started + 1);
+    await expect.poll(() => offeredRetry()?.id).toBeDefined();
+    const failingId = offeredRetry()?.id ?? "";
+    expect(thinBridge()?.perform(failingId)).toBe("pending");
+    await expect.poll(() => thinBridge()?.status(failingId), { timeout: 6_000 }).toBe("uncertain");
+    await expect.element(error).toBeVisible();
+    expect(world.calendar.eventReads).toHaveLength(started + 2);
+
+    world.calendar.dayReadFails = false;
+    await actThin("Retry");
+    await expect.element(error).not.toBeInTheDocument();
+    await expect.element(timeline.getByRole("button", { name: /^Private Calendar Retry event,/ })).toBeVisible();
+    await expect.element(day).toHaveAttribute("aria-current", "date");
+    expect(timeline.element()).toBe(retained);
+    expect(offeredRetry()).toBeUndefined();
+    expect(JSON.stringify(thinOffer())).not.toContain(title);
+    expect(activity()).toEqual({ ...before, eventReads: [...before.eventReads, "list", "list", "list"] });
+  }, 30_000);
+
   // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; "Today comes back to today"; "Opening a reminder shows that reminder by itself until I go back"; "Choosing a layout closes the menu, and the agenda goes back to today"
   it('Chooses a thin Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);

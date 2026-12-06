@@ -383,6 +383,14 @@ function drawnCalendar(state: Pick<View.Calendar, "owner" | "anchor" | "today" |
   return JSON.stringify([drawnDay(state), state.layout]);
 }
 
+function phoneDayReadVisit(state: View.Calendar): string | undefined {
+  if (!state.front || state.covered || !View.uncovered(state) || state.open !== 0 || state.reminder !== 0
+    || state.overlay !== "NoOverlay" || state.layout !== "Timeline" || state.writing
+    || state.connected || !allows(state.access) || state.phoneDay !== state.anchor
+    || state.google.status === "Failed" || state.google.status === "Loading") return undefined;
+  return JSON.stringify([drawnCalendar(state), state.wide, state.access, state.phone.ticket, state.phone.status, state.google.ticket, state.google.status]);
+}
+
 function bindDrawnDay(element: HTMLButtonElement | null, { current, target, label }: {
   readonly current: string;
   readonly target: string;
@@ -460,6 +468,35 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
   const thinDays = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
   const returnDay = drawnCalendar(s);
+  const refresh = { type: "refresh" } as const;
+  const retryVisit = thinDays && !largeAgenda && s.phone.status === "Failed" ? phoneDayReadVisit(s) : undefined;
+  let retryGuard: ((latest: View.Calendar) => boolean) | undefined;
+  const retryDay = () => {
+    const current = retryGuard;
+    retryGuard = undefined;
+    void runtime.runPromiseExit(CalendarMachine.use((machine) => machine.send(refresh, current)));
+  };
+  const bindRetryDay: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || retryVisit === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-calendar-root]");
+      const notice = button.closest("[role='status']");
+      const timeline = root?.querySelector("[data-alpha-calendar-phone-read]");
+      if (!root || !notice || !timeline) return undefined;
+      const current = (latest: View.Calendar) => phoneDayReadVisit(latest) === retryVisit && root.contains(button)
+        && timeline.getAttribute("data-alpha-calendar-phone-read") === retryVisit;
+      const read = () => runtime.runSync(CalendarMachine.use((machine) => machine.get()));
+      const before = read();
+      if (!current(before) || !View.canRefresh(before)) return undefined;
+      const asked = View.refresh(before).state;
+      const expected = phoneDayReadVisit(View.phoneAnswered(asked, asked.phone.ticket, true, 0, false));
+      if (expected === undefined) return undefined;
+      retryGuard = current;
+      return (arrived) => arrived === root && !notice.isConnected
+        && root.querySelector("[data-alpha-calendar-phone-read]") === timeline
+        && timeline.getAttribute("data-alpha-calendar-phone-read") === expected && phoneDayReadVisit(read()) === expected;
+    }, retryVisit, "read");
+  };
   return (
     <div ref={surface} data-alpha-calendar-root="" data-alpha-thin-ready={returnDay}
       data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
@@ -493,7 +530,10 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         {s.phoneLimited ? <CalendarNotice tone="caution">Partial phone events</CalendarNotice> : null}
         {cut ? <CalendarNotice tone="caution">Partial Google events</CalendarNotice> : null}
         {s.phone.status === "Failed" || s.google.status === "Failed" ? (
-          <CalendarNotice tone="caution" actions={view.can({ type: "refresh" }) ? <CalendarNoticeAction aria-label="Retry" onClick={send({ type: "refresh" })}><Undo2 aria-hidden />Retry</CalendarNoticeAction> : null}>
+          <CalendarNotice tone="caution" actions={view.can(refresh) ? (
+            <CalendarNoticeAction aria-label="Retry" data-alpha-thin-control={retryVisit === undefined ? undefined : "calendar-day"}
+              ref={retryVisit === undefined ? undefined : bindRetryDay} onClick={retryDay}><Undo2 aria-hidden />Retry</CalendarNoticeAction>
+          ) : null}>
             Couldn't load day
           </CalendarNotice>
         ) : null}
@@ -599,7 +639,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     const hours = axisHours(Math.min(...spans.map((one) => one.first)), Math.max(...spans.map((one) => one.last)));
     const firstHour = hours[0]?.hour ?? 7;
     const lastHour = hours.at(-1)?.hour ?? 23;
-    return <CalendarTimeline hours={hours}
+    return <CalendarTimeline hours={hours} data-alpha-calendar-phone-read={phoneDayReadVisit(s)}
       className={cn("pt-2", dockClearance)}
       blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed) => block(placed.row, s.anchor, placed))}
       now={s.anchor === s.today && columns.length === 0 ? now : undefined}

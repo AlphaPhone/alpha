@@ -1322,6 +1322,24 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, libraryOffer.replace(",\"id\":\"b54c40df-7eb4-4cfe-ad11-6095294b63c4\"", "")));
     }
 
+    @Test public void admitsCalendarRetryOnlyOnItsSignedDay() {
+        var policy = AlphaSuitePolicy.defaults();
+        var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(calendar.app(), ThinNotesObservation.ACTION);
+        String displayed = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-day","revision":2,
+             "controls":[{"role":"button","label":"Retry","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var offered = ThinNotesObservation.offer(calendar, displayed);
+        assertNotNull(offered);
+        var control = offered.controls().getFirst();
+        assertTrue(ThinNotesObservation.retriesCalendarDay(calendar, offered.layer(), control.role(), control.label()));
+        assertNull(ThinNotesObservation.offer(otherCarrier, displayed));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", "calendar-search")));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
+    }
+
     @Test public void describesCalendarRepeatPhoneDestinationAndAlertOnItsSignedNewEventDraft() {
         var policy = AlphaSuitePolicy.defaults();
         var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);
