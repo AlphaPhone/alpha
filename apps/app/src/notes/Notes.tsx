@@ -263,39 +263,40 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
     && current.draft.sync !== "Conflicted" && !reviewed && !menuOpen;
   const ordinarySavedNote = (state: Editor.Editor) => state.showing && state.owner > 0 && state.note > 0 && !state.fresh
     && state.link.tie === "NoLink" && !state.gone && !state.deleting && !state.failed && state.draft.sync === "Kept";
-  const savedText = kind === "Text" && ordinarySavedNote(current);
-  const heldChecklist = checklist && editable && !reviewed && !menuOpen && ordinarySavedNote(current) ? content.snapshot().draft : undefined;
-  const currentChecklist = heldChecklist?.creation === creation && heldChecklist.kind === "Checklist" && heldChecklist.id !== "" ? () => {
+  const savedDraft = ordinarySavedNote(current) ? content.snapshot().draft : undefined;
+  const heldDraft = savedDraft?.creation === creation && savedDraft.kind === kind && savedDraft.id !== "" ? savedDraft : undefined;
+  const exactEditor = () => {
     const latest = runtime.runSync(EditorMachine.use((machine) => machine.get()));
-    const menuState = runtime.runSync(ActionsMachine.use((machine) => machine.get()));
-    return ordinarySavedNote(latest) && latest.owner === current.owner && latest.note === current.note && latest.kind === "Checklist"
+    return heldDraft !== undefined && ordinarySavedNote(latest) && latest.owner === current.owner && latest.note === current.note && latest.kind === kind
       && latest.ticket === current.ticket && latest.draft.base === current.draft.base && latest.draft.edits === current.draft.edits
-      && content.snapshot().draft === heldChecklist && moreRef.current?.getAttribute("aria-expanded") !== "true"
-      && (menuState.owner !== latest.owner || menuState.note !== latest.note || (!menuState.open && !menuState.sharing));
+      && content.snapshot().draft === heldDraft;
+  };
+  const readActions = () => runtime.runSync(ActionsMachine.use((machine) => machine.get()));
+  const currentChecklist = checklist && heldDraft && editable && !reviewed && !menuOpen ? () => {
+    const menuState = readActions();
+    return exactEditor() && moreRef.current?.getAttribute("aria-expanded") !== "true"
+      && (menuState.owner !== current.owner || menuState.note !== current.note || (!menuState.open && !menuState.sharing));
   } : undefined;
-  const offerMore = savedText && thinDraft && actions.can(sharing, "Owner");
-  const describeActions = savedText && menuBound && actionsState.open && !reviewed;
+  const offerMore = heldDraft !== undefined && (thinDraft || currentChecklist !== undefined) && actions.can(sharing, "Owner");
+  const describeActions = heldDraft !== undefined && (kind === "Text" || checklist) && menuBound && actionsState.open && !reviewed;
   const bindMore = (trigger: HTMLButtonElement | null) => {
     moreRef.current = trigger;
-    const draft = content.snapshot().draft;
-    if (!trigger || !offerMore || draft?.creation !== creation || draft.kind !== "Text" || draft.id === "") return;
-    const exactEditor = () => {
-      const latest = runtime.runSync(EditorMachine.use((machine) => machine.get()));
-      return ordinarySavedNote(latest) && latest.owner === current.owner && latest.note === current.note
-        && latest.draft.base === current.draft.base && content.snapshot().draft === draft;
-    };
-    const readActions = () => runtime.runSync(ActionsMachine.use((machine) => machine.get()));
+    if (!trigger || !offerMore || !heldDraft) return;
     const cleanup = thinScreenDestination(trigger, () => {
       const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
       if (!editor || !exactEditor() || trigger.getAttribute("aria-expanded") !== "false" || actionsRef.current !== null
         || !canOpenMenu(readActions(), sharing.note, sharing.revision, sharing.link, sharing.saved, "Owner")) return undefined;
+      const next = pending.snapshot();
+      const field = checklist ? editor.querySelector<HTMLInputElement>('input[aria-label="New item"]') : undefined;
+      if (checklist && (!field || field.value !== next.text || field.dataset.alphaDraftRevision !== String(next.revision))) return undefined;
       return (anchor) => {
         const opened = readActions();
         return exactEditor() && editor.contains(trigger) && anchor === actionsRef.current && showsNoteActions(trigger, anchor)
+          && (!field || (editor.contains(field) && pending.snapshot() === next && field.value === next.text))
           && opened.open && !opened.sharing
           && opened.owner === current.owner && opened.note === current.note && opened.revision === current.draft.base;
       };
-    }, draft);
+    }, heldDraft);
     return () => {
       cleanup();
       if (moreRef.current === trigger) moreRef.current = null;

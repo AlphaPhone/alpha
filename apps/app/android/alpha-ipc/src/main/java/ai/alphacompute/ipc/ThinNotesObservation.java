@@ -204,8 +204,8 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions ? 4 : notesFolderRename || notesDetail ? 2 : 1))) return null;
-            if (((notesSelection || notesChecklist) && controls.length() != 1) || (notesDetail && controls.length() == 0)) return null;
+                    || controls.length() > (notesOptions ? 4 : notesFolderRename || notesDetail || notesChecklist ? 2 : 1))) return null;
+            if ((notesSelection && controls.length() != 1) || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
@@ -464,14 +464,14 @@ public final class ThinNotesObservation {
                     && "button".equals(role) && "Close Clock".equals(label);
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
-                boolean notesMore = (notesEditor(profile, layer) || notesDetail) && "More".equals(label) && "button".equals(role)
+                boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
-                    || ((notesChecklist || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
+                    || (((notesChecklist && !notesMore) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))

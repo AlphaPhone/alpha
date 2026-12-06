@@ -1700,7 +1700,7 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void admitsOnlyThePendingFieldOfASignedNotesChecklist() {
+    @Test public void admitsOnlyThePendingFieldAndMoreOfASignedNotesChecklist() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
@@ -1717,6 +1717,19 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(checklist);
         assertEquals("Checklist", checklist.publicTitle());
         assertEquals(List.of(new ThinNotesObservation.Control(id, "field", "New item", null, false)), checklist.controls());
+        String more = """
+            {"role":"button","label":"More","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}
+            """.strip();
+        var actions = ThinNotesObservation.offer(notes, shape.formatted(more));
+        assertNotNull(actions);
+        assertEquals(List.of("More"), actions.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        var both = ThinNotesObservation.offer(notes, shape.formatted(more + "," + entry));
+        assertNotNull(both);
+        assertEquals(List.of("More", "New item"), both.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(more + "," + entry)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("button", "field") + "," + entry)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("\"label\":\"More\"", "\"label\":\"More\",\"disabled\":true"))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("\"label\":\"More\"", "\"label\":\"More\",\"value\":\"Private name\""))));
         assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
         assertNull(ThinNotesObservation.offer(otherApp, offered.replace("\"view\":\"notes\"", "\"view\":\"calendar\"")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("notes-checklist-draft", "notes-editor")));
@@ -1729,6 +1742,7 @@ public final class AlphaSuitePolicyTest {
         }
         for (String label : List.of("Title", "Add item", "Turn into text", "Done", "Private item")) {
             assertNull(ThinNotesObservation.offer(notes, offered.replace("New item", label)));
+            assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("More", label))));
         }
         assertTrue(ThinNotesObservation.acceptsInput(notes, checklist.layer(), "field", "New item", "a".repeat(500)));
         assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, checklist.layer(), "field", "New item", "a"));

@@ -552,10 +552,15 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   await expect.element(field).toHaveValue("");
   const input = field.element();
   const offered = () => read()?.offer;
-  const handle = () => offered()?.controls[0]?.id ?? "";
+  const handle = () => offered()?.controls.find(({ label }) => label === "New item")?.id ?? "";
+  const more = page.getByRole("button", { name: "More", exact: true });
+  await expect.element(more).toBeEnabled();
   expect(offered()).toMatchObject({
     layer: "notes-checklist-draft",
-    controls: [{ id: expect.any(String), role: "field", label: "New item" }],
+    controls: [
+      { id: expect.any(String), role: "button", label: "More" },
+      { id: expect.any(String), role: "field", label: "New item" },
+    ],
   });
   const stale = handle();
   await field.fill("The owner's unadded words");
@@ -575,6 +580,34 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(document.activeElement).toBe(holdFocus);
   expect(host.alphaThinScreen?.perform(current, "Replay")).toBe("refused");
   expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches|Add item|Turn into text/u);
+  expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+
+  const trigger = more.element();
+  const actions = page.getByRole("menu", { name: "Note actions", exact: true });
+  const moreHandle = () => offered()?.controls.find(({ label }) => label === "More")?.id ?? "";
+  const earlierItem = moreHandle();
+  expect(earlierItem).not.toBe("");
+  await field.fill("Owner intermediate edit");
+  await field.fill(item);
+  expect(field.element()).toBe(input);
+  expect(more.element()).toBe(trigger);
+  expect(host.alphaThinScreen?.perform(earlierItem)).toBe("refused");
+  const earlierMenu = moreHandle();
+  await more.click();
+  await expect.element(actions).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(host.alphaThinScreen?.perform(earlierMenu)).toBe("refused");
+  await pressNamed("More");
+  await expect.element(actions).toBeVisible();
+  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
+  await expect.element(page.getByRole("menuitem", { name: "Share note", exact: true })).toBeVisible();
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(more.element()).toBe(trigger);
+  expect(field.element()).toBe(input);
+  await expect.element(field).toHaveValue(item);
   expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
 
   await page.getByRole("button", { name: "Done", exact: true }).click();

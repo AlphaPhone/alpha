@@ -535,8 +535,13 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       },
       {
         text: "Fill New item with Pick up peaches", view: "notes", layer: "notes-checklist-draft",
-        controls: [{ role: "field", label: "New item" }],
+        controls: [{ role: "button", label: "More" }, { role: "field", label: "New item" }],
         operation: { type: "screen_fill", label: "New item", value: "Pick up peaches" },
+      },
+      {
+        text: "Press More", view: "notes", layer: "notes-checklist-draft",
+        controls: [{ role: "button", label: "More" }, { role: "field", label: "New item" }],
+        operation: { type: "screen_press", label: "More" },
       },
       {
         text: "Press Done", view: "notes", layer: "notes-selection-empty",
