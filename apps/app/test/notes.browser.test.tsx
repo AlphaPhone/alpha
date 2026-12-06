@@ -19,7 +19,7 @@ async function pressNamed(label: string) {
 }
 
 // spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Select and delete notes"
-it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
