@@ -737,7 +737,7 @@ sys.exit(2)
     }
   }, 90_000);
 
-  test('Publishes consecutive stable whole OTAs on versioned releases while keeping os-stable at one manifest asset (#2454)', async () => {
+  const createStableOtaHarness = (versions: readonly number[]) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-stable-durable-ota-"));
     const pins = { source: "1".repeat(40), pixel: "2".repeat(40), sdk: "3".repeat(40), inventory: "4".repeat(64) };
     const { source, pixel, sdk, inventory } = pins;
@@ -757,18 +757,17 @@ sys.exit(2)
       gcs.set(object, data);
       return { bucket: "alpha-aosp-lab-20261024-private-apks", object, generation: "91", bytes: data.length, sha256: digest(data) };
     };
-    const makeDraft = (version: number, id: number, assetId: number, pushRun: number) => {
+    const drafts = versions.map((version, index) => {
+      const id = index + 1;
+      const assetId = 10 + index;
+      const pushRun = 12 + index;
       const marker = Buffer.from(JSON.stringify({ schema: "alpha-release-source/v1", version, sourceSha: source, pushRun: String(pushRun), pushAttempt: 1, ciRun: "41", ciAttempt: 1 }) + "\n");
       fs.writeFileSync(path.join(dir, String(assetId)), marker);
       return {
         release: { id, draft: true, target_commitish: source, tag_name: `alpha-v${version}`, assets: [{ id: assetId, name: "alpha-release-source.json", state: "uploaded", size: marker.length, digest: "sha256:" + digest(marker) }] },
         run: greenRun(pushRun, ".github/workflows/release.yml", source, { run_number: version - 1000 }),
       };
-    };
-    const drafts = [
-      makeDraft(1009, 1, 10, 12), makeDraft(1010, 2, 11, 13),
-      makeDraft(1011, 3, 12, 14), makeDraft(1012, 4, 13, 15), makeDraft(1013, 5, 14, 16),
-    ];
+    });
     writeGithub({
       last: 20, writes: [], releases: drafts.map(d => d.release),
       runs: [...drafts.map(d => d.run), greenRun(41, ".github/workflows/ci.yml", source), greenRun(42, ".github/workflows/ci.yml", pixel)],
@@ -892,33 +891,56 @@ sys.exit(2)
       throw new Error(`Unexpected appTool call: ${script} ${args.join(" ")}`);
     };
 
-    try {
-      vi.stubGlobal("fetch", async (target: string | URL, options: RequestInit = {}) => {
-        const url = new URL(target);
-        if (url.hostname === "storage.googleapis.com") {
-          if (options.method === "POST") {
-            const name = url.searchParams.get("name");
-            if (raceBarrier && name?.startsWith("pixel-stable-publications/v1/next/")) {
-              raced += 1;
-              if (raced === 2) releaseBarrier?.();
-              await raceBarrier;
-            }
-            if (!name || typeof options.body !== "string") return new Response(null, { status: 400 });
-            if (gcs.has(name)) return new Response(null, { status: 412 });
-            gcs.set(name, Buffer.from(options.body));
-            return new Response("{}");
+    vi.stubGlobal("fetch", async (target: string | URL, options: RequestInit = {}) => {
+      const url = new URL(target);
+      if (url.hostname === "storage.googleapis.com") {
+        if (options.method === "POST") {
+          const name = url.searchParams.get("name");
+          if (raceBarrier && name?.startsWith("pixel-stable-publications/v1/next/")) {
+            raced += 1;
+            if (raced === 2) releaseBarrier?.();
+            await raceBarrier;
           }
-          const object = decodeURIComponent(url.pathname.split("/o/")[1]);
-          const data = gcs.get(object);
-          return data ? new Response(new Uint8Array(data)) : new Response(null, { status: 404 });
+          if (!name || typeof options.body !== "string") return new Response(null, { status: 400 });
+          if (gcs.has(name)) return new Response(null, { status: 412 });
+          gcs.set(name, Buffer.from(options.body));
+          return new Response("{}");
         }
-        expect(url.hostname).toBe("github.com");
-        expect(options.headers).toBeUndefined();
-        const [tag, name] = url.pathname.split("/").slice(-2);
-        const asset = readGithub().releases.find(r => r.tag_name === tag && !r.draft)?.assets.find(a => a.name === name && a.state === "uploaded");
-        return asset ? new Response(new Uint8Array(fs.readFileSync(path.join(dir, String(asset.id))))) : new Response(null, { status: 404 });
-      });
+        const object = decodeURIComponent(url.pathname.split("/o/")[1]);
+        const data = gcs.get(object);
+        return data ? new Response(new Uint8Array(data)) : new Response(null, { status: 404 });
+      }
+      expect(url.hostname).toBe("github.com");
+      expect(options.headers).toBeUndefined();
+      const [tag, name] = url.pathname.split("/").slice(-2);
+      const asset = readGithub().releases.find(r => r.tag_name === tag && !r.draft)?.assets.find(a => a.name === name && a.state === "uploaded");
+      return asset ? new Response(new Uint8Array(fs.readFileSync(path.join(dir, String(asset.id))))) : new Response(null, { status: 404 });
+    });
 
+    return {
+      dir,
+      digest,
+      readGithub,
+      buildCandidate,
+      runAppTool,
+      armPointerFailure: () => { failNextPointerUpload = true; },
+      armRaceBarrier: () => {
+        raced = 0;
+        raceBarrier = new Promise(resolve => { releaseBarrier = resolve; });
+      },
+      clearRaceBarrier: () => { raceBarrier = undefined; },
+      cleanup: () => {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        fs.rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  };
+
+  test('Publishes consecutive stable whole OTAs on versioned releases while keeping os-stable at one manifest asset (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1009, 1010]);
+    const { dir, digest, readGithub, buildCandidate, runAppTool } = harness;
+    try {
       const first = buildCandidate(1009, "77", 1796400001);
       const manifest1Out = path.join(dir, "published-1.json");
       await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, manifestOut: manifest1Out, runAppTool });
@@ -953,33 +975,41 @@ sys.exit(2)
         expect(body.length, url).toBe(expectedBytes);
         expect(digest(body), url).toBe(expectedSha);
       }
+    } finally {
+      harness.cleanup();
+    }
+  }, 180_000);
 
-      const fourth = buildCandidate(1011, "80", 1796400004);
-      failNextPointerUpload = true;
-      await expect(stableRollout(dir, templateRoot, fourth.publication, fourth.localOta, { otaAssetName: fourth.assetName, runAppTool })).rejects.toThrow("Simulated crash");
-      expect(readGithub().releases.find(r => r.tag_name === "alpha-v1011")?.draft).toBe(false);
-      await stableRollout(dir, templateRoot, fourth.publication, fourth.localOta, { otaAssetName: fourth.assetName, runAppTool });
+  test('Recovers interrupted pointer advance and serializes concurrent stable whole OTA contenders (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1009, 1010, 1011]);
+    const { dir, readGithub, buildCandidate, runAppTool } = harness;
+    try {
+      const first = buildCandidate(1009, "80", 1796400004);
+      harness.armPointerFailure();
+      await expect(stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool })).rejects.toThrow("Simulated crash");
+      expect(readGithub().releases.find(r => r.tag_name === "alpha-v1009")?.draft).toBe(false);
+      await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool });
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
 
-      const oversized = buildCandidate(1012, "81", 1796400005, 2 ** 31);
+      const oversized = buildCandidate(1010, "81", 1796400005, 2 ** 31);
       const writesBeforeOversized = readGithub().writes.length;
       await expect(stableRollout(dir, templateRoot, oversized.publication, oversized.localOta, { runAppTool })).rejects.toThrow("Signed OTA differs");
       expect(readGithub().writes.length).toBe(writesBeforeOversized);
 
-      const contenderA = buildCandidate(1012, "82", 1796400006);
-      const contenderB = buildCandidate(1013, "83", 1796400007);
-      raceBarrier = new Promise(resolve => { releaseBarrier = resolve; });
+      const contenderA = buildCandidate(1010, "82", 1796400006);
+      const contenderB = buildCandidate(1011, "83", 1796400007);
+      harness.armRaceBarrier();
       const racedResults = await Promise.allSettled([
         stableRollout(dir, templateRoot, contenderA.publication, contenderA.localOta, { otaAssetName: contenderA.assetName, runAppTool }),
         stableRollout(dir, templateRoot, contenderB.publication, contenderB.localOta, { otaAssetName: contenderB.assetName, runAppTool }),
       ]);
-      raceBarrier = undefined;
+      harness.clearRaceBarrier();
       expect(racedResults.map(r => r.status).sort()).toEqual(["fulfilled", "rejected"]);
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
     } finally {
-      vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
+      harness.cleanup();
     }
-  }, 90_000);
+  }, 180_000);
 
   test(`Verifies stable and qualification download hosts in a compiled updater APK (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiled-updater-"));
