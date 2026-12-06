@@ -19,6 +19,8 @@ export type HomeScreenProps = {
   tiles?: readonly HomeTileItem[];
   /** Home is being edited. */
   editing?: boolean;
+  /** Only the edit bar takes input while Ask Alpha is raised on portrait Home. */
+  portraitEditBar?: boolean;
   /** Another launcher surface is over Home. */
   covered?: boolean;
   /** Home is kept under an app that covers it, laid out for the way back: it names no page, so the app's own title is the page's only heading. */
@@ -78,7 +80,7 @@ const noop = () => undefined;
  * @model spec/app/home/index.md
  */
 export function HomeScreen({
-  cards = [], tiles, editing = false, covered = false, held = false, cardsInert = false, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
+  cards = [], tiles, editing = false, portraitEditBar = false, covered = false, held = false, cardsInert = false, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
   onShowHidden, onDone, notice, adding = false, addVisit, addInFrame, hidden = [], onAddToHome, onCloseAdding = noop, className,
 }: HomeScreenProps) {
   const first = String(cards.find(isValidElement)?.key ?? "");
@@ -88,35 +90,37 @@ export function HomeScreen({
     row.scrollTo({ left: 0 });
   }, [first]);
   return (
-    <div inert={covered || undefined} className={cn("@container flex h-full min-h-0 flex-1 flex-col bg-background text-base text-foreground", className)}>
+    <div inert={(covered && !portraitEditBar) || undefined} className={cn("@container flex h-full min-h-0 flex-1 flex-col bg-background text-base text-foreground", className)}>
       <div ref={scrollRef} className={cn(dockClearance, homeSpacing, "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain")}>
         <div className={cn("shrink-0", launcher ? "min-h-[max(calc(var(--alpha-home-spacing)*16),calc(var(--alpha-safe-top)+--spacing(3)))]" : "min-h-[calc(var(--alpha-safe-top)+var(--alpha-home-spacing)*3)]")}>
           {held ? null : <h1 className="sr-only">Home</h1>}
         </div>
-        {editing ? <HomeEditBar key={`${tileGestureScope}:${addVisit ?? ""}`} onShowHidden={onShowHidden} onDone={onDone} notice={notice} className="pb-3" /> : null}
-        {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined} data-screen-shown={cardsInert ? "" : undefined}>{cards}</CardRow> : null}
-        <div aria-hidden className="h-[calc(var(--alpha-home-spacing)*6)] shrink-0" />
-        {tiles ? (
-          <div className="contents" onPointerDownCapture={onPressTile ? (event) => {
-            const id = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-home-tile]")?.dataset.homeTile : undefined;
-            if (id) onPressTile(id);
-          } : undefined}>
-          <TileGrid
-            tileGestureScope={tileGestureScope}
-            tiles={tiles}
-            editing={editing}
-            onOpen={onOpenTile}
-            onOpenDrawer={onOpenDrawer}
-            drawerInert={drawerInert}
-            onBeginEditing={onBeginEditing}
-            hold={hold}
-            onRemove={onRemoveTile}
-            onMove={onMoveTile}
-          />
-          </div>
-        ) : (
-          <div role="status" aria-label="Loading apps" aria-busy className="min-h-24" />
-        )}
+        {editing || portraitEditBar ? <HomeEditBar key={portraitEditBar ? "portrait" : `${tileGestureScope}:${addVisit ?? ""}`} onShowHidden={onShowHidden} onDone={onDone} notice={notice} className={cn("pb-3", portraitEditBar && "relative z-assistant-sheet")} /> : null}
+        <div className="contents" inert={portraitEditBar || undefined}>
+          {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined} data-screen-shown={cardsInert ? "" : undefined}>{cards}</CardRow> : null}
+          <div aria-hidden className="h-[calc(var(--alpha-home-spacing)*6)] shrink-0" />
+          {tiles ? (
+            <div className="contents" onPointerDownCapture={onPressTile ? (event) => {
+              const id = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-home-tile]")?.dataset.homeTile : undefined;
+              if (id) onPressTile(id);
+            } : undefined}>
+            <TileGrid
+              tileGestureScope={tileGestureScope}
+              tiles={tiles}
+              editing={editing}
+              onOpen={onOpenTile}
+              onOpenDrawer={onOpenDrawer}
+              drawerInert={drawerInert}
+              onBeginEditing={onBeginEditing}
+              hold={hold}
+              onRemove={onRemoveTile}
+              onMove={onMoveTile}
+            />
+            </div>
+          ) : (
+            <div role="status" aria-label="Loading apps" aria-busy className="min-h-24" />
+          )}
+        </div>
         <div aria-hidden className="min-h-4 flex-1" />
       </div>
       <AddToHomeSheet open={adding} visit={addVisit} inFrame={addInFrame} apps={hidden} onAdd={onAddToHome} onClose={onCloseAdding} />

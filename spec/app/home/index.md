@@ -678,10 +678,14 @@ pure def beginEditing(h: Home, shell: S::Shell, beside: bool, by: Actor): Home =
 The sheet takes Back before Ask Alpha. Beside Ask Alpha the Add sheet
 covers Home and leaves Ask usable. Losing the visit or the quiet
 landscape frame closes its layer and leaves Home editing where possible.
+On a portrait phone, the visible edit bar keeps Add to Home and Done
+available when Ask Alpha is typing or at its sheet. The tiles and cards
+take no input while Ask covers them. A covering layer, a review or the
+full Ask view can take the edit bar away.
 
 ```quint
 pure def canShowHidden(h: Home, shell: S::Shell, beside: bool, by: Actor): bool =
-  by == Owner and h.editing and not(h.adding) and editSite(shell, beside) and hiddenApps(h, shell).length() > 0
+  by == Owner and h.editing and not(h.adding) and addSite(shell, beside) and hiddenApps(h, shell).length() > 0
 
 pure def showHidden(h: Home, shell: S::Shell, beside: bool, by: Actor): Home = { ...h, adding: true }
 ```
@@ -845,8 +849,9 @@ may press that exact visible control on the owner's behalf. The owner's
 request and Home visit must still be current. An unrequested action,
 a different control or a generic fill has no such authority.
 
-Beside the quiet landscape Ask sheet, an exact press of Add to Home or
-Done takes the same owner path as a tap. Add to Home is confirmed when
+An exact press of the visible Add to Home or Done takes the same owner
+path as a tap on portrait Home or beside the quiet landscape Ask sheet.
+Add to Home is confirmed when
 that press opens its own mounted sheet on the same Home. Done is confirmed
 when that press ends editing on the same mounted Home. The tiles keep their
 order. A press from an earlier editing visit cannot act on a reopened one.

@@ -33,9 +33,9 @@ const noop = () => undefined;
 const noSnapshot = () => null;
 
 /** What Home reads of the canvas: the frame's width and height above the keyboard only while Home is being edited, where they scope the tiles' gestures. */
-type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly addFrame: boolean; readonly width?: number; readonly visible?: number };
+type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly addFrame: boolean; readonly portrait: boolean; readonly width?: number; readonly visible?: number };
 
-const frameAtRest = (canvas: Canvas | undefined): HomeFrame => ({ landscapeInput: landscapeHomeInput(canvas), editFrame: homeEditFrame(canvas), addFrame: false });
+const frameAtRest = (canvas: Canvas | undefined): HomeFrame => ({ landscapeInput: landscapeHomeInput(canvas), editFrame: homeEditFrame(canvas), addFrame: false, portrait: canvas?.landscape === false });
 const frameEditing = (canvas: Canvas | undefined): HomeFrame => ({ ...frameAtRest(canvas), addFrame: homeAddFrame(canvas), width: canvas?.width, visible: canvas?.visible });
 
 /** What Home reads of the layers: whether the page under them takes no touch, and the layers themselves only while Add to Home is open. */
@@ -159,6 +159,9 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const can = (event: Home.Event) => home.can(event, owner);
   const editVisible = Home.editSite(s, alongside) && canvas.editFrame && layers !== undefined && !layers.inert;
   const editing = h.editing && editVisible;
+  const portraitEditBar = h.editing && canvas.portrait && canvas.addFrame && (s.assistant === "Typing" || s.assistant === "Sheet")
+    && Home.addSite(s, false) && layers !== undefined && !layers.inert;
+  const editButtons = editVisible || portraitEditBar;
   const notice = inline && inline.place === Home.noticeAt(h, s, alongside) ? inline.notice : undefined;
   const beginEditing = { type: "beginEditing", shell: s, beside: alongside } as const;
   const mayEdit = editing && !saving(h.tiles);
@@ -168,7 +171,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
     ? addLayerAt(layers.adding, s.route, false) : undefined;
   const addLayer = addBeside ?? addModal;
   const add = { type: "showHidden", shell: s, beside: alongside } as const;
-  const onShowHidden = editVisible && mount && can(add) ? (control: HTMLButtonElement) => {
+  const onShowHidden = editButtons && mount && can(add) ? (control: HTMLButtonElement) => {
     const before = mountedTileOrder(mount.frame);
     const opening = runtime.runPromise(openAddHome(s.route, alongside, mount.current));
     reportScreenPress(control, opening.then((id) => id === undefined ? false : () => {
@@ -180,7 +183,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const actOnEdit = (event: HomeEditInput) => runtime.runPromise(editHome(event, s.route, alongside));
   const offered = (event: HomeEditInput) => editVisible && can(event) ? () => { void actOnEdit(event); } : undefined;
   const done = { type: "done" } as const;
-  const onDone = editVisible && can(done) ? (control: HTMLButtonElement) => {
+  const onDone = editButtons && can(done) ? (control: HTMLButtonElement) => {
     const before = mount === undefined ? undefined : mountedTileOrder(mount.frame);
     const ending = actOnEdit(done);
     reportScreenPress(control, ending.then((accepted) => !accepted ? false : () => mount !== undefined
@@ -248,6 +251,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       covered={h.editing && !editVisible}
       held={s.trail.length > 0}
       editing={editing || (h.editing && addLayer !== undefined)}
+      portraitEditBar={portraitEditBar}
       tileGestureScope={h.editing ? `${s.route}:${editVisible}:${editing}:${canvas.width}:${canvas.visible}` : "home"}
       onPressTile={pressTile}
       onOpenTile={openTile}

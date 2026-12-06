@@ -7,7 +7,7 @@ import type { Tile } from "../../gen/app__home__tiles.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
-import { homeAddFrame, homeEditFrame, landscapeHomeInput } from "../shell/index.vibe"
+import { homeAddFrame, homeEditButtonsFrame, landscapeHomeInput } from "../shell/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 type AddVisit = { readonly id: string; readonly route: number; readonly beside: boolean; readonly mounted: () => boolean }
@@ -38,7 +38,7 @@ effect function surface(visit: Omit<AddVisit, "id">, phase: "opening" | "shown")
     const frame = Effect.runSync(canvas.get())
     if (!visit.mounted() || !Effect.runSync(device.showing())) return false
     if (phase === "shown" && !visit.beside) return Home.addSite(where, false) && homeAddFrame(frame)
-    return where.route === visit.route && Home.editSite(where, visit.beside) && homeEditFrame(frame)
+    return where.route === visit.route && Home.addSite(where, visit.beside) && homeEditButtonsFrame(frame)
       && (!visit.beside || landscapeHomeInput(frame))
   }
 }

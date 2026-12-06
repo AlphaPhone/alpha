@@ -345,6 +345,64 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
+  it('Works the portrait Home edit bar (spec/app/home/index.md, "Story: Edit Home")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const kept = written([{ tag: "Own", view: "Notes" }]);
+    localStorage.setItem(savedKey, kept);
+    const review = textReview(world.notes.owner, "portrait-open-add", { type: "screen_press", label: "Add to Home" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice"));
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    const home = page.getByRole("navigation", { name: "Apps on Home" });
+    await home.getByRole("button", { name: "Notes", exact: true }).click({ button: "right" });
+    const add = page.getByRole("button", { name: "Add to Home", exact: true });
+    const done = page.getByRole("button", { name: "Done", exact: true });
+    await expect.element(add).toBeEnabled();
+    const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    const openAsk = async () => {
+      await ask.getByRole("button", { name: "Open conversation" }).click();
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    };
+    await openAsk();
+    await expect.poll(() => seeScreen(document)?.controls.filter(({ control }) => ["Add to Home", "Done", "Notes"].includes(control.label)).map(({ control }) => control.label), { timeout: 3_000 }).toEqual(["Add to Home", "Done"]);
+    for (const locator of [add, done]) {
+      const control = locator.element();
+      const { x, y } = centerOf(control);
+      expect(document.elementFromPoint(x, y)?.closest("button")).toBe(control);
+    }
+    const askFor = async (label: string) => {
+      const composer = ask.getByRole("textbox", { name: "Message Alpha" });
+      await composer.click();
+      await userEvent.keyboard(`Press ${label}`);
+      world.ask.nextReplyChunks = [`Pressing ${label}.`];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await ask.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    await askFor("Add to Home");
+    const shelf = page.getByRole("dialog", { name: "Add to Home", exact: true });
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" })]);
+    await expect.element(shelf).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(shelf).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(shelf).not.toBeInTheDocument();
+    await openAsk();
+    Object.assign(review.proposal, { id: "portrait-home-done", state: "pending" });
+    review.proposal.payload.operation = { type: "screen_press", label: "Done" };
+    await askFor("Done");
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" }),
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-home-done" }),
+    ]);
+    await expect.element(done).not.toBeInTheDocument();
+    expect(localStorage.getItem(savedKey)).toBe(kept);
+  });
+
+  // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
   it('Adds an app from portrait Add to Home (spec/app/home/index.md, "Story: Edit Home")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
