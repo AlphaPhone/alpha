@@ -42,8 +42,8 @@ async function openAssistantReady() {
   return { alpha, runtime, world };
 }
 
-describe("Core screenshot intake unified with Photos -> Chat composer", () => {
-  it("stages a screenshot as a removable thumbnail chip, preserves draft text, and never auto-submits", async () => {
+describe('Core screenshot intake unified with Photos -> Chat composer (spec/app/assistant/composer.md, "Story: Attach, quote and edit again")', () => {
+  it(`stages a screenshot as a removable thumbnail chip, preserves draft text, and never auto-submits (spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written")`, async () => {
     const { alpha, runtime, world } = await openAssistantReady();
     await alpha.runtime.runPromise(Effect.flatMap(ShellMachine, (shell) => shell.send({ type: "raise", detent: "Typing" })));
     await until(alpha, alpha.runtime, ShellMachine, (state) => state.assistant === "Typing");
@@ -78,7 +78,7 @@ describe("Core screenshot intake unified with Photos -> Chat composer", () => {
     await drawn(() => expect(document.querySelector("button[aria-label='Preview Screenshot.png']")).toBeNull());
   });
 
-  it("raises Ask Alpha from the bar and allows sending a staged screenshot with no extra text", async () => {
+  it(`raises Ask Alpha from the bar and allows sending a staged screenshot with no extra text (spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written")`, async () => {
     vi.stubGlobal("indexedDB", memoryIndexedDB());
     try {
       const { alpha, runtime, world } = await openAssistantReady();
@@ -107,7 +107,7 @@ describe("Core screenshot intake unified with Photos -> Chat composer", () => {
     }
   });
 
-  it("enforces the four-attachment limit and reports an attachment notice when full", async () => {
+  it('enforces the four-attachment limit and reports an attachment notice when full (spec/app/assistant/composer.md, "Files chosen are added up to the upload limit of four")', async () => {
     const { alpha, runtime } = await openAssistantReady();
     for (let i = 1; i <= 4; i += 1) {
       const ok = await runtime.runPromise(
