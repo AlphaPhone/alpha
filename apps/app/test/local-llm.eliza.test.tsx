@@ -244,6 +244,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Smart bundles" },
       },
       {
+        text: "Press Close attachments", view: "messages", layer: "messages-attachments",
+        controls: [{ role: "button", label: "Close attachments" }],
+        operation: { type: "screen_press", label: "Close attachments" },
+      },
+      {
         text: "Press Preview diff for Focus Mode", view: "settings", layer: "settings-os-phone-use",
         controls: [{ role: "button", label: "Back" }, { role: "button", label: "Preview diff for Focus Mode" }],
         operation: { type: "screen_press", label: "Preview diff for Focus Mode" },
@@ -992,6 +997,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "New message is open in Messages. I can see Back and To." },
         { view: "messages", layer: "messages-new", title: "Private recipient title", field: "To",
           reply: "In Messages, I can see To." },
+        { view: "messages", layer: "messages-attachments", title: "Attachments", button: "Close attachments",
+          reply: "Attachments is open in Messages. I can see Close attachments." },
         { view: "messages", layer: "messages-conversation", title: "Conversation", button: "Back",
           reply: "Conversation is open in Messages. I can see Back." },
         { view: "messages", layer: "messages-conversation", title: "Private contact fixture", button: "Back",

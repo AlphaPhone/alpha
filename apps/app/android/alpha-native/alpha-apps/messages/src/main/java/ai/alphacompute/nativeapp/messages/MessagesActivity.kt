@@ -12,7 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 
-class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
+class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
+    private val mounts = MessagesScreenMounts()
+    private var renderedState: MessagesUiState? = null
     private lateinit var transport: AlphaAgentTransport
     private lateinit var store: MessagesStore
 
@@ -29,12 +31,13 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
             AlphaAppTheme {
                 val uiState = store.uiState.collectAsState().value
 
-                BackHandler(enabled = uiState.activeThreadId != null) {
+                BackHandler(enabled = uiState.activeThreadId != null && uiState.attachmentVisit == null) {
                     store.closeThread()
                 }
 
                 MessagesScreen(
                     uiState = uiState,
+                    mounts = mounts,
                     onSearchChange = store::updateSearch,
                     onOpenThread = store::openThread,
                     onCloseThread = store::closeThread,
@@ -56,7 +59,10 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
                         )
                     },
                 )
-                SideEffect { screenRendered(uiState) }
+                SideEffect {
+                    renderedState = uiState
+                    currentScreen()
+                }
             }
         }
     }
@@ -82,9 +88,11 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
         super.onStop()
     }
 
-    override fun currentScreen() = store.uiState.value
+    override fun currentScreen(): MessagesScreenFrame? {
+        return mounts.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+    }
 
-    override fun describeScreen(state: MessagesUiState) = store.messagesScreenSurface(state)
+    override fun describeScreen(state: MessagesScreenFrame) = store.messagesScreenSurface(state, mounts)
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return

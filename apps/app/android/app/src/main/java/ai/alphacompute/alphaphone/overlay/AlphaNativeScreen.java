@@ -82,8 +82,9 @@ final class AlphaNativeScreen {
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
                 "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     new Control("button", "Cancel")),
-                "messages-thread", Set.of(new Control("button", "Back"), new Control("field", "Text message"),
-                    new Control("field", "RCS message")))),
+                "messages-thread", Set.of(new Control("button", "Back"), new Control("button", "Attach"),
+                    new Control("field", "Text message"), new Control("field", "RCS message")),
+                "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
@@ -159,7 +160,8 @@ final class AlphaNativeScreen {
                 if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
                 byControl.putAll(visible);
             }
-            return new Offer(app.view(), layer, revision, byControl, panel == null ? "" : panel.title);
+            String title = panel != null ? panel.title : "messages-attachments".equals(layer) ? "Attachments" : "";
+            return new Offer(app.view(), layer, revision, byControl, title);
         }
 
         private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
@@ -197,7 +199,7 @@ final class AlphaNativeScreen {
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
-            if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer)) return "destructive";
+            if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer) && !"Attach".equals(control.label())) return "destructive";
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";

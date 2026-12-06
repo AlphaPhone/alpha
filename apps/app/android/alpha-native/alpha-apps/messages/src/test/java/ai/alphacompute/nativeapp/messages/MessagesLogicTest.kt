@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 
 import org.junit.Assert.assertEquals
@@ -54,9 +56,11 @@ class MessagesLogicTest {
         val store = MessagesStore(smsProvider = provider)
         val originalThreads = store.uiState.value.threads
         val assistant = Any()
-        val actions = ScreenActions<Any, MessagesUiState>(store::messagesScreenSurface)
-        fun offer() = actions.offer(assistant, store.uiState.value)
-        suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, store.uiState.value, id, input))
+        val mounts = MessagesScreenMounts()
+        val actions = ScreenActions<Any, MessagesScreenFrame> { store.messagesScreenSurface(it, mounts) }
+        fun frame() = mounts.frame(store.uiState.value)
+        fun offer() = actions.offer(assistant, frame())
+        suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
 
         val list = requireNotNull(offer())
@@ -103,12 +107,32 @@ class MessagesLogicTest {
         assertEquals(rcs.id to written, store.uiState.value.activeThreadId to store.uiState.value.composerText)
         assertFalse(perform(current.id("RCS message"), ScreenInput.Fill("Replay")))
 
+        mounts.composer(rcs.id, true)
         val beforeAttachment = requireNotNull(offer())
-        store.setAttachSheetOpen(true)
+        val opening = async { perform(beforeAttachment.id("Attach"), ScreenInput.Press) }
+        val shown = requireNotNull(store.uiState.first { it.attachmentVisit != null }.attachmentVisit)
+        assertFalse(opening.isCompleted)
         assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Behind attachment")))
         assertNull(offer())
-        store.setAttachSheetOpen(false)
+        mounts.attachment(shown, true)
+        assertTrue(opening.await())
+        val sheet = requireNotNull(offer())
+        assertEquals("messages-attachments", sheet.layer)
+        assertEquals(listOf("Close attachments"), sheet.targets.map { it.label })
+        val closing = async { perform(sheet.id("Close attachments"), ScreenInput.Press) }
+        store.uiState.first { it.attachmentVisit == null }
+        assertNull(offer())
+        assertFalse(closing.isCompleted)
+        mounts.attachment(shown, false)
+        assertTrue(closing.await())
         assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Closed attachment")))
+        assertFalse(perform(sheet.id("Close attachments"), ScreenInput.Press))
+        store.setAttachSheetOpen(true)
+        val reopened = requireNotNull(store.uiState.value.attachmentVisit)
+        mounts.attachment(reopened, true)
+        assertFalse(perform(sheet.id("Close attachments"), ScreenInput.Press))
+        store.setAttachSheetOpen(false)
+        mounts.attachment(reopened, false)
         store.setNewChatDialogOpen(true)
         assertNull(offer())
         store.setNewChatDialogOpen(false)
