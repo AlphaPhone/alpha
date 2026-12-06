@@ -225,7 +225,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const replay = state.kind === "Clip" && atEnd(state) && (!clipEditor || decoding?.loaded === true) && allows(rewind);
   function playClip(clip: HTMLVideoElement, position: number): Promise<boolean> {
     scrub.drop();
-    clip.currentTime = position / 10;
+    const seconds = position / 10;
+    if (clip.currentTime !== seconds) clip.currentTime = seconds;
     const playing = clip.play();
     const sent = send({ type: "play" }, From.owner);
     return playing.then(async () => Exit.isSuccess(await sent), () => {
