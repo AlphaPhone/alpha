@@ -710,4 +710,267 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(world.slack.marked).toEqual(["C1@1700000002.000100"]));
     expect(shownText()).toContain("Deep-linked thread reply stays intact");
   });
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
+  it("renders rich Block Kit blocks, link unfurls, file previews, and sender profiles while dropping unsafe URLs", async () => {
+    const world = { ...scene(), phone: true };
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    onTestFinished(() => openSpy.mockRestore());
+    const avatarUrl = "https://cdn.example.test/avatars/ben.png";
+    const peerAvatarUrl = "https://cdn.example.test/avatars/ana.png";
+    const previewImg = "https://cdn.example.test/images/release-graph.png";
+    const thumbImg = "https://cdn.example.test/thumbs/spec-sheet.png";
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [
+      conversation("C1", {
+        name: "releases",
+        title: "releases",
+        topic: "Daily release coordination",
+        purpose: "Shipping notes and build alerts",
+        memberCount: 14,
+      }),
+      conversation("D1", {
+        kind: "direct",
+        name: "ana",
+        title: "Ana Lima",
+        peer: "U2",
+        peerImage: peerAvatarUrl,
+      }),
+    ]);
+    world.slack.users.set("T1", [
+      {
+        id: "U3",
+        name: "releasebot",
+        realName: "Release Bot",
+        image: avatarUrl,
+        title: "Release Automation",
+        statusEmoji: ":rocket:",
+        statusText: "Shipping v1398",
+        isBot: true,
+      },
+      {
+        id: "U2",
+        name: "ana",
+        realName: "Ana Lima",
+        image: peerAvatarUrl,
+        title: "Design Lead",
+      },
+    ]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000010.000100", "Fallback notification text", {
+        user: "U3",
+        userName: "Release Bot",
+        userImage: avatarUrl,
+        permalink: "https://acme.slack.com/archives/C1/p1700000010000100",
+        blocks: [
+          { type: "header", blockId: "b-hdr", text: "Release v1398 Summary" },
+          {
+            type: "section",
+            blockId: "b-sec",
+            text: "Triggered by <@U3> for *production* rollout.",
+            fields: ["*Channel*\n#releases", "*Status*\nGreen"],
+            accessory: {
+              type: "image",
+              imageUrl: thumbImg,
+              altText: "Build badge",
+            },
+          },
+          { type: "divider", blockId: "b-div" },
+          {
+            type: "context",
+            blockId: "b-ctx",
+            elements: [
+              { type: "image", imageUrl: avatarUrl, altText: "Bot icon" },
+              { type: "text", text: "Verified on `main`" },
+            ],
+          },
+          {
+            type: "image",
+            blockId: "b-img",
+            imageUrl: previewImg,
+            altText: "Latency chart",
+            title: "Build Metrics",
+          },
+          {
+            type: "actions",
+            blockId: "b-act",
+            elements: [
+              {
+                type: "button",
+                actionId: "open-dashboard",
+                text: "Open Dashboard",
+                url: "https://status.example.test/builds/1398",
+                style: "primary",
+              },
+              {
+                type: "button",
+                actionId: "rollback-release",
+                text: "Rollback Release",
+                url: "https://status.example.test/rollback/1398",
+                style: "danger",
+                confirm: {
+                  title: "Rollback v1398?",
+                  text: "This opens the rollback runbook.",
+                  confirm: "Open rollback",
+                  deny: "Keep live",
+                },
+              },
+              {
+                type: "button",
+                actionId: "unsafe-btn",
+                text: "Unsafe Link",
+                url: "javascript:alert(1)",
+              },
+            ],
+          },
+        ],
+        attachments: [
+          {
+            color: "good",
+            pretext: "Unfurled preview below",
+            serviceName: "GitHub",
+            authorName: "Alpha Release",
+            authorLink: "https://github.com/AlphaPhone",
+            title: "AlphaPhone/alpha#2489",
+            titleLink: "https://github.com/AlphaPhone/alpha/pull/2489",
+            text: "Validate launcher offers before download",
+            fields: [
+              { title: "Checks", value: "17/17 passing", short: true },
+              { title: "Target", value: "develop", short: true },
+            ],
+            footer: "GitHub Pull Request",
+          },
+          {
+            title: "Blocked Credential Link",
+            titleLink: "https://user:secret@evil.example.test/phish",
+            imageUrl: "http://insecure.example.test/pixel.png",
+            fallback: "Safe fallback body",
+          },
+        ],
+        files: [
+          {
+            id: "F-spec",
+            name: "release-notes.pdf",
+            title: "Release Notes v1398",
+            fileType: "pdf",
+            size: 204800,
+            permalink: "https://files.example.test/release-notes.pdf",
+            thumbUrl: thumbImg,
+          },
+        ],
+      }),
+    ]);
+
+    await openSlackOnPhone(world, () => expect(shownText()).toContain("#releases"));
+
+    expect(button(/^Ana Lima/)).toBeDefined();
+
+    await press(/^#releases/);
+    await vi.waitFor(() => expect(shownText()).toContain("Release v1398 Summary"));
+    expect(shownText()).toContain("Daily release coordination");
+    expect(shownText()).toContain("Unfurled preview below");
+    expect(shownText()).toContain("AlphaPhone/alpha#2489");
+    expect(shownText()).toContain("17/17 passing");
+    expect(shownText()).toContain("Release Notes v1398");
+    expect(shownText()).toContain("PDF - 200.0 KB");
+    expect(shownText()).not.toContain("Fallback notification text");
+
+    const dashboardLink = [...document.querySelectorAll<HTMLAnchorElement>("article a")].find((a) => a.textContent?.includes("Open Dashboard"));
+    expect(dashboardLink?.href).toBe("https://status.example.test/builds/1398");
+    const prLink = [...document.querySelectorAll<HTMLAnchorElement>("article a")].find((a) => a.textContent === "AlphaPhone/alpha#2489");
+    expect(prLink?.href).toBe("https://github.com/AlphaPhone/alpha/pull/2489");
+    const fileLink = [...document.querySelectorAll<HTMLAnchorElement>("article a")].find((a) => a.textContent?.includes("Release Notes v1398"));
+    expect(fileLink?.href).toBe("https://files.example.test/release-notes.pdf");
+
+    expect([...document.querySelectorAll<HTMLAnchorElement>("article a")].some((a) => a.href.includes("javascript:") || a.href.includes("evil.example.test"))).toBe(false);
+    expect([...document.querySelectorAll<HTMLImageElement>("article img")].some((img) => img.src.startsWith("http://"))).toBe(false);
+    const chartImg = document.querySelector<HTMLImageElement>('article img[alt="Latency chart"]');
+    expect(chartImg?.getAttribute("src")).toBe(previewImg);
+
+    await press("Open #releases info");
+    await vi.waitFor(() => expect(shownText()).toContain("14 members"));
+    expect(shownText()).toContain("Shipping notes and build alerts");
+    await pressOnTop("Close channel info");
+
+    await vi.waitFor(() => expect(button("@Release Bot")).toBeDefined());
+    await press("@Release Bot");
+    await vi.waitFor(() => expect(shownText()).toContain("Release Automation"));
+    expect(shownText()).toContain("Shipping v1398");
+    expect(shownText()).toContain("Bot");
+    await pressOnTop("Close profile");
+
+    await press("Rollback Release");
+    await vi.waitFor(() => expect(shownText()).toContain("Rollback v1398?"));
+    await pressOnTop("Open rollback");
+    expect(openSpy).toHaveBeenCalledWith("https://status.example.test/rollback/1398", "_blank", "noopener,noreferrer");
+
+    await press("Unsafe Link");
+    expect(openSpy).toHaveBeenCalledWith("https://acme.slack.com/archives/C1/p1700000010000100", "_blank", "noopener,noreferrer");
+  });
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it("filters the Slack slash command tray, runs built-in workspace commands, refuses invalid ones, and exits on /leave", async () => {
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [
+      conversation("C1", { name: "design", title: "design", topic: "Initial topic" }),
+      conversation("C2", { name: "general", title: "general" }),
+    ]);
+    world.slack.messages.set("T1/C1", [message("1700000001.000100", "Welcome to design")]);
+    const sendSlack = () => drawn(() => {
+      const send = document.querySelector<HTMLButtonElement>('[data-alpha-slack-conversation] button[aria-label="Send"]');
+      if (send === null || send.disabled) throw new Error("Send button unavailable");
+      send.click();
+    });
+
+    await openSlackOnPhone(world, () => expect(shownText()).toContain("#design"));
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("Initial topic"));
+
+    await fill("Message #design", "/to");
+    await vi.waitFor(() => expect(document.querySelector('[role="listbox"][aria-label="Slack slash commands"]')).not.toBeNull());
+    const topicOption = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((el) => el.textContent?.includes("/topic"));
+    expect(topicOption).toBeDefined();
+    await drawn(() => topicOption!.click());
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #design"]')?.value).toBe("/topic ");
+
+    await fill("Message #design", "/topic Ship rich Slack UI");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("Updated channel topic."));
+    await vi.waitFor(() => expect(shownText()).toContain("Ship rich Slack UI"));
+    expect(world.slack.ranCommands.at(-1)).toEqual({ accountId: "T1", channel: "C1", command: "topic", text: "Ship rich Slack UI" });
+
+    await fill("Message #design", "/me verifies slash commands");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("verifies slash commands"));
+
+    await fill("Message #design", "/shrug works cleanly");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("works cleanly"));
+
+    await fill("Message #design", "/mute");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("Muted conversation."));
+    expect(shownText()).toContain("Muted");
+
+    await fill("Message #design", "/unmute");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("Unmuted conversation."));
+
+    const commandsBeforeInvalid = world.slack.ranCommands.length;
+    await fill("Message #design", "/topic");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("/topic requires text (/topic <text>)."));
+    expect(world.slack.ranCommands.length).toBe(commandsBeforeInvalid);
+
+    await fill("Message #design", "/deploy prod");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("Unknown command /deploy."));
+    expect(world.slack.ranCommands.length).toBe(commandsBeforeInvalid);
+
+    await fill("Message #design", "/leave");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("#general"));
+    expect(shownText()).not.toContain("#design");
+  });
 });

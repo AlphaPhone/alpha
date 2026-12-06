@@ -1836,6 +1836,13 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"], certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
+  const versionedManifest = evidenceFile("published-versioned", {
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "alpha-v1400"), buildFingerprint: fingerprint(2),
+    buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
+  });
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, manifest: versionedManifest });
+  expect(reviewedPixelEnrollment(directory)).toMatchObject({ manifestFile: join(directory, versionedManifest.file), manifestUrl: Os.pinned.manifest });
+  write(directory, "aosp/pixel10a-enrollment.json", approval);
   expect(() => reviewedPixelQualification(directory)).toThrow("pixel10a-qualification.json");
   const privateLedger = evidenceFile("disabled-drills", { taken: events.filter((event) => event.type !== "pass" && event.type !== "enable") });
   const drillEvidence = Object.fromEntries(Object.keys(drills).map((drill) => [drill, evidenceFile(drill, { schema: 1, drill, result: "passed" })]));

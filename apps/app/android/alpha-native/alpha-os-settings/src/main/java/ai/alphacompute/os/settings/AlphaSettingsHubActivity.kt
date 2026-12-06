@@ -133,6 +133,7 @@ private fun AlphaSettingsNavApp(
                         launchSingleTop = true
                     }
                 },
+                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
             )
         }
 

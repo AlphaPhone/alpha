@@ -74,6 +74,8 @@ public final class AlphaFloatingOverlayController implements
     static final long PENDING_EXPAND_TTL_MS = 5_000L;
 
     private static final Set<String> ALWAYS_HIDE_PACKAGES = Set.of(
+        "ai.alphacompute.os.overlay",
+        "ai.alphacompute.native.assistant",
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.android.packageinstaller",
@@ -316,6 +318,10 @@ public final class AlphaFloatingOverlayController implements
 
     boolean isSheetExpanded() {
         return mode == Mode.SHEET;
+    }
+
+    boolean isSensitiveHidden() {
+        return sensitiveHidden;
     }
 
     private void endAssist() {

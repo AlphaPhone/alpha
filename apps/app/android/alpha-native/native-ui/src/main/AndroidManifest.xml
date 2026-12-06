@@ -1,1 +1,6 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="ai.alphacompute.os.settings" />
+        <provider android:authorities="ai.alphacompute.os.settings.theme" />
+    </queries>
+</manifest>

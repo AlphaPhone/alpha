@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentService;
@@ -383,5 +384,18 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse(prefs.getBoolean("google-gmail-changes", true));
         assertTrue(prefs.getBoolean("google-calendar-edits", false));
         assertTrue(runner.isActive());
+    }
+
+    @Test
+    public void evictLocalMemoryAndUiHiddenTrimRecordEvictionReasonOnEightGbDevice() {
+        AlphaLocalModelManager manager = AlphaLocalModelManager.shared(app);
+        assertTrue(AlphaAgentService.evictLocalMemory(app, "avf_terminal_launch"));
+        assertEquals("avf_terminal_launch", manager.lastEvictionReason());
+        assertTrue(manager.lastEvictionAtMs() > 0L);
+
+        ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
+        controller.get().onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        assertEquals("trim_ui_hidden_constrained_ram", manager.lastEvictionReason());
+        controller.destroy();
     }
 }

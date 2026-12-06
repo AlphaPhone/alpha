@@ -1,5 +1,5 @@
 // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
-import type { SlackConversationView } from "@elizaos/plugin-slack-client";
+import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import type { MessageBodyPart, MessageMention } from "@repo/ui";
 
 const QUICK_REACTION_CODES: ReadonlyMap<string, string> = new Map(Object.entries({
@@ -260,6 +260,81 @@ export function formatSlackText(text: string, mention: SlackMentionText = labelO
 /** The members a Slack message mentions, by id, each once. */
 export function slackMentionedMembers(text: string): readonly string[] {
   return [...new Set(Array.from(text.matchAll(SLACK_MENTION), (hit) => hit[1] ?? ""))].filter((member) => member !== "");
+}
+
+/** Collects every Slack member id mentioned across plain text, Block Kit sections/context, and attachments. */
+export function slackMessageMentionedMembers(message: SlackMessageView): readonly string[] {
+  const chunks: string[] = [message.text];
+  for (const block of message.blocks ?? []) {
+    if (block.type === "section") {
+      if (block.text !== undefined) chunks.push(block.text);
+      for (const field of block.fields ?? []) chunks.push(field);
+    } else if (block.type === "context") {
+      for (const element of block.elements) {
+        if (element.type === "text") chunks.push(element.text);
+      }
+    }
+  }
+  for (const attachment of message.attachments ?? []) {
+    if (attachment.pretext !== undefined) chunks.push(attachment.pretext);
+    if (attachment.text !== undefined) chunks.push(attachment.text);
+    for (const field of attachment.fields ?? []) {
+      if (field.value !== undefined) chunks.push(field.value);
+    }
+  }
+  return [...new Set(chunks.flatMap((chunk) => slackMentionedMembers(chunk)))];
+}
+
+/** Returns a validated HTTPS URL without embedded userinfo credentials, or undefined when unsafe. */
+export function safeSlackHttpsUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  const parsed = URL.parse(trimmed);
+  if (parsed === null || parsed.protocol !== "https:" || parsed.hostname === "") return undefined;
+  if (parsed.username !== "" || parsed.password !== "") return undefined;
+  return parsed.href;
+}
+
+/** Renders a Slack user status emoji (shortcode `:name:` or raw Unicode) for display. */
+export function formatSlackStatusEmoji(emoji: string | undefined): string | undefined {
+  if (emoji === undefined) return undefined;
+  const trimmed = emoji.trim();
+  if (trimmed === "") return undefined;
+  if (trimmed.startsWith(":") && trimmed.endsWith(":") && trimmed.length > 2) {
+    return slackReactionGlyph(trimmed.slice(1, -1));
+  }
+  return trimmed;
+}
+
+/** Parses a leading single-segment `/command [text]` composer entry, leaving paths like `/usr/bin` untouched. */
+export function parseSlackSlashCommand(input: string): { readonly command: string; readonly text: string } | undefined {
+  const trimmed = input.trim();
+  const hit = /^\/([a-z][a-z0-9_-]*)(?:\s+([\s\S]*))?$/iu.exec(trimmed);
+  if (hit === null || hit[1] === undefined) return undefined;
+  return { command: hit[1].toLowerCase(), text: (hit[2] ?? "").trim() };
+}
+
+/** Plain-text summary for copying or action-sheet excerpts across plain text, blocks, attachments, and files. */
+export function slackMessageSummary(message: SlackMessageView, mention: SlackMentionText = labelOrMember): string {
+  const primary = formatSlackText(message.text, mention).trim();
+  if (primary !== "") return primary;
+  for (const block of message.blocks ?? []) {
+    if (block.type === "header" && block.text.trim() !== "") return block.text.trim();
+    if (block.type === "section" && block.text !== undefined && block.text.trim() !== "") {
+      return formatSlackText(block.text, mention).trim();
+    }
+    if (block.type === "image" && (block.title ?? block.altText).trim() !== "") {
+      return (block.title ?? block.altText).trim();
+    }
+  }
+  for (const attachment of message.attachments ?? []) {
+    const candidate = attachment.title ?? attachment.text ?? attachment.fallback;
+    if (candidate !== undefined && candidate.trim() !== "") return formatSlackText(candidate, mention).trim();
+  }
+  const firstFile = message.files?.[0];
+  if (firstFile !== undefined) return (firstFile.title ?? firstFile.name).trim();
+  return "";
 }
 
 /** Splits a Slack message at the members it mentions, so each can be drawn as that person rather than as text. */
