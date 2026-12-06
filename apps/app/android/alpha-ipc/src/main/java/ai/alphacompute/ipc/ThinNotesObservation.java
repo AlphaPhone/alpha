@@ -38,6 +38,7 @@ public final class ThinNotesObservation {
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
+    private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
@@ -130,6 +131,11 @@ public final class ThinNotesObservation {
     public static boolean refreshesFiles(Profile profile, String layer, String role, String label) {
         return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "button".equals(role)
             && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
+    }
+
+    public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
+        return profile != null && "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
     }
 
     private static boolean photosAlbumNameLayer(String layer) {
@@ -246,8 +252,8 @@ public final class ThinNotesObservation {
             if ((fileTrash || fileSelection || fileSelectedDetails || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
-            if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
-            if (browserLibrary && (!browser || controls.length() > 4)) return null;
+            if (browserSwitcher && (!browser || controls.length() > 2)) return null;
+            if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
             if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -356,8 +362,9 @@ public final class ThinNotesObservation {
                 if (browserSwitcher && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
                 if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "Find in page".equals(label)
                     || "Library, bookmarks and history".equals(label)))) return null;
+                boolean browserFindStep = browser && BROWSER_FIND_STEPS.contains(label);
                 if (browserFind && !("field".equals(role) && "Find in page".equals(label))
-                    && !("button".equals(role) && "Close find in page".equals(label))) return null;
+                    && !("button".equals(role) && "Close find in page".equals(label)) && !browserFindStep) return null;
                 if (browserLibrary && !("tab".equals(role) && ("Bookmarks".equals(label) || "History".equals(label)))
                     && !("button".equals(role) && ("Back to page".equals(label) || "Retry".equals(label)))) return null;
                 if (calendarNewEvent && switch (label) {
@@ -389,6 +396,8 @@ public final class ThinNotesObservation {
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
                     || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)
+                    || (browserFindStep && (controls.length() != 4 || id == null || disabled || consequence != null
+                        || !stepsBrowserFind(profile, layer, role, label)))
                     || (files && ("Refresh".equals(label) || "Retry".equals(label))
                         && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))

@@ -694,7 +694,9 @@ The loaded tab's switcher can open a new normal tab at its blank Address
 editor, with the previous tabs and their pages kept.
 The loaded Browser menu offers Close menu, which returns to the same page.
 It also offers Find in page, whose search field and Close find in page
-stay bound to that page. The screen offer withholds the query and matches.
+stay bound to that page. When the signed Browser offers both Previous match
+and Next match with action handles, Core can use those two buttons on that
+same Find in page view. The screen offer withholds the query and matches.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.

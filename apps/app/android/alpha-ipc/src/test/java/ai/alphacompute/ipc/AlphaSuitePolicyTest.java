@@ -1279,6 +1279,31 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, findOffer.replace("Close find in page", "Next match")));
         assertNull(ThinNotesObservation.offer(browser, findOffer.replace("\"label\":\"Find in page\"", "\"label\":\"Find in page\",\"value\":\"private query\"")));
 
+        String findSteps = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-find","revision":8,
+             "controls":[{"role":"field","label":"Find in page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Previous match","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                         {"role":"button","label":"Next match","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c4"},
+                         {"role":"button","label":"Close find in page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c5"}]}
+            """;
+        var steps = ThinNotesObservation.offer(browser, findSteps);
+        assertNotNull(steps);
+        assertEquals("Find in page", steps.publicTitle());
+        assertEquals(List.of("Find in page", "Previous match", "Next match", "Close find in page"),
+            steps.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, findSteps));
+        assertNull(ThinNotesObservation.offer(files, findSteps.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(browser, menuOffer.replace("Close menu", "Next match")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("Next match", "Private match")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("Previous match", "Next match")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("b54c40df-7eb4-4cfe-ad11-6095294b63c4", "b54c40df-7eb4-4cfe-ad11-6095294b63c3")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("\"role\":\"button\",\"label\":\"Next match\"", "\"role\":\"field\",\"label\":\"Next match\"")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("\"label\":\"Next match\"", "\"label\":\"Next match\",\"disabled\":true")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("\"label\":\"Next match\"", "\"label\":\"Next match\",\"consequence\":\"outward\"")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("\"label\":\"Find in page\"", "\"label\":\"Find in page\",\"value\":\"private query\"")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("{\"role\":\"button\",\"label\":\"Next match\",\"id\":\"b54c40df-7eb4-4cfe-ad11-6095294b63c4\"},", "")));
+        assertNull(ThinNotesObservation.offer(browser, findSteps.replace("\"label\":\"Next match\",\"id\":\"b54c40df-7eb4-4cfe-ad11-6095294b63c4\"", "\"label\":\"Next match\"")));
+
         String libraryOffer = """
             {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-library","revision":8,
              "controls":[{"role":"button","label":"Back to page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"},
