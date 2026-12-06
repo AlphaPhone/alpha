@@ -1744,6 +1744,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(question, { ...menu, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(question, { ...menu, reading: { ...menu.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(await ask("What is on this screen", { ...menu, withoutReadback: true })).toMatchObject(unavailable);
+        const trash = { view: "files", displayed: [{ role: "button", label: "Files" }], reading: {
+          layer: "files-trash", text: "Trash",
+        } } as const;
+        expect(await ask("What is on this screen", trash)).toMatchObject({
+          text: "[answer] Trash is open in Files. I can see Files.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...trash, reading: { ...trash.reading, text: "Private discarded file" } })).toMatchObject({
+          text: "[answer] In Files, I can see Files.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Files", trash)).toMatchObject(proposal({ type: "screen_press", label: "Files" }));
+        expect(await ask("Press Trash", { view: "files", displayed: [{ role: "button", label: "Trash" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "Trash" }),
+        );
         const album = { view: "photos", displayed: [], signed: false, reading: {
           layer: "photos-album-grid", text: "Photo album",
         } } as const;

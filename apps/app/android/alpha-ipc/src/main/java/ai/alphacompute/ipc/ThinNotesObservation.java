@@ -92,6 +92,7 @@ public final class ThinNotesObservation {
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
+            boolean fileTrash = "files-trash".equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
@@ -121,6 +122,7 @@ public final class ThinNotesObservation {
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             if (fileFilter && !files) return null;
+            if (fileTrash && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (photoAlbum && (!photos || controls.length() > 1)) return null;
@@ -149,6 +151,7 @@ public final class ThinNotesObservation {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
+                case "files-trash" -> "Trash";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
@@ -194,6 +197,7 @@ public final class ThinNotesObservation {
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
                     || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))
                     || (photoNewAlbum && (id == null || !("field".equals(role) && "Album name".equals(label))

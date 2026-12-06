@@ -675,6 +675,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["files", new Map([
     ["files-preview-details", "File details"],
     ["files-filter", "Filter files"],
+    ["files-trash", "Trash"],
   ])],
   ["inbox", new Map([["inbox-list", "Message list"], ["inbox-message", "Message details"]])],
   ["maps", new Map([

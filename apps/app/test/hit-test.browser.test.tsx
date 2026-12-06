@@ -1036,8 +1036,8 @@ describe("Browser hit-test", () => {
     expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], []]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-  it('Works thin Files controls (spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/trash.md, "Story: See what is in the Trash"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+  it('Works thin Files controls (spec/app/files/index.md, "Story: Arrange and filter what I see")', async () => {
     await page.viewport(390, 844);
     const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
       const dialog = page.getByRole("dialog", { name: heading, exact: true });
@@ -1062,11 +1062,55 @@ describe("Browser hit-test", () => {
     library.files.stored.push({ volume: "primary", path: `Download/${unindexedName}`, directory: false, mimeType: "text/plain", size: 6, modified: 8, indexed: false });
     const folderName = "Private download folder";
     library.files.stored.push({ volume: "primary", path: `Download/${folderName}`, directory: true, mimeType: "", size: 0, modified: 4 });
+    const trashedName = "Discarded budget.txt";
+    const discarded = [trashedName, "Old travel plan.txt"].map((name, index) => ({
+      id: String(91 + index), was: { volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 720, modified: 4 }, deletedAt: library.now,
+    }));
+    library.files.trash.push(...discarded);
     const paths = () => library.files.stored.map(({ volume, path }) => [volume, path]);
     const original = paths();
     const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
     await expect.element(page.getByRole("button", { name: "Files tools", exact: true })).toBeVisible();
     const sections = page.getByRole("group", { name: "Categories", exact: true });
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
+    const trash = page.getByRole("button", { name: "Trash", exact: true });
+    trash.element().scrollIntoView({ block: "center" });
+    await expect.element(trash).toBeVisible();
+    await expect.element(trash).toBeEnabled();
+    const offeredTrash = thinOffer()?.controls.find(({ label }) => label === "Trash");
+    expect(offeredTrash).toEqual({ role: "button", label: "Trash", id: expect.any(String) });
+    const openTrash = offeredTrash?.id ?? "";
+    const trashRead = Promise.withResolvers<void>();
+    const trashCalls = library.files.calls.length;
+    library.files.hold = trashRead.promise;
+    try {
+      expect(thinBridge()?.perform(openTrash)).toBe("pending");
+      await expect.poll(() => library.files.calls.slice(trashCalls).filter((call) => call === "trashList")).toEqual(["trashList"]);
+      expect(thinBridge()?.status(openTrash)).toBe("pending");
+      trashRead.resolve();
+      await expect.poll(() => thinBridge()?.status(openTrash)).toBe("applied");
+    } finally {
+      trashRead.resolve();
+      delete library.files.hold;
+    }
+    const discardedRow = page.getByRole("button", { name: trashedName, exact: true });
+    await expect.element(discardedRow).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Restore all", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Empty", exact: true })).toBeEnabled();
+    const trashOffer = thinOffer();
+    expect(trashOffer).toMatchObject({ layer: "files-trash", controls: [{ role: "button", label: "Files", id: expect.any(String) }] });
+    expect(JSON.stringify(trashOffer)).not.toMatch(/Discarded budget|Old travel plan|Documents|Restore|Empty/u);
+    const oldFiles = trashOffer?.controls[0]?.id;
+    await discardedRow.click();
+    const trashDetails = page.getByRole("dialog", { name: trashedName, exact: true });
+    await expect.element(trashDetails).toBeVisible();
+    expect(thinBridge()?.perform(oldFiles ?? "")).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await trashDetails.getByRole("button", { name: "Cancel", exact: true }).click();
+    await actThin("Files");
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
+    expect(library.files.trash).toEqual(discarded);
+    expect(library.files.calls.slice(trashCalls).filter((call) => /restore|erase/u.test(call))).toEqual([]);
     for (const name of ["All files", "Downloads", "Images", "Videos", "Audio", "Documents"]) {
       await expect.element(sections.getByRole("button", { name, exact: true })).toBeEnabled();
       expect(thinOffer()?.controls.find(({ label }) => label === name)).toMatchObject({ role: "button", id: expect.any(String) });

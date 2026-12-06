@@ -129,6 +129,31 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Back to General\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}]")));
     }
 
+    @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {
+        var policy = AlphaSuitePolicy.defaults();
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        var oldCarrier = new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION);
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String shell = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"files-trash","revision":8,"controls":[%s]}
+            """;
+        String back = "{\"role\":\"button\",\"label\":\"Files\",\"id\":\"" + handle + "\"}";
+        var offer = ThinNotesObservation.offer(files, shell.formatted(back));
+        assertNotNull(offer);
+        assertEquals("Trash", offer.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Files", null, false)), offer.controls());
+        for (String label : List.of("Empty", "Restore all", "Private file.txt")) {
+            assertNull(ThinNotesObservation.offer(files, shell.formatted(back.replace("Files", label))));
+        }
+        assertNull(ThinNotesObservation.offer(files, shell.formatted("")));
+        assertNull(ThinNotesObservation.offer(files, shell.formatted(back + "," + back.replace("Files", "Restore all"))));
+        assertNull(ThinNotesObservation.offer(files, shell.formatted(back.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(files, shell.formatted("{\"role\":\"button\",\"label\":\"Files\"}")));
+        assertNull(ThinNotesObservation.offer(oldCarrier, shell.formatted(back)));
+        assertNull(ThinNotesObservation.offer(notes, shell.formatted(back).replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+    }
+
     @Test public void describesTheOpenPhotoAlbumWithOnlyItsPublicBackControl() {
         var photos = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);

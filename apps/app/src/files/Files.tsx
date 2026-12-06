@@ -2,15 +2,16 @@
 import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
-import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type RefCallback, type SetStateAction } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type RefCallback, type RefObject, type SetStateAction } from "react";
 import { type Event as FilesEvent, type Files as FilesState, Machine, type Order } from "../../gen/app__files.effect.vibe";
-import { ahead, backLayer, browse, chosen, detailed, enabled, grouped, empty, filled, freeForDirectRead, step } from "../../gen/app__files.ts";
+import { ahead, backLayer, browse, canOpenTrash, chosen, closeTrash, detailed, enabled, grouped, empty, filled, freeForDirectRead, step, trashShows } from "../../gen/app__files.ts";
 import { useMachine } from "../../gen/app__files.react.ts";
 import type { Dest, Work } from "../../gen/app__files__change.ts";
 import { finding } from "../../gen/app__files__search.ts";
 import { type Filter, everything } from "../../gen/app__files__search.ts";
 import type { Item, Kind } from "../../gen/app__files__shared.ts";
-import type { Machine as TrashMachine } from "../../gen/app__files__trash.effect.vibe";
+import { Machine as TrashMachine } from "../../gen/app__files__trash.effect.vibe";
+import { busy as trashBusy, canEnter as canEnterTrash, enter as enterTrash, ordinaryList as ordinaryTrash } from "../../gen/app__files__trash.ts";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
@@ -161,6 +162,8 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 type FilesMachine = ReturnType<typeof useMachine>;
 type LibraryMove = Extract<FilesEvent, { type: "openCategory" | "openVolume" | "openTop" | "openCrumb" }>;
 type BindLibraryMove = (move: LibraryMove) => RefCallback<HTMLButtonElement>;
+type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; readonly ticket: number };
+const closeTrashEvent = { type: "closeTrash" } as const;
 type FolderDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<FolderDisplay, "order" | "reversed">;
 
@@ -214,6 +217,45 @@ function bindLibraryMove({ element, move, runtime, currentLibrary, sourceVisit }
   }, JSON.stringify([sourceVisit, move]));
 }
 
+function bindTrashNavigation({ element, move, runtime, homeVisit }: {
+  element: HTMLButtonElement;
+  move: TrashNavigation;
+  runtime: FilesProps["runtime"];
+  homeVisit: string;
+}) {
+  const current = () => runtime.runSync(Effect.all({
+    files: Effect.flatMap(Machine, (files) => files.get()),
+    trash: Effect.flatMap(TrashMachine, (trash) => trash.get()),
+  }));
+  return thinScreenDestination(element, () => {
+    const page = element.closest("[data-alpha-shell-page]");
+    const before = current();
+    const home = before.files.trash ? closeTrash(before.files, "Owner") : before.files;
+    if (page === null || !settledLibrary(home) || libraryVisit(home) !== homeVisit) return undefined;
+    if (move.kind === "open") {
+      const source = element.closest("[data-alpha-files-navigation]");
+      if (source?.getAttribute("data-alpha-files-navigation") !== homeVisit
+        || !canOpenTrash(before.files, "Owner") || trashBusy(before.trash) || !canEnterTrash(before.trash, true, "Phone")) return undefined;
+      const ticket = enterTrash(before.trash, true, "Phone").state.listing.ticket;
+      return (anchor) => {
+        if (anchor.closest("[data-alpha-shell-page]") !== page || anchor.getAttribute("data-alpha-files-trash-read") !== String(ticket)) return false;
+        const after = current();
+        return trashShows(after.files) && libraryVisit(after.files) === homeVisit
+          && ordinaryTrash(after.trash) && after.trash.listing.ticket === ticket;
+      };
+    }
+    const source = element.closest("[data-alpha-files-trash-read]");
+    if (source?.getAttribute("data-alpha-files-trash-read") !== String(move.ticket)
+      || !trashShows(before.files) || !ordinaryTrash(before.trash) || before.trash.listing.ticket !== move.ticket) return undefined;
+    return (anchor) => {
+      if (anchor.closest("[data-alpha-shell-page]") !== page || anchor.getAttribute("data-alpha-files-navigation") !== homeVisit) return false;
+      const after = current();
+      return !after.files.trash && settledLibrary(after.files) && libraryVisit(after.files) === homeVisit
+        && !after.trash.open && after.trash.listing.ticket === move.ticket;
+    };
+  }, JSON.stringify([homeVisit, move]));
+}
+
 function orderItems(items: readonly Item[], { order, reversed }: Sort): Item[] {
   return items.toSorted((a, b) => (ahead(order, reversed, a, b) ? -1 : ahead(order, reversed, b, a) ? 1 : 0));
 }
@@ -263,6 +305,21 @@ function bindFolderDisplay({ element, runtime, currentLibrary, source, target }:
 
 function appliedFilterTicket({ search }: FilesState): number | undefined {
   return search.searching && search.query.status === "Loaded" && search.asker === 0 ? search.query.ticket : undefined;
+}
+
+function bindFilterDestination({ element, libraryRef, filterVisit, target, nextDraft }: {
+  element: HTMLElement;
+  libraryRef: RefObject<HTMLDivElement | null>;
+  filterVisit: string;
+  target: "form" | "library";
+  nextDraft: number;
+}) {
+  return thinScreenDestination(element, () => {
+    const library = libraryRef.current;
+    if (library?.dataset.alphaThinReady !== filterVisit) return undefined;
+    return (anchor) => libraryRef.current === library && library.dataset.alphaThinReady === filterVisit
+      && (target === "library" ? anchor === library : library.contains(anchor) && anchor.getAttribute("data-alpha-files-filter-draft") === String(nextDraft));
+  });
 }
 
 function bindClearFilter({ element, runtime, currentLibrary, listingVisit, filterVisit, filterTicket }: {
@@ -388,7 +445,14 @@ export function Files({ runtime, alpha }: FilesProps) {
     const allow = owner({ type: "allow" }) ? () => tell({ type: "allow" }) : undefined;
     return <div className={frame}>{header("Files")}<EmptyState icon={<FolderLock className="size-11" />} title="Allow all files access" className={filesEmpty}>{allow && <Button onClick={allow}>{shown === "NotAsked" ? "Allow" : "Open Settings"}</Button>}</EmptyState>{scanner}</div>;
   }
-  if (state.trash) return <><Trash runtime={runtime} onBack={owner({ type: "closeTrash" }) ? () => tell({ type: "closeTrash" }) : undefined} />{scanner}</>;
+  const bindTrash = (homeVisit: string, move: TrashNavigation): RefCallback<HTMLButtonElement> => (element) => element === null ? undefined
+    : bindTrashNavigation({ element, move, runtime, homeVisit });
+  if (state.trash) {
+    const home = closeTrash(state, "Owner");
+    const backVisit = !previewing && !scan.state?.open && !filtering && settledLibrary(home) ? libraryVisit(home) : undefined;
+    return <><Trash runtime={runtime} onBack={owner(closeTrashEvent) ? () => tell(closeTrashEvent) : undefined}
+      bindBack={backVisit === undefined ? undefined : (ticket) => bindTrash(backVisit, { kind: "return", ticket })} />{scanner}</>;
+  }
   const atTop = shown === "AtTop";
   const looked = finding(state.search);
   const picked = chosen(state);
@@ -442,15 +506,8 @@ export function Files({ runtime, alpha }: FilesProps) {
     return bindFolderDisplay({ element, runtime, currentLibrary: () => libraryRef.current,
       source: { state, sorted, visit: displayVisit, filterVisit }, target });
   };
-  const bindFilterDestination = (element: HTMLElement | null, target: "form" | "library") => {
-    if (element === null) return;
-    return thinScreenDestination(element, () => {
-      const library = libraryRef.current;
-      if (library?.dataset.alphaThinReady !== filterVisit) return undefined;
-      return (anchor) => libraryRef.current === library && library.dataset.alphaThinReady === filterVisit
-        && (target === "library" ? anchor === library : library.contains(anchor) && anchor.getAttribute("data-alpha-files-filter-draft") === String(draft.from + 1));
-    });
-  };
+  const filterDestination = (element: HTMLElement | null, target: "form" | "library") => element === null ? undefined
+    : bindFilterDestination({ element, libraryRef, filterVisit, target, nextDraft: draft.from + 1 });
   const refresh = owner({ type: "refresh" });
   const rootFolder = atTop && primary ? { type: "openVolume", target: primary.id } as const : undefined;
   const makeFolder = rootFolder ? owner(rootFolder) : owner({ type: "begin", work: "NewFolder", name: unnamed });
@@ -513,7 +570,7 @@ export function Files({ runtime, alpha }: FilesProps) {
                   );
                 })}
                 {!atTop && canChoose && <MenuItem className={sortRow} onSelect={() => setChoosingAt(here)}><Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
-                {showFilter && <MenuItem ref={(element) => bindFilterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
+                {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
                   onSelect={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }}>{!atTop && <Search />}Filter files</MenuItem>}
                 {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell({ type: "refresh" })}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
                 {showStorage && <MenuItem className={optionRow} onSelect={() => tell({ type: "openTop" })}><HardDrive />Browse storage</MenuItem>}
@@ -532,7 +589,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           </nav>
         )}
         {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
-          close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => bindFilterDestination(element, "library") : undefined} />}
+          close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => filterDestination(element, "library") : undefined} />}
         <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
             {state.missing && <Alert variant="warn">Folder removed</Alert>}
@@ -564,7 +621,8 @@ export function Files({ runtime, alpha }: FilesProps) {
           )}
           {looked === "NoFilter" && (atTop ? (
             <>
-              <FilesHome state={state} label={label} owner={owner} tell={tell} refresh={refresh} navigationRef={navigationRef} />
+              <FilesHome state={state} label={label} owner={owner} tell={tell} refresh={refresh} navigationRef={navigationRef}
+                openTrashRef={navigationVisit === undefined ? undefined : bindTrash(navigationVisit, { kind: "open" })} />
               <RecentFiles runtime={runtime} />
             </>
           ) : (
@@ -616,9 +674,10 @@ function actionsOf({ owner, tell, chosenCount, setDestination, rename }: {
   ].filter((action) => action.onPress !== undefined || (chosenCount === 0 && action.label !== "Rename"));
 }
 
-function FilesHome({ state, label, owner, tell, refresh, navigationRef }: Pick<FileLayersProps, "state" | "label" | "owner" | "tell"> & {
+function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTrashRef }: Pick<FileLayersProps, "state" | "label" | "owner" | "tell"> & {
   readonly refresh: boolean;
   readonly navigationRef?: BindLibraryMove;
+  readonly openTrashRef?: RefCallback<HTMLButtonElement>;
 }) {
   const primary = state.volumes[0];
   const allFiles = primary && { type: "openVolume", target: primary.id } satisfies LibraryMove;
@@ -656,7 +715,8 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef }: Pick<F
             />
           );
         })}
-        {owner({ type: "openTrash" }) && <FilesRow size="place" aria-label="Trash" name="Trash" icon={<Trash2 />} count={state.tally.trashed || undefined} onClick={() => tell({ type: "openTrash" })} />}
+        {owner({ type: "openTrash" }) && <FilesRow size="place" aria-label="Trash" name="Trash" icon={<Trash2 />} count={state.tally.trashed || undefined}
+          data-consequence="none" data-alpha-thin-control={destination === undefined ? undefined : "files-trash"} ref={openTrashRef} onClick={() => tell({ type: "openTrash" })} />}
       </>
     )}
   </>;
