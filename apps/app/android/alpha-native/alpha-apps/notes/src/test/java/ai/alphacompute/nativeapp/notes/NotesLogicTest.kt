@@ -1,14 +1,21 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
+import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
+import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -431,5 +438,83 @@ class NotesLogicTest {
         )
         assertFalse(NotesAgentOpenHandler.apply(store, openMissing))
         assertEquals(false to "NotFound", replies.last())
+    }
+
+    @Test
+    fun shareFormatterFormatsTitleBodyAndChecklistMarkers() {
+        val note = NoteEntry(
+            id = "n-share",
+            title = "Trip Prep",
+            body = "Leave by 6 AM.",
+            checklist = listOf(
+                ChecklistItem("i1", "Passport", checked = true),
+                ChecklistItem("i2", "Charger", checked = false),
+                ChecklistItem("i3", "   ", checked = false),
+            ),
+            updatedEpochSec = 10L,
+            editedLabel = "Now",
+        )
+        assertEquals(
+            "Trip Prep\n\nLeave by 6 AM.\n\n[x] Passport\n[ ] Charger",
+            NotesShareFormatter.format(note),
+        )
+    }
+
+    @Test
+    fun deleteSupportsSingleStepUndoAndClearCompletedPersistsCleanly() {
+        val persistence = InMemoryNotesPersistence()
+        val store = createStore(persistence = persistence, initialSeedNotes = fixtureNotes())
+        val initialCount = store.uiState.value.notes.size
+
+        store.deleteNote("note-groceries")
+        assertEquals(initialCount - 1, store.uiState.value.notes.size)
+        assertNull(store.uiState.value.notes.firstOrNull { it.id == "note-groceries" })
+        assertEquals("note-groceries", store.uiState.value.recentlyDeletedNote?.id)
+        assertFalse(persistence.loadAll().any { it.id == "note-groceries" })
+
+        store.undoDelete()
+        assertEquals(initialCount, store.uiState.value.notes.size)
+        assertNull(store.uiState.value.recentlyDeletedNote)
+        assertTrue(persistence.loadAll().any { it.id == "note-groceries" })
+
+        store.clearCompletedChecklistItems("note-groceries")
+        val cleaned = store.uiState.value.notes.first { it.id == "note-groceries" }
+        assertTrue(cleaned.checkedItems.isEmpty())
+        assertEquals(4, cleaned.uncheckedItems.size)
+        val persisted = persistence.loadAll().first { it.id == "note-groceries" }
+        assertTrue(persisted.checkedItems.isEmpty())
+        assertEquals(4, persisted.uncheckedItems.size)
+    }
+
+    @Test
+    fun closingBlankChecklistNoteDiscardsEmptyNoteAndAskAlphaFailureResetsLoading() = runTest {
+        val persistence = InMemoryNotesPersistence()
+        val throwingTransport = object : AlphaAgentTransport {
+            override val connectionState: StateFlow<AgentConnectionState> =
+                MutableStateFlow(AgentConnectionState())
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun refreshRuntimeStatus() = Unit
+            override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+                throw IllegalStateException("unavailable")
+            }
+            override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
+            override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis {
+                throw IllegalStateException("broker failure")
+            }
+        }
+        val store = NotesStore(throwingTransport, persistence, initialSeedNotes = fixtureNotes())
+
+        val blankChecklistId = store.createNote()
+        store.addToChecklist(blankChecklistId)
+        assertEquals(1, store.uiState.value.editingNote!!.checklist.size)
+        store.closeEditor()
+        assertNull(store.uiState.value.notes.firstOrNull { it.id == blankChecklistId })
+        assertFalse(persistence.loadAll().any { it.id == blankChecklistId })
+
+        store.openNote("note-packing")
+        store.askAlphaAboutNote("note-packing")
+        assertFalse(store.uiState.value.isAskingAlpha)
+        assertNull(store.uiState.value.alphaAnalysis)
     }
 }

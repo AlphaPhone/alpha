@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +43,8 @@ data class AssistantUiState(
     val voiceMode: VoiceCaptureMode = VoiceCaptureMode.IDLE,
     val voiceTranscript: String = "",
     val isRuntimeSheetOpen: Boolean = false,
+    val lastError: String? = null,
+    val retryablePrompt: String? = null,
 ) {
     val activeThread: AssistantThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
@@ -133,7 +136,13 @@ class AssistantStore(
 
     fun selectThread(threadId: String) {
         if (_uiState.value.threads.any { it.id == threadId }) {
-            _uiState.update { it.copy(activeThreadId = threadId) }
+            _uiState.update {
+                it.copy(
+                    activeThreadId = threadId,
+                    lastError = null,
+                    retryablePrompt = null,
+                )
+            }
         }
     }
 
@@ -152,6 +161,8 @@ class AssistantStore(
                 threads = listOf(fresh) + state.threads,
                 activeThreadId = newId,
                 composerText = "",
+                lastError = null,
+                retryablePrompt = null,
             )
         }
     }
@@ -225,44 +236,81 @@ class AssistantStore(
         }
 
         val threadId = currentThread.id
-        epochClock += 1L
-        val userSeq = currentThread.turns.size
-        val userTurn = AssistantTurn(
-            id = "u-${epochClock}-${++turnCounter}",
-            author = TurnAuthor.USER,
-            text = prompt,
-            timestampLabel = "Now",
-        )
+        val isRetryOfLastUserTurn = _uiState.value.retryablePrompt == prompt &&
+            currentThread.turns.lastOrNull()?.let { it.author == TurnAuthor.USER && it.text == prompt } == true
         val updatedTitle = if (currentThread.turns.isEmpty()) prompt.take(32) else currentThread.title
-        persistence.saveThreadHeader(
-            currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
-            epochClock,
-        )
-        persistence.appendTurn(threadId, userTurn, userSeq)
+        val assistantSeq: Int
 
-        _uiState.update { state ->
-            val updatedThreads = state.threads.map { thread ->
-                if (thread.id == threadId) {
-                    thread.copy(
-                        title = updatedTitle,
-                        updatedLabel = "Now",
-                        turns = thread.turns + userTurn,
-                    )
-                } else {
-                    thread
-                }
+        if (isRetryOfLastUserTurn) {
+            assistantSeq = currentThread.turns.size
+            _uiState.update { state ->
+                state.copy(
+                    isSending = true,
+                    isVoiceSheetOpen = false,
+                    voiceMode = VoiceCaptureMode.IDLE,
+                    voiceTranscript = "",
+                    lastError = null,
+                    retryablePrompt = null,
+                )
             }
-            state.copy(
-                threads = updatedThreads,
-                composerText = if (explicitPrompt == null) "" else state.composerText,
-                isSending = true,
-                isVoiceSheetOpen = false,
-                voiceMode = VoiceCaptureMode.IDLE,
-                voiceTranscript = "",
+        } else {
+            epochClock += 1L
+            val userSeq = currentThread.turns.size
+            assistantSeq = userSeq + 1
+            val userTurn = AssistantTurn(
+                id = "u-${epochClock}-${++turnCounter}",
+                author = TurnAuthor.USER,
+                text = prompt,
+                timestampLabel = "Now",
             )
+            persistence.saveThreadHeader(
+                currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
+                epochClock,
+            )
+            persistence.appendTurn(threadId, userTurn, userSeq)
+
+            _uiState.update { state ->
+                val updatedThreads = state.threads.map { thread ->
+                    if (thread.id == threadId) {
+                        thread.copy(
+                            title = updatedTitle,
+                            updatedLabel = "Now",
+                            turns = thread.turns + userTurn,
+                        )
+                    } else {
+                        thread
+                    }
+                }
+                state.copy(
+                    threads = updatedThreads,
+                    composerText = if (explicitPrompt == null) "" else state.composerText,
+                    isSending = true,
+                    isVoiceSheetOpen = false,
+                    voiceMode = VoiceCaptureMode.IDLE,
+                    voiceTranscript = "",
+                    lastError = null,
+                    retryablePrompt = null,
+                )
+            }
         }
 
-        val reply = transport.sendAssistantPrompt(prompt = prompt, threadId = threadId)
+        val reply = try {
+            transport.sendAssistantPrompt(prompt = prompt, threadId = threadId)
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isSending = false) }
+            throw e
+        } catch (t: Throwable) {
+            val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
+            _uiState.update {
+                it.copy(
+                    isSending = false,
+                    lastError = message,
+                    retryablePrompt = prompt,
+                )
+            }
+            return
+        }
+
         epochClock += 1L
         val assistantTurn = AssistantTurn(
             id = "a-${epochClock}-${++turnCounter}",
@@ -275,7 +323,7 @@ class AssistantStore(
             currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
             epochClock,
         )
-        persistence.appendTurn(threadId, assistantTurn, userSeq + 1)
+        persistence.appendTurn(threadId, assistantTurn, assistantSeq)
 
         _uiState.update { state ->
             val updatedThreads = state.threads.map { thread ->
@@ -291,6 +339,8 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 isSending = false,
+                lastError = null,
+                retryablePrompt = null,
             )
         }
     }

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.messages
 import android.Manifest
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -47,6 +48,7 @@ enum class SmsSendGateDecision {
 enum class SmsDispatchOutcome {
     SENT_VIA_CARRIER,
     SAVED_LOCAL_ONLY,
+    FAILED_CARRIER_ERROR,
     BLOCKED_SAFETY_GATE,
 }
 
@@ -153,6 +155,8 @@ object SmsProviderMappers {
 interface SmsSystemProvider {
     fun permissionsSnapshot(): SmsPermissionsSnapshot
     fun readSystemThreads(): List<MessageThread>?
+    fun resolveContactName(address: String): String? = null
+    fun markThreadRead(threadId: String): Boolean = false
     fun sendUserInitiatedSms(
         destinationAddress: String,
         body: String,
@@ -266,9 +270,29 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
                     }
                     true
                 }.getOrDefault(false)
-                if (dispatched) SmsDispatchOutcome.SENT_VIA_CARRIER else SmsDispatchOutcome.SAVED_LOCAL_ONLY
+                if (dispatched) SmsDispatchOutcome.SENT_VIA_CARRIER else SmsDispatchOutcome.FAILED_CARRIER_ERROR
             }
         }
+    }
+
+    override fun markThreadRead(threadId: String): Boolean {
+        val rawThreadId = threadId.removePrefix("sys-thread-").takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            ?: return false
+        val isDefaultSms = runCatching {
+            Telephony.Sms.getDefaultSmsPackage(appContext) == appContext.packageName
+        }.getOrDefault(false)
+        if (!isDefaultSms) return false
+        val values = ContentValues().apply {
+            put(Telephony.Sms.READ, 1)
+        }
+        return runCatching {
+            appContext.contentResolver.update(
+                Telephony.Sms.CONTENT_URI,
+                values,
+                "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
+                arrayOf(rawThreadId),
+            ) > 0
+        }.getOrDefault(false)
     }
 
     @Suppress("DEPRECATION")
@@ -280,7 +304,7 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
         }
     }
 
-    private fun resolveContactName(address: String): String? {
+    override fun resolveContactName(address: String): String? {
         if (!isGranted(Manifest.permission.READ_CONTACTS) || address.isBlank()) return null
         return runCatching {
             val uri = Uri.withAppendedPath(

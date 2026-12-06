@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,12 +59,37 @@ data class NotesUiState(
     val editor: NotesEditor? = null,
     val alphaAnalysis: NoteAgentAnalysis? = null,
     val isAskingAlpha: Boolean = false,
+    val recentlyDeletedNote: NoteEntry? = null,
 ) {
     val editingNoteId: String?
         get() = editor?.noteId
 
     val editingNote: NoteEntry?
         get() = editingNoteId?.let { id -> notes.firstOrNull { it.id == id } }
+}
+
+object NotesShareFormatter {
+    fun format(note: NoteEntry): String {
+        val parts = mutableListOf<String>()
+        val title = note.title.trim()
+        if (title.isNotEmpty()) {
+            parts += title
+        }
+        val body = note.body.trim()
+        if (body.isNotEmpty()) {
+            parts += body
+        }
+        val checklistLines = note.checklist
+            .map { item ->
+                val text = item.text.trim()
+                if (text.isEmpty()) null else if (item.checked) "[x] $text" else "[ ] $text"
+            }
+            .filterNotNull()
+        if (checklistLines.isNotEmpty()) {
+            parts += checklistLines.joinToString("\n")
+        }
+        return parts.joinToString("\n\n")
+    }
 }
 
 /**
@@ -144,7 +170,13 @@ class NotesStore(
     }
 
     fun openNote(noteId: String) {
-        _uiState.update { it.copy(editor = NotesEditor(noteId), alphaAnalysis = null) }
+        _uiState.update {
+            it.copy(
+                editor = NotesEditor(noteId),
+                alphaAnalysis = null,
+                recentlyDeletedNote = null,
+            )
+        }
     }
 
     fun setEditorMenuOpen(open: Boolean) {
@@ -158,7 +190,8 @@ class NotesStore(
         val currentId = _uiState.value.editingNoteId
         if (currentId != null) {
             val target = _uiState.value.notes.firstOrNull { it.id == currentId }
-            if (target != null && target.title.isBlank() && target.body.isBlank() && target.checklist.isEmpty()) {
+            val hasChecklistText = target?.checklist?.any { it.text.isNotBlank() } == true
+            if (target != null && target.title.isBlank() && target.body.isBlank() && !hasChecklistText) {
                 persistence.delete(currentId)
                 _uiState.update { state ->
                     state.copy(
@@ -193,6 +226,7 @@ class NotesStore(
                 notes = listOf(fresh) + state.notes,
                 editor = if (openInEditor) NotesEditor(id) else state.editor,
                 alphaAnalysis = null,
+                recentlyDeletedNote = null,
             )
         }
         return id
@@ -274,6 +308,16 @@ class NotesStore(
         }
     }
 
+    fun clearCompletedChecklistItems(noteId: String) {
+        mutateNote(noteId) { note ->
+            if (note.checkedItems.isEmpty()) return@mutateNote note
+            note.copy(
+                checklist = note.uncheckedItems,
+                editedLabel = "Edited just now",
+            )
+        }
+    }
+
     fun addToChecklist(noteId: String) {
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
         if (note.checklist.isEmpty()) convertBodyToChecklist(noteId) else addChecklistItem(noteId)
@@ -295,24 +339,54 @@ class NotesStore(
     }
 
     fun deleteNote(noteId: String) {
+        val deleted = _uiState.value.notes.firstOrNull { it.id == noteId }
         persistence.delete(noteId)
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
                 editor = state.editor?.takeUnless { it.noteId == noteId },
                 alphaAnalysis = null,
+                recentlyDeletedNote = deleted ?: state.recentlyDeletedNote,
             )
         }
+    }
+
+    fun undoDelete() {
+        val deleted = _uiState.value.recentlyDeletedNote ?: return
+        persistence.upsert(deleted)
+        _uiState.update { state ->
+            val restoredList = if (state.notes.any { it.id == deleted.id }) {
+                state.notes
+            } else {
+                listOf(deleted) + state.notes
+            }
+            state.copy(
+                notes = restoredList,
+                recentlyDeletedNote = null,
+            )
+        }
+    }
+
+    fun dismissUndoDelete() {
+        _uiState.update { it.copy(recentlyDeletedNote = null) }
     }
 
     suspend fun askAlphaAboutNote(noteId: String) {
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
         _uiState.update { it.copy(isAskingAlpha = true) }
-        val result = transport.analyzeNote(
-            title = note.title,
-            body = note.body,
-            uncheckedItems = note.uncheckedItems.map { it.text }.filter { it.isNotBlank() },
-        )
+        val result = try {
+            transport.analyzeNote(
+                title = note.title,
+                body = note.body,
+                uncheckedItems = note.uncheckedItems.map { it.text }.filter { it.isNotBlank() },
+            )
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isAskingAlpha = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update { it.copy(isAskingAlpha = false) }
+            return
+        }
         _uiState.update { it.copy(isAskingAlpha = false, alphaAnalysis = result) }
     }
 

@@ -77,6 +77,7 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                     onSelectContact = store::openContactDetail,
                     onToggleFavorite = store::toggleFavorite,
                     onNewContact = { store.openNewContactDraft() },
+                    onAddRecentToContacts = { phone -> store.startAddContactFromNumber(phone) },
                     onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
                     onCloseContactDraft = { store.closeNewContactDraft(it) },
                     onSaveContactDraft = store::saveNewContactDraft,
@@ -162,7 +163,12 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
         }
         intent.getStringExtra(EXTRA_TAB)?.let { store.selectTabByName(it) }
         if (intent.action == Intent.ACTION_DIAL || intent.action == Intent.ACTION_VIEW) {
-            intent.data?.schemeSpecificPart?.let { store.prefillDialFromIntent(it) }
+            val rawNumber = intent.data?.encodedSchemeSpecificPart ?: intent.data?.schemeSpecificPart
+            if (!rawNumber.isNullOrBlank()) {
+                store.prefillDialFromIntent(rawNumber)
+            } else if (intent.action == Intent.ACTION_DIAL) {
+                store.selectTab(PhoneTab.KEYPAD)
+            }
         }
     }
 
