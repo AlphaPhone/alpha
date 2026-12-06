@@ -3,9 +3,11 @@ import { Effect, ManagedRuntime, Option } from "effect";
 import { expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Scan } from "../gen/app__files__scan.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import filesArea from "../src/files/index.tsx";
 import { changeDraft, readDraft, type StoredPage } from "../src/files/scanStore.vibe";
 import { Documents } from "../src/platform/documents.vibe";
 import { Files } from "../src/platform/files.vibe";
@@ -586,6 +588,9 @@ it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF rev
     const keptScanner = scanner.element();
     await scanner.getByRole("button", { name: "Resume draft", exact: true }).click();
     await expect.element(scanner.getByRole("img", { name: "Document page 1", exact: true })).toBeVisible();
+    await until(alpha, filesArea.runtime(alpha), Scan, (current) => current.pages.length === 1 && current.keeping.draft.sync === "Kept");
+    const draftBefore = await Effect.runPromise(readDraft());
+    if (!draftBefore || draftBefore === "damaged") throw new Error("Resume did not keep the scan draft");
     const keptPage = scanner.getByRole("img", { name: "Document page 1", exact: true }).element();
     const storageBefore = [...world.files.stored];
     const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
@@ -635,10 +640,11 @@ it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF rev
     await expect.element(text).toHaveValue(retained);
     await dialog.getByRole("button", { name: "Cancel searchable PDF", exact: true }).click();
     await expect.element(dialog).not.toBeInTheDocument();
-    expect(await Effect.runPromise(readDraft())).toMatchObject({ revision: saved.revision, pages: [{ words: { text: retained } }] });
+    expect(await Effect.runPromise(readDraft())).toMatchObject({ revision: draftBefore.revision, pages: [{ words: { text: retained } }] });
   } finally {
     await closeAll();
-    await changeDraft(saved.revision, prior?.pages);
+    const held = await Effect.runPromise(readDraft());
+    if (held !== "damaged") await changeDraft(held?.revision ?? 0, prior?.pages);
   }
 }, 75_000);
 
