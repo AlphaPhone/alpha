@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONException;
@@ -153,15 +152,15 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
+    private static final int IO_MAX_THREADS = 16;
+    private static final int IO_QUEUE_CAPACITY = 128;
+
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+    private volatile boolean destroyed;
     private final Map<String, AutoCloseable> statusObservers = new ConcurrentHashMap<>();
     private final Map<String, ActiveHandle> activeCalls = new ConcurrentHashMap<>();
     private final Map<String, ActiveHandle> activeSubs = new ConcurrentHashMap<>();
-    private final ExecutorService ioWorkers = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "AlphaAgentBrokerIo");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService ioWorkers = PfdStreams.newBoundedDaemonPool(IO_MAX_THREADS, IO_QUEUE_CAPACITY, "AlphaAgentBrokerIo");
 
     private final IAlphaAgentBroker.Stub binder = new IAlphaAgentBroker.Stub() {
         @Override public String getStatusJson() {
@@ -236,10 +235,20 @@ public final class AlphaAgentBrokerService extends Service {
                 closeQuietly(bodyFd);
                 return;
             }
+            if (destroyed) {
+                closeQuietly(bodyFd);
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down");
+                return;
+            }
             String callingPkg = verifyPackageOrNull();
             if (callingPkg == null) {
                 closeQuietly(bodyFd);
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_UNAUTHORIZED, "Caller signature rejected");
+                return;
+            }
+            if (!isValidRequestEnvelope(callId, method)) {
+                closeQuietly(bodyFd);
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Invalid request id or method");
                 return;
             }
             if (!policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)) {
@@ -249,8 +258,13 @@ public final class AlphaAgentBrokerService extends Service {
             }
             Log.i(TAG, "request caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
+            Runnable task = PfdStreams.pfdTask(
+                bodyFd,
+                () -> executeRequest(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb),
+                () -> notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down")
+            );
             try {
-                ioWorkers.execute(() -> executeRequest(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb));
+                ioWorkers.execute(task);
             } catch (RejectedExecutionException shuttingDown) {
                 closeQuietly(bodyFd);
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down");
@@ -270,10 +284,20 @@ public final class AlphaAgentBrokerService extends Service {
                 closeQuietly(bodyFd);
                 return;
             }
+            if (destroyed) {
+                closeQuietly(bodyFd);
+                notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_BROKEN);
+                return;
+            }
             String callingPkg = verifyPackageOrNull();
             if (callingPkg == null) {
                 closeQuietly(bodyFd);
                 notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_UNAUTHORIZED);
+                return;
+            }
+            if (!isValidRequestEnvelope(callId, method)) {
+                closeQuietly(bodyFd);
+                notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_ROUTE_REFUSED);
                 return;
             }
             if (!policy.isAgentRouteAllowed(callingPkg, path)) {
@@ -283,8 +307,13 @@ public final class AlphaAgentBrokerService extends Service {
             }
             Log.i(TAG, "requestStream caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
+            Runnable task = PfdStreams.pfdTask(
+                bodyFd,
+                () -> executeStream(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb),
+                () -> notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_BROKEN)
+            );
             try {
-                ioWorkers.execute(() -> executeStream(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb));
+                ioWorkers.execute(task);
             } catch (RejectedExecutionException shuttingDown) {
                 closeQuietly(bodyFd);
                 notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_BROKEN);
@@ -301,6 +330,10 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public void subscribeEvents(String subId, String topic, String clientId, IAlphaEventCallback cb) {
             if (cb == null) return;
+            if (destroyed) {
+                notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_BROKEN);
+                return;
+            }
             String callingPkg = verifyPackageOrNull();
             if (callingPkg == null) {
                 notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_UNAUTHORIZED);
@@ -376,6 +409,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroyed = true;
         for (AutoCloseable handle : statusObservers.values()) {
             try {
                 handle.close();
@@ -393,7 +427,7 @@ public final class AlphaAgentBrokerService extends Service {
             AgentService.channel().abort(handle.owner(), handle.id());
         }
         activeSubs.clear();
-        ioWorkers.shutdownNow();
+        PfdStreams.shutdownAndClosePending(ioWorkers);
         super.onDestroy();
     }
 
@@ -534,12 +568,24 @@ public final class AlphaAgentBrokerService extends Service {
             }
         };
         AutoCloseable observer = AlphaAgentService.observe(push);
+        if (destroyed) {
+            releaseSub(owner, subId);
+            try {
+                observer.close();
+            } catch (Exception ignored) {
+            }
+            return;
+        }
         AutoCloseable previous = statusObservers.put(key, observer);
         if (previous != null) {
             try {
                 previous.close();
             } catch (Exception ignored) {
             }
+        }
+        if (destroyed) {
+            cleanupSubscription(owner, subId);
+            return;
         }
         push.run();
     }
@@ -603,6 +649,11 @@ public final class AlphaAgentBrokerService extends Service {
             throw new SecurityException("Unauthorized IPC caller UID " + Binder.getCallingUid());
         }
         return pkg;
+    }
+
+    static boolean isValidRequestEnvelope(String callId, String method) {
+        return callId != null && !callId.isBlank() && callId.length() <= 256
+            && method != null && !method.isBlank() && method.length() <= 16;
     }
 
     private static String ownerKey(String packageName, int callingPid) {

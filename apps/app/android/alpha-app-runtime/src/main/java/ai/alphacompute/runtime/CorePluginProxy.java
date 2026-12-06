@@ -2,24 +2,23 @@ package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
+import ai.alphacompute.ipc.PfdStreams;
+import android.os.DeadObjectException;
 import android.os.RemoteException;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Base Capacitor plugin proxy delegating calls over {@link IAlphaPlatformBroker#corePluginCall}. */
 public abstract class CorePluginProxy extends Plugin {
-    private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "AlphaCoreProxy-" + corePluginName());
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final int MAX_WORKERS = 4;
+    private static final int MAX_QUEUED_CALLS = 64;
 
+    private ExecutorService workers;
     private CoreServiceConnector<IAlphaPlatformBroker> connector;
 
     /** Registered Capacitor plugin name hosted inside AlphaCore. */
@@ -27,13 +26,14 @@ public abstract class CorePluginProxy extends Plugin {
 
     @Override public void load() {
         super.load();
+        workers = PfdStreams.newBoundedDaemonPool(MAX_WORKERS, MAX_QUEUED_CALLS, "AlphaCoreProxy-" + corePluginName());
         connector = new CoreServiceConnector<>(getContext(), AlphaIpcContract.ACTION_PLATFORM_BROKER, IAlphaPlatformBroker.Stub::asInterface);
         connector.warmUp();
     }
 
     @Override protected void handleOnDestroy() {
         if (connector != null) connector.close();
-        workers.shutdownNow();
+        PfdStreams.shutdownAndClosePending(workers);
         super.handleOnDestroy();
     }
 
@@ -49,10 +49,27 @@ public abstract class CorePluginProxy extends Plugin {
         return current == null ? null : current.connect(timeoutMs);
     }
 
+    /** Returns an already-connected verified platform broker proxy without initiating a bind or blocking. */
+    protected final IAlphaPlatformBroker peekBroker() {
+        CoreServiceConnector<IAlphaPlatformBroker> current = connector;
+        return current == null ? null : current.peekConnected();
+    }
+
+    /** Drops a dead platform broker proxy so the next call rebinds cleanly. */
+    protected final void invalidateBroker(IAlphaPlatformBroker failedProxy) {
+        CoreServiceConnector<IAlphaPlatformBroker> current = connector;
+        if (current != null) current.invalidate(failedProxy);
+    }
+
     /** Runs a background task on this proxy's worker pool, rejecting {@code call} if shut down. */
     protected final void runOnWorker(PluginCall call, Runnable work) {
+        ExecutorService pool = workers;
+        if (pool == null) {
+            call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
+            return;
+        }
         try {
-            workers.execute(work);
+            pool.execute(work);
         } catch (RejectedExecutionException closed) {
             call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
         }
@@ -60,8 +77,10 @@ public abstract class CorePluginProxy extends Plugin {
 
     /** Submits a background task without an associated {@link PluginCall}, ignoring shutdown rejection. */
     protected final void runBackground(Runnable work) {
+        ExecutorService pool = workers;
+        if (pool == null) return;
         try {
-            workers.execute(work);
+            pool.execute(work);
         } catch (RejectedExecutionException ignored) {
         }
     }
@@ -79,6 +98,9 @@ public abstract class CorePluginProxy extends Plugin {
                 String raw = broker.corePluginCall(corePluginName(), method, argsJson);
                 resolveCoreReply(call, raw);
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) {
+                    invalidateBroker(broker);
+                }
                 String code = refused instanceof SecurityException ? "Rejected" : "AlphaCoreUnavailable";
                 call.reject(code, code);
             }

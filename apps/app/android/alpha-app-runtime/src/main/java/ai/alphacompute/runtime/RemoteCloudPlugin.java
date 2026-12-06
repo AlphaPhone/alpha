@@ -1,12 +1,14 @@
 package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
 import ai.alphacompute.ipc.PfdStreams;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.DeadObjectException;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Base64;
@@ -21,11 +23,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -35,6 +37,9 @@ import org.json.JSONObject;
 public final class RemoteCloudPlugin extends Plugin {
     private static final int INLINE_REPLY_LIMIT = 8 * 1024 * 1024;
     private static final int GRANT_CHUNK_BYTES = 512 * 1024;
+    private static final int MAX_GRANTS = 8;
+    private static final int MAX_WORKERS = 6;
+    private static final int MAX_QUEUED_WORK = 64;
 
     private static final class GrantBuffer {
         final byte[] bytes;
@@ -45,12 +50,12 @@ public final class RemoteCloudPlugin extends Plugin {
         }
     }
 
-    private final Map<String, GrantBuffer> grants = new ConcurrentHashMap<>();
-    private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "AlphaRemoteCloud");
-        thread.setDaemon(true);
-        return thread;
+    private final Map<String, GrantBuffer> grants = Collections.synchronizedMap(new LinkedHashMap<>(MAX_GRANTS, 0.75f, false) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, GrantBuffer> eldest) {
+            return size() > MAX_GRANTS;
+        }
     });
+    private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(MAX_WORKERS, MAX_QUEUED_WORK, "AlphaRemoteCloud");
 
     private CoreServiceConnector<IAlphaPlatformBroker> connector;
 
@@ -62,7 +67,7 @@ public final class RemoteCloudPlugin extends Plugin {
     @Override protected void handleOnDestroy() {
         grants.clear();
         if (connector != null) connector.close();
-        workers.shutdownNow();
+        PfdStreams.shutdownAndClosePending(workers);
         super.handleOnDestroy();
     }
 
@@ -94,7 +99,8 @@ public final class RemoteCloudPlugin extends Plugin {
         String finalCallId = callId;
         try {
             workers.execute(() -> {
-                IAlphaPlatformBroker broker = connector.connect();
+                CoreServiceConnector<IAlphaPlatformBroker> current = connector;
+                IAlphaPlatformBroker broker = current == null ? null : current.connect();
                 if (broker == null) {
                     reject(call, AlphaIpcContract.CLOUD_NOT_CONFIGURED);
                     return;
@@ -112,15 +118,20 @@ public final class RemoteCloudPlugin extends Plugin {
                         expectedSessionCredentialId,
                         new IAlphaCloudCallback.Stub() {
                             @Override public void onResponse(String id, int status, String replyHeadersJson, byte[] inlineBody, ParcelFileDescriptor bodyFd) {
-                                try {
-                                    workers.execute(() -> {
+                                Runnable unpackTask = PfdStreams.pfdTask(
+                                    bodyFd,
+                                    () -> {
                                         try {
                                             byte[] replyBytes = PfdStreams.unpack(inlineBody, bodyFd, 64 * 1024 * 1024);
                                             call.resolve(buildReply(status, replyHeadersJson, replyBytes == null ? new byte[0] : replyBytes));
                                         } catch (IOException failed) {
                                             reject(call, failed instanceof PfdStreams.PayloadTooLargeException ? "reply-too-large" : "network");
                                         }
-                                    });
+                                    },
+                                    () -> reject(call, "network")
+                                );
+                                try {
+                                    workers.execute(unpackTask);
                                 } catch (RejectedExecutionException closed) {
                                     PfdStreams.closeQuietly(bodyFd);
                                     reject(call, "network");
@@ -135,6 +146,7 @@ public final class RemoteCloudPlugin extends Plugin {
                 } catch (PfdStreams.PayloadTooLargeException tooLarge) {
                     reject(call, "body-too-large");
                 } catch (IOException | RemoteException | SecurityException failed) {
+                    if (failed instanceof DeadObjectException) current.invalidate(broker);
                     reject(call, failed instanceof SecurityException ? AlphaIpcContract.CLOUD_NOT_LISTED : "network");
                 }
             });
@@ -209,12 +221,14 @@ public final class RemoteCloudPlugin extends Plugin {
             .put("sha256", sha256Hex(body)));
     }
 
-    private record ParsedTarget(String path, String queryJson) {}
+    record ParsedTarget(String path, String queryJson) {}
 
-    private static ParsedTarget parseTarget(String target) {
+    static ParsedTarget parseTarget(String target) {
+        if (target == null || target.isEmpty() || target.indexOf('#') >= 0) return null;
         int queryStart = target.indexOf('?');
-        String path = queryStart >= 0 ? target.substring(0, queryStart) : target;
-        if (!path.startsWith("/")) return null;
+        String rawPath = queryStart >= 0 ? target.substring(0, queryStart) : target;
+        String normalizedPath = AlphaSuitePolicy.normalizePath(rawPath);
+        if (normalizedPath == null || !normalizedPath.equals(rawPath)) return null;
         JSONObject query = new JSONObject();
         if (queryStart >= 0 && queryStart + 1 < target.length()) {
             String rawQuery = target.substring(queryStart + 1);
@@ -223,8 +237,14 @@ public final class RemoteCloudPlugin extends Plugin {
                 int eq = pair.indexOf('=');
                 String rawKey = eq >= 0 ? pair.substring(0, eq) : pair;
                 String rawVal = eq >= 0 ? pair.substring(eq + 1) : "";
-                String key = URLDecoder.decode(rawKey, StandardCharsets.UTF_8);
-                String val = URLDecoder.decode(rawVal, StandardCharsets.UTF_8);
+                String key;
+                String val;
+                try {
+                    key = URLDecoder.decode(rawKey, StandardCharsets.UTF_8);
+                    val = URLDecoder.decode(rawVal, StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException malformed) {
+                    return null;
+                }
                 if (query.has(key)) return null;
                 try {
                     query.put(key, val);
@@ -233,7 +253,7 @@ public final class RemoteCloudPlugin extends Plugin {
                 }
             }
         }
-        return new ParsedTarget(path, query.toString());
+        return new ParsedTarget(normalizedPath, query.toString());
     }
 
     private static boolean isSafeHttpsLink(String url) {
