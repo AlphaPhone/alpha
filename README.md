@@ -168,6 +168,10 @@ At `9e947e7873`, Core, Launcher and all 18 companion debug APKs built again.
 Each downloaded package name, debug signing certificate and checksum matched
 its build manifest. All 18 lab-signed companion copies reached their own
 foreground activity on Android 35, with each installed checksum verified.
+At `6778879aae`, all 18 companion debug APKs built again. Their downloaded
+package IDs, sizes, checksums and signing certificates matched the build
+manifest. The automated repository checks passed at that commit, including
+app and site browser exploration. The spec changes await owner review.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
