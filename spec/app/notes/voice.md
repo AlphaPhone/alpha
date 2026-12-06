@@ -495,7 +495,7 @@ pure def sometimesStopUnconfirmed(v: VoiceNote): bool = v.unconfirmed and v.show
 > As the owner, I want Back and leaving Notes to close what is open over the
 > voice note, then the voice note, while its transcript goes on being made.
 
-In standalone Notes, Ask Alpha can press More or Back to notes from the
+In Notes, Ask Alpha can press More or Back to notes from the
 current owner-opened voice note while it is idle. More opens its actions
 menu and shares only the fixed Note actions title. Back confirms the same
 loaded Notes list after the note closes.

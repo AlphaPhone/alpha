@@ -744,47 +744,72 @@ type NoteDetailProps = {
 };
 type NoteDetail = { readonly owner: number; readonly note: number; readonly revision: number; readonly showing: boolean };
 
-function noteDetailScreen({ props, layer, state, read }: {
+function noteDetailScreen({ props, layer, state, read, close }: {
   readonly props: NoteDetailProps;
   readonly layer: "notes-linked-note" | "notes-voice-note";
   readonly state: NoteDetail;
   readonly read: () => NoteDetail;
+  readonly close: () => Promise<boolean>;
 }) {
   const { runtime, collection, captureNotesReturn } = props;
   if (captureNotesReturn === undefined) return undefined;
   const sameCollection = () => runtime.runSync(NoteContent).snapshot().collection === collection;
   const paneOf = (button: HTMLButtonElement) => button.closest(`[data-alpha-thin-layer="${layer}"]`);
   const current = () => sameCollection() && read() === state;
+  const captureBack = (button: HTMLButtonElement) => {
+    const detail = paneOf(button);
+    const returned = captureNotesReturn(state.owner, "Loaded");
+    if (!detail || !returned || !current()) return undefined;
+    return (anchor: Element) => {
+      const after = read();
+      return !detail.isConnected && !after.showing && after.owner === state.owner && after.note === state.note
+        && after.revision === state.revision && sameCollection() && returned(anchor);
+    };
+  };
+  const captureMore = (trigger: HTMLButtonElement) => {
+    const detail = paneOf(trigger);
+    const shell = detail?.closest("main");
+    const shelf = shell?.querySelector('[data-alpha-subview="notes-list"]');
+    const retained = captureNotesReturn(state.owner, "Loaded");
+    if (!detail || !shell || !shelf || !retained?.(shelf) || !current() || trigger.getAttribute("aria-expanded") !== "false") return undefined;
+    return () => {
+      const id = trigger.getAttribute("aria-controls");
+      const menu = id ? trigger.ownerDocument.getElementById(id) : null;
+      return menu && current() && retained(shelf) && detail.contains(trigger) && shell.contains(menu)
+        && showsNoteActions(trigger, menu) ? menu : undefined;
+    };
+  };
   return {
     frame: {
       "data-alpha-thin-layer": layer,
       backButtonProps: {
         "data-alpha-thin-control": "notes-list",
+        "data-screen-press-receipt": "",
         ref: (button: HTMLButtonElement | null) => {
           if (!button) return;
-          return thinScreenDestination(button, () => {
-            const detail = paneOf(button);
-            const returned = captureNotesReturn(state.owner, "Loaded");
-            if (!detail || !returned || !current()) return undefined;
-            return (anchor) => {
-              const after = read();
-              return !detail.isConnected && !after.showing && after.owner === state.owner && after.note === state.note
-                && after.revision === state.revision && sameCollection() && returned(anchor);
-            };
-          }, state);
+          return thinScreenDestination(button, () => captureBack(button), state);
         },
       },
+    },
+    onBack: (button: HTMLButtonElement) => {
+      const returned = captureBack(button);
+      reportScreenPress(button, close().then((accepted) => accepted ? () => {
+        const root = seeScreen(button.ownerDocument)?.root;
+        const shelf = '[data-alpha-subview="notes-list"]';
+        const list = root?.matches(shelf) ? root : root?.querySelector(shelf);
+        return list != null && returned?.(list) === true;
+      } : false));
+    },
+    pressMore: (trigger: HTMLButtonElement) => {
+      const shown = captureMore(trigger);
+      reportScreenPress(trigger, Promise.resolve(() => shown?.()?.querySelector("[data-alpha-assistant-in-layer]") != null));
     },
     bindMore: (trigger: HTMLButtonElement | null, focus?: { current: HTMLButtonElement | null }) => {
       if (focus) focus.current = trigger;
       if (!trigger) return;
       const cleanup = thinScreenDestination(trigger, () => {
-        const detail = paneOf(trigger);
-        const shell = detail?.closest("main");
-        const shelf = shell?.querySelector('[data-alpha-subview="notes-list"]');
-        const retained = captureNotesReturn(state.owner, "Loaded");
-        if (!detail || !shell || !shelf || !retained?.(shelf) || !current() || trigger.getAttribute("aria-expanded") !== "false") return undefined;
-        return (anchor) => current() && retained(shelf) && detail.contains(trigger) && shell.contains(anchor) && showsNoteActions(trigger, anchor);
+        const shown = captureMore(trigger);
+        return shown && ((anchor) => anchor === shown());
       }, state);
       return () => {
         cleanup();
@@ -807,10 +832,10 @@ function LinkedNote(props: NoteDetailProps) {
   const liveMark = note === undefined ? state.link.mark : sourced(note).source.mark;
   const visitEvent = { type: "visit", mark: liveMark } as const;
   const backEvent = { type: "back" } as const;
-  const close = link.can(backEvent, "Owner") ? () => void link.send(backEvent, From.owner) : undefined;
+  const close = link.can(backEvent, "Owner") ? () => link.send(backEvent, From.owner).then(Exit.isSuccess) : undefined;
   const thin = close && state.owner > 0 && note !== undefined && state.revision === collection.version
     && !state.changed && !state.review.showing && state.removal.outcome !== "Sent"
-    ? noteDetailScreen({ props, layer: "notes-linked-note", state, read: () => runtime.runSync(LinkMachine.use((current) => current.get())) })
+    ? noteDetailScreen({ props, layer: "notes-linked-note", state, close, read: () => runtime.runSync(LinkMachine.use((current) => current.get())) })
     : undefined;
   const askRemove = { type: "askRemove" } as const;
   const confirmRemove = { type: "confirmRemove" } as const;
@@ -825,17 +850,21 @@ function LinkedNote(props: NoteDetailProps) {
     domain={typeof data?.domain === "string" ? data.domain : URL.parse(page)?.hostname ?? ""}
     clips={clips}
     {...thin?.frame}
-    onBack={close}
+    onBack={thin?.onBack ?? close}
     onVisit={page !== "" && link.can(visitEvent, "Owner") ? () => void link.send(visitEvent, From.owner) : undefined}
     menu={(canAskRemove || canDelete || organised.pin !== undefined) && <Menu>
       <MenuTrigger ref={thin?.bindMore} aria-label="More" data-alpha-thin-control={thin ? detailActionsLayer : undefined}
+        data-screen-press-receipt={thin ? "" : undefined}
+        onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey) thin?.pressMore(event.currentTarget); }}
         className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
       <MenuContent aria-label={noteActionsTitle} aria-labelledby={undefined} sideOffset={4} alignOffset={2} className={noteMenuPanel}
         data-alpha-thin-layer={thin ? detailActionsLayer : undefined} data-alpha-thin-describe={thin ? "" : undefined}>
-        {organised.pin && <MenuItem className={noteMenuItem} onSelect={organised.pin}><Pin /> {organised.pinned ? "Unpin" : "Pin"}</MenuItem>}
+        {organised.pin && <MenuItem className={noteMenuItem} data-screen-withheld={thin ? "" : undefined} onSelect={organised.pin}><Pin /> {organised.pinned ? "Unpin" : "Pin"}</MenuItem>}
         {organised.pin && (canAskRemove || canDelete) && <div role="separator" className="my-1 border-t border-border" />}
-        {canAskRemove && <MenuItem className={noteMenuItem} destructive onSelect={() => void link.send(askRemove, From.owner)}>Remove source</MenuItem>}
-        {canDelete && <MenuItem className={noteMenuItem} destructive onSelect={() => void runtime.runPromise(discardNote(state.note, state.revision, 0))}><Trash2 /> Delete</MenuItem>}
+        {canAskRemove && <MenuItem className={noteMenuItem} data-screen-withheld={thin ? "" : undefined}
+          destructive onSelect={() => void link.send(askRemove, From.owner)}>Remove source</MenuItem>}
+        {canDelete && <MenuItem className={noteMenuItem} data-screen-withheld={thin ? "" : undefined}
+          destructive onSelect={() => void runtime.runPromise(discardNote(state.note, state.revision, 0))}><Trash2 /> Delete</MenuItem>}
       </MenuContent>
     </Menu>}
     feedback={<>
@@ -939,7 +968,7 @@ function VoiceNote(props: NoteDetailProps) {
   const audio = audioId !== "";
   const recordingNumber = audio ? numberOf("recording", audioId) : 0;
   const current = state.revision === collection.version;
-  const close = voice.can(back, "Owner") ? () => void voice.send(back, From.owner) : undefined;
+  const close = voice.can(back, "Owner") ? () => voice.send(back, From.owner).then(Exit.isSuccess) : undefined;
   const readVoice = () => runtime.runSync(VoiceMachine.use((current) => current.get()));
   const settledVoice = (live: VoiceNoteState) => live.listen.status !== "Loading" && live.writing.outcome !== "Sent"
     && live.handoff.status !== "Loading";
@@ -947,7 +976,7 @@ function VoiceNote(props: NoteDetailProps) {
   const ordinary = state.owner > 0 && note !== undefined && current && quietVoice(state);
   const quiet = ordinary && !state.sharing;
   const thin = close && quiet && state.play.status === "Idle"
-    ? noteDetailScreen({ props, layer: voiceNoteLayer, state, read: readVoice })
+    ? noteDetailScreen({ props, layer: voiceNoteLayer, state, close, read: readVoice })
     : undefined;
   const pending = current && state.heard > state.added && staged !== undefined
     && staged.owner === state.owner && staged.note === state.note && staged.revision === state.revision && staged.upTo === state.heard
@@ -1239,6 +1268,7 @@ function VoiceNote(props: NoteDetailProps) {
     lines={lines}
     menu={note !== undefined && <NoteMenu pinned={pinned} thinLayer={thin ? detailActionsLayer : undefined}
       triggerRef={thin ? (trigger) => thin.bindMore(trigger, moreRef) : moreRef}
+      onTriggerPress={thin?.pressMore}
       onPin={canPin ? () => void voice.send(pin, From.owner) : undefined}
       onShare={current && voice.can(share, "Owner") ? () => void voice.send(share, From.owner) : undefined}
       onDelete={canDelete ? () => void runtime.runPromise(discardNote(state.note, state.revision, recordingNumber)) : undefined} />}
@@ -1246,7 +1276,7 @@ function VoiceNote(props: NoteDetailProps) {
     onCopyTranscript={copy}
     {...thin?.frame}
     data-alpha-thin-layer={transcribing ? voiceTranscribingLayer : stopping ? voicePlaybackLayer : starting ? voiceNoteLayer : thin?.frame["data-alpha-thin-layer"]}
-    onBack={close}
+    onBack={thin?.onBack ?? close}
     feedback={<>
       <TransferNotice runtime={runtime} />
       {state.shareNotice === "Copied" && <Alert variant="info" className="mt-4">Copied</Alert>}

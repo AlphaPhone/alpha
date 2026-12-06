@@ -52,7 +52,7 @@ export type VoiceNoteViewProps = Omit<ComponentProps<"section">, "title"> & Note
   /** Copies the saved transcript. */
   onCopyTranscript?: () => void;
   /** Leaves the note for the list. */
-  onBack?: () => void;
+  onBack?: (button: HTMLButtonElement) => void;
 };
 
 const card = "mt-5.5 flex flex-col gap-3 rounded-panel bg-secondary p-4.5";

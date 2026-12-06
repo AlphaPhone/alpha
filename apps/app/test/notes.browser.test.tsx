@@ -306,6 +306,77 @@ it('Launcher voice playback (spec/app/notes/voice.md, "Story: Listen to a voice 
   await close();
 });
 
+// spec/app/notes/voice.md, "Story: Leave a voice note"
+it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const review = textReview(world.notes.owner, "open-link-actions", { type: "screen_press", label: "More" });
+  world.telephony.textReview = review;
+  const openPage = vi.spyOn(window, "open").mockReturnValue(null);
+  onTestFinished(() => openPage.mockRestore());
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const reply = async (label?: "More" | "Back to notes", id?: string, scope = ask) => {
+    const open = scope.getByRole("button", { name: "Open conversation", exact: true });
+    if (open.query() !== null) await open.click();
+    await scope.getByRole("textbox", { name: "Message Alpha" }).fill(label === undefined ? "What is on this screen?" : `Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Checking Notes."];
+    world.ask.nextActions = () => {
+      if (id === undefined || label === undefined) return [];
+      if (id === review.proposal.id) return bindDirect(world, review);
+      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await scope.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    if (id !== undefined) {
+      await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: id, outcome: "applied" }));
+    }
+  };
+  const revision = world.notes.revision;
+  for (const [kind, title] of [["link", "The case for on-device agents"], ["voice", "Design sync"]] as const) {
+    const row = page.getByRole("button", { name: `Open ${title}`, exact: true });
+    await expect.element(row).toBeVisible();
+    const original = row.element();
+    const list = original.closest('[data-alpha-subview="notes-list"]');
+    await row.click();
+    const pane = page.getByRole("region", { name: title, exact: true });
+    const more = pane.getByRole("button", { name: "More", exact: true });
+    await expect.element(more).toBeEnabled();
+    const trigger = more.element();
+    await reply("More", `open-${kind}-actions`);
+    const menu = page.getByRole("dialog", { name: "Note actions", exact: true });
+    await expect.element(menu).toBeVisible();
+    const shown = menu.element();
+    expect(shown.id).toBe(trigger.getAttribute("aria-controls"));
+    await reply(undefined, undefined, menu.getByRole("region", { name: "Ask Alpha", exact: true }));
+    expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Note actions", controls: [] } });
+    expect(menu.element()).toBe(shown);
+    await userEvent.keyboard("{Escape}");
+    if (menu.query() !== null) await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await reply("Back to notes", `return-from-${kind}-detail`);
+    await expect.element(pane).not.toBeInTheDocument();
+    expect(row.element()).toBe(original);
+    expect(original.closest('[data-alpha-subview="notes-list"]')).toBe(list);
+    const minimize = ask.getByRole("button", { name: "Minimize chat", exact: true });
+    if (minimize.query() !== null) await minimize.click();
+  }
+  expect(openPage).not.toHaveBeenCalled();
+  expect({ playing: world.notes.playing, copied: world.settings.copied, revision: world.notes.revision }).toEqual({
+    playing: undefined, copied: [], revision,
+  });
+  await close();
+});
+
 // spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "The owner narrows the list to a folder, and clears the filter"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);

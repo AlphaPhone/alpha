@@ -16,7 +16,7 @@ export type LinkNoteViewProps = Omit<ComponentProps<"section">, "title"> & NoteV
   /** Opens the page; offered only with it. */
   onVisit?: () => void;
   /** Leaves the note for the list. */
-  onBack?: () => void;
+  onBack?: (button: HTMLButtonElement) => void;
 };
 
 /** An open link note: the page's title, its site to visit, and the passages kept from it. */
