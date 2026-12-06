@@ -1387,7 +1387,9 @@ describe("Files on a phone", () => {
     expect(document.querySelector("[aria-label='File details']")?.textContent).toContain("Internal storage › Documents");
     const details = seeScreen(document);
     if (details === undefined) throw new Error("The details card has no screen reading");
-    expect(JSON.stringify(describeScreen(details, "files", 1)).includes("notes.txt")).toBe(!secret);
+    const detailsDescription = describeScreen(details, "files", 1);
+    expect(JSON.stringify(detailsDescription)).not.toMatch(/notes\.txt|Internal storage|Documents/u);
+    expect([detailsDescription.layer, detailsDescription.controls.map(({ label }) => label)]).toEqual(secret ? [undefined, []] : ["File details", ["Close details"]]);
     await press("Close details");
     await press("Rename notes.txt");
     await fill("Name", "renamed-file.txt");
