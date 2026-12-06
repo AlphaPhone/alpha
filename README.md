@@ -496,6 +496,12 @@ empty, and **Send** was unavailable. Leaving Messages and reopening New
 message restored the exact draft. SMS read, SMS send, Contacts and
 phone-state access stayed denied.
 
+Signed native Messages and Core from `5f9f53ff5d` confirmed **Press
+Attach**, described the open attachment sheet, and confirmed **Press Close
+attachments** in the same conversation. The same SMS composer still held
+the unsent synthetic draft after closing the sheet. SMS read, SMS send
+and Contacts accesses were denied throughout.
+
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
 explicit offer and a handler that checks the current view. Google Play also
