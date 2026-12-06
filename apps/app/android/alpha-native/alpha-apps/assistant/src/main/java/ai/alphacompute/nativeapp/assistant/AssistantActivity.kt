@@ -6,6 +6,9 @@ import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -40,6 +43,7 @@ class AssistantActivity : ComponentActivity() {
             persistence = SqliteAssistantPersistence(database),
             voiceBridge = voiceBridge,
         )
+        handleIncomingIntent(intent)
 
         setContent {
             AlphaAppTheme {
@@ -76,6 +80,12 @@ class AssistantActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
     override fun onStart() {
         super.onStart()
         transport.connect()
@@ -105,5 +115,47 @@ class AssistantActivity : ComponentActivity() {
         store.openVoiceSheet { finalSpoken ->
             lifecycleScope.launch { store.submitPrompt(explicitPrompt = finalSpoken) }
         }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val draft = AssistantShareIntentParser.extractDraft(
+            action = intent.action,
+            mimeType = intent.type,
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            streamUris = extractStreamUris(intent),
+            explicitPrompt = intent.getStringExtra(EXTRA_PROMPT),
+        )
+        if (!draft.isNullOrBlank()) {
+            store.applySharedDraft(draft)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractStreamUris(intent: Intent): List<String> {
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                listOfNotNull(uri?.toString())
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                uris?.map { it.toString() }.orEmpty()
+            }
+            else -> emptyList()
+        }
+    }
+
+    companion object {
+        const val EXTRA_PROMPT: String = "prompt"
     }
 }

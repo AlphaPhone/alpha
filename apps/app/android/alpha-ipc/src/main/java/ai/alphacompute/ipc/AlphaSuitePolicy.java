@@ -319,7 +319,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
             Set.of("/api/health", "/api/status", "/api/notes/ask"), Set.of(), Set.of(), false);
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
-            Set.of("/api/health", "/api/status", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         return new AlphaSuitePolicy(rules);
