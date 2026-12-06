@@ -102,9 +102,11 @@ The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
 The resident integration walks Home and all 18 initial launcher views. It
-checks the actual context sent for 16 ordinary surfaces, a Wallet message
-with its screen withheld, and the two blocked sign-in surfaces. It uses a
-scripted inference response.
+checks the actual context sent for 17 surfaces, including the two public
+Wallet tabs, and the two blocked sign-in surfaces. It uses a scripted
+inference response. The Wallet projection shows the two tab labels and
+their selection. The mounted journey switches tabs and confirms the live
+selection. Opening a transfer sheet withdraws the offer.
 `pnpm cli qa surface` lists which capabilities have journeys and model
 matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
