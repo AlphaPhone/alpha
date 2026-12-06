@@ -244,6 +244,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Smart bundles" },
       },
       {
+        text: "Press Preview diff for Focus Mode", view: "settings", layer: "settings-os-phone-use",
+        controls: [{ role: "button", label: "Back" }, { role: "button", label: "Preview diff for Focus Mode" }],
+        operation: { type: "screen_press", label: "Preview diff for Focus Mode" },
+      },
+      {
         text: "Press Tokyo Night", view: "settings", layer: "settings-os-themes",
         controls: [{ role: "button", label: "Back" }, { role: "option", label: "Tokyo Night" }],
         operation: { type: "screen_press", label: "Tokyo Night" },
