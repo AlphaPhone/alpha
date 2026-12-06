@@ -281,8 +281,9 @@ In that editor, Ask Alpha can offer **Create list** or **Save list**. The
 owner's review names exactly the new name, color and icon, along with the
 original list during an edit. The approval applies only to the same mounted
 draft while the Reminders view is current. An edit also requires the original
-list. Ask Alpha waits for the exact write to be confirmed before closing the
-editor and confirming the change on the returned list view.
+list's unchanged stored fields. A fresh read with the same fields still
+represents the same list. Ask Alpha waits for the exact write to be confirmed
+before closing the editor and confirming the change on the returned list view.
 
 ```quint
 pure def canCreateList(s: Reminders): bool = not(writing(s)) and s.lists.length() < 32

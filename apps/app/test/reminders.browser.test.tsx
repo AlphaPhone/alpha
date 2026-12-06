@@ -100,8 +100,11 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   onTestFinished(() => releaseSave.resolve());
   const { agent } = services(world);
   let acceptingSave = false;
-  await openOver(fakeWorld(world, { agent: async (request) => {
-    if (request.method === "PATCH" && new URL(request.url).pathname === "/api/alpha/reminders/lists/archived") {
+  let reads = 0;
+  const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/api/alpha/reminders") reads += 1;
+    if (request.method === "PATCH" && path === "/api/alpha/reminders/lists/archived") {
       acceptingSave = true;
       await releaseSave.promise;
     }
@@ -166,7 +169,15 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   await editName.fill("Weekend errands");
   expect(staleSave.currentBridge.commit(staleSave.nonce)).toBe("refused");
   expect(world.reminders.lists).toEqual(kept);
+  const beforeRefresh = reads;
+  await later(alpha, 30_100);
+  await expect.poll(() => reads).toBeGreaterThan(beforeRefresh);
+  await expect.element(save).toBeEnabled();
   const approvedSave = await prepareSave("Archived errands", "Weekend errands");
+  const beforeApprovalRefresh = reads;
+  await later(alpha, 30_100);
+  await expect.poll(() => reads).toBeGreaterThan(beforeApprovalRefresh);
+  await expect.element(save).toBeEnabled();
   expect(approvedSave.currentBridge.commit(approvedSave.nonce)).toBe("pending");
   await expect.poll(() => acceptingSave).toBe(true);
   expect(approvedSave.currentBridge.status(approvedSave.nonce)).toBe("pending");

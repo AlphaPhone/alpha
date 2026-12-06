@@ -1021,8 +1021,13 @@ export effect function saveReviewedReminderList(
     const machine = try Reminders.Machine
     const before = try machine.get()
     const store = (try RemindersShelf).store
-    if (!before.front || before.sync.status !== "Loaded" || before.write.outcome === "Sent" || before.undo.holding === "Held"
-      || (original !== null && store.snapshot().snapshot.lists.find((list) => list.id === original.id) !== original)) return { kind: "refused" } as const
+    if (!before.front || before.sync.status !== "Loaded" || before.write.outcome === "Sent" || before.undo.holding === "Held") return { kind: "refused" } as const
+    if (original !== null) {
+      const matching = store.snapshot().snapshot.lists.find((list) => list.id === original.id)
+      if (matching === undefined || matching.name !== original.name || matching.color !== original.color || matching.icon !== original.icon
+        || matching.isDefault !== original.isDefault || matching.order !== original.order || matching.createdAtMs !== original.createdAtMs
+        || matching.updatedAtMs !== original.updatedAtMs) return { kind: "refused" } as const
+    }
     const updated = original === null ? try createReminderListNow(name, color, icon, false)
       : try updateReminderListNow(original.id, name, color, icon, false)
     if (updated === undefined) return { kind: "refused" } as const

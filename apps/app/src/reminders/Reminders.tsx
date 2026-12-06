@@ -923,7 +923,11 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     },
     ...(state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
       ? { save: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) =>
-        runtime.runPromise(saveReviewedReminderList(listBeingEdited, name, color, icon, current)) }
+        runtime.runPromise(saveReviewedReminderList(listBeingEdited, name, color, icon, async () => {
+          if (!await current()) return false;
+          const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
+          return live.owner === state.owner && live.front && !live.searchOpen && live.selectedId === 0 && listMark(live) === marker;
+        })) }
       : {}),
   } : undefined;
   const searchScoped = standalone && !drilledIn && state.front && state.sync.status === "Loaded" && state.selectedId === 0

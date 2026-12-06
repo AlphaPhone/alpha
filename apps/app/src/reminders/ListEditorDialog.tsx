@@ -74,7 +74,7 @@ export function ListEditorDialog({
           submittingRef.current = true;
           setSubmitting(true);
           try {
-            const result = await save(trimmed, color, icon, async () => sameDraft() && current() && await approved());
+            const result = await save(trimmed, color, icon, async () => sameDraft() && await approved());
             if (result.kind !== "applied") return result.kind;
             if (!sameDraft()) return "uncertain";
             // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- the approval receipt must observe the actual returned list
