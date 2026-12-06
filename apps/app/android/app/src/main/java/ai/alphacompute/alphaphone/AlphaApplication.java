@@ -54,7 +54,10 @@ public final class AlphaApplication extends Application {
 
  @Override public void onTrimMemory(int level) {
   super.onTrimMemory(level);
-  if (!android.os.Process.isIsolated() && getPackageName().equals(getProcessName())) {
+  String processName = getProcessName();
+  if (!android.os.Process.isIsolated()
+   && !AlphaResetPlugin.RESET.isRecoveryProcess(this, processName)
+   && (processName == null || processName.isEmpty() || getPackageName().equals(processName))) {
    if (AlphaLocalInferenceHost.shared(this).onTrimMemory(level)) {
     AlphaAgentService.releaseSpeechForMemoryPressure("trim_memory_" + level);
    }
