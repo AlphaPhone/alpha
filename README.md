@@ -348,6 +348,13 @@ Core showed **Done.** The pending field cleared, one new checkbox appeared,
 and the existing items stayed in place. The new checkbox remained after
 restarting Notes and reopening the checklist.
 
+With signed Core and Notes from `74562a8360`, Ask Alpha read the open
+checklist and named the four checkmark controls by row. **Press Check item 4**
+showed the owner an approval for that checkmark and its autosave consequence.
+After one approval, Core showed **Done.** Only the fourth checkmark changed.
+The same four rows and their resulting checkmarks were present after
+restarting Notes and reopening the checklist.
+
 With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
