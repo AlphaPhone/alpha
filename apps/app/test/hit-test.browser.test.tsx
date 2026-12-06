@@ -422,6 +422,37 @@ describe("Browser hit-test", () => {
     expect(offered?.controls.find(({ label }) => label === "Save")?.id).toBeUndefined();
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
 
+    const shownTime = () => ["Selected hour", "Selected minute", "Toggle AM or PM"].map((name) =>
+      draft.element().querySelector(`[aria-label="${name}"]`)?.textContent?.trim());
+    const earlierMinute = draft.getByRole("button", { name: "Decrease minute", exact: true });
+    await expect.element(earlierMinute).toBeEnabled();
+    earlierMinute.element().scrollIntoView({ block: "nearest" });
+    const earlierMinuteOffer = thinOffer()?.controls.find(({ label }) => label === "Decrease minute");
+    expect([earlierMinuteOffer?.role, typeof earlierMinuteOffer?.id]).toEqual(["button", "string"]);
+    const [firstHour, firstMinute, firstPeriod] = shownTime();
+    expect([firstMinute, firstPeriod]).toEqual(["00", "AM"]);
+    const sameDraft = draft.element();
+    await actThin("Decrease minute");
+    expect(shownTime()).toEqual([firstHour, "59", "AM"]);
+    await actThin("Increase minute");
+    expect(shownTime()).toEqual([firstHour, "00", "AM"]);
+    await actThin("Increase hour");
+    const nextHour = String(Number(firstHour) + 1).padStart(firstHour?.length ?? 1, "0");
+    expect(shownTime()).toEqual([nextHour, "00", "AM"]);
+    const oldHour = thinOffer()?.controls.find(({ label }) => label === "Decrease hour")?.id ?? "";
+    expect(oldHour).not.toBe("");
+    await draft.getByRole("button", { name: "Increase minute", exact: true }).click();
+    expect(thinBridge()?.perform(oldHour)).toBe("refused");
+    expect(shownTime()).toEqual([nextHour, "01", "AM"]);
+    await actThin("Decrease hour");
+    expect(shownTime()).toEqual([firstHour, "01", "AM"]);
+    await actThin("Toggle AM or PM");
+    expect(shownTime()).toEqual([firstHour, "01", "PM"]);
+    await actThin("Toggle AM or PM");
+    await actThin("Decrease minute");
+    expect([shownTime(), draft.element() === sameDraft, world.clock.alarms, clockWrites])
+      .toEqual([[firstHour, "00", "AM"], true, [savedAlarm, otherAlarm], []]);
+
     const repeat = draft.getByRole("group", { name: "Repeat days", exact: true });
     const activeDays = () => Array.from(repeat.element().querySelectorAll('button[aria-pressed="true"]'), (day) => day.getAttribute("aria-label"));
     const weekdays = draft.getByRole("button", { name: "Weekdays", exact: true });

@@ -65,13 +65,21 @@ const repeatPresets = [
 
 const presetChip = "text-xs [&_button]:px-2.5";
 
+type DraftTime = Pick<AlarmDraft, "hour" | "minute">;
+type TimeStep = { readonly part: "hour"; readonly offset: -1 | 1 | 12 } | { readonly part: "minute"; readonly offset: -1 | 1 };
+
+function steppedTime(time: DraftTime, { part, offset }: TimeStep): DraftTime {
+  return part === "hour" ? { ...time, hour: (time.hour + offset + 24) % 24 }
+    : { ...time, minute: (time.minute + offset + 60) % 60 };
+}
+
 function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
   const standalone = use(StandaloneView) === "Clock";
 
-  const [hour, setHour] = useState<number>(() => existing?.hour ?? 7);
-  const [minute, setMinute] = useState<number>(() => existing?.minute ?? 0);
+  const [time, setTime] = useState<DraftTime>(() => ({ hour: existing?.hour ?? 7, minute: existing?.minute ?? 0 }));
+  const { hour, minute } = time;
   const [daysMask, setDaysMask] = useState<number>(() => existing?.daysMask ?? 0);
   const [label, setLabel] = useState<string>(() => existingMeta?.label ?? "");
   const [sound, setSound] = useState<ClockSound>(() => existingMeta?.sound ?? "radar");
@@ -118,9 +126,29 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     }, savedVisit);
   };
 
-  const adjustHour = (delta: number) => setHour((prev) => (prev + delta + 24) % 24);
-  const adjustMinute = (delta: number) => setMinute((prev) => (prev + delta + 60) % 60);
-  const togglePeriod = () => setHour((prev) => (prev + 12) % 24);
+  const timeVisit = standalone && thinDraft !== undefined && view.state?.sheet.tag === "NewAlarm"
+    ? JSON.stringify([hour, minute, hour24]) : undefined;
+  const timeButton = (step: TimeStep) => ({
+    "data-alpha-thin-control": timeVisit === undefined ? undefined : thinDraft,
+    onClick: () => setTime((previous) => steppedTime(previous, step)),
+    ref: (button: HTMLButtonElement | null) => {
+      if (button === null || timeVisit === undefined) return undefined;
+      return thinScreenDestination(button, () => {
+        const sheet = button.closest("[data-alpha-thin-layer='clock-alarm-draft']");
+        const clock = button.closest("[data-alpha-clock-draft-time]");
+        if (!sheet || !clock || clock.getAttribute("data-alpha-draft-revision") !== timeVisit) return undefined;
+        const next = steppedTime(time, step);
+        const nextDisplay = formatAlarmTime(next.hour, next.minute, hour24);
+        const [shownHour, shownMinute] = nextDisplay.time.split(":");
+        const nextVisit = JSON.stringify([next.hour, next.minute, hour24]);
+        const selected = (label: string) => clock.querySelector(`[aria-label="${label}"]`)?.textContent;
+        return (anchor) => anchor === sheet && clock === button.closest("[data-alpha-clock-draft-time]")
+          && clock.getAttribute("data-alpha-draft-revision") === nextVisit
+          && selected("Selected hour") === shownHour && selected("Selected minute") === shownMinute
+          && selected("Toggle AM or PM") === (hour24 ? undefined : nextDisplay.period);
+      }, timeVisit);
+    },
+  });
 
   const handleClose = () => {
     if (canClose) onClose();
@@ -183,32 +211,33 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
         }
       >
         <div className="flex flex-col gap-3 py-1">
-          <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary px-4 py-2.5">
+          <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary px-4 py-2.5"
+            data-alpha-clock-draft-time={timeVisit === undefined ? undefined : ""} data-alpha-draft-revision={timeVisit}>
             <div className="flex flex-col items-center gap-0.5">
-              <Button variant="ghost" size="icon" aria-label="Increase hour" onClick={() => adjustHour(1)}>
+              <Button variant="ghost" size="icon" aria-label="Increase hour" {...timeButton({ part: "hour", offset: 1 })}>
                 <Plus aria-hidden className="size-4.5" />
               </Button>
               <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected hour">
                 {display.time.split(":")[0]}
               </span>
-              <Button variant="ghost" size="icon" aria-label="Decrease hour" onClick={() => adjustHour(-1)}>
+              <Button variant="ghost" size="icon" aria-label="Decrease hour" {...timeButton({ part: "hour", offset: -1 })}>
                 <Minus aria-hidden className="size-4.5" />
               </Button>
             </div>
             <span className="text-3xl font-light text-muted-foreground">:</span>
             <div className="flex flex-col items-center gap-0.5">
-              <Button variant="ghost" size="icon" aria-label="Increase minute" onClick={() => adjustMinute(1)}>
+              <Button variant="ghost" size="icon" aria-label="Increase minute" {...timeButton({ part: "minute", offset: 1 })}>
                 <Plus aria-hidden className="size-4.5" />
               </Button>
               <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected minute">
                 {display.time.split(":")[1]}
               </span>
-              <Button variant="ghost" size="icon" aria-label="Decrease minute" onClick={() => adjustMinute(-1)}>
+              <Button variant="ghost" size="icon" aria-label="Decrease minute" {...timeButton({ part: "minute", offset: -1 })}>
                 <Minus aria-hidden className="size-4.5" />
               </Button>
             </div>
             {!hour24 && (
-              <Button variant="outline" aria-label="Toggle AM or PM" onClick={togglePeriod} className="ml-2 rounded-full">
+              <Button variant="outline" aria-label="Toggle AM or PM" {...timeButton({ part: "hour", offset: 12 })} className="ml-2 rounded-full">
                 {display.period}
               </Button>
             )}

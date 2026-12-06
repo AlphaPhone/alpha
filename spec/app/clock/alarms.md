@@ -13,7 +13,10 @@ In the packaged Clock, Ask Alpha can open Alarms and describe the new
 draft by its fixed New alarm title. It can fill Alarm label, Alarm sound
 and Snooze duration, and select a visible option from the open sound or
 snooze picker. A selection returns to the same draft and shows the chosen
-value. The draft lets Ask Alpha toggle individual repeat days or apply
+value. Ask Alpha can press the hour and minute controls and switch AM or
+PM when the 12-hour control is shown. The hour and minute wrap independently,
+and the same draft must show the exact new time before a press is confirmed.
+The draft also lets Ask Alpha toggle individual repeat days or apply
 Weekdays, Weekends, Every day or One-time. Ask Alpha confirms the change
 when the same draft shows the chosen preset or the new state of the day.
 Any change to the selected days retires the earlier offer. Ask Alpha can cancel the draft.
