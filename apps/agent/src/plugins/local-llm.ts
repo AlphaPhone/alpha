@@ -762,6 +762,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["workflows-step-operation-options", "Step"],
     ["workflows-save-review", "Review workflow"],
     ["workflows-generated-draft", "Generated workflow draft"],
+    ["workflows-drafting", "Drafting workflow"],
   ])],
 ]);
 

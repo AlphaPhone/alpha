@@ -176,7 +176,10 @@ description prompt for the current draft. While the prompt is ready for
 the owner to type, Ask Alpha can fill What should it do? without sharing
 its value and press Cancel to return to the same unchanged builder. The
 open builder keeps the entered prompt when the owner opens it again.
-The owner starts generation and decides whether to use the result.
+The owner starts generation. While it is in flight, Ask Alpha sees
+Drafting workflow and can press Cancel to close that request and return
+to the same builder. Its late answer cannot become a suggestion when
+the prompt is opened again. The owner decides whether to use a result.
 
 ### Closing, a restart or another owner signing in closes the prompt and refuses any late draft
 

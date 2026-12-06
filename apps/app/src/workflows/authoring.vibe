@@ -573,7 +573,7 @@ export effect function discardDraft(): void!!(DraftWords | Build.Machine) {
   try ignore(machine.send({ type: "discard" }))
 }
 
-effect function generated(ticket: number): Generate.Event!!Needs {
+effect function generated(ticket: number): Generate.Event!!(Needs | Generate.Machine) {
   const failed: Generate.Event = { type: "draftGenerated", ticket, ok: false, steps: [], active: false, scheduled: false,
     revised: false, speaks: false, reminders: false, runDay: false }
   const state = try (try Build.Machine).get()
@@ -586,7 +586,8 @@ effect function generated(ticket: number): Generate.Event!!Needs {
   const generated = (workflow.generatePhone(draft.prompt, catalog, available(catalog)) catch () => undefined)
   if (generated === undefined || (ownerAt() catch () => "") !== scope) return failed
   const current = try box.view()
-  if (current.owner !== draft.owner || current.prompt !== draft.prompt) return failed
+  const generation = try (try Generate.Machine).get()
+  if (current.owner !== draft.owner || current.prompt !== draft.prompt || !Generate.canDraftGenerated(generation, ticket)) return failed
   try box.set({ ...current, generated })
   return { ...failed, ok: true, steps: shapes(generated.steps), scheduled: generated.trigger.kind !== "manual",
     speaks: state.catalog.speaks, reminders: state.catalog.reminders, runDay: state.catalog.runDay }

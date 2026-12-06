@@ -1322,7 +1322,7 @@ describe("Browser hit-test", () => {
     expect([world.workflows.changes, world.workflows.run]).toEqual([[], false]);
   }, 30_000);
 
-  it('Discards a generated suggestion (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
+  it('Cancels in-flight drafting and discards a generated suggestion (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.workflows.catalogGeneration = 1;
@@ -1334,10 +1334,20 @@ describe("Browser hit-test", () => {
       ],
     };
     const requests: string[] = [];
+    const received = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const replied = Promise.withResolvers<void>();
     const { agent } = services(world);
-    await openOver(fakeWorld(world, { agent: (request) => {
+    await openOver(fakeWorld(world, { agent: async (request) => {
       const { pathname } = new URL(request.url);
       if (pathname.startsWith("/api/workflow/") && request.method !== "GET") requests.push(pathname);
+      if (pathname === "/api/workflow/phone/generate" && requests.length === 1) {
+        const response = await agent(request);
+        received.resolve();
+        await release.promise;
+        replied.resolve();
+        return response;
+      }
       return agent(request);
     } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
     await actThin("Add to Workflows");
@@ -1362,9 +1372,33 @@ describe("Browser hit-test", () => {
     const submitted = "Private generation request\nKeep the second line";
     await expect.element(prompt).toBeVisible();
     await actThin("What should it do?", submitted);
+    const generate = sheet.getByRole("button", { name: "Draft workflow", exact: true });
+    try {
+      await generate.click();
+      await received.promise;
+      await expect.element(sheet.getByLabelText("Drafting workflow", { exact: true })).toBeVisible();
+      await expect.element(generate).toBeDisabled();
+      expect(thinOffer()).toMatchObject({ layer: "workflows-drafting", controls: [
+        { role: "button", label: "Cancel", id: expect.any(String) },
+      ] });
+      const loading = seeScreen(document);
+      expect(loading?.controls.map(({ control }) => control.label)).toEqual(["Cancel"]);
+      expect([loading?.text, JSON.stringify(thinOffer())].join(" ")).not.toMatch(/Private|Draft workflow|What should it do/u);
+      await actThin("Cancel");
+      await expect.element(sheet).not.toBeInTheDocument();
+      expect(name.element()).toBe(retainedName);
+      expect(draftSteps.getByRole("listitem").element()).toBe(retainedStep);
+      await actThin("Describe to Alpha");
+      await expect.element(prompt).toHaveValue(submitted);
+    } finally {
+      release.resolve();
+    }
+    await replied.promise;
+    await expect.element(generate).toBeEnabled();
+    await expect.element(sheet.getByText("Couldn’t draft", { exact: true })).not.toBeInTheDocument();
+    await expect.element(sheet.getByRole("button", { name: "Use draft", exact: true })).not.toBeInTheDocument();
     const retainedPortal = sheet.element();
     const retainedPrompt = prompt.element();
-    const generate = sheet.getByRole("button", { name: "Draft workflow", exact: true });
     await generate.click();
     const discard = sheet.getByRole("button", { name: "Discard", exact: true });
     await expect.element(discard).toBeEnabled();
@@ -1399,7 +1433,7 @@ describe("Browser hit-test", () => {
     expect(draftSteps.getByRole("listitem").element()).toBe(retainedStep);
     await expect.element(name).toHaveValue("Retained workflow fixture");
     await expect.element(draftSteps.getByRole("listitem")).toHaveTextContent("Supplied text");
-    expect(requests).toEqual(["/api/workflow/phone/generate", "/api/workflow/phone/generate"]);
+    expect(requests).toEqual(Array(3).fill("/api/workflow/phone/generate"));
     expect([world.workflows.created, world.workflows.changes, world.workflows.run]).toEqual([[], [], false]);
   }, 30_000);
 
