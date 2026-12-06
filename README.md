@@ -202,8 +202,11 @@ With Core and Photos from `d7b506`, Ask Alpha opened **Albums** and
 then described the owner-opened **Photos tools** menu, naming **New album**.
 **Press New album** opened a blank draft and **Fill Album name with Alpha
 Album Fixture** put that exact synthetic value in the field. Core confirmed
-both actions and no album was saved. An earlier fill received its proposal
-after the original screen offer expired and left the draft blank.
+both actions. **Cancel** returned to the original Albums list with the
+same three entries and no saved album. An earlier fill received its
+proposal after the original screen offer expired and left the draft blank.
+An earlier Cancel reached the turn deadline before dispatch. Reopening the
+Assistant from Photos obtained a fresh offer for the confirmed Cancel.
 
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
