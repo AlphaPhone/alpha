@@ -142,7 +142,8 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
-  return exposed?.label === label && exposed.role === role && (home === null || (label === visit.homeLabel && home.contains(target.element)))
+  return exposed?.label === label && exposed.role === role && exposed.answers === target.control.answers
+    && (home === null || (label === visit.homeLabel && home.contains(target.element)))
     ? { seen, target } : undefined
 }
 
@@ -154,6 +155,8 @@ function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): Scre
 }
 
 function runs(found: Named, reviewed: string | boolean | undefined): boolean {
+  const run = screenControlRun(found.target.control, false)
+  if (run === "ControlAnswers") return reviewed === false || reviewed === undefined
   return screenControlRun(found.target.control, typeof reviewed === "string" || reviewed === true) === "ControlRunsNow"
     && (typeof reviewed !== "string" || screenSpot(found.seen, found.target) === reviewed)
 }
@@ -166,7 +169,7 @@ effect function uncovered(operation: ScreenOperation, visit: ScreenVisit) {
   return named(operation, visit)
 }
 
-/** How `operation` may run on the screen as it is now: only the one control its exact label names runs, a consequential one only once `reviewed`. */
+/** How `operation` may run on the screen as it is now: only the one control its exact label names runs; an answering button runs directly as `ControlAnswers` and any other consequential one runs only once `reviewed`. */
 export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visit: ScreenVisit | undefined): ScreenRun {
   const control = visit?.place.kind === "native" ? nativeNamed(operation, visit.place) : named(operation, visit)?.target.control
   return control === undefined ? "ControlNotRun" : screenControlRun(control, reviewed)
@@ -187,7 +190,7 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
     : { title: `Press “${operation.label}”`, detail: spot === "" ? "Alpha presses this control on the screen in front for you." : spot }
 }
 
-/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`, lowering Ask Alpha from full height first: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card. */
+/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`, lowering Ask Alpha from full height first: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, an answering button of a `data-screen-asks` question only directly without a card, and any other consequential control only after a card, at the `reviewed` spot. */
 export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: string | boolean | undefined, visit: ScreenVisit | undefined, confirmPress?: ConfirmedPress) {
   const still = tryPromise(current) catch () => false
   const conversation = try Conversation
