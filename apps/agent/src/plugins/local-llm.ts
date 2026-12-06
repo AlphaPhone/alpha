@@ -207,6 +207,7 @@ interface LocalModelParams {
   readonly onStreamChunk?: (chunk: string, messageId?: string, accumulated?: string) => void | Promise<void>;
   readonly providerOptions?: {
     readonly eliza?: {
+      readonly warmUp?: boolean;
       readonly onToolCalls?: (text: string, calls: readonly LocalToolCall[]) => void | Promise<void>;
     };
   };
@@ -467,7 +468,9 @@ export const LOCAL_PROMPT_HEAD_CHARS = 600;
 export const DEFAULT_LOCAL_MAX_TOKENS = 192;
 
 const MAX_LOCAL_TOOL_DESC_CHARS = 80;
-const MAX_LOCAL_TOOLS_CHARS = 1600;
+
+/** Maximum serialized tool-schema characters sent over the local UDS GGUF socket. */
+export const MAX_LOCAL_TOOLS_CHARS = 1600;
 const COMPACT_JOINER = "\n...\n";
 const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
 const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
@@ -824,6 +827,87 @@ function localUdsMessagesFor(
   ];
 }
 
+function compactScreenBranch(type: NamedScreenOperation["type"]): Record<string, unknown> {
+  const properties: Record<string, unknown> = {
+    type: { type: "string", enum: [type] },
+    label: { type: "string" },
+  };
+  const required = type === "screen_fill" ? ["type", "label", "value"] : ["type", "label"];
+  if (type === "screen_fill") properties.value = { type: "string" };
+  return { type: "object", additionalProperties: false, required, properties };
+}
+
+function proposalOperationTypes(operation: Record<string, unknown>): readonly string[] {
+  const branches = Array.isArray(operation.anyOf)
+    ? operation.anyOf
+    : Array.isArray(operation.oneOf)
+      ? operation.oneOf
+      : [];
+  const seen = new Set<string>();
+  for (const branch of branches) {
+    const typeSchema = asRecord(asRecord(asRecord(branch).properties).type);
+    if (typeof typeSchema.const === "string" && typeSchema.const !== "") {
+      seen.add(typeSchema.const);
+    }
+    if (Array.isArray(typeSchema.enum)) {
+      for (const item of typeSchema.enum) {
+        if (typeof item === "string" && item !== "") seen.add(item);
+      }
+    }
+  }
+  return [...seen];
+}
+
+function compactLocalProposalParameters(tool: LocalWireTool, maxToolChars: number): Record<string, unknown> | undefined {
+  if (tool.function.name !== PROPOSE_DEVICE_ACTION) return undefined;
+  const paramsRec = asRecord(tool.function.parameters);
+  const props = asRecord(paramsRec.properties);
+  const opSchema = asRecord(props.operation);
+  if (!Array.isArray(opSchema.anyOf) && !Array.isArray(opSchema.oneOf)) return undefined;
+
+  const fits = (parameters: Record<string, unknown>) =>
+    JSON.stringify({ ...tool, function: { ...tool.function, parameters } }).length <= maxToolChars;
+
+  const screenBranches: Record<string, unknown>[] = [];
+  if (offersNamedScreenAction(tool, "screen_press")) screenBranches.push(compactScreenBranch("screen_press"));
+  if (offersNamedScreenAction(tool, "screen_fill")) screenBranches.push(compactScreenBranch("screen_fill"));
+  if (screenBranches.length > 0) {
+    const screenOnly: Record<string, unknown> = {
+      type: "object",
+      required: ["cue", "operation"],
+      properties: {
+        cue: { type: "string" },
+        operation: { anyOf: screenBranches },
+      },
+    };
+    if (fits(screenOnly)) return screenOnly;
+  }
+
+  const requiredFields = Array.isArray(paramsRec.required)
+    ? paramsRec.required.filter((item): item is string => typeof item === "string")
+    : [];
+  const hasCue = props.cue !== undefined;
+  const buildCompact = (opTypes: readonly string[]): Record<string, unknown> => ({
+    type: "object",
+    ...(requiredFields.length > 0 ? { required: requiredFields } : {}),
+    properties: {
+      ...(hasCue ? { cue: { type: "string" } } : {}),
+      operation: opTypes.length > 0
+        ? { type: "object", required: ["type"], properties: { type: { type: "string", enum: opTypes } } }
+        : { type: "object", required: ["type"], properties: { type: { type: "string" } } },
+    },
+  });
+
+  const keptTypes: string[] = [];
+  for (const opType of proposalOperationTypes(opSchema)) {
+    const next = [...keptTypes, opType];
+    if (!fits(buildCompact(next))) break;
+    keptTypes.push(opType);
+  }
+  const compact = buildCompact(keptTypes);
+  return fits(compact) ? compact : undefined;
+}
+
 function compactLocalUdsTools(tools: readonly LocalWireTool[]): readonly LocalWireTool[] {
   const screenProposal = tools.find((tool) => offersNamedScreenAction(tool));
   if (screenProposal === undefined && JSON.stringify(tools).length <= MAX_LOCAL_TOOLS_CHARS) return tools;
@@ -839,10 +923,20 @@ function compactLocalUdsTools(tools: readonly LocalWireTool[]): readonly LocalWi
       ...tool,
       function: { ...tool.function, ...(description === undefined ? {} : { description }) },
     };
-    const serializedLen = JSON.stringify(slim).length + 1;
-    if (out.length > 0 && chars + serializedLen > MAX_LOCAL_TOOLS_CHARS) continue;
-    out.push(slim);
-    chars += serializedLen;
+    const sep = out.length > 0 ? 1 : 0;
+    const remaining = MAX_LOCAL_TOOLS_CHARS - chars - sep;
+    let candidate = slim;
+    let serializedLen = JSON.stringify(candidate).length;
+    if (serializedLen > remaining) {
+      const compactedParams = compactLocalProposalParameters(candidate, remaining);
+      if (compactedParams !== undefined) {
+        candidate = { ...candidate, function: { ...candidate.function, parameters: compactedParams } };
+        serializedLen = JSON.stringify(candidate).length;
+      }
+    }
+    if (serializedLen > remaining) continue;
+    out.push(candidate);
+    chars += sep + serializedLen;
   }
   return out;
 }
@@ -1055,6 +1149,16 @@ export class AlphaLocalLlmController {
       throw new Error("Local LLM mode is inactive");
     }
     const params = asRecord(rawParams) as LocalModelParams;
+    const wantsResult = (params.tools?.length ?? 0) > 0
+      || (typeof params.toolChoice === "object" && params.toolChoice !== null)
+      || params.responseSchema !== undefined;
+    if (params.providerOptions?.eliza?.warmUp === true && this.socketPath !== undefined) {
+      const reply = await this.udsExchange({ id: randomUUID(), op: "load", modelId: this.currentModelId }, params.signal);
+      if (reply.ok !== true) {
+        throw new Error(readString(reply, "error") ?? "Local model warm-up failed");
+      }
+      return wantsResult ? { text: "", toolCalls: [], finishReason: "stop" } : "";
+    }
     const describeForTurn = this.socketPath === undefined
       ? undefined
       : async (imageBase64: string, prompt: string): Promise<string> => {
@@ -1071,9 +1175,6 @@ export class AlphaLocalLlmController {
     const availableTools = params.toolChoice === "none" ? [] : wireToolsOf(params);
     const tools = this.socketPath === undefined ? availableTools : compactLocalUdsTools(availableTools);
     const allowedToolNames = new Set(tools.map((tool) => tool.function.name));
-    const wantsResult = (params.tools?.length ?? 0) > 0
-      || (typeof params.toolChoice === "object" && params.toolChoice !== null)
-      || params.responseSchema !== undefined;
 
     const rawResult = this.socketPath !== undefined
       ? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
@@ -1115,22 +1216,26 @@ export class AlphaLocalLlmController {
       ...(params.temperature === undefined ? {} : { temperature: params.temperature }),
     };
 
+    if (params.signal?.aborted) {
+      return Promise.reject(new Error("The local model call was aborted"));
+    }
+
     return new Promise<LocalGenerateResult>((resolve, reject) => {
       const conn = net.createConnection(socket);
       let buffer = "";
       let accumulated = "";
       let settled = false;
+      let requestSent = false;
 
       const onAbort = () => {
         if (settled) return;
         settled = true;
         conn.destroy();
+        if (requestSent) {
+          this.sendCancelOverUds(reqId);
+        }
         reject(new Error("The local model call was aborted"));
       };
-      if (params.signal?.aborted) {
-        onAbort();
-        return;
-      }
       params.signal?.addEventListener("abort", onAbort, { once: true });
 
       const finish = (fn: () => void) => {
@@ -1188,6 +1293,8 @@ export class AlphaLocalLlmController {
       let queue = Promise.resolve();
       conn.setEncoding("utf8");
       conn.on("connect", () => {
+        if (settled) return;
+        requestSent = true;
         conn.write(`${JSON.stringify(request)}\n`);
       });
       conn.on("data", (chunk: string) => {
@@ -1436,6 +1543,29 @@ export class AlphaLocalLlmController {
     const text = readString(reply, "text");
     if (text === undefined) throw new Error("Local vision returned empty description");
     return text;
+  }
+
+  private sendCancelOverUds(targetId: string): void {
+    const socket = this.socketPath;
+    if (socket === undefined) return;
+    const cancelConn = net.createConnection(socket);
+    let finished = false;
+    const close = () => {
+      if (finished) return;
+      finished = true;
+      cancelConn.destroy();
+    };
+    cancelConn.unref();
+    cancelConn.setEncoding("utf8");
+    cancelConn.on("connect", () => {
+      cancelConn.end(`${JSON.stringify({ id: randomUUID(), op: "cancel", targetId })}\n`);
+    });
+    cancelConn.on("data", (chunk: string) => {
+      if (chunk.includes("\n")) close();
+    });
+    cancelConn.on("end", close);
+    cancelConn.on("error", close);
+    cancelConn.on("close", close);
   }
 
   private udsExchange(frame: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
