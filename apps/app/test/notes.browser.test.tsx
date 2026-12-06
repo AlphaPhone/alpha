@@ -18,7 +18,7 @@ async function pressNamed(label: string) {
   await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
 }
 
-// spec/app/notes/index.md, "Story: Organise my notes"
+// spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Select and delete notes"
 it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -59,6 +59,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await expect.element(folder).toBeVisible();
   const openMenu = read();
   expect(openMenu).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
+    { id: expect.any(String), role: "button", label: "Select" },
     { id: expect.any(String), role: "button", label: "Recently deleted" },
     { id: expect.any(String), role: "button", label: "New folder" },
   ] }) });
@@ -112,6 +113,32 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await expect.element(field).not.toBeInTheDocument();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]));
   await expect.element(page.getByRole("button", { name: "Private folder draft" })).not.toBeInTheDocument();
+
+  const ordinaryRow = page.getByRole("button", { name: `Open ${refreshedTitle}`, exact: true });
+  const row = ordinaryRow.element();
+  await pressNamed("Notes options");
+  await expect.element(page.getByRole("menuitem", { name: "Select", exact: true })).toBeVisible();
+  await pressNamed("Select");
+  const selectingRow = page.getByRole("button", { name: `Select ${refreshedTitle}`, exact: true });
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "false");
+  expect(selectingRow.element()).toBe(row);
+  const selectingOffer = read()?.offer;
+  expect(selectingOffer).toMatchObject({ layer: "notes-selection-empty", controls: [{ id: expect.any(String), role: "button", label: "Done" }] });
+  expect(JSON.stringify(selectingOffer)).not.toContain(refreshedTitle);
+  const oldDone = selectingOffer?.controls[0]?.id ?? "";
+  await selectingRow.click();
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+  expect(shelf?.getAttribute("data-alpha-thin-layer")).toBeNull();
+  await selectingRow.click();
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "false");
+  expect(host.alphaThinScreen?.perform(oldDone)).toBe("refused");
+  await pressNamed("Done");
+  await expect.element(ordinaryRow).toBeVisible();
+  expect(ordinaryRow.element()).toBe(row);
+  expect(row.closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(mutations).toEqual([]);
 
   const firstFolder = "Original private folder";
   const otherFolder = "Different private folder";

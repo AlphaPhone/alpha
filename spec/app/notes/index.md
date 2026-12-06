@@ -711,6 +711,11 @@ pure def sometimesAProposalDeclined(s: Notes): bool = s.declined and s.read.stat
 > As the owner, I want to select several notes from the list and move
 > them to Recently deleted together after reviewing my selection.
 
+In standalone Notes, Ask Alpha can press Select in Notes options and Done
+while the selection is empty. Both controls keep the same loaded shelf,
+folder, and rows. Selecting a note retires the empty-selection offer. The
+offer withholds note rows and the controls for deleting them.
+
 ### The owner selects from the visible list and reviews the selection before deleting
 
 Back or Cancel dismisses the review. Done leaves selection. If the list

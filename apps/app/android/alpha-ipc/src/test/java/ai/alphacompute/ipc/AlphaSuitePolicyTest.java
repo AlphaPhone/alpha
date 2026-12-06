@@ -1526,6 +1526,29 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, menu.replace("Rename folder", "Delete folder")));
         assertNull(ThinNotesObservation.offer(notes, menu.replace("Recently deleted", "Erase all")));
         assertNull(ThinNotesObservation.offer(notes, menu.replace("\"label\":\"Recently deleted\"", "\"label\":\"Recently deleted\",\"disabled\":true")));
+        String choosingMenu = menu.replace("}]", """
+            },{"role":"button","label":"Select","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5"}]
+            """);
+        var choosing = ThinNotesObservation.offer(notes, choosingMenu);
+        assertNotNull(choosing);
+        assertEquals(List.of("New folder", "Rename folder", "Recently deleted", "Select"),
+            choosing.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(notes, choosingMenu.replace("\"label\":\"Select\"", "\"label\":\"Select a private note\"")));
+
+        String emptySelection = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-selection-empty","revision":9,
+             "controls":[{"role":"button","label":"Done","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var selecting = ThinNotesObservation.offer(notes, emptySelection);
+        assertNotNull(selecting);
+        assertEquals("Select notes", selecting.publicTitle());
+        assertEquals(List.of("Done"), selecting.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, emptySelection));
+        for (String label : List.of("Delete selected notes", "Select a private note")) {
+            assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("Done", label)));
+        }
+        assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("\"label\":\"Done\"", "\"label\":\"Done\",\"disabled\":true")));
 
         String draft = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-folder-rename","revision":9,
