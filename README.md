@@ -211,6 +211,11 @@ owner to turn it on. **1 hour** stayed selected and the local Calendar
 provider still held zero events.
 [Android Assistant session entry](https://developer.android.com/reference/android/service/voice/VoiceInteractionService#showSession(android.os.Bundle,%20int))
 
+With the same signed Core and Clock from `1f1992728f`, opening the pill
+from **New alarm** let Ask Alpha press **Vibrate**. Core confirmed the
+press and the switch turned off in the same open draft. The owner used
+**Cancel** and the Alarms tab still showed **No alarms**.
+
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
