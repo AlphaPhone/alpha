@@ -84,7 +84,7 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   const described = seeScreen(document);
   expect(described?.layer).toBe("Delete “Archived errands”?");
   expect(described?.controls.map(({ control }) => control)).toEqual([
-    { role: "button", label: "Delete list", consequence: "destructive" },
+    { role: "button", label: "Delete list", consequence: "destructive", answers: true },
     { role: "button", label: "Cancel" },
     { role: "button", label: "Cancel delete list" },
   ]);

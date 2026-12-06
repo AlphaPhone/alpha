@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -137,23 +138,44 @@ class AssistantStateTest {
 
         store.submitPrompt(explicitPrompt = autoSubmitted)
         assertTrue(capturedPaths.contains("POST ${AlphaBinderContract.PATH_CHAT}"))
-        val last = store.uiState.value.activeThread.turns.last()
+        val last = store.uiState.value.activeThread!!.turns.last()
         assertEquals("Calendar clear after 5 PM.", last.text)
         assertFalse(AntiSlopGuard.containsCannedAck(last.text))
     }
 
     @Test
-    fun defaultThreadIncludesStructuredReceiptsAndZeroCannedAcks() {
+    fun startsEmptyWithoutSeededDemoThreadsAndHandlesShareSheetIntents() = runTest {
         val store = createStore()
-        val turns = store.uiState.value.activeThread.turns
-        assertEquals(4, turns.size)
+        assertTrue(store.uiState.value.threads.isEmpty())
+        assertNull(store.uiState.value.activeThread)
 
-        val receipts = turns.flatMap { it.receipts }
-        assertTrue(receipts.any { it.category == ToolReceiptCategory.CALENDAR })
-        assertTrue(receipts.any { it.category == ToolReceiptCategory.MESSAGES })
-        assertTrue(receipts.any { it.category == ToolReceiptCategory.PHONE_USE })
-        turns.filter { it.author == TurnAuthor.ASSISTANT }.forEach { turn ->
-            assertFalse("Unexpected canned ack: ${turn.text}", AntiSlopGuard.containsCannedAck(turn.text))
-        }
+        val sharedTextDraft = AssistantShareIntentParser.extractDraft(
+            action = "android.intent.action.SEND",
+            mimeType = "text/plain",
+            subject = "Log excerpt",
+            text = "NullPointerException at Main.kt:42",
+            streamUris = emptyList(),
+        )
+        assertEquals("Log excerpt\nNullPointerException at Main.kt:42", sharedTextDraft)
+
+        val sharedMultiDraft = AssistantShareIntentParser.extractDraft(
+            action = "android.intent.action.SEND_MULTIPLE",
+            mimeType = "image/*",
+            subject = null,
+            text = null,
+            streamUris = listOf("content://media/1/img1.png", "content://media/1/img2.png"),
+        )
+        assertEquals("Shared 2 images", sharedMultiDraft)
+
+        store.applySharedDraft(sharedTextDraft!!)
+        assertEquals("Log excerpt\nNullPointerException at Main.kt:42", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.threads.isEmpty())
+
+        store.submitPrompt()
+        assertEquals(1, store.uiState.value.threads.size)
+        val active = store.uiState.value.activeThread!!
+        assertEquals(2, active.turns.size)
+        assertEquals(TurnAuthor.USER, active.turns[0].author)
+        assertFalse(AntiSlopGuard.containsCannedAck(active.turns[1].text))
     }
 }

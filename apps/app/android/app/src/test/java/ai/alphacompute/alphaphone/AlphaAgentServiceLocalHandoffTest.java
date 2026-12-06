@@ -20,7 +20,9 @@ import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.UserManager;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
@@ -38,6 +40,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
@@ -56,6 +59,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
+        setUserForeground(true);
         AlphaAgentService.stopAgent(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
@@ -64,10 +68,18 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @After
     public void tearDown() {
+        setUserForeground(true);
         AlphaAgentService.stopAgent(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    private void setUserForeground(boolean foreground) {
+        UserManager users = app.getSystemService(UserManager.class);
+        if (users != null) {
+            Shadows.shadowOf(users).setUserForeground(foreground);
+        }
     }
 
     @Test
@@ -399,5 +411,49 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertEquals("avf_terminal_launch", manager.lastEvictionReason());
         alphaApp.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
         assertEquals("trim_background", manager.lastEvictionReason());
+    }
+
+    @Test
+    public void nonForegroundSecondaryUserRefusesResidentAgentAutostart() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(AlphaAgentService.isForegroundUser(app));
+
+        setUserForeground(false);
+        assertFalse(AlphaAgentService.isForegroundUser(app));
+
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AlphaAgentService.startAgent(app);
+        assertFalse(runner.isActive());
+        assertEquals("stopped", AlphaAgentService.status(app).optString("state"));
+
+        AlphaAgentService.restartAgent(app);
+        assertFalse(runner.isActive());
+
+        AlphaAgentService.onAiPreferenceChanged(app);
+        assertFalse(runner.isActive());
+
+        ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
+        Intent startIntent = new Intent(app, AlphaAgentService.class).setAction(AgentService.ACTION_START);
+        int startMode = controller.get().onStartCommand(startIntent, 0, 19);
+        assertEquals(Service.START_NOT_STICKY, startMode);
+        assertFalse(runner.isActive());
+
+        boolean refused = false;
+        try {
+            controller.get().configureLaunch(new LinkedHashMap<>());
+        } catch (Exception expected) {
+            refused = "LaunchRefused".equals(expected.getClass().getSimpleName())
+                && expected.getMessage() != null
+                && expected.getMessage().contains("foreground user");
+        }
+        assertTrue(refused);
+        controller.destroy();
+
+        setUserForeground(true);
+        assertTrue(AlphaAgentService.isForegroundUser(app));
+        AlphaAgentService.startAgent(app);
+        assertTrue(runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
     }
 }

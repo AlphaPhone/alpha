@@ -27,8 +27,12 @@ import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import org.json.JSONArray;
@@ -51,6 +55,14 @@ public final class AlphaLocalInferenceHost {
     public static final int POOLING_LAST = 3;
     /** Maximum prompt token count eligible for MTP speculative decoding (strictly below native {@code n_batch = 512}). */
     public static final int MTP_MAX_SAFE_PROMPT_TOKENS = 500;
+    /** Stable error code returned when live available RAM is below the headroom required to open a model context. */
+    public static final String ERROR_INSUFFICIENT_MEMORY = "INSUFFICIENT_MEMORY";
+    /** Minimum live available RAM in MiB required before opening a cold chat model context. */
+    public static final long MIN_LOAD_AVAILABLE_RAM_MB = 1_536L;
+    /** Minimum live available RAM in MiB required before opening a cold embedding model context. */
+    public static final long MIN_EMBEDDING_AVAILABLE_RAM_MB = 256L;
+    /** Default inactivity timeout before releasing resident native model weights when no turn is active. */
+    public static final long DEFAULT_IDLE_UNLOAD_MS = TimeUnit.MINUTES.toMillis(5);
     private static final int DEFAULT_MAX_TOKENS = 256;
     private static final int MAX_EXPLICIT_TOKENS = 1024;
     private static final int DEFAULT_STREAM_MAX_TOKENS = 4096;
@@ -59,6 +71,16 @@ public final class AlphaLocalInferenceHost {
     private static final float LOW_TEMPERATURE_SNAP_THRESHOLD = 0.25f;
     private static final float DEFAULT_TOP_P = 0.95f;
     private static final int DEFAULT_TOP_K = 40;
+
+    /** Exception raised when live device memory headroom is insufficient to open a model context safely. */
+    public static final class InsufficientMemoryException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        /** Creates an insufficient-memory refusal with a human-readable diagnostic message. */
+        public InsufficientMemoryException(String message) {
+            super(message);
+        }
+    }
 
     /** Timing and throughput breakdown captured for the most recent local generation turn. */
     public record GenerationMetrics(
@@ -164,6 +186,9 @@ public final class AlphaLocalInferenceHost {
     private final AlphaLocalModelManager modelManager;
     private final NativeLlmEngine engine;
     private final SocketServerFactory socketFactory;
+    private final long idleUnloadMs;
+    private final Object idleTimerLock = new Object();
+    private final AtomicLong activityEpoch = new AtomicLong(0L);
     private final ReentrantLock queueLock = new ReentrantLock();
     private final Condition textTurnChanged = queueLock.newCondition();
     private final Deque<TextTurn> textQueue = new ArrayDeque<>();
@@ -176,6 +201,8 @@ public final class AlphaLocalInferenceHost {
         return thread;
     });
 
+    private ScheduledThreadPoolExecutor idleScheduler;
+    private ScheduledFuture<?> pendingIdleUnload;
     private volatile SocketServer serverSocket;
     private volatile long textContextHandle;
     private volatile String loadedBundleDir;
@@ -210,7 +237,7 @@ public final class AlphaLocalInferenceHost {
         AlphaLocalModelManager modelManager,
         NativeLlmEngine engine
     ) {
-        this(socketPath, modelManager, engine, androidSocketServerFactory());
+        this(socketPath, modelManager, engine, androidSocketServerFactory(), DEFAULT_IDLE_UNLOAD_MS);
     }
 
     /** Creates a local inference host with an explicit {@code socketFactory} for JVM tests. */
@@ -220,11 +247,37 @@ public final class AlphaLocalInferenceHost {
         NativeLlmEngine engine,
         SocketServerFactory socketFactory
     ) {
+        this(socketPath, modelManager, engine, socketFactory, DEFAULT_IDLE_UNLOAD_MS);
+    }
+
+    /** Creates a local inference host with explicit {@code socketFactory} and bounded {@code idleUnloadMs} timeout. */
+    public AlphaLocalInferenceHost(
+        Path socketPath,
+        AlphaLocalModelManager modelManager,
+        NativeLlmEngine engine,
+        SocketServerFactory socketFactory,
+        long idleUnloadMs
+    ) {
         this.socketPath = socketPath;
         this.modelManager = modelManager;
         this.engine = engine;
         this.socketFactory = socketFactory;
+        this.idleUnloadMs = Math.max(0L, idleUnloadMs);
         this.modelManager.setMemoryReleaseHook(this::unload);
+    }
+
+    /** Returns the configured inactivity timeout in milliseconds before resident weights are released (0 disables). */
+    public long idleUnloadMs() {
+        return idleUnloadMs;
+    }
+
+    /** Computes the minimum live available RAM in MiB required to safely open {@code entry}. */
+    public static long requiredAvailableRamMb(AlphaLocalLlmCatalog.ModelEntry entry) {
+        if (entry != null && "embedding".equals(entry.role())) {
+            return MIN_EMBEDDING_AVAILABLE_RAM_MB;
+        }
+        long sizeMb = entry == null ? 0L : Math.max(0L, entry.sizeBytes() / (1024L * 1024L));
+        return Math.max(MIN_LOAD_AVAILABLE_RAM_MB, sizeMb / 2L);
     }
 
     /** Returns the filesystem path of the private Unix domain socket. */
@@ -257,6 +310,7 @@ public final class AlphaLocalInferenceHost {
     /** Stops the Unix socket server, cancels in-flight generation, and frees the native text context. */
     public synchronized void stop() {
         running.set(false);
+        cancelIdleUnload();
         cancel();
         SocketServer server = serverSocket;
         serverSocket = null;
@@ -271,6 +325,7 @@ public final class AlphaLocalInferenceHost {
         } catch (IOException ignored) {
         }
         unload();
+        shutdownIdleScheduler();
     }
 
     /** Reports whether a local text generation turn is currently active. */
@@ -298,6 +353,7 @@ public final class AlphaLocalInferenceHost {
      * answering whether either was resident.
      */
     public boolean unload() {
+        cancelIdleUnload();
         cancel();
         boolean textResident;
         TextTurn unloadTurn = new TextTurn(false);
@@ -343,9 +399,11 @@ public final class AlphaLocalInferenceHost {
         if (mmprojPath.isEmpty()) {
             throw new IOException("Vision mmproj projector is not installed for " + modelId);
         }
+        cancelIdleUnload();
         TextTurn visionTurn = new TextTurn(false);
         acquireTextTurn(visionTurn);
         try {
+            cancelIdleUnload();
             if (!engine.isVisionAvailable()) {
                 throw new IOException("Native libelizainference vision support is unavailable");
             }
@@ -353,6 +411,10 @@ public final class AlphaLocalInferenceHost {
                 File bundleDir = modelManager.modelBundleDir(modelId);
                 String bundlePath = bundleDir.getAbsolutePath();
                 closeContextLocked();
+                String memoryRefusal = memoryRefusalMessage(entry, modelId, false);
+                if (memoryRefusal != null) {
+                    throw new InsufficientMemoryException(memoryRefusal);
+                }
                 long opened = engine.openContext(bundlePath);
                 if (opened == 0L) {
                     throw new IOException("Could not open local model context for " + modelId);
@@ -373,6 +435,7 @@ public final class AlphaLocalInferenceHost {
             return result;
         } finally {
             releaseTextTurn(visionTurn);
+            scheduleIdleUnloadIfIdle();
         }
     }
 
@@ -384,9 +447,12 @@ public final class AlphaLocalInferenceHost {
         String modelId = requestedModelId == null || requestedModelId.isBlank()
             ? AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID
             : requestedModelId.trim();
+        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
         int resolvedPooling = pooling > 0 ? pooling : POOLING_CLS;
+        cancelIdleUnload();
         embeddingLock.lock();
         try {
+            cancelIdleUnload();
             if (!engine.isEmbedAvailable()) {
                 throw new IOException("Native libelizainference embedding support is unavailable");
             }
@@ -394,6 +460,10 @@ public final class AlphaLocalInferenceHost {
             String bundlePath = bundleDir.getAbsolutePath();
             if (embeddingContextHandle == 0L || !bundlePath.equals(loadedEmbeddingBundleDir)) {
                 closeEmbeddingContextLocked();
+                String memoryRefusal = memoryRefusalMessage(entry, modelId, true);
+                if (memoryRefusal != null) {
+                    throw new InsufficientMemoryException(memoryRefusal);
+                }
                 long opened = engine.openContext(bundlePath);
                 if (opened == 0L) {
                     throw new IOException("Could not open local embedding context for " + modelId);
@@ -409,6 +479,7 @@ public final class AlphaLocalInferenceHost {
             return vector;
         } finally {
             embeddingLock.unlock();
+            scheduleIdleUnloadIfIdle();
         }
     }
 
@@ -431,17 +502,24 @@ public final class AlphaLocalInferenceHost {
         String bundlePath = bundleDir.getAbsolutePath();
         long currentHandle = textContextHandle;
         if (currentHandle != 0L && bundlePath.equals(loadedBundleDir) && textContextHandle == currentHandle) {
+            scheduleIdleUnloadIfIdle();
             return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
         }
+        cancelIdleUnload();
         TextTurn loadTurn = new TextTurn(false);
         acquireTextTurn(loadTurn);
         try {
+            cancelIdleUnload();
             if (textContextHandle != 0L && bundlePath.equals(loadedBundleDir)) {
                 return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
             }
             closeContextLocked();
             if (!engine.isAvailable()) {
                 return errorJson("ENGINE_UNAVAILABLE", "Native libelizainference text stream is unavailable");
+            }
+            String memoryRefusal = memoryRefusalMessage(entry, entry.id(), "embedding".equals(entry.role()));
+            if (memoryRefusal != null) {
+                return errorJson(ERROR_INSUFFICIENT_MEMORY, memoryRefusal);
             }
             long ctx = engine.openContext(bundlePath);
             if (ctx == 0L) {
@@ -453,6 +531,7 @@ public final class AlphaLocalInferenceHost {
             return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
         } finally {
             releaseTextTurn(loadTurn);
+            scheduleIdleUnloadIfIdle();
         }
     }
 
@@ -474,12 +553,15 @@ public final class AlphaLocalInferenceHost {
         List<String> stops = AlphaLocalChatTemplate.stopSequences(family);
         int tokenCap = maxTokens > 0 ? Math.min(maxTokens, MAX_EXPLICIT_TOKENS) : DEFAULT_MAX_TOKENS;
 
+        cancelIdleUnload();
         TextTurn turn = new TextTurn(true);
         if (!acquireTextTurn(turn)) {
+            scheduleIdleUnloadIfIdle();
             return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
         }
         activeGenerations.incrementAndGet();
         try {
+            cancelIdleUnload();
             if (turn.cancelled.get()) {
                 return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
             }
@@ -493,6 +575,10 @@ public final class AlphaLocalInferenceHost {
             String bundlePath = bundleDir.getAbsolutePath();
             if (textContextHandle == 0L || !bundlePath.equals(loadedBundleDir)) {
                 closeContextLocked();
+                String memoryRefusal = memoryRefusalMessage(entry, modelId, false);
+                if (memoryRefusal != null) {
+                    throw new InsufficientMemoryException(memoryRefusal);
+                }
                 long opened = engine.openContext(bundlePath);
                 if (opened == 0L) {
                     modelManager.fetchSelectedWhenLocal();
@@ -583,6 +669,121 @@ public final class AlphaLocalInferenceHost {
         } finally {
             activeGenerations.decrementAndGet();
             releaseTextTurn(turn);
+            scheduleIdleUnloadIfIdle();
+        }
+    }
+
+    private String memoryRefusalMessage(AlphaLocalLlmCatalog.ModelEntry entry, String modelId, boolean embeddingRole) {
+        long requiredMb = embeddingRole ? MIN_EMBEDDING_AVAILABLE_RAM_MB : requiredAvailableRamMb(entry);
+        boolean lowMemory = modelManager.isLowMemory();
+        long availableMb = modelManager.availableRamMb();
+        if (lowMemory) {
+            return "Device is in low-memory state; refusing to load " + modelId
+                + (availableMb >= 0L ? " (" + availableMb + " MiB available, need " + requiredMb + " MiB)" : "");
+        }
+        if (availableMb >= 0L && availableMb < requiredMb) {
+            return "Insufficient available RAM to load " + modelId + " ("
+                + availableMb + " MiB available, need at least " + requiredMb + " MiB)";
+        }
+        return null;
+    }
+
+    private void cancelIdleUnload() {
+        synchronized (idleTimerLock) {
+            activityEpoch.incrementAndGet();
+            if (pendingIdleUnload != null) {
+                pendingIdleUnload.cancel(false);
+                pendingIdleUnload = null;
+            }
+        }
+    }
+
+    private void shutdownIdleScheduler() {
+        synchronized (idleTimerLock) {
+            activityEpoch.incrementAndGet();
+            if (pendingIdleUnload != null) {
+                pendingIdleUnload.cancel(false);
+                pendingIdleUnload = null;
+            }
+            if (idleScheduler != null) {
+                idleScheduler.shutdownNow();
+                idleScheduler = null;
+            }
+        }
+    }
+
+    private boolean isTextQueueIdle() {
+        queueLock.lock();
+        try {
+            return textQueue.isEmpty() && activeGenerations.get() == 0;
+        } finally {
+            queueLock.unlock();
+        }
+    }
+
+    private void scheduleIdleUnloadIfIdle() {
+        if (idleUnloadMs <= 0L) return;
+        if (textContextHandle == 0L && embeddingContextHandle == 0L) return;
+        if (!isTextQueueIdle()) return;
+        synchronized (idleTimerLock) {
+            if (pendingIdleUnload != null) {
+                pendingIdleUnload.cancel(false);
+                pendingIdleUnload = null;
+            }
+            if (textContextHandle == 0L && embeddingContextHandle == 0L) return;
+            if (!isTextQueueIdle()) return;
+            long expectedEpoch = activityEpoch.incrementAndGet();
+            if (idleScheduler == null || idleScheduler.isShutdown()) {
+                ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, task -> {
+                    Thread thread = new Thread(task, "AlphaLocalLlmIdle");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+                executor.setRemoveOnCancelPolicy(true);
+                idleScheduler = executor;
+            }
+            pendingIdleUnload = idleScheduler.schedule(
+                () -> runIdleUnload(expectedEpoch),
+                idleUnloadMs,
+                TimeUnit.MILLISECONDS
+            );
+        }
+    }
+
+    private void runIdleUnload(long expectedEpoch) {
+        if (activityEpoch.get() != expectedEpoch) return;
+        TextTurn idleTurn = new TextTurn(false);
+        if (tryAcquireIdleTextTurn(idleTurn, expectedEpoch)) {
+            try {
+                if (activityEpoch.get() == expectedEpoch) {
+                    closeContextLocked();
+                }
+            } finally {
+                releaseTextTurn(idleTurn);
+            }
+        }
+        if (activityEpoch.get() != expectedEpoch) return;
+        if (embeddingLock.tryLock()) {
+            try {
+                if (activityEpoch.get() == expectedEpoch) {
+                    closeEmbeddingContextLocked();
+                }
+            } finally {
+                embeddingLock.unlock();
+            }
+        }
+    }
+
+    private boolean tryAcquireIdleTextTurn(TextTurn idleTurn, long expectedEpoch) {
+        queueLock.lock();
+        try {
+            if (activityEpoch.get() != expectedEpoch || !textQueue.isEmpty() || activeGenerations.get() > 0) {
+                return false;
+            }
+            textQueue.addLast(idleTurn);
+            return true;
+        } finally {
+            queueLock.unlock();
         }
     }
 
@@ -728,7 +929,10 @@ public final class AlphaLocalInferenceHost {
                         .put("loadedModelId", currentLoadedModelId == null ? JSONObject.NULL : currentLoadedModelId)
                         .put("loadedEmbeddingModelId", currentLoadedEmbeddingModelId == null ? JSONObject.NULL : currentLoadedEmbeddingModelId));
                 }
-                case "catalog" -> writeLine(writer, AlphaLocalLlmCatalog.catalogJson(8192L, 0L)
+                case "catalog" -> writeLine(writer, AlphaLocalLlmCatalog.catalogJson(
+                        modelManager.totalRamMb(),
+                        modelManager.freeDiskMb()
+                    )
                     .put("id", id)
                     .put("ok", true));
                 case "load" -> writeLine(writer, loadModel(req.optString("modelId", modelManager.activeModelId())).put("id", id));
@@ -789,6 +993,13 @@ public final class AlphaLocalInferenceHost {
                 reply.put("event", "done");
             }
             writeLine(writer, reply);
+        } catch (InsufficientMemoryException lowMemory) {
+            JSONObject err = errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage())
+                .put("id", id);
+            if (stream) {
+                err.put("event", "error");
+            }
+            writeLine(writer, err);
         } catch (IOException failed) {
             JSONObject err = errorJson("GENERATE_FAILED", failed.getMessage() == null ? "Local generation failed" : failed.getMessage())
                 .put("id", id);
@@ -812,6 +1023,8 @@ public final class AlphaLocalInferenceHost {
                 .put("ok", true)
                 .put("modelId", modelId)
                 .put("text", description));
+        } catch (InsufficientMemoryException lowMemory) {
+            writeLine(writer, errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage()).put("id", id));
         } catch (IllegalArgumentException | IOException failed) {
             writeLine(writer, errorJson(
                 "VISION_FAILED",
@@ -837,6 +1050,8 @@ public final class AlphaLocalInferenceHost {
                 .put("modelId", modelId)
                 .put("dimensions", vector.length)
                 .put("embedding", embedding));
+        } catch (InsufficientMemoryException lowMemory) {
+            writeLine(writer, errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage()).put("id", id));
         } catch (IOException failed) {
             writeLine(writer, errorJson(
                 "EMBED_FAILED",

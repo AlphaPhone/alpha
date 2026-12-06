@@ -195,50 +195,66 @@ private fun NotesHomeScreen(
             }
         },
     ) { innerPadding ->
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Fixed(if (uiState.isGridMode) 2 else 1),
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalItemSpacing = 10.dp,
-        ) {
-            if (partitions.pinned.isNotEmpty()) {
-                item(key = "section-pinned", span = StaggeredGridItemSpan.FullLine) {
-                    Text(
-                        text = "Pinned",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
-                    )
-                }
-                items(partitions.pinned, key = { it.id }) { note ->
-                    NoteGridCard(
-                        note = note,
-                        onClick = { onOpenNote(note.id) },
-                        onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
-                    )
-                }
+        if (partitions.pinned.isEmpty() && partitions.others.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (uiState.searchQuery.isBlank()) "No notes yet" else "No matching notes",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-
-            if (partitions.others.isNotEmpty()) {
+        } else {
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(if (uiState.isGridMode) 2 else 1),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalItemSpacing = 10.dp,
+            ) {
                 if (partitions.pinned.isNotEmpty()) {
-                    item(key = "section-others", span = StaggeredGridItemSpan.FullLine) {
+                    item(key = "section-pinned", span = StaggeredGridItemSpan.FullLine) {
                         Text(
-                            text = "Others",
+                            text = "Pinned",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(partitions.pinned, key = { it.id }) { note ->
+                        NoteGridCard(
+                            note = note,
+                            onClick = { onOpenNote(note.id) },
+                            onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
                     }
                 }
-                items(partitions.others, key = { it.id }) { note ->
-                    NoteGridCard(
-                        note = note,
-                        onClick = { onOpenNote(note.id) },
-                        onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
-                    )
+
+                if (partitions.others.isNotEmpty()) {
+                    if (partitions.pinned.isNotEmpty()) {
+                        item(key = "section-others", span = StaggeredGridItemSpan.FullLine) {
+                            Text(
+                                text = "Others",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
+                            )
+                        }
+                    }
+                    items(partitions.others, key = { it.id }) { note ->
+                        NoteGridCard(
+                            note = note,
+                            onClick = { onOpenNote(note.id) },
+                            onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
+                        )
+                    }
                 }
             }
         }

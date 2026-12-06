@@ -29,8 +29,10 @@ import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
+import android.os.UserManager;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -181,10 +183,29 @@ public final class AlphaAgentService extends AgentService {
     };
   }
 
+  /**
+   * True when this process belongs to the active foreground Android user. Secondary background
+   * users must not keep a duplicate resident Node and speech runtime pinned in RAM on 8 GB devices.
+   */
+  public static boolean isForegroundUser(Context context) {
+    if (context == null) return false;
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+    try {
+      UserManager users = context.getSystemService(UserManager.class);
+      return users == null || users.isUserForeground();
+    } catch (RuntimeException unavailable) {
+      return true;
+    }
+  }
+
   /** Starts the resident agent in zero-cloud local mode or Cloud mode as configured. */
   public static void startAgent(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
+    if (!isForegroundUser(appContext)) {
+      stopAgent(appContext);
+      return;
+    }
     if (shouldUseLocalRunner(appContext)) {
       launchLocalRunner(appContext, false);
       AgentService.stop(appContext);
@@ -207,6 +228,10 @@ public final class AlphaAgentService extends AgentService {
   public static void restartAgent(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
+    if (!isForegroundUser(appContext)) {
+      stopAgent(appContext);
+      return;
+    }
     if (shouldUseLocalRunner(appContext)) {
       launchLocalRunner(appContext, true);
       AgentService.stop(appContext);
@@ -250,6 +275,10 @@ public final class AlphaAgentService extends AgentService {
       AlphaLocalAgentRunner.shared(this).stop();
       return super.onStartCommand(intent, flags, startId);
     }
+    if (!isForegroundUser(this)) {
+      teardownLocalRuntime(this);
+      return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
+    }
     if (shouldUseLocalRunner(this)) {
       launchLocalRunner(this, ACTION_RESTART.equals(action));
       return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
@@ -259,6 +288,9 @@ public final class AlphaAgentService extends AgentService {
   }
 
   @Override protected void configureLaunch(Map<String, String> variables) throws LaunchRefused {
+    if (!isForegroundUser(this)) {
+      throw new LaunchRefused("Resident agent runs only for the foreground user");
+    }
     if (shouldUseLocalRunner(this)) {
       throw new LaunchRefused("Local AI mode uses AlphaLocalAgentRunner");
     }
@@ -366,6 +398,11 @@ public final class AlphaAgentService extends AgentService {
           manager.setMode(resolvedMode, resolvedModel);
         } catch (Exception ignored) {
         }
+      }
+      if (!isForegroundUser(appContext)) {
+        cancelPendingStartModeSyncLocked();
+        stopAgent(appContext);
+        return;
       }
       manager.fetchSelectedWhenLocal();
       if ("local".equals(resolvedMode)) {

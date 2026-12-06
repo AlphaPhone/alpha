@@ -34,7 +34,7 @@ module page {
     const box = canvas.getBoundingClientRect()
     const across = box.width > 0 ? canvas.offsetWidth / box.width : 1
     const down = box.height > 0 ? canvas.offsetHeight / box.height : 1
-    const startY = (y - box.top) * down
+    const startY = Math.round((y - box.top) * down)
     return pullOpensShade(allowed, startY, 0, travel + 1, true, typing, keyboard, false) ? { id, x, y, across, down, startY } : undefined
   }
 
@@ -49,7 +49,7 @@ module page {
     let suppressClick = false
     const finish = (start: Start, x: number, y: number) => {
       if (!home.isConnected || home.closest("[inert]")) return false
-      if (!pullOpensShade(true, start.startY, (x - start.x) * start.across, (y - start.y) * start.down, true, false, false, false)) return false
+      if (!pullOpensShade(true, start.startY, Math.round((x - start.x) * start.across), Math.round((y - start.y) * start.down), true, false, false, false)) return false
       open()
       return true
     }
@@ -78,7 +78,7 @@ module page {
       if (!current || current.identifier !== touch.start.id) { touch = undefined; return }
       if (!touch.claimed) {
         const { start } = touch
-        const decision = overflowPull(event.cancelable, (current.clientX - start.x) * start.across, (current.clientY - start.y) * start.down)
+        const decision = overflowPull(event.cancelable, Math.round((current.clientX - start.x) * start.across), Math.round((current.clientY - start.y) * start.down))
         if (decision === "WaitPull") return
         if (decision === "ReleasePull") { touch = undefined; return }
         touch.claimed = true

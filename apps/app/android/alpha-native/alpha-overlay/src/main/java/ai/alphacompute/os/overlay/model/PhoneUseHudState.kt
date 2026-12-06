@@ -1,5 +1,8 @@
 package ai.alphacompute.os.overlay.model
 
+import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
+import ai.alphacompute.os.overlay.ipc.OverlayHudTransport
+
 /**
  * Alpha OS 4-tier external-app & OS actuation ladder.
  * Ordered from highest structured reliability to privileged pixel/display fallback.
@@ -13,8 +16,8 @@ enum class ControlLadderTier(val displayName: String) {
 
 /** Where the active Phone Use lease renders and accepts input. */
 enum class ExecutionSurface(val pillLabel: String, val shortLabel: String) {
-    VIRTUAL_DISPLAY("Phone Use · VirtualDisplay", "VirtualDisplay"),
-    FOREGROUND("Phone Use · Foreground", "Foreground"),
+    VIRTUAL_DISPLAY("Phone Use - VirtualDisplay", "VirtualDisplay"),
+    FOREGROUND("Phone Use - Foreground", "Foreground"),
 }
 
 /** Lifecycle of the live Phone Use HUD mirroring `VirtualDisplaySessionManager.SessionState`. */
@@ -58,7 +61,7 @@ enum class TakeoverTrigger(
     ),
 }
 
-/** Verification status for each executed Phone Use step (gist b0ecc04e invariant #2). */
+/** Verification status for each executed Phone Use step (spec/app/control/index.md invariant #2). */
 enum class StepReadbackStatus {
     PENDING,
     VERIFIED,
@@ -111,16 +114,35 @@ data class PhoneUseHudState(
     val activeTab: HudSheetTab,
     val steps: List<PhoneUseStep>,
     val digestEntries: List<NotificationDigestEntry>,
+    val brokerConnected: Boolean = false,
+    val digestLoaded: Boolean = false,
+    val digestError: String? = null,
+    val actionError: String? = null,
 ) {
-    /** Top floating pill title always reflects the live surface or halted status cleanly. */
+    /** Top floating pill title always reflects the live surface or halted/idle status cleanly. */
     val statusPillTitle: String
         get() = when (lifecycle) {
-            HudLifecycleState.STOPPED -> "Phone Use · Stopped"
-            HudLifecycleState.IDLE -> "Phone Use · Ready"
+            HudLifecycleState.STOPPED -> "Phone Use - Stopped"
+            HudLifecycleState.IDLE ->
+                if (brokerConnected) "Phone Use - Idle" else "Phone Use - Disconnected"
             HudLifecycleState.PAUSED_FOR_TAKEOVER ->
-                if (ownerInControl) "Owner in control · ${surface.shortLabel}"
+                if (ownerInControl) "Owner in control - ${surface.shortLabel}"
                 else surface.pillLabel
             HudLifecycleState.RUNNING -> surface.pillLabel
+        }
+
+    /** Subtitle under the top floating pill summarizing honest live session status. */
+    val statusPillSubtitle: String
+        get() = when (lifecycle) {
+            HudLifecycleState.IDLE ->
+                if (brokerConnected) "No active Phone Use lease" else "Alpha Core is not connected"
+            HudLifecycleState.STOPPED ->
+                if (targetAppName.isNotBlank()) "$targetAppName - Lease revoked" else "Lease revoked"
+            HudLifecycleState.RUNNING, HudLifecycleState.PAUSED_FOR_TAKEOVER -> {
+                val appLabel = targetAppName.ifBlank { "Active app" }
+                val stepLabel = if (maxOps > 0) "$usedOps/$maxOps steps" else "$usedOps steps"
+                "$appLabel - $stepLabel - ${activeTier.displayName}"
+            }
         }
 
     /** True when the red instant-Stop pill is actionable (spec/app/control/overlay.md `canHalt`). */
@@ -131,99 +153,33 @@ data class PhoneUseHudState(
         const val DEFAULT_VIRTUAL_DISPLAY_ID: Int = 2
         const val FOREGROUND_DISPLAY_ID: Int = 0
 
-        /**
-         * Rich realistic initial state for direct inspection of both the live VirtualDisplay HUD,
-         * observed readback checkmarks, and the expandable Human Takeover card.
-         */
-        fun defaultInteractiveState(
+        /** Honest idle initial state before Alpha Core reports a live control lease or notifications. */
+        fun idleState(
             initialTab: HudSheetTab = HudSheetTab.PHONE_USE,
-            startPausedForTakeover: Boolean = true,
-        ): PhoneUseHudState {
-            val baseSteps = listOf(
-                PhoneUseStep(
-                    id = 1,
-                    tier = ControlLadderTier.APP_FUNCTIONS,
-                    summary = "Open trip itinerary in Firefox",
-                    boundSnapId = 40,
-                    readbackSnapId = 41,
-                    requiresSnapshot = true,
-                    status = StepReadbackStatus.VERIFIED,
-                ),
-                PhoneUseStep(
-                    id = 2,
-                    tier = ControlLadderTier.CONTROL_BRIDGE_V2,
-                    summary = "Tap Check-in on VirtualDisplay #2",
-                    boundSnapId = 41,
-                    readbackSnapId = 42,
-                    requiresSnapshot = true,
-                    status = StepReadbackStatus.VERIFIED,
-                ),
-                PhoneUseStep(
-                    id = 3,
-                    tier = ControlLadderTier.ACCESSIBILITY,
-                    summary = if (startPausedForTakeover) {
-                        "Sign-in gate detected - paused for owner"
-                    } else {
-                        "Confirm boarding pass details"
-                    },
-                    boundSnapId = 42,
-                    readbackSnapId = if (startPausedForTakeover) null else 43,
-                    requiresSnapshot = true,
-                    status = if (startPausedForTakeover) {
-                        StepReadbackStatus.PAUSED_FOR_TAKEOVER
-                    } else {
-                        StepReadbackStatus.VERIFIED
-                    },
-                ),
-            )
-            return PhoneUseHudState(
-                sessionId = 7,
-                targetAppName = "Firefox",
-                targetPackage = "org.mozilla.firefox",
-                surface = if (startPausedForTakeover) ExecutionSurface.FOREGROUND else ExecutionSurface.VIRTUAL_DISPLAY,
-                displayId = if (startPausedForTakeover) FOREGROUND_DISPLAY_ID else DEFAULT_VIRTUAL_DISPLAY_ID,
-                activeTier = ControlLadderTier.CONTROL_BRIDGE_V2,
-                lifecycle = if (startPausedForTakeover) HudLifecycleState.PAUSED_FOR_TAKEOVER else HudLifecycleState.RUNNING,
-                usedOps = if (startPausedForTakeover) 2 else 3,
-                maxOps = 6,
-                latestSnapId = if (startPausedForTakeover) 42 else 43,
-                reconciliationRequired = startPausedForTakeover,
-                takeoverTrigger = if (startPausedForTakeover) TakeoverTrigger.SIGN_IN else TakeoverTrigger.NONE,
-                takeoverCardExpanded = startPausedForTakeover,
-                ownerInControl = false,
-                sheetExpanded = true,
-                activeTab = initialTab,
-                steps = baseSteps,
-                digestEntries = NotificationDigestEntry.defaultSampleDigest(),
-            )
-        }
-
-        /** Clean running VirtualDisplay session used as starting point for unit tests and live demos. */
-        fun runningVirtualDisplay(
-            targetAppName: String = "Firefox",
-            targetPackage: String = "org.mozilla.firefox",
-            maxOps: Int = 6,
-            initialSnapId: Int = 10,
-            virtualDisplayId: Int = DEFAULT_VIRTUAL_DISPLAY_ID,
+            brokerConnected: Boolean = false,
         ): PhoneUseHudState = PhoneUseHudState(
-            sessionId = 1,
-            targetAppName = targetAppName,
-            targetPackage = targetPackage,
-            surface = ExecutionSurface.VIRTUAL_DISPLAY,
-            displayId = virtualDisplayId,
-            activeTier = ControlLadderTier.CONTROL_BRIDGE_V2,
-            lifecycle = HudLifecycleState.RUNNING,
+            sessionId = 0,
+            targetAppName = "",
+            targetPackage = "",
+            surface = ExecutionSurface.FOREGROUND,
+            displayId = FOREGROUND_DISPLAY_ID,
+            activeTier = ControlLadderTier.DIRECT_OS,
+            lifecycle = HudLifecycleState.IDLE,
             usedOps = 0,
-            maxOps = maxOps,
-            latestSnapId = initialSnapId,
+            maxOps = 0,
+            latestSnapId = 0,
             reconciliationRequired = false,
             takeoverTrigger = TakeoverTrigger.NONE,
             takeoverCardExpanded = false,
             ownerInControl = false,
             sheetExpanded = true,
-            activeTab = HudSheetTab.PHONE_USE,
+            activeTab = initialTab,
             steps = emptyList(),
-            digestEntries = NotificationDigestEntry.defaultSampleDigest(),
+            digestEntries = emptyList(),
+            brokerConnected = brokerConnected,
+            digestLoaded = false,
+            digestError = null,
+            actionError = null,
         )
     }
 }
@@ -234,6 +190,7 @@ data class PhoneUseHudState(
  * - Observed post-action readback (`readbackSnapId > boundSnapId`) before marking UI steps verified.
  * - Mandatory foreground surfacing & reconciliation flag on human takeover triggers.
  * - Instant one-tap Stop kill-switch releasing any VirtualDisplay immediately.
+ * - Honest live broker connection, control-action error, and notification digest updates.
  */
 object PhoneUseHudReducer {
 
@@ -321,7 +278,7 @@ object PhoneUseHudReducer {
         trigger: TakeoverTrigger,
     ): PhoneUseHudState {
         if (trigger == TakeoverTrigger.NONE) return state
-        if (state.lifecycle == HudLifecycleState.STOPPED) return state
+        if (state.lifecycle == HudLifecycleState.STOPPED || state.lifecycle == HudLifecycleState.IDLE) return state
 
         val updatedSteps = state.steps.map { step ->
             if (step.status == StepReadbackStatus.PENDING) {
@@ -351,6 +308,7 @@ object PhoneUseHudReducer {
             reconciliationRequired = true,
             ownerInControl = true,
             takeoverCardExpanded = true,
+            actionError = null,
         )
     }
 
@@ -379,6 +337,7 @@ object PhoneUseHudReducer {
             takeoverTrigger = TakeoverTrigger.NONE,
             takeoverCardExpanded = false,
             ownerInControl = false,
+            actionError = null,
         )
     }
 
@@ -391,7 +350,7 @@ object PhoneUseHudReducer {
         targetSurface: ExecutionSurface,
         virtualDisplayId: Int = PhoneUseHudState.DEFAULT_VIRTUAL_DISPLAY_ID,
     ): PhoneUseHudState {
-        if (state.lifecycle == HudLifecycleState.STOPPED) return state
+        if (state.lifecycle == HudLifecycleState.STOPPED || state.lifecycle == HudLifecycleState.IDLE) return state
         if (state.lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER &&
             targetSurface == ExecutionSurface.VIRTUAL_DISPLAY
         ) {
@@ -419,41 +378,141 @@ object PhoneUseHudReducer {
         takeoverTrigger = TakeoverTrigger.NONE,
         takeoverCardExpanded = false,
         ownerInControl = false,
+        actionError = null,
     )
 
-    /** Restarts a fresh demo lease after an instant Stop so emulator testers can replay flows. */
-    fun restartFreshLease(
+    fun setBrokerConnected(state: PhoneUseHudState, connected: Boolean): PhoneUseHudState =
+        if (connected) {
+            state.copy(brokerConnected = true)
+        } else {
+            state.copy(
+                brokerConnected = false,
+                digestEntries = emptyList(),
+                digestLoaded = false,
+                digestError = null,
+            )
+        }
+
+    fun applyNotificationsFeedOutcome(
         state: PhoneUseHudState,
-        surface: ExecutionSurface = ExecutionSurface.VIRTUAL_DISPLAY,
-    ): PhoneUseHudState {
-        val nextSnap = state.latestSnapId + 1
-        return PhoneUseHudState.runningVirtualDisplay(
-            targetAppName = state.targetAppName,
-            targetPackage = state.targetPackage,
-            maxOps = state.maxOps,
-            initialSnapId = nextSnap,
-        ).copy(
-            sessionId = state.sessionId + 1,
-            surface = surface,
-            displayId = if (surface == ExecutionSurface.VIRTUAL_DISPLAY) {
-                PhoneUseHudState.DEFAULT_VIRTUAL_DISPLAY_ID
-            } else {
-                PhoneUseHudState.FOREGROUND_DISPLAY_ID
-            },
-            activeTab = state.activeTab,
+        outcome: AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome,
+    ): PhoneUseHudState = when (outcome) {
+        is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded -> state.copy(
+            digestEntries = outcome.entries,
+            digestLoaded = true,
+            digestError = null,
         )
+        is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable -> state.copy(
+            digestEntries = emptyList(),
+            digestLoaded = false,
+            digestError = outcome.reason,
+        )
+        is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed -> state.copy(
+            digestLoaded = false,
+            digestError = outcome.message,
+        )
+    }
+
+    fun applyActionError(state: PhoneUseHudState, error: String?): PhoneUseHudState =
+        state.copy(actionError = error)
+
+    suspend fun refreshControlState(
+        transport: OverlayHudTransport,
+        resolveAppLabel: (String) -> String? = { null },
+        updateState: ((PhoneUseHudState) -> PhoneUseHudState) -> Unit,
+    ) {
+        val snapshot = transport.fetchControlState() ?: return
+        val label = resolveAppLabel(snapshot.packageName)
+        updateState { current ->
+            AlphaOverlayBrokerProtocol.applyControlSnapshot(
+                current = current,
+                snapshot = snapshot,
+                resolvedAppLabel = label,
+            )
+        }
+    }
+
+    suspend fun refreshNotificationsDigest(
+        transport: OverlayHudTransport,
+        updateState: ((PhoneUseHudState) -> PhoneUseHudState) -> Unit,
+    ) {
+        val outcome = transport.fetchNotificationsFeed()
+        updateState { current ->
+            applyNotificationsFeedOutcome(current, outcome)
+        }
+    }
+
+    suspend fun executeControlStop(
+        transport: OverlayHudTransport,
+        reason: String = AlphaOverlayBrokerProtocol.DEFAULT_STOP_REASON,
+        resolveAppLabel: (String) -> String? = { null },
+        updateState: ((PhoneUseHudState) -> PhoneUseHudState) -> Unit,
+    ) {
+        when (val outcome = transport.sendControlStop(reason)) {
+            is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted -> {
+                val snapshot = outcome.snapshot
+                if (snapshot != null) {
+                    val label = resolveAppLabel(snapshot.packageName)
+                    updateState { current ->
+                        AlphaOverlayBrokerProtocol.applyControlSnapshot(
+                            current = current,
+                            snapshot = snapshot,
+                            resolvedAppLabel = label,
+                        )
+                    }
+                } else {
+                    updateState { current -> instantStop(current) }
+                    refreshControlState(transport, resolveAppLabel, updateState)
+                }
+            }
+            is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable -> {
+                updateState { current -> applyActionError(instantStop(current), outcome.reason) }
+            }
+            is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected -> {
+                refreshControlState(transport, resolveAppLabel, updateState)
+                updateState { current -> applyActionError(current, outcome.message) }
+            }
+        }
+    }
+
+    suspend fun executeControlResume(
+        transport: OverlayHudTransport,
+        resolveAppLabel: (String) -> String? = { null },
+        updateState: ((PhoneUseHudState) -> PhoneUseHudState) -> Unit,
+    ) {
+        when (val outcome = transport.sendControlResume()) {
+            is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted -> {
+                val snapshot = outcome.snapshot
+                if (snapshot != null) {
+                    val label = resolveAppLabel(snapshot.packageName)
+                    updateState { current ->
+                        AlphaOverlayBrokerProtocol.applyControlSnapshot(
+                            current = current,
+                            snapshot = snapshot,
+                            resolvedAppLabel = label,
+                        )
+                    }
+                } else {
+                    updateState { current -> applyActionError(current, null) }
+                    refreshControlState(transport, resolveAppLabel, updateState)
+                }
+            }
+            is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable -> {
+                updateState { current -> applyActionError(current, outcome.reason) }
+            }
+            is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected -> {
+                refreshControlState(transport, resolveAppLabel, updateState)
+                updateState { current -> applyActionError(current, outcome.message) }
+            }
+        }
     }
 
     fun toggleSheetExpanded(state: PhoneUseHudState): PhoneUseHudState =
         state.copy(sheetExpanded = !state.sheetExpanded)
 
     fun toggleTakeoverCard(state: PhoneUseHudState): PhoneUseHudState {
-        if (state.lifecycle == HudLifecycleState.STOPPED) return state
-        return if (state.lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER) {
-            state.copy(takeoverCardExpanded = !state.takeoverCardExpanded)
-        } else {
-            triggerTakeover(state, TakeoverTrigger.SIGN_IN)
-        }
+        if (state.lifecycle != HudLifecycleState.PAUSED_FOR_TAKEOVER) return state
+        return state.copy(takeoverCardExpanded = !state.takeoverCardExpanded)
     }
 
     fun selectTab(state: PhoneUseHudState, tab: HudSheetTab): PhoneUseHudState =

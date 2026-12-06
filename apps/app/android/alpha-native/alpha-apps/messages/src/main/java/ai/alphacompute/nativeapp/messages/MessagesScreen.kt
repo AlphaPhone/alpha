@@ -85,6 +85,7 @@ fun MessagesScreen(
     onNewChatDialogChange: (Boolean) -> Unit,
     onAttachSheetChange: (Boolean) -> Unit,
     onStartChat: (name: String, phone: String, initialMessage: String) -> Unit,
+    onRequestPermissions: () -> Unit = {},
 ) {
     val activeThread = uiState.activeThread
     if (activeThread == null) {
@@ -94,6 +95,7 @@ fun MessagesScreen(
             onOpenThread = onOpenThread,
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
+            onRequestPermissions = onRequestPermissions,
         )
     } else {
         ConversationThreadScreen(
@@ -123,6 +125,7 @@ private fun ConversationListScreen(
     onOpenThread: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
+    onRequestPermissions: () -> Unit,
 ) {
     val visibleThreads = remember(uiState.threads, uiState.searchQuery) {
         MessagesOrganizer.filterThreads(uiState.threads, uiState.searchQuery)
@@ -170,6 +173,35 @@ private fun ConversationListScreen(
                 .padding(innerPadding),
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
+            if (!uiState.permissions.readSms && uiState.searchQuery.isBlank()) {
+                item(key = "sms-perm-row") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Allow SMS access to show device conversations",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRequestPermissions) {
+                                Text("Allow")
+                            }
+                        }
+                    }
+                }
+            }
+
             if (digestSubtitle != null && uiState.searchQuery.isBlank()) {
                 item(key = "notification-digest") {
                     Surface(
@@ -212,6 +244,23 @@ private fun ConversationListScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            if (visibleThreads.isEmpty()) {
+                item(key = "messages-empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (uiState.searchQuery.isBlank()) "No conversations yet" else "No matching messages",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

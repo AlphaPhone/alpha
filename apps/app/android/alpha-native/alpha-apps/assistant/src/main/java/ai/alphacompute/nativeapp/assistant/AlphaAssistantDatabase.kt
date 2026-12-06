@@ -93,21 +93,14 @@ object AssistantDbSchema {
 }
 
 interface AssistantPersistence {
-    fun isSeeded(): Boolean
-    fun markSeeded()
     fun loadThreads(): List<AssistantThread>
     fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long)
     fun appendTurn(threadId: String, turn: AssistantTurn, seq: Int)
-    fun saveSeedThreads(threads: List<AssistantThread>, baseEpochSec: Long)
 }
 
 class InMemoryAssistantPersistence : AssistantPersistence {
-    private var seeded = false
     private val headerOrder = LinkedHashMap<String, Pair<AssistantThread, Long>>()
     private val turnsByThread = LinkedHashMap<String, MutableList<Pair<Int, AssistantTurn>>>()
-
-    override fun isSeeded(): Boolean = seeded
-    override fun markSeeded() { seeded = true }
 
     override fun loadThreads(): List<AssistantThread> {
         return headerOrder.values
@@ -129,16 +122,6 @@ class InMemoryAssistantPersistence : AssistantPersistence {
         val list = turnsByThread.getOrPut(threadId) { mutableListOf() }
         list.removeAll { it.second.id == turn.id }
         list += seq to turn
-    }
-
-    override fun saveSeedThreads(threads: List<AssistantThread>, baseEpochSec: Long) {
-        threads.forEachIndexed { idx, thread ->
-            val stamp = baseEpochSec - (idx * 120L)
-            saveThreadHeader(thread, stamp)
-            thread.turns.forEachIndexed { turnIdx, turn ->
-                appendTurn(thread.id, turn, turnIdx)
-            }
-        }
     }
 }
 
@@ -162,35 +145,6 @@ class AlphaAssistantDatabase(context: Context) : SQLiteOpenHelper(
 class SqliteAssistantPersistence(
     private val helper: AlphaAssistantDatabase,
 ) : AssistantPersistence {
-
-    override fun isSeeded(): Boolean {
-        val db = helper.readableDatabase
-        db.query(
-            AssistantDbSchema.TABLE_META,
-            arrayOf("meta_val"),
-            "meta_key = ?",
-            arrayOf("seeded"),
-            null,
-            null,
-            null,
-        ).use { cursor ->
-            return cursor.moveToFirst() && cursor.getString(0) == "1"
-        }
-    }
-
-    override fun markSeeded() {
-        val db = helper.writableDatabase
-        val values = ContentValues().apply {
-            put("meta_key", "seeded")
-            put("meta_val", "1")
-        }
-        db.insertWithOnConflict(
-            AssistantDbSchema.TABLE_META,
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_REPLACE,
-        )
-    }
 
     override fun loadThreads(): List<AssistantThread> {
         val db = helper.readableDatabase
@@ -280,46 +234,5 @@ class SqliteAssistantPersistence(
             values,
             SQLiteDatabase.CONFLICT_REPLACE,
         )
-    }
-
-    override fun saveSeedThreads(threads: List<AssistantThread>, baseEpochSec: Long) {
-        val db = helper.writableDatabase
-        db.beginTransaction()
-        try {
-            threads.forEachIndexed { idx, thread ->
-                val headerValues = ContentValues().apply {
-                    put("id", thread.id)
-                    put("title", thread.title)
-                    put("updated_label", thread.updatedLabel)
-                    put("updated_epoch_sec", baseEpochSec - (idx * 120L))
-                }
-                db.insertWithOnConflict(
-                    AssistantDbSchema.TABLE_THREADS,
-                    null,
-                    headerValues,
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                )
-                thread.turns.forEachIndexed { turnIdx, turn ->
-                    val turnValues = ContentValues().apply {
-                        put("id", turn.id)
-                        put("thread_id", thread.id)
-                        put("author", turn.author.name)
-                        put("body_text", turn.text)
-                        put("timestamp_label", turn.timestampLabel)
-                        put("receipts_json", AssistantDbSchema.serializeReceipts(turn.receipts))
-                        put("seq", turnIdx)
-                    }
-                    db.insertWithOnConflict(
-                        AssistantDbSchema.TABLE_TURNS,
-                        null,
-                        turnValues,
-                        SQLiteDatabase.CONFLICT_REPLACE,
-                    )
-                }
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
     }
 }

@@ -147,11 +147,41 @@ fun AssistSheetScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    ActiveContextPill(
-                        context = state.activeContext,
-                        onClick = onCycleContext,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                    val activeContext = state.activeContext
+                    if (activeContext != null) {
+                        ActiveContextPill(
+                            context = activeContext,
+                            onClick = onCycleContext,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            Text(
+                                text = "Ask Alpha",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!state.brokerConnected) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Text(
+                                        text = "Disconnected",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -184,16 +214,35 @@ fun AssistSheetScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Crisp live conversation & structured execution receipts
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                ) {
-                    items(state.turns, key = { it.id }) { turn ->
-                        AssistTurnSection(turn = turn)
+                if (state.turns.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 220.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (state.brokerConnected) {
+                                "Ask Alpha anything about your screen or device."
+                            } else {
+                                "Alpha Core is not connected. Open Alpha Phone to chat."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 160.dp, max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                    ) {
+                        items(state.turns, key = { it.id }) { turn ->
+                            AssistTurnSection(turn = turn)
+                        }
                     }
                 }
 
@@ -217,6 +266,7 @@ fun AssistSheetScreen(
                     SingleRowComposerBar(
                         value = state.composerText,
                         isVoiceListening = state.isVoiceListening,
+                        isSending = state.isSending,
                         onValueChange = onComposerChanged,
                         onSubmit = onSubmitPrompt,
                         onToggleVoice = onToggleVoice,
@@ -329,11 +379,18 @@ private fun AssistTurnSection(
         }
 
         // Direct Alpha response (zero canned acknowledgements)
-        if (turn.answer.isNotEmpty()) {
+        if (turn.isPending) {
+            Text(
+                text = "Waiting for Alpha Core...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+        } else if (turn.answer.isNotEmpty()) {
             Text(
                 text = turn.answer,
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (turn.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 2.dp),
             )
         }
@@ -414,12 +471,13 @@ private fun ReceiptRow(
 private fun SingleRowComposerBar(
     value: String,
     isVoiceListening: Boolean,
+    isSending: Boolean,
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onToggleVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canSend = value.isNotBlank()
+    val canSend = value.isNotBlank() && !isSending
 
     Surface(
         modifier = modifier.heightIn(min = 50.dp),
