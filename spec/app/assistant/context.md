@@ -700,9 +700,11 @@ same Find in page view. The screen offer withholds the query and matches.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
-In AlphaCore's floating Ask Alpha sheet, a request started by the Android
-Assistant gesture can carry the same Notes list description while See
-screen is on and the sheet and foreground activity stay current. The same
+In AlphaCore's floating Ask Alpha sheet, the Android Assistant gesture or
+a tap on the floating Ask Alpha pill or microphone opens the elected
+Assistant's session. It can carry the same Notes list description while See
+screen is on and the sheet and foreground activity stay current. A pill tap
+that cannot open that session still opens ordinary chat. The same
 rule applies to native Phone navigation, search and new contact drafts. Core
 reads the offer when the owner sends and gives the resident the same
 view and revision in both the observation and the description. Closing
@@ -711,9 +713,9 @@ Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
-outcome in its answer. If an explicit named press or fill for an owned app
-cannot start because Core has no live offer during that Assist visit, Core
-says it cannot see the active app screen. If the resident grounds a direct
+outcome in its answer. If an explicit named press or fill for a signed
+Alpha app has no live offer, Core says it cannot see the active app screen
+or asks the owner to turn on See screen. If the resident grounds a direct
 request in the description and the current offer has no action for that
 control, Core says that control is unavailable. When the live screen is
 available and the resident cannot report whether it can take the screen

@@ -371,7 +371,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (coreScreen != null && controls != null && controls.length() > 0 && !conversationRoom.isEmpty()
                     && coreScreen.current().getAsBoolean() && runCoreScreen(convId, prompt, speakReply, epoch, channel, coreScreen)) return;
             }
-            String unavailable = missingOwnedScreenReply(prompt, coreScreen, seeScreen);
+            boolean ownedScreen = coreScreen != null && coreScreen.admittedOwnedApp().getAsBoolean();
+            if (!ownedScreen && screen != null && screen.blockedTarget && AlphaNativeScreen.isOwnedScreenPackage(screen.packageName)) {
+                ownedScreen = AlphaIpcContract.hasCoreSignature(appContext, screen.packageName);
+            }
+            String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
                 if (speakReply) speakText(unavailable);
                 listener.onAssistantDone(unavailable, speakReply);
@@ -388,8 +392,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    static String missingOwnedScreenReply(String prompt, CoreScreenAccess access, boolean seeScreen) {
-        if (access == null || !access.admittedOwnedApp().getAsBoolean() || prompt.length() > MAX_SCREEN_REQUEST_UNITS
+    static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
+        if (!ownedScreen || prompt.length() > MAX_SCREEN_REQUEST_UNITS
             || SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()
             || !NAMED_SCREEN_REQUEST.matcher(prompt).matches()) return null;
         return seeScreen ? "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
