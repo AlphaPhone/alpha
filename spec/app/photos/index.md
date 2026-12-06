@@ -703,10 +703,12 @@ selected, Deselect all clears the selection and keeps selection mode open.
 In standalone Photos, Ask Alpha can press Photos tools and Select in
 the loaded, unlocked Library or an open album. It confirms the empty
 Select items view when the same grid and rows are showing. It can press
-Cancel selection on that empty view and confirm the return to the same
-grid. Changing the displayed read or selecting an item retires the
+Cancel selection with an empty selection or with items selected,
+including after returning from Add to album. It confirms the same grid
+with selection mode off and no items selected. Changing the displayed
+read, changing the selected items or opening the chooser retires the
 earlier offer. Only the fixed controls and title leave these views
-through the screen interface. No item is changed by these presses.
+through the screen interface. These presses do not change any photo.
 
 ```quint
 pure def canStartSelect(s: Photos, by: Actor): bool =

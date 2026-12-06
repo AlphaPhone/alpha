@@ -216,11 +216,17 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const observedOps: string[] = [];
     const phone = "+1 415 555 0102";
     const email = "ada@example.com";
+    const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
         text: "Press Add to album", view: "photos", layer: "photos-selected-items",
-        controls: [{ role: "button", label: "Add to album" }],
+        controls: selectedPhotoControls,
         operation: { type: "screen_press", label: "Add to album" },
+      },
+      {
+        text: "Press Cancel selection", view: "photos", layer: "photos-selected-items",
+        controls: selectedPhotoControls,
+        operation: { type: "screen_press", label: "Cancel selection" },
       },
       {
         text: "Press Cancel", view: "photos", layer: "photos-add-to-album",

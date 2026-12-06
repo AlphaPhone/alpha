@@ -279,7 +279,7 @@ const albumNameRoutes = {
 type AlbumDraftOrigin = { readonly kind: "new"; readonly number: 0 }
   | { readonly kind: "rename"; readonly number: number; readonly owned: NonNullable<ListedAlbum["owned"]> };
 type AlbumStage = "grid" | "tools" | "draft";
-const selectionLayers = { tools: "photos-selection-tools", selection: "photos-selection" } as const;
+const selectionLayers = { tools: "photos-selection-tools", selection: "photos-selection", selected: "photos-selected-items" } as const;
 type SelectionStage = "grid" | keyof typeof selectionLayers;
 type ThinAlbumName = {
   readonly visit: string;
@@ -328,8 +328,12 @@ function sameSelectionGrid(prior: PhotosState, current: PhotosState): boolean {
 }
 
 function sameSelectionStage(prior: PhotosState, current: PhotosState, stage: SelectionStage): boolean {
-  return sameSelectionGrid(prior, current) && still(current)
-    && (stage === "selection" ? current.selected.length === 0 && canEndSelect(current, "Owner") : canStartSelect(current, "Owner"));
+  if (!sameSelectionGrid(prior, current) || !still(current)) return false;
+  if (stage === "selected") {
+    return current.selected.length > 0 && current.selected === prior.selected && current.cameraAlbumTicket === prior.cameraAlbumTicket
+      && canEndSelect(current, "Owner");
+  }
+  return current.selected.length === 0 && (stage === "selection" ? canEndSelect(current, "Owner") : canStartSelect(current, "Owner"));
 }
 
 /** What the grid asks of the library, kept the same between renders so the grid redraws only when what it shows changes. */
@@ -412,7 +416,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const selection = (inTrash ? bin.selecting : state?.selecting) === true;
   const selected = (inTrash ? bin.selected : state?.selected) ?? noPhotos;
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  const chooserSource = useMemo(() => ({ selected, listed, read: state?.library.ticket, ticket: state?.cameraAlbumTicket,
+  const selectedVisit = useMemo(() => ({ selected, listed, read: state?.library.ticket, ticket: state?.cameraAlbumTicket,
     revision: state?.revision, density: state?.density }), [selected, listed, state?.library.ticket, state?.cameraAlbumTicket, state?.revision, state?.density]);
   const secure = state?.secure === true;
   const { talk, binTalk, open, startSelect, startWith, more, resize } = useGridActions({ library, trash, viewer, inTrash, selection, ids, secure, secureItems: state?.only ?? noPhotos });
@@ -621,12 +625,12 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         return seeScreen(anchor.ownerDocument)?.controls.some(({ element, near, control }) =>
           near && anchor.contains(element) && control.label === destination && element.hasAttribute("data-alpha-thin-control")) === true;
       };
-    }, chooserSource);
+    }, selectedVisit);
   };
   const offerSelect = selectionSurface && canStart;
-  const offerCancelSelection = selectionSurface && selected.length === 0 && owner({ type: "endSelect" });
+  const cancelStage = selectionSurface && owner({ type: "endSelect" }) ? selected.length === 0 ? "selection" : "selected" : undefined;
   const selectionStageLayer = (stage: SelectionStage) =>
-    stage === "grid" ? photosGridLayer : stage === "tools" ? albumTools?.tools ?? selectionLayers.tools : selectionLayers.selection;
+    stage === "grid" ? photosGridLayer : stage === "tools" && albumTools !== undefined ? albumTools.tools : selectionLayers[stage];
   const selectionStageRoot = (stage: SelectionStage) => stage === "tools" ? toolsMenuRef.current : gridRef.current;
   const bindSelectionStage = (button: HTMLElement | null, from: SelectionStage, to: SelectionStage) => {
     if (!button) return undefined;
@@ -645,7 +649,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           near && shown.contains(element) && element.getAttribute("data-alpha-thin-control") === expectedControlLayer)) return false;
         return rowsBefore.unchanged();
       };
-    }, JSON.stringify([state.tab, state.album, state.library.ticket, state.revision, state.density, from]));
+    }, from === "selected" ? selectedVisit : JSON.stringify([state.tab, state.album, state.library.ticket, state.revision, state.density, from]));
   };
   const attachTools = (button: HTMLButtonElement | null) => {
     toolsRef.current = button;
@@ -657,9 +661,9 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const inner = Boolean(selection) || inTrash || album !== undefined;
   const header = <AppHeader title={title} detail={inner} className={cn("shrink-0", inner ? launcherInnerHeader : launcherFirstHeader)}
     leading={inner ? <Button variant="ghost" size="icon" aria-label={selection ? "Cancel selection" : "Back to albums"}
-      key={offerCancelSelection ? "empty-selection" : "photos-back"}
-      ref={offerCancelSelection ? (button) => bindSelectionStage(button, "selection", "grid") : offersAlbumBack ? bindAlbumBack : undefined}
-      data-alpha-thin-control={offerCancelSelection ? photosGridLayer : offersAlbumBack ? "photos-sections" : undefined}
+      key={cancelStage ?? "photos-back"}
+      ref={cancelStage === undefined ? offersAlbumBack ? bindAlbumBack : undefined : (button) => bindSelectionStage(button, cancelStage, "grid")}
+      data-alpha-thin-control={cancelStage === undefined ? offersAlbumBack ? "photos-sections" : undefined : photosGridLayer}
       onClick={() => selection ? cancelSelection() : inTrash ? binTalk({ type: "leave" }) : talk(closeAlbumEvent)}>{selection ? <X /> : <ChevronLeft />}</Button>
       : <AppBack alpha={alpha} firstPage label="Back to apps" />}>
     {selection && (inTrash ? binOwner({ type: "selectAll" }) : owner({ type: "selectAll" })) && <Button variant="ghost" className="h-11 px-3 text-body font-semibold whitespace-nowrap text-primary hover:text-primary" onClick={() => inTrash ? binTalk({ type: "selectAll" }) : talk({ type: "selectAll" })}>{allSelected ? "Deselect all" : "Select all"}</Button>}
@@ -702,7 +706,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
-        data-alpha-thin-layer={offerCancelSelection ? selectionLayers.selection : offersAlbumChoice ? "photos-selected-items" : albumLayer ?? gridLayer ?? sectionsLayer}
+        data-alpha-thin-layer={cancelStage === undefined ? albumLayer ?? gridLayer ?? sectionsLayer : selectionLayers[cancelStage]}
         data-alpha-thin-describe={albumLayer ? "" : undefined}
         data-alpha-photos-return={gridLayer} data-alpha-photo-album={albumVisit}>
         {header}
@@ -781,7 +785,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           : <SheetContent withAskAlpha title="Add to album" ref={offersChooserCancel ? albumChooserRef : undefined}
               data-alpha-thin-layer={offersChooserCancel ? "photos-add-to-album" : undefined}
               actions={<><Button variant="secondary" ref={offersChooserCancel ? (button) => bindAlbumChooser(button, true) : undefined}
-                data-alpha-thin-control={offersChooserCancel ? "photos-selected-items" : undefined}
+                data-alpha-thin-control={offersChooserCancel ? selectionLayers.selected : undefined}
                 disabled={!owner({ type: "closeDialog" })} onClick={() => talk({ type: "closeDialog" })}>Cancel</Button>
                 {owner({ type: "newAlbum" }) && <Button variant="secondary" data-screen-withheld={standalone ? "" : undefined}
                   onClick={() => talk({ type: "newAlbum" })}><Plus />New album</Button>}</>}>

@@ -16,7 +16,7 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
-    @Test public void admitsOnlyAddAndCancelForTheSignedPhotosAlbumChooser() {
+    @Test public void admitsOnlyTheFixedActionsForTheSignedPhotosSelectionAndAlbumChooser() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
@@ -26,13 +26,20 @@ public final class AlphaSuitePolicyTest {
              "controls":[{"role":"button","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
             """;
         String selection = shape.formatted("photos-selected-items", "Add to album");
+        String picked = selection.replace("}]", """
+            },{"role":"button","label":"Cancel selection","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]
+            """.strip());
         String chooser = shape.formatted("photos-add-to-album", "Cancel");
-        var source = ThinNotesObservation.offer(photos, selection);
+        var source = ThinNotesObservation.offer(photos, picked);
         var destination = ThinNotesObservation.offer(photos, chooser);
         assertNotNull(source);
         assertNotNull(destination);
+        assertNotNull(ThinNotesObservation.offer(photos, selection));
+        assertEquals(List.of("Add to album", "Cancel selection"), source.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertEquals(List.of("Select items", "Add to album"), List.of(source.publicTitle(), destination.publicTitle()));
         assertTrue(ThinNotesObservation.needsActionFocus(photos, source.layer(), "button", "Add to album"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, source.layer(), "button", "Cancel selection"));
+        assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, source.layer(), "button", "Cancel selection"));
         assertTrue(ThinNotesObservation.needsActionFocus(photos, destination.layer(), "button", "Cancel"));
         assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, destination.layer(), "button", "Cancel"));
         assertNull(ThinNotesObservation.offer(wrongCarrier, chooser));
@@ -40,7 +47,9 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, chooser.replace("Cancel", "Private album name")));
         assertNull(ThinNotesObservation.offer(photos, chooser.replace("Cancel", "New album")));
         assertNull(ThinNotesObservation.offer(photos, chooser.replace("\"button\"", "\"field\"")));
-        assertNull(ThinNotesObservation.offer(photos, selection.replace("Add to album", "Delete")));
+        assertNull(ThinNotesObservation.offer(photos, picked.replace("Add to album", "Delete")));
+        assertNull(ThinNotesObservation.offer(photos, picked.replace("Cancel selection", "Select all")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, picked));
         assertNull(ThinNotesObservation.offer(photos, chooser.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"", "")));
     }
 

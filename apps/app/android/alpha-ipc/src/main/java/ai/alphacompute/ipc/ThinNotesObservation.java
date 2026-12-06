@@ -201,8 +201,8 @@ public final class ThinNotesObservation {
             if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
             if (photoSections && (!photos || controls.length() > 3)) return null;
-            if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection) && (!photos || controls.length() != 1)) return null;
-            if ((photoSelectedItems || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
+            if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
+            if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
             if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
@@ -326,8 +326,7 @@ public final class ThinNotesObservation {
                     || (photoSections && !(photoTools || photoTab))
                     || (photoLibrary && !photoTools)
                     || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
-                    || (photoSelection && (id == null || !"button".equals(role) || !"Cancel selection".equals(label)))
-                    || ((photoSelectedItems || photoAlbumChooser) && (id == null || !"button".equals(role) || !photoAlbumChoice(layer, label)))
+                    || ((photoSelection || photoSelectedItems || photoAlbumChooser) && (id == null || !"button".equals(role) || !photoSelectionControl(layer, label)))
                     || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))
                     || (photoRenameTools && (id == null || !"button".equals(role) || !("Select".equals(label) || "Rename album".equals(label))))
                     || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
@@ -447,8 +446,9 @@ public final class ThinNotesObservation {
         return "Chat options".equals(label) && ("telegram-chat".equals(layer) || "telegram-composer".equals(layer));
     }
 
-    private static boolean photoAlbumChoice(String layer, String label) {
-        return ("photos-selected-items".equals(layer) && "Add to album".equals(label))
+    private static boolean photoSelectionControl(String layer, String label) {
+        return ("photos-selection".equals(layer) && "Cancel selection".equals(label))
+            || ("photos-selected-items".equals(layer) && ("Add to album".equals(label) || "Cancel selection".equals(label)))
             || ("photos-add-to-album".equals(layer) && "Cancel".equals(label));
     }
 
@@ -463,8 +463,7 @@ public final class ThinNotesObservation {
         if (APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (
             (("photos-sections".equals(layer) || "photos-album-grid".equals(layer) || "photos-library-grid".equals(layer)) && "Photos tools".equals(label))
                 || ("photos-selection-tools".equals(layer) && "Select".equals(label))
-                || ("photos-selection".equals(layer) && "Cancel selection".equals(label))
-                || photoAlbumChoice(layer, label)
+                || photoSelectionControl(layer, label)
                 || (layer != null && layer.equals(playbackLayer(label)))
                 || ("photos-albums-tools".equals(layer) && "New album".equals(label))
                 || ("photos-album-tools".equals(layer) && ("Select".equals(label) || "Rename album".equals(label)))

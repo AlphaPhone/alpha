@@ -187,7 +187,7 @@
     {"id":"photos.open","area":"photos","kind":"open","what":"Open Photos","cases":["camera-photos.open-photos","screen.open-photos"],"journeys":["photos.test.tsx"]},
     {"id":"photos.see","area":"photos","kind":"see","what":"What is on Photos, as the agent reads it","cases":["screen.see-photos"],"journeys":[]},
     {"id":"photos.albums-tab","area":"photos","kind":"button","what":"Show albums, from Photos or from Home","cases":["camera-photos.albums","camera-photos.albums-from-home"],"journeys":["photos.test.tsx"]},
-    {"id":"photos.standalone-select","area":"photos","kind":"flow","what":"Open and cancel the empty selection in the current standalone Photos Library or album","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
+    {"id":"photos.standalone-select","area":"photos","kind":"flow","what":"Open selection and cancel it with or without selected items in the current Photos Library or album","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-album-chooser","area":"photos","kind":"flow","what":"Open the album chooser and cancel it back to the same Photos selection","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.album-back","area":"photos","kind":"button","what":"Return from the current standalone album to the loaded Albums list","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-close-pending-video-editor","area":"photos","kind":"flow","what":"Close a pending Photos video editor and return to the same paused clip","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},

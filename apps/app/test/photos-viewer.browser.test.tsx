@@ -7,6 +7,7 @@ import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
 import { button, closeAll, coverLifted, only, open, openOver, press, until } from "./alpha.tsx";
@@ -408,6 +409,11 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     const parent = grid();
     const current = await runtime.runPromise(Library.use((machine) => machine.get()));
     const reads = world.photos.readCount;
+    const albums = structuredClone(world.photos.albums);
+    const privateAlbum = async () => {
+      const content = await runtime.runPromise(Catalog.use((catalog) => catalog.displayed()));
+      return [...content.albums.values()].find(({ owned }) => owned?.id === "album-empty");
+    };
     const itemButton = page.getByRole("button", { name: item, exact: true });
     const select = page.getByRole("menuitem", { name: "Select", exact: true });
     const cancel = page.getByRole("button", { name: "Cancel selection", exact: true });
@@ -431,14 +437,38 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     await itemButton.click();
     await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
     expect(bridge?.perform(retiredCancel)).toBe("refused");
-    expect(id("Cancel selection")).toBe("");
+    await expect.element(cancel).toBeEnabled();
+    const picked = offer();
+    expect(picked).toMatchObject({ view: "photos", layer: "photos-selected-items", controls: [
+      { role: "button", label: "Cancel selection", id: expect.any(String) },
+      { role: "button", label: "Add to album", id: expect.any(String) },
+    ] });
+    if (!ownedAlbum) {
+      const other = page.getByRole("button", { name: "Clip.mp4", exact: true });
+      await expect.element(other).toBeVisible();
+      await other.click();
+      await itemButton.click();
+      await expect.element(other).toHaveAttribute("aria-pressed", "true");
+      await expect.element(itemButton).toHaveAttribute("aria-pressed", "false");
+      expect(bridge?.perform(picked?.controls[0]?.id ?? "")).toBe("refused");
+    }
+    await pressOffered("Cancel selection");
+    await expect.element(cancel).not.toBeInTheDocument();
+    await expect.element(itemButton).not.toHaveAttribute("aria-pressed");
+    expect(grid()).toBe(parent);
+    const afterPick = await runtime.runPromise(Library.use((machine) => machine.get()));
+    expect([afterPick.tab, afterPick.album, afterPick.library.ticket, afterPick.rows, afterPick.selected, afterPick.selecting, world.photos.readCount])
+      .toEqual([current.tab, current.album, current.library.ticket, current.rows, [], false, reads]);
+
+    await pressOffered("Photos tools");
+    await pressOffered("Select");
+    await expect.element(emptySelection).toBeVisible();
+    await itemButton.click();
+    await expect.element(itemButton).toHaveAttribute("aria-pressed", "true");
     const selectedGrid = await runtime.runPromise(Library.use((machine) => machine.get()));
     const choice = page.getByRole("button", { name: "Add to album", exact: true });
     const chooser = page.getByRole("dialog", { name: "Add to album", exact: true });
     await expect.element(choice).toBeEnabled();
-    expect(offer()).toMatchObject({ view: "photos", layer: "photos-selected-items", controls: [
-      { role: "button", label: "Add to album", id: expect.any(String) },
-    ] });
     const retiredChoice = id("Add to album");
     await itemButton.click();
     await expect.element(emptySelection).toBeVisible();
@@ -447,9 +477,9 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     expect(bridge?.perform(retiredChoice)).toBe("refused");
 
     const pendingAlbums = Promise.withResolvers<void>();
-    const receivedAlbums = Promise.withResolvers<void>();
     const originalAlbums = world.photos.albumList;
     const originalChange = world.photos.changeAlbum;
+    let beforeLateRead: Awaited<ReturnType<typeof privateAlbum>>;
     let albumWrites = 0;
     let albumReads = 0;
     world.photos.changeAlbum = async () => { albumWrites += 1; throw new Error("The chooser never changes an album"); };
@@ -464,10 +494,10 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
       const oldCancel = chooserOffer?.controls[0]?.id ?? "";
       await chooser.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect.element(chooser).not.toBeInTheDocument();
+      beforeLateRead = await privateAlbum();
       world.photos.albumList = async () => {
         albumReads += 1;
         await pendingAlbums.promise;
-        receivedAlbums.resolve();
         return { items: world.photos.albums };
       };
       await pressOffered("Add to album");
@@ -479,6 +509,12 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
       await expect.element(choice).toBeEnabled();
       await expect.element(itemButton).toHaveAttribute("aria-pressed", "true");
       expect(grid()).toBe(parent);
+      const afterChoice = await runtime.runPromise(Library.use((machine) => machine.get()));
+      expect([afterChoice.tab, afterChoice.album, afterChoice.library.ticket, afterChoice.rows, afterChoice.selected, afterChoice.shelf.dialog])
+        .toEqual([selectedGrid.tab, selectedGrid.album, selectedGrid.library.ticket, selectedGrid.rows, selectedGrid.selected, "NoDialog"]);
+      await pressOffered("Cancel selection");
+      await expect.element(cancel).not.toBeInTheDocument();
+      await expect.element(itemButton).not.toHaveAttribute("aria-pressed");
     } finally {
       pendingAlbums.resolve();
       if (originalAlbums === undefined) delete world.photos.albumList;
@@ -486,12 +522,10 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
       if (originalChange === undefined) delete world.photos.changeAlbum;
       else world.photos.changeAlbum = originalChange;
     }
-    await receivedAlbums.promise;
-    const afterChoice = await runtime.runPromise(Library.use((machine) => machine.get()));
-    expect([afterChoice.tab, afterChoice.album, afterChoice.library.ticket, afterChoice.rows, afterChoice.selected, afterChoice.shelf.dialog, albumWrites])
-      .toEqual([selectedGrid.tab, selectedGrid.album, selectedGrid.library.ticket, selectedGrid.rows, selectedGrid.selected, "NoDialog", 0]);
-    await cancel.click();
-    await expect.element(itemButton).toBeVisible();
+    await expect.poll(privateAlbum).not.toBe(beforeLateRead);
+    const afterLeave = await runtime.runPromise(Library.use((machine) => machine.get()));
+    expect([afterLeave.tab, afterLeave.album, afterLeave.library.ticket, afterLeave.rows, afterLeave.selected, afterLeave.selecting, albumWrites, world.photos.albums])
+      .toEqual([current.tab, current.album, current.library.ticket, current.rows, [], false, 0, albums]);
 
     await pressOffered("Photos tools");
     await pressOffered("Select");
