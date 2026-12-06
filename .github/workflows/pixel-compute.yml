@@ -26,6 +26,12 @@ on:
         required: true
       ALPHA_OS_RELEASE_KEYS_PASSPHRASE:
         required: true
+      ALPHA_OS_MODULE_KEYS_PART1_B64:
+        required: true
+      ALPHA_OS_MODULE_KEYS_PART2_B64:
+        required: true
+      ALPHA_OS_MODULE_KEYS_PASSPHRASE:
+        required: true
 
 permissions: {}
 
@@ -132,7 +138,7 @@ jobs:
       actions: read
       contents: read
       id-token: write
-    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@3f00d97df3a4354b339aa525061334b6f857b3a2
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@71f2fe0a7e4a6899dbcec3325f500c86cb090217
     secrets: inherit
     with:
       source: ${{ inputs.source }}

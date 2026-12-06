@@ -210,16 +210,16 @@ pure def alwaysOneSignerNoRotation(s: Channel): bool =
   rank(s.stage) >= 4 implies oneKey(s.signers, s.rotation)
 ```
 
-### The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same
+### The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same
 
 The release owner runs the proof in the protected environment, on memory
 that never reaches a disk, before the keys sign anything; it reads only the
-key archive and Alpha's keystore, and writes only what is already public.
+original key archive, module APK key archive and Alpha's keystore. It checks all 26 public keys for reuse across both archives and the keystore, and writes only public digests.
 
 ```quint
 type Custody = { pairs: int, matching: int, distinct: bool, testKeys: bool }
 
-pure val custodyKeys = 12
+pure val custodyKeys = 26
 
 pure def custodyProven(c: Custody): bool =
   c.pairs == custodyKeys and c.matching == custodyKeys and c.distinct and not(c.testKeys)
@@ -651,7 +651,7 @@ pure val versionsValues = Set(List(), List(76, 80), List(80, 76, 79))
 pure val servedValues = Set({ launcher: true, signer: true, version: 80, recorded: 79, kept: true, exact: true }, { launcher: true, signer: false, version: 80, recorded: 79, kept: true, exact: true })
 pure val tookIt: Readback = { sameInstall: true, advanced: true, exact: true, selfInitiated: true, homeKept: true, offerKept: true }
 pure val compareValues = Set({ forThePin: true, reached: true }, { forThePin: true, reached: false }, { forThePin: false, reached: true })
-pure val custodyValues = Set({ pairs: 12, matching: 12, distinct: true, testKeys: false }, { pairs: 12, matching: 11, distinct: true, testKeys: false })
+pure val custodyValues = Set({ pairs: custodyKeys, matching: custodyKeys, distinct: true, testKeys: false }, { pairs: custodyKeys, matching: custodyKeys - 1, distinct: true, testKeys: false })
 pure val readbackValues = Set(tookIt).union(Set({ ...tookIt, selfInitiated: false })).union(Set({ ...tookIt, sameInstall: false }))
 pure val weight_build = 3
 pure val weight_mirror = 4

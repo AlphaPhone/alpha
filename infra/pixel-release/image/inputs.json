@@ -1,8 +1,8 @@
 {
   "sourceLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
-  "snapshot": "alpha-pixel-input-b7041cce-r3-20261202",
-  "snapshotId": "6370270164757393267",
-  "tools": "31cff3950bac199924fbe729fbbe8a4a9105abbbb535b683a8223cbfb056cef3",
+  "snapshot": "alpha-pixel-input-b7041cce-r4-20261206",
+  "snapshotId": "2291296297333346160",
+  "tools": "618c6cf0cc31d7bbf6b0fa530583474b39e8439a1a14fe756152243b3aea24dc",
   "ubuntu": "ubuntu-2404-noble-amd64-v20261130",
   "ubuntuId": "5875593733027677216"
 }
