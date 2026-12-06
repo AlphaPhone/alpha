@@ -24,7 +24,7 @@ public final class AlphaSuitePolicyTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    @Test public void acceptsOnlyTheTwoPublicWalletTabsAndOneSelection() {
+    @Test public void acceptsOnlyPublicWalletSectionsAndTheManualPassDraft() {
         var policy = AlphaSuitePolicy.defaults();
         var wallet = new ThinNotesObservation.Profile(policy.ruleForView("Wallet"), ThinNotesObservation.APP_ACTION);
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
@@ -44,6 +44,34 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(wallet, encoded.replace("selected", "Private balance")));
         assertNull(ThinNotesObservation.offer(wallet, encoded.replace("\"id\":\"" + id + "\"", "\"value\":\"selected\"")));
         assertNull(ThinNotesObservation.offer(notes, encoded.replace("\"view\":\"wallet\"", "\"view\":\"notes\"")));
+
+        var close = "c517197a-b85e-4455-aac4-54aede8fb403";
+        var sections = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-sections","revision":4,
+             "controls":[{"role":"tab","label":"Crypto","id":"%s"},
+               {"role":"tab","label":"Passes & Cards","value":"selected"},
+               {"role":"button","label":"Add pass","id":"%s"}]}
+            """.formatted(id, close);
+        assertEquals(new ThinNotesObservation.Control(close, "button", "Add pass", null, false),
+            ThinNotesObservation.offer(wallet, sections).controls().get(2));
+        assertNull(ThinNotesObservation.offer(wallet, sections.replace("Add pass", "Send")));
+        assertNull(ThinNotesObservation.offer(wallet, sections.replace(close, id)));
+        var draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-add-pass","revision":5,
+             "controls":[{"role":"button","label":"Close add pass","id":"%s"},
+               {"role":"field","label":"Pass title","id":"%s"}]}
+            """.formatted(close, id);
+        var manual = ThinNotesObservation.offer(wallet, draft);
+        assertNotNull(manual);
+        assertEquals("Add to Passes", manual.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(close, "button", "Close add pass", null, false),
+            new ThinNotesObservation.Control(id, "field", "Pass title", null, false)), manual.controls());
+        assertNull(ThinNotesObservation.offer(wallet, draft.replace("Close add pass", "Save pass")));
+        assertNull(ThinNotesObservation.offer(wallet, draft.replace("Pass title", "Barcode or member code")));
+        assertNull(ThinNotesObservation.offer(wallet, draft.replace("\"label\":\"Pass title\"", "\"label\":\"Pass title\",\"value\":\"Private title\"")));
+        assertNull(ThinNotesObservation.offer(notes, draft.replace("\"view\":\"wallet\"", "\"view\":\"notes\"")));
+        var blank = draft.substring(0, draft.indexOf("\"controls\"")) + "\"controls\":[]}";
+        assertEquals(List.of(), ThinNotesObservation.offer(wallet, blank).controls());
     }
 
     @Test public void admitsOnlyTheFixedActionsForTheSignedPhotosSelectionAndAlbumChooser() {

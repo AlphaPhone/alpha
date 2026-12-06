@@ -7,6 +7,7 @@ import { Machine as Camera } from "../gen/app__camera.effect.vibe";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
 import { Machine as WorkflowClock } from "../gen/app__workflows__clock.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
@@ -21,6 +22,7 @@ import { Player } from "../src/phone/voicemail.vibe";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
+import wallet from "../src/wallet/index.tsx";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { letter } from "./fakes/inbox.ts";
@@ -6484,11 +6486,12 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/wallet/transfer.md, "Story: Send"
-  it('Works the public Wallet tabs (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  it('Works the public Wallet tabs and manual Add pass draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.wallet.custody = "ready";
-    await openOver(fakeWorld(world), only("view:Wallet", "notice"), { world, surface: { mode: "app", view: "Wallet" } });
+    const { alpha } = await openOver(fakeWorld(world), only("view:Wallet", "notice"), { world, surface: { mode: "app", view: "Wallet" } });
+    const deck = () => wallet.runtime(alpha).runPromise(Effect.flatMap(Passes, (machine) => machine.get()));
     const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
     const crypto = page.getByRole("tab", { name: "Crypto", exact: true });
     await expect.element(passes).toBeVisible();
@@ -6500,6 +6503,44 @@ describe("Browser hit-test", () => {
     const switched = await actThin("Passes & Cards");
     await expect.element(passes).toHaveAttribute("aria-selected", "true");
     expect(thinBridge()?.perform(switched)).toBe("refused");
+    const held = (await deck()).items;
+    const add = await actThin("Add pass");
+    const dialog = page.getByRole("dialog", { name: "Add to Passes", exact: true });
+    const title = dialog.getByRole("textbox", { name: "Pass title", exact: true });
+    const close = dialog.getByRole("button", { name: "Close add pass", exact: true });
+    await expect.element(title).toBeVisible();
+    expect(thinOffer()).toMatchObject({
+      layer: "wallet-add-pass",
+      controls: [
+        { role: "button", label: "Close add pass", id: expect.any(String) },
+        { role: "field", label: "Pass title", id: expect.any(String) },
+      ],
+    });
+    expect(thinBridge()?.perform(add)).toBe("refused");
+    await actThin("Close add pass");
+    await expect.element(passes).toHaveAttribute("aria-selected", "true");
+
+    await actThin("Add pass");
+    const handle = () => thinOffer()?.controls.find(({ label }) => label === "Pass title")?.id ?? "";
+    await expect.element(title).toBeVisible();
+    expect(thinBridge()?.perform(handle(), "4532 0151 1283 0366")).toBe("refused");
+    await expect.element(title).toHaveValue("");
+    const old = handle();
+    await close.click();
+    await actThin("Add pass");
+    expect(thinBridge()?.perform(old, "Old draft")).toBe("refused");
+    const privateTitle = "Local conference pass draft";
+    await actThin("Pass title", privateTitle);
+    await expect.element(title).toHaveValue(privateTitle);
+    expect(thinOffer()).toMatchObject({ layer: "wallet-add-pass", controls: [] });
+    expect(seeScreen(document)).toMatchObject({ text: "Add to Passes", controls: [] });
+    expect((await deck()).items).toEqual(held);
+    await dialog.getByRole("button", { name: "Bank link", exact: true }).click();
+    await expect.element(dialog.getByRole("textbox", { name: "Bank name" })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await close.click();
+    await expect.element(passes).toHaveAttribute("aria-selected", "true");
+    expect((await deck()).items).toEqual(held);
 
     const stale = thinOffer()?.controls.find(({ label }) => label === "Crypto")?.id;
     expect(stale).toBeDefined();
@@ -6518,6 +6559,49 @@ describe("Browser hit-test", () => {
     expect(seeScreen(document)?.controls).toEqual([]);
     expect(thinBridge()?.perform(beforeSheet ?? "")).toBe("refused");
     expect(world.wallet.operations).toEqual([]);
+  }, 30_000);
+
+  it('Works the manual Wallet pass draft from the Launcher Ask Alpha (spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    world.wallet.custody = "ready";
+    const review = textReview(world.notes.owner, "open-wallet-pass", { type: "screen_press", label: "Add pass" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Wallet"));
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Wallet" })));
+    const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
+    await passes.click();
+    await expect.element(passes).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("button", { name: "Open conversation", exact: true }).click();
+
+    const ask = async (id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_press" | "screen_fill" }>) => {
+      const count = review.receipts.length;
+      const prompt = operation.type === "screen_press" ? `Press ${operation.label}` : `Fill ${operation.label} with ${operation.value}`;
+      world.ask.nextReplyChunks = ["Working on the Wallet pass draft."];
+      world.ask.nextActions = () => {
+        alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+        return [directProposal(id)];
+      };
+      await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(prompt);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toHaveLength(count + 1);
+      expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
+    };
+    const dialog = page.getByRole("dialog", { name: "Add to Passes", exact: true });
+    await ask("open-manual-pass", { type: "screen_press", label: "Add pass" });
+    await expect.element(dialog.getByRole("region", { name: "Ask Alpha", exact: true })).toBeVisible();
+    await ask("close-pristine-pass", { type: "screen_press", label: "Close add pass" });
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(passes).toHaveAttribute("aria-selected", "true");
+    await ask("reopen-manual-pass", { type: "screen_press", label: "Add pass" });
+    const privateTitle = "Local gallery pass draft";
+    await ask("fill-manual-pass-title", { type: "screen_fill", label: "Pass title", value: privateTitle });
+    await expect.element(dialog.getByRole("textbox", { name: "Pass title", exact: true })).toHaveValue(privateTitle);
+    expect(seeScreen(document)).toMatchObject({ text: "Add to Passes", controls: [] });
+    expect((await wallet.runtime(alpha).runPromise(Effect.flatMap(Passes, (machine) => machine.get()))).items).toEqual([]);
   }, 30_000);
 
   // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"

@@ -143,6 +143,13 @@ pure def hydrate(s: Passes, loaded: List[PassSummary]): Passes =
 
 ### The add sheet opens on the Passes tab when no pass detail is open
 
+Ask Alpha may press **Add pass** on the current Passes & Cards tab and
+confirm that the manual sheet opened. While its draft is pristine, it may
+fill **Pass title** without reading the existing value or press **Close add
+pass** to return to the same tab. Filling the title refuses payment-card
+data and leaves the draft in the sheet. The owner chooses whether to close
+a changed draft or save it.
+
 ```quint
 pure def canOpenAdd(s: Passes): bool = s.tab == PassesTab and not(s.adding) and s.selected == ""
 

@@ -5,7 +5,7 @@ import { Machine as Conversation, type Showing } from "../../gen/app__assistant.
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -91,6 +91,7 @@ function viewNamed(showing: Showing): string {
 function shownAs(view: string, layer?: string): ScreenView {
   if (view === "home") return "HomeView"
   if (view === "wallet" && layer === walletSectionsLayer) return "WalletSections"
+  if (view === "wallet" && layer === walletPassDraftLayer) return "WalletPassDraft"
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 
@@ -153,7 +154,7 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
-  if (visit.view === "wallet" && (role !== "tab" || target.control.value === "selected")) return undefined
+  if (visit.view === "wallet" && role === "tab" && target.control.value === "selected") return undefined
   const insideHome = homeAdd ? target.element.hasAttribute("data-home-add-row") && place.root.contains(target.element)
     : home?.contains(target.element) === true
   return exposed?.label === label && exposed.role === role && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
@@ -222,8 +223,13 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       if (!dispatched) return undefined
       try sleep(Duration.millis(settleMillis))
       const after = try conversation.get()
-      if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping ||
-        named(operation, visit)?.target.element !== target.element) return undefined
+      if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+      const place = visit.place
+      if (owned.retainedField && place.layer === walletPassDraftLayer) {
+        const latest = seeScreen(target.element.ownerDocument)
+        if (latest?.root !== place.root || latest.layer !== place.layer || layerVisit(place.root) !== place.layerVisit
+          || !place.root.contains(target.element) || isScreenTargetProtected(target.element)) return undefined
+      } else if (named(operation, visit)?.target.element !== target.element) return undefined
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
       return confirmed ? { kind: "applied" } as const : undefined
     }

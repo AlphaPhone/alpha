@@ -40,6 +40,7 @@ public final class ThinNotesObservation {
     public static final String VIEW = "notes";
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final String WALLET_SECTIONS = "wallet-sections";
+    private static final String WALLET_ADD_PASS = "wallet-add-pass";
     private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
@@ -226,9 +227,13 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
-            if (wallet || WALLET_SECTIONS.equals(layer)) {
-                return wallet && APP_ACTION.equals(profile.carrier()) && WALLET_SECTIONS.equals(layer)
-                    ? walletSections(revision.longValue(), controls) : null;
+            if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)) {
+                if (!wallet || !APP_ACTION.equals(profile.carrier())) return null;
+                return switch (layer) {
+                    case WALLET_SECTIONS -> walletSections(revision.longValue(), controls);
+                    case WALLET_ADD_PASS -> walletAddPass(revision.longValue(), controls);
+                    default -> null;
+                };
             }
             boolean notesOptions = "notes-options".equals(layer);
             boolean notesEditorActions = "notes-editor-actions".equals(layer);
@@ -935,8 +940,8 @@ public final class ThinNotesObservation {
     }
 
     private static Offer walletSections(long revision, JSONArray controls) {
-        if (controls.length() != WALLET_TABS.size()) return null;
-        List<Control> tabs = new ArrayList<>(WALLET_TABS.size());
+        if (controls.length() < WALLET_TABS.size() || controls.length() > WALLET_TABS.size() + 1) return null;
+        List<Control> tabs = new ArrayList<>(controls.length());
         int selectedCount = 0;
         for (int index = 0; index < WALLET_TABS.size(); index++) {
             var tab = controls.optJSONObject(index);
@@ -945,11 +950,35 @@ public final class ThinNotesObservation {
             if ("selected".equals(tab.opt("value"))) {
                 tabs.add(new Control(null, "tab", label, null, false, "selected"));
                 selectedCount++;
-            } else if (tab.opt(ID) instanceof String id && id.length() == 36 && UUID.fromString(id).toString().equals(id)) {
+            } else if (tab.opt(ID) instanceof String id && validHandle(id)) {
                 tabs.add(new Control(id, "tab", label, null, false));
             } else return null;
         }
-        return selectedCount == 1 ? new Offer(revision, WALLET_SECTIONS, List.copyOf(tabs), "Wallet sections") : null;
+        if (selectedCount != 1) return null;
+        if (controls.length() > WALLET_TABS.size()) {
+            var add = walletControl(controls.optJSONObject(WALLET_TABS.size()), "button", "Add pass");
+            if (add == null || !"selected".equals(tabs.get(1).value()) || add.id().equals(tabs.get(0).id())) return null;
+            tabs.add(add);
+        }
+        return new Offer(revision, WALLET_SECTIONS, List.copyOf(tabs), "Wallet sections");
+    }
+
+    private static Offer walletAddPass(long revision, JSONArray controls) {
+        if (controls.length() > 2) return null;
+        List<Control> allowed = new ArrayList<>(controls.length());
+        for (int index = 0; index < controls.length(); index++) {
+            var entry = controls.optJSONObject(index);
+            var close = walletControl(entry, "button", "Close add pass");
+            var control = close != null ? close : walletControl(entry, "field", "Pass title");
+            if (control == null || allowed.stream().anyMatch(prior -> prior.label().equals(control.label()) || prior.id().equals(control.id()))) return null;
+            allowed.add(control);
+        }
+        return new Offer(revision, WALLET_ADD_PASS, List.copyOf(allowed), "Add to Passes");
+    }
+
+    private static Control walletControl(JSONObject input, String role, String label) {
+        return input != null && input.length() == 3 && role.equals(input.opt("role")) && label.equals(input.opt("label"))
+            && input.opt(ID) instanceof String id && validHandle(id) ? new Control(id, role, label, null, false) : null;
     }
 
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {

@@ -20,6 +20,7 @@ export interface SeenScreen {
 }
 
 export const walletSectionsLayer = "wallet-sections";
+export const walletPassDraftLayer = "wallet-add-pass";
 const walletTabLabels = ["Crypto", "Passes & Cards"] as const;
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
 const withheldView = "[data-screen-withheld-view],[data-alpha-sensitive='true']";
@@ -58,7 +59,7 @@ export function layerVisit(root: Element): number | undefined {
   if (Observer === undefined) return undefined;
   let visit = 0;
   const observer = new Observer((changes) => { visit += changes.length; });
-  observer.observe(root, { attributes: true, attributeFilter: ["data-state", "hidden"] });
+  observer.observe(root, { attributes: true, attributeFilter: ["data-state", "hidden", "data-alpha-thin-layer"] });
   const current = () => { visit += observer.takeRecords().length; return visit; };
   layerVisits.set(root, current);
   return current();
@@ -372,13 +373,33 @@ function layerName(surface: VisibleSurface): string {
   return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
 }
 
-function walletTabs(page: Element, front: Element | undefined): SeenScreen {
-  const withheld = { controls: [], text: "" };
-  if (front !== undefined || page.closest(away) !== null) return withheld;
-  const list = page.querySelector("[data-alpha-wallet-root] [data-alpha-wallet-sections][data-state='open'][role='tablist']");
-  if (list === null || !rendered(list)) return withheld;
+export function walletSections(page: ParentNode): Element | null {
+  return page.querySelector("[data-alpha-wallet-root] [data-alpha-wallet-sections]");
+}
+
+function walletScreen(page: Element, front: Element | undefined): SeenScreen {
+  const unavailable = { controls: [], text: "" };
+  if (front !== undefined) {
+    if (!front.matches(`[data-alpha-thin-layer="${walletPassDraftLayer}"][data-state="open"]`) || front.closest(withheld) !== null) return unavailable;
+    const surface = visibleSurface(front);
+    const fields = [
+      ['button[aria-label="Close add pass"][data-screen-press-receipt]', "button", "Close add pass"],
+      ["input[data-alpha-wallet-pass-title][data-screen-value-withheld]", "field", "Pass title"],
+    ] as const;
+    const controls = fields.flatMap(([selector, role, label]) => {
+      const [element, duplicate] = front.querySelectorAll(selector);
+      const seen = element !== undefined && duplicate === undefined ? controlOf(element, surface) : undefined;
+      return seen?.near && seen.control.role === role && seen.control.label === label && seen.control.value === undefined
+        && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
+    });
+    return { root: front, layer: walletPassDraftLayer, controls, text: "Add to Passes" };
+  }
+  if (page.closest(away) !== null) return unavailable;
+  const scope = walletSections(page);
+  const list = scope?.querySelector('[role="tablist"]');
+  if (scope === null || scope.getAttribute("data-state") !== "open" || list == null || !rendered(list)) return unavailable;
   const elements = [...list.querySelectorAll(":scope > button[role='tab']")];
-  if (elements.length !== walletTabLabels.length) return withheld;
+  if (elements.length !== walletTabLabels.length) return unavailable;
   const surface = visibleSurface(list);
   const controls = elements.flatMap((element, index) => {
     const seen = controlOf(element, surface);
@@ -386,8 +407,14 @@ function walletTabs(page: Element, front: Element | undefined): SeenScreen {
       && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
   });
   const [selected, second] = controls.filter(({ control }) => control.value === "selected");
-  if (controls.length !== walletTabLabels.length || selected === undefined || second !== undefined) return withheld;
-  return { root: list, tab: selected.control.label, layer: walletSectionsLayer, controls, text: "Wallet sections" };
+  if (controls.length !== walletTabLabels.length || selected === undefined || second !== undefined) return unavailable;
+  const [add, duplicate] = scope.querySelectorAll("button[data-alpha-wallet-add-pass]");
+  if (selected.control.label === "Passes & Cards" && add !== undefined && duplicate === undefined) {
+    const seen = controlOf(add, visibleSurface(scope));
+    if (seen?.near && seen.control.role === "button" && seen.control.label === "Add pass"
+      && seen.control.consequence === undefined && !seen.control.disabled && !isScreenTargetProtected(seen.element)) controls.push(seen);
+  }
+  return { root: scope, tab: selected.control.label, layer: walletSectionsLayer, controls, text: "Wallet sections" };
 }
 
 /** What the view in front of `doc` draws now, or nothing while no page is mounted or the view is withheld: no control and no text while a withheld layer, such as a review, stands in front or the page lies covered with no layer over it. @throws {never} */
@@ -397,7 +424,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const front = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
-  if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletTabs(page, front);
+  if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const root = front ?? page;
   const rawControls: SeenControl[] = [];

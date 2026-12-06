@@ -194,11 +194,15 @@ export function Wallet({ runtime, alpha }: WalletProps) {
   const refused = state.changing.outcome === "Refused";
   const making = state.change === "Making" && state.changing.outcome === "Sent";
   const activeTab = passing.state.tab === "PassesTab" ? "passes" : "crypto";
-  const publicTabs = state.custody !== "SignInRequired" && !state.receiving && under.state.stage === "Closed" &&
-    !passing.state.adding && passing.state.selected === "";
+  const publicWallet = state.custody !== "SignInRequired" && !state.receiving && under.state.stage === "Closed" && passing.state.selected === "";
+  const publicTabs = publicWallet && !passing.state.adding;
   return (
     <section data-alpha-wallet-root="" aria-label="Wallet" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-y-auto px-4 pt-2", dockClearance)}>
       <Tabs
+        ref={sectionTabs}
+        data-alpha-wallet-sections=""
+        data-state={publicTabs ? "open" : "closed"}
+        data-alpha-thin-layer={publicTabs ? walletSectionsLayer : undefined}
         value={activeTab}
         onValueChange={(value) => {
           const tab = value === "passes" ? "PassesTab" : "CryptoTab";
@@ -214,8 +218,7 @@ export function Wallet({ runtime, alpha }: WalletProps) {
           }));
         }}
       >
-        <TabsList ref={sectionTabs} aria-label="Wallet sections" data-alpha-wallet-sections=""
-          data-state={publicTabs ? "open" : "closed"} data-alpha-thin-layer={publicTabs ? walletSectionsLayer : undefined}>
+        <TabsList aria-label="Wallet sections">
           <TabsTrigger value="crypto" data-alpha-wallet-tab="CryptoTab" data-alpha-thin-control="" data-screen-press-receipt="">Crypto</TabsTrigger>
           <TabsTrigger value="passes" data-alpha-wallet-tab="PassesTab" data-alpha-thin-control="" data-screen-press-receipt="">Passes &amp; Cards</TabsTrigger>
         </TabsList>
@@ -241,8 +244,8 @@ export function Wallet({ runtime, alpha }: WalletProps) {
           )}
           {(state.custody === "Ready" || state.custody === "Unavailable") && <Serving ledger={held} sending={under} />}
         </TabsContent>
-        <TabsContent value="passes" data-screen-withheld="" className="flex flex-col gap-4">
-          <Passes passing={passing} runtime={runtime} />
+        <TabsContent value="passes" className="flex flex-col gap-4">
+          <Passes passing={passing} runtime={runtime} publicPasses={publicWallet && activeTab === "passes"} />
         </TabsContent>
       </Tabs>
       {state.receiving && <Receive ledger={held} />}
