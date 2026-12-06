@@ -308,6 +308,13 @@ After approval, the pending field cleared and one new item appeared. It
 remained after restarting Notes. Core reported that it could not confirm
 the press.
 
+With signed Core and Notes from `74085c5fb7`, **Fill Title with Alpha
+Verified Checklist Title** displayed the exact replacement in the owner's
+review card. Core replied **Filled the note draft.** after approval. The
+same editor showed the replacement and kept its checklist items. After
+restarting Notes, the new title appeared in the list and reopened the same
+checklist with its items intact.
+
 With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
