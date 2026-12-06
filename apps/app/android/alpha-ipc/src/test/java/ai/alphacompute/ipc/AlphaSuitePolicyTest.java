@@ -1485,14 +1485,17 @@ public final class AlphaSuitePolicyTest {
         String menu = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-options","revision":8,
              "controls":[{"role":"button","label":"New folder","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
-                         {"role":"button","label":"Rename folder","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+                         {"role":"button","label":"Rename folder","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                         {"role":"button","label":"Recently deleted","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
             """;
         var options = ThinNotesObservation.offer(notes, menu);
         assertNotNull(options);
         assertEquals("Notes options", options.publicTitle());
-        assertEquals(List.of("New folder", "Rename folder"), options.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(List.of("New folder", "Rename folder", "Recently deleted"), options.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(wrongCarrier, menu));
         assertNull(ThinNotesObservation.offer(notes, menu.replace("Rename folder", "Delete folder")));
+        assertNull(ThinNotesObservation.offer(notes, menu.replace("Recently deleted", "Erase all")));
+        assertNull(ThinNotesObservation.offer(notes, menu.replace("\"label\":\"Recently deleted\"", "\"label\":\"Recently deleted\",\"disabled\":true")));
 
         String draft = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-folder-rename","revision":9,

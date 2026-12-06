@@ -7,6 +7,7 @@ import * as Notes from "../../gen/app__notes.ts";
 import { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import * as Editor from "../../gen/app__notes__editor.ts";
 import * as Trash from "../../gen/app__notes__trash.ts";
+import { Machine as TrashMachine } from "../../gen/app__notes__trash.effect.vibe";
 import type { Destination } from "../../gen/app__notes__voice.ts";
 import { useMachine as useActions } from "../../gen/app__notes__actions.react.ts";
 import { useMachine as useNotes } from "../../gen/app__notes.react.ts";
@@ -694,6 +695,28 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   };
   const canSelect = can(startSelection);
   const canOpenTrash = bin.can(openTrash, "Owner");
+  const bindTrash = (item: HTMLDivElement | null) => {
+    if (item === null) return;
+    return thinScreenDestination(item, () => {
+      const shelf = listRef.current;
+      const menu = item.closest('[role="menu"]');
+      const owner = read().owner;
+      const trashNow = () => runtime.runSync(Effect.flatMap(TrashMachine, (machine) => machine.get()));
+      const before = trashNow();
+      const sameShelf = () => {
+        const current = read();
+        return listRef.current === shelf && current.owner === owner && current.shelf === state.shelf && current.filter === state.filter;
+      };
+      if (!shelf?.isConnected || !menu?.isConnected || owner !== state.owner || before.owner !== owner
+        || !sameShelf() || !Trash.canShow(before, Editor.waiting(writing), "Owner")) return undefined;
+      return (anchor) => {
+        const after = trashNow();
+        return !menu.isConnected && sameShelf() && anchor.matches('[data-alpha-subview="notes-trash"]')
+          && after.owner === owner && after.showing && after.read.ticket === before.read.ticket + 1
+          && after.read.status === "Loaded" && after.opened === 0 && Trash.ready(after);
+      };
+    }, `${state.owner}/${state.shelf}/${state.filter}`, "read");
+  };
   const canShowPrevious = previous.can(showPrevious, "Owner");
   const canAddFolder = available && can(folderChange("AddFolder", 0, "New"));
   const rename = folder !== undefined && available ? { op: "RenameFolder", folder, owner: state.owner, shelf: state.shelf, ticket: state.read.ticket } as const : undefined;
@@ -769,7 +792,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           <MenuTrigger asChild><Button ref={optionsRef} size="icon" variant="ghost" aria-label="Notes options" data-alpha-thin-control="notes-options"><Ellipsis /></Button></MenuTrigger>
           <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel} data-alpha-thin-layer="notes-options">
             {canSelect && <MenuItem className={notesOption} onSelect={() => listEvent(startSelection)}><ListChecks /> Select</MenuItem>}
-            {canOpenTrash && <MenuItem className={notesOption} onSelect={() => void bin.send(openTrash, From.owner)}><Trash2 /> Recently deleted</MenuItem>}
+            {canOpenTrash && <MenuItem className={notesOption} data-alpha-thin-control="notes-trash"
+              ref={bindTrash} onSelect={() => void bin.send(openTrash, From.owner)}><Trash2 /> Recently deleted</MenuItem>}
             {canShowPrevious && <MenuItem className={notesOption} onSelect={() => void previous.send(showPrevious, From.owner)}><Folder /> Previous notes</MenuItem>}
             {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
             {rename && <MenuItem className={notesOption} data-alpha-thin-control={canOfferRename ? renameFolderLayer : undefined}

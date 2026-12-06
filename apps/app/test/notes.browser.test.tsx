@@ -59,6 +59,7 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await expect.element(folder).toBeVisible();
   const openMenu = read();
   expect(openMenu).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
+    { id: expect.any(String), role: "button", label: "Recently deleted" },
     { id: expect.any(String), role: "button", label: "New folder" },
   ] }) });
   const earlierFolder = openMenu?.offer?.controls[0]?.id ?? "";
@@ -215,7 +216,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await close();
 });
 
-it('Returns from owner-opened Recently deleted (spec/app/notes/trash.md, "Story: Leave Recently deleted")', async () => {
+it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash.md, "Story: Leave Recently deleted")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, now: Date.UTC(2026, 0, 5, 12) };
@@ -236,8 +237,8 @@ it('Returns from owner-opened Recently deleted (spec/app/notes/trash.md, "Story:
   await options.click();
   const openTrash = page.getByRole("menuitem", { name: "Recently deleted", exact: true });
   await expect.element(openTrash).toBeEnabled();
-  expect(read()?.offer?.controls.some(({ label }) => label === "Recently deleted")).toBe(false);
-  await openTrash.click();
+  expect(read()?.offer?.controls.find(({ label }) => label === "Recently deleted")).toMatchObject({ role: "button", id: expect.any(String) });
+  await pressNamed("Recently deleted");
 
   const row = page.getByRole("button", { name: title, exact: true });
   await expect.element(row).toBeVisible();

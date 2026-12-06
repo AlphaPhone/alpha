@@ -163,7 +163,7 @@ public final class ThinNotesObservation {
                 default -> null;
             };
             if ((notesOptions || notesFolderRename || notesBack != null) && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                || controls.length() > (notesBack == null ? 2 : 1))) return null;
+                || controls.length() > (notesOptions ? 3 : notesBack == null ? 2 : 1))) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
@@ -387,7 +387,8 @@ public final class ThinNotesObservation {
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
-                    || (notesOptions && (id == null || !("button".equals(role) && ("New folder".equals(label) || "Rename folder".equals(label)))))
+                    || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
+                        && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label)))))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (notesBack != null && (id == null || !"button".equals(role) || !notesBack.equals(label)))
