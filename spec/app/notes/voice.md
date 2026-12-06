@@ -359,7 +359,7 @@ The effect carries the opening and revision of the note as it was shown.
 The phone reads that saved revision again before it offers the text to the
 system, clipboard, file chooser or email composer. A closed chooser gives
 no consent to a second destination.
-In standalone Notes, Ask Alpha can press Close share after the owner opens it
+In Notes, Ask Alpha can press Close share after the owner opens it
 on a saved voice note, including during playback. Closing returns to the same
 voice note and its More control. Playback continues on the same request or
 returns to Play recording if that request finishes on its own while Share is

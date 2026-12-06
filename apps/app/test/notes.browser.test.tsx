@@ -208,6 +208,60 @@ it('Works Launcher Notes Share (spec/app/notes/actions.md, "Story: Share a note"
   await close();
 });
 
+it('Closes Launcher voice Share (spec/app/notes/voice.md, "Story: Share the text of a saved voice note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const { audioId, noteId, durationMs } = developedRecording;
+  world.notes.audio.set(audioId, { noteId, durationMs });
+  world.notes.notes = world.notes.notes.map((item) => item.id === noteId && item.format !== undefined
+    ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId } } }
+    : item);
+  const review = textReview(world.notes.owner, "close-voice-share", { type: "screen_press", label: "Close share" });
+  world.telephony.textReview = review;
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.getByRole("button", { name: "Open Design sync", exact: true }).click();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const detail = page.getByRole("region", { name: "Design sync", exact: true });
+  const more = detail.getByRole("button", { name: "More", exact: true });
+  const play = detail.getByRole("button", { name: "Play recording", exact: true });
+  const stop = detail.getByRole("button", { name: "Stop recording playback", exact: true });
+  await play.click();
+  await expect.poll(() => world.notes.playing).toEqual({ audioId, noteId, offsetMs: 0 });
+  await expect.element(stop).toBeEnabled();
+  const currentRequest = world.notes.playing;
+  const pane = detail.element();
+  const moreButton = more.element();
+  const revision = world.notes.revision;
+  await more.click();
+  await page.getByRole("menuitem", { name: "Share", exact: true }).click();
+  const share = page.getByRole("dialog", { name: "Share", exact: true });
+  await expect.element(share.getByRole("button", { name: "Close share", exact: true })).toBeEnabled();
+  const ask = share.getByRole("region", { name: "Ask Alpha", exact: true });
+  await expect.element(ask, { timeout: 3_000 }).toBeInTheDocument();
+  const open = ask.getByRole("button", { name: "Open conversation", exact: true });
+  if (open.query() !== null) await open.click();
+  await ask.getByRole("textbox", { name: "Message Alpha" }).fill("Press Close share");
+  world.ask.metadata = [];
+  world.ask.nextReplyChunks = ["Closing voice Share."];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await ask.getByRole("button", { name: "Send", exact: true }).click();
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "applied" }));
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Share", controls: [{ role: "button", label: "Close share" }] } });
+  await expect.element(share).not.toBeInTheDocument();
+  await expect.element(stop).toBeEnabled();
+  expect(detail.element()).toBe(pane);
+  expect(more.element()).toBe(moreButton);
+  expect(world.notes.playing).toBe(currentRequest);
+  expect({ copied: world.settings.copied, revision: world.notes.revision }).toEqual({ copied: [], revision });
+  await close();
+});
+
 // spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "The owner narrows the list to a folder, and clears the filter"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);

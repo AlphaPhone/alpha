@@ -29,7 +29,7 @@ import { native } from "../platform/index.vibe";
 import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
-import { bindScreenFill, pressElement, reportScreenPress } from "../assistant/screen-dom.ts";
+import { bindScreenFill, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import { externalStore, fresh } from "../runtime/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -1129,26 +1129,31 @@ function VoiceNote(props: NoteDetailProps) {
   const restingLayer = canPlay || (close && state.play.status === "Idle") ? voiceNoteLayer : undefined;
   const shareReturnLayer = props.captureNotesReturn !== undefined && ordinary && !state.unconfirmed && voice.can(closeShare, "Owner")
     ? (canStop ? voicePlaybackLayer : restingLayer) : undefined;
+  const captureCloseVoiceShare = (button: HTMLButtonElement) => {
+    if (!shareReturnLayer) return undefined;
+    const playing = shareReturnLayer === voicePlaybackLayer;
+    const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
+    const trigger = moreRef.current;
+    const pane = trigger?.closest("section");
+    const before = readVoice();
+    if (!dialog || dialog.getAttribute("data-state") !== "open" || !pane || !trigger
+      || trigger.getAttribute("aria-expanded") !== "false" || before !== state || !sameClip(before)) return undefined;
+    return () => {
+      const after = readVoice();
+      const finished = playing && after.play.ticket === before.play.ticket && after.play.status === "Loaded";
+      return !dialog.isConnected && pane.isConnected && moreRef.current === trigger && pane.contains(trigger)
+        && pane.getAttribute("data-alpha-thin-layer") === (finished ? voiceNoteLayer : shareReturnLayer)
+        && !trigger.disabled && trigger.getAttribute("aria-expanded") === "false"
+        && sameClip(after) && !after.sharing && !after.halting && !after.unconfirmed && quietVoice(after)
+        && (after.play === before.play || finished) ? pane : undefined;
+    };
+  };
   const bindCloseVoiceShare = (button: HTMLButtonElement | null) => {
     if (!button || !shareReturnLayer) return;
-    const playing = shareReturnLayer === voicePlaybackLayer;
     return thinScreenDestination(button, () => {
-      const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
-      const trigger = moreRef.current;
-      const pane = trigger?.closest("section");
-      const before = readVoice();
-      if (!dialog || dialog.getAttribute("data-state") !== "open" || !pane || !trigger
-        || trigger.getAttribute("aria-expanded") !== "false" || before !== state || !sameClip(before)) return undefined;
-      return (anchor) => {
-        const after = readVoice();
-        const finished = playing && after.play.ticket === before.play.ticket && after.play.status === "Loaded";
-        return !dialog.isConnected && anchor === pane && moreRef.current === trigger && pane.contains(trigger)
-          && pane.getAttribute("data-alpha-thin-layer") === (finished ? voiceNoteLayer : shareReturnLayer)
-          && !trigger.disabled && trigger.getAttribute("aria-expanded") === "false"
-          && sameClip(after) && !after.sharing && !after.halting && !after.unconfirmed && quietVoice(after)
-          && (after.play === before.play || finished);
-      };
-    }, state, undefined, playing ? voiceNoteLayer : undefined);
+      const restored = captureCloseVoiceShare(button);
+      return restored && ((anchor) => anchor === restored());
+    }, state, undefined, shareReturnLayer === voicePlaybackLayer ? voiceNoteLayer : undefined);
   };
   const bindPlay = (button: HTMLButtonElement | null) => {
     if (!button || !starting) return;
@@ -1224,7 +1229,16 @@ function VoiceNote(props: NoteDetailProps) {
       <NoteSharePanel open={state.sharing && current}
         close={() => { if (voice.can(closeShare, "Owner")) void voice.send(closeShare, From.owner); }}
         choose={chooseDestination} canSave={!native() || runtime.runSync(NoteDocuments).available}
-        screenClose={shareReturnLayer ? { layer: shareLayer, returnLayer: shareReturnLayer, bind: bindCloseVoiceShare } : undefined}
+        screenClose={shareReturnLayer ? {
+          layer: shareLayer, returnLayer: shareReturnLayer, bind: bindCloseVoiceShare,
+          press: (button) => {
+            const restored = captureCloseVoiceShare(button);
+            reportScreenPress(button, Promise.resolve(restored ? () => {
+              const pane = restored();
+              return pane !== undefined && seeScreen(button.ownerDocument)?.root?.contains(pane) === true;
+            } : false));
+          },
+        } : undefined}
         restore={() => moreRef.current?.focus({ preventScroll: true })} />
       {canTranscribe && <Button ref={offersTranscription ? bindStartTranscription : undefined}
         data-alpha-thin-control={offersTranscription ? voiceTranscribingLayer : undefined}
