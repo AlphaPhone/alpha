@@ -312,41 +312,6 @@ it('Keeps unverified scratch separate when the resident owner returns (spec/app/
   await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
   await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
   expect([composerText(), [...world.ask.drafts.values()].some((draft) => draft.includes("Unverified scratch"))]).toEqual(["", false]);
-  write("My pending appointment");
-  await until(alpha, runtime, Composer, (state) => state.editor.text && state.draft.sync === "Kept");
-  const authRequested = Promise.withResolvers<void>();
-  const authResponse = Promise.withResolvers<void>();
-  const ownerRequested = Promise.withResolvers<void>();
-  const ownerResponse = Promise.withResolvers<void>();
-  world.notes.beforeOwnerAuth = () => {
-    authRequested.resolve();
-    return authResponse.promise;
-  };
-  world.notes.beforeOwnerCapabilities = () => {
-    ownerRequested.resolve();
-    return ownerResponse.promise;
-  };
-  try {
-    await seen(false);
-    await seen(true);
-    await authRequested.promise;
-    await later(alpha, 6000);
-    await drawn(() => authResponse.resolve());
-    await ownerRequested.promise;
-    await later(alpha, 6000);
-    const current = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
-    expect([current?.disabled, composerText()]).toEqual([false, "My pending appointment"]);
-    write("My appointment at three");
-  } finally {
-    delete world.notes.beforeOwnerAuth;
-    delete world.notes.beforeOwnerCapabilities;
-    await drawn(() => {
-      authResponse.resolve();
-      ownerResponse.resolve();
-    });
-  }
-  await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.editor.text && state.draft.sync === "Kept");
-  expect(JSON.parse(world.ask.drafts.get(draftKey(world.notes.ownerIdentity, world.notes.owner)) ?? "{}").text).toBe("My appointment at three");
 });
 
 it('Keeps my phone draft through restart and leaves it with my account (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
@@ -367,8 +332,40 @@ it('Keeps my phone draft through restart and leaves it with my account (spec/app
   await selectConversation(first.alpha, firstRuntime);
   const original = "First owner's unsent phone draft";
   const firstKey = draftKey(firstOwner, world.notes.owner, "c1", "r1");
-  write(original);
-  await until(first.alpha, firstRuntime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
+  write("My pending appointment");
+  await until(first.alpha, firstRuntime, Composer, (state) => state.editor.text && state.draft.sync === "Kept");
+  const authRequested = Promise.withResolvers<void>();
+  const authResponse = Promise.withResolvers<void>();
+  const ownerRequested = Promise.withResolvers<void>();
+  const ownerResponse = Promise.withResolvers<void>();
+  world.notes.beforeOwnerAuth = () => {
+    authRequested.resolve();
+    return authResponse.promise;
+  };
+  world.notes.beforeOwnerCapabilities = () => {
+    ownerRequested.resolve();
+    return ownerResponse.promise;
+  };
+  try {
+    await seen(false);
+    await seen(true);
+    await authRequested.promise;
+    await later(first.alpha, 6000);
+    await drawn(() => authResponse.resolve());
+    await ownerRequested.promise;
+    await later(first.alpha, 6000);
+    const current = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+    expect([current?.disabled, composerText()]).toEqual([false, "My pending appointment"]);
+    write(original);
+  } finally {
+    delete world.notes.beforeOwnerAuth;
+    delete world.notes.beforeOwnerCapabilities;
+    await drawn(() => {
+      authResponse.resolve();
+      ownerResponse.resolve();
+    });
+  }
+  await until(first.alpha, firstRuntime, Composer, (state) => state.binding.owner > 0 && state.editor.text && state.draft.sync === "Kept");
   expect(JSON.parse(world.ask.drafts.get(firstKey) ?? "{}")).toMatchObject({ text: original, sending: false });
   expect(webStorageContains(original)).toBe(false);
   await first.close();
