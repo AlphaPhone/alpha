@@ -169,7 +169,7 @@ export function generatedDraftReview(state: Build.Builder, source: Generate.Gene
   if (before === undefined || after === undefined) return undefined
   const words = (description: string, steps: string) => `Description ${JSON.stringify(description)}.\n${steps || "No steps."}`
   const detail = `Replace the local workflow draft ${JSON.stringify(draft.name)}. Its name and manual trigger stay the same.\n\nCurrent draft\n${words(draft.description, before)}\n\nGenerated replacement\n${words(generated.spec.description, after)}`
-  if (detail.length > 512 || /[^\P{Cc}\n]|[\u2028\u2029]/u.test(detail)) return undefined
+  if (detail.length > 512 || /[^\P{Cc}\n]|[\p{Bidi_Control}\u2028\u2029]/u.test(detail)) return undefined
   return { draft, generated, owner: state.owner, offer: state.offer.ticket, base: state.draft.base,
     edits: state.draft.edits, saved: state.saved, source, detail }
 }

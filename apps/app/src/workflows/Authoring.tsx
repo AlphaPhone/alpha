@@ -13,7 +13,7 @@ import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vi
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
-import { bindScreenFill, reportScreenPress } from "../assistant/screen-dom.ts";
+import { bindScreenFill, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft } from "./authoring.vibe";
@@ -440,6 +440,7 @@ export function Authoring({ runtime, owner, offered = true, standalone }: Author
       const promptValue = input.value;
       const mounted = () => builderRef.current === editor && promptRef.current === sheet && sheet.isConnected && sheet.contains(button)
         && promptInputRef.current === input && sheet.contains(input) && input.value === promptValue && stepsRef.current === list
+        && button.ownerDocument.visibilityState === "visible" && seeScreen(button.ownerDocument)?.root === sheet
         && draftWords.snapshot() === held.draft && generatedDraftReview(readBuilder(), readGeneration(), held.draft)?.detail === held.detail;
       if (!mounted()) return Promise.resolve(undefined);
       const confirmed = (anchor: Element) => {

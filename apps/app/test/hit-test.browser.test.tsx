@@ -1471,7 +1471,20 @@ describe("Browser hit-test", () => {
     expect(name.element()).toBe(retainedName);
     await expect.element(name).toHaveValue("Retained workflow fixture");
     expect(draftSteps.getByRole("listitem").elements().map((step) => step.textContent)).toEqual(["Supplied text", "Compose text"]);
-    expect(requests).toEqual(Array(5).fill("/api/workflow/phone/generate"));
+
+    const daily = page.getByRole("button", { name: "Every day", exact: true });
+    daily.element().scrollIntoView({ block: "center" });
+    await actThin("Every day");
+    opener.element().scrollIntoView({ block: "center" });
+    await actThin("Describe to Alpha");
+    await generate.click();
+    await expect.element(useDraft).toBeEnabled();
+    const scheduled = bridge.read();
+    expect(scheduled?.offer?.controls.map(({ label }) => label)).toEqual(["Discard"]);
+    expect(scheduled?.reviewOffer).toBeUndefined();
+    await actThin("Discard");
+    await actThin("Cancel");
+    expect(requests).toEqual(Array(6).fill("/api/workflow/phone/generate"));
     expect([world.workflows.created, world.workflows.changes, world.workflows.run]).toEqual([[], [], false]);
   }, 30_000);
 
