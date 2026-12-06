@@ -242,6 +242,7 @@ public final class ThinNotesObservation {
             boolean notesChecklist = "notes-checklist-draft".equals(layer);
             boolean notesShare = "notes-share".equals(layer);
             boolean notesVoicePlayback = "notes-voice-playback".equals(layer);
+            boolean notesTranscribing = "notes-voice-transcribing".equals(layer);
             boolean notesTranscriptReview = "notes-voice-transcript-review".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             boolean notesVoice = "notes-voice-note".equals(layer);
@@ -252,11 +253,11 @@ public final class ThinNotesObservation {
                 case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscriptReview)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscribing || notesTranscriptReview)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                     || controls.length() > (notesOptions || notesVoice ? 4 : notesFolderRename || notesDetail || notesVoicePlayback ? 2 : 1))) return null;
             if (notesChecklist && !notesChecklistView(profile, layer)) return null;
-            if (((notesSelection || notesShare || notesTranscriptReview) && controls.length() != 1)
+            if (((notesSelection || notesShare || notesTranscribing || notesTranscriptReview) && controls.length() != 1)
                 || ((notesDetail || notesVoicePlayback) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                 || controls.length() > (notesEditorActions ? 1 : 0))) return null;
@@ -422,6 +423,7 @@ public final class ThinNotesObservation {
                 case "notes-checklist-draft" -> "Checklist";
                 case "notes-share" -> "Share";
                 case "notes-voice-note", "notes-voice-playback" -> "Voice note";
+                case "notes-voice-transcribing" -> "Voice transcription";
                 case "notes-voice-transcript-review" -> "Review transcript";
                 case "notes-previous-list" -> "Previous notes";
                 case "notes-previous-note" -> "Previous note";
@@ -602,6 +604,8 @@ public final class ThinNotesObservation {
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
                     || (((notesVoicePlayback && !notesOpenTranscript) || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
                         && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
+                    || ((notesTranscribing || VIEW.equals(profile.app().id()) && "Cancel transcription".equals(label))
+                        && (!notesTranscribing || id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel transcription".equals(label)))
                     || (notesTranscriptReview && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !notesItemField && !notesItemTick && !checklistBack && !checklistFormat)
                         || (VIEW.equals(profile.app().id()) && "New item".equals(label)))

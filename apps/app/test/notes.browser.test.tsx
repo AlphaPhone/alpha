@@ -332,7 +332,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
 });
 
 // spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"; spec/app/notes/voice.md, "Story: Share the text of a saved voice note"; spec/app/notes/voice.md, "Story: Read and use the transcript"
-it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
+it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Read and use the transcript")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
@@ -343,6 +343,8 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
     : item);
   const reviewClip = { noteId: "held-transcript-note", audioId: "held-transcript-audio", durationMs: 5_000, title: "Private field recording" };
   const transcriptWords = "The private meeting moves to Thursday.";
+  const stoppedTranscription = Promise.withResolvers<string>();
+  const retryTranscription = Promise.withResolvers<string>();
   const transcribedWindows: number[] = [];
   world.notes.notes.unshift(note(reviewClip.noteId, reviewClip.title, "", world.now, {
     kind: "voice", data: { audioId: reviewClip.audioId, durationMs: reviewClip.durationMs, segments: [{ durationMs: reviewClip.durationMs }] },
@@ -351,7 +353,7 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   world.voice.noteTranscription = ({ noteId, recordingId, offsetMs }) => {
     expect({ noteId, recordingId }).toEqual({ noteId: reviewClip.noteId, recordingId: reviewClip.audioId });
     transcribedWindows.push(offsetMs);
-    return Promise.resolve(transcriptWords);
+    return transcribedWindows.length === 1 ? stoppedTranscription.promise : retryTranscription.promise;
   };
   const openPage = vi.spyOn(window, "open").mockReturnValue(null);
   onTestFinished(() => openPage.mockRestore());
@@ -599,18 +601,38 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   await page.getByRole("button", { name: `Open ${reviewClip.title}`, exact: true }).click();
   const generateTranscript = page.getByRole("button", { name: "Generate transcript", exact: true });
   await expect.element(generateTranscript).toBeEnabled();
-  await generateTranscript.click();
-  const reviewTranscript = page.getByRole("button", { name: "Review transcript", exact: true });
-  await expect.element(reviewTranscript).toBeEnabled();
-  expect(transcribedWindows).toEqual([0]);
-  const findReviewControl = (label: string) => read()?.offer?.controls.find((control) => control.label === label);
-  const priorOpen = findReviewControl("Review transcript");
-  expect(priorOpen).toMatchObject({ role: "button", id: expect.any(String) });
   const retainedPane = page.getByRole("region", { name: reviewClip.title, exact: true }).element();
   const paneMore = page.getByRole("button", { name: "More", exact: true }).element();
+  const revisionBefore = world.notes.revision;
+  const cancelTranscription = page.getByRole("button", { name: "Cancel transcription", exact: true });
+  const retryTranscript = page.getByRole("button", { name: "Try again", exact: true });
+  const reviewTranscript = page.getByRole("button", { name: "Review transcript", exact: true });
+  const findReviewControl = (label: string) => read()?.offer?.controls.find((control) => control.label === label);
+  await generateTranscript.click();
+  await expect.element(cancelTranscription).toBeEnabled();
+  await expect.poll(() => transcribedWindows).toEqual([0]);
+  expect(read()?.offer).toMatchObject({ layer: "notes-voice-transcribing", controls: [
+    { id: expect.any(String), role: "button", label: "Cancel transcription" },
+  ] });
+  expect(JSON.stringify(read())).not.toMatch(/private meeting|Private field recording|held-transcript/u);
+  const oldTranscription = findReviewControl("Cancel transcription")?.id ?? "";
+  await pressNamed("Cancel transcription");
+  await expect.element(cancelTranscription).not.toBeInTheDocument();
+  await expect.element(retryTranscript).toBeEnabled();
+  expect(retryTranscript.element().closest("section")).toBe(retainedPane);
+  expect(read()?.offer?.layer).toBe("notes-voice-note");
+  stoppedTranscription.resolve("An old private result stayed cancelled.");
+  await retryTranscript.click();
+  await expect.element(cancelTranscription).toBeEnabled();
+  await expect.poll(() => transcribedWindows).toEqual([0, 0]);
+  expect(host.alphaThinScreen?.perform(oldTranscription)).toBe("refused");
+  await expect.element(reviewTranscript).not.toBeInTheDocument();
+  retryTranscription.resolve(transcriptWords);
+  await expect.element(reviewTranscript).toBeEnabled();
+  const priorOpen = findReviewControl("Review transcript");
+  expect(priorOpen).toMatchObject({ role: "button", id: expect.any(String) });
   const transcriptDialog = page.getByRole("dialog", { name: "Review transcript", exact: true });
   const cancelReview = transcriptDialog.getByRole("button", { name: "Cancel", exact: true });
-  const revisionBefore = world.notes.revision;
   await reviewTranscript.click();
   await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
   const priorDialog = transcriptDialog.element();
@@ -691,7 +713,7 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   await expect.element(reviewTranscript).toBeEnabled();
   expect(page.getByRole("region", { name: reviewClip.title, exact: true }).element()).toBe(retainedPane);
   expect({ revision: world.notes.revision, mutations, transcribedWindows, playing: world.notes.playing, copied: world.settings.copied })
-    .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0], playing: undefined, copied: [] });
+    .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0, 0], playing: undefined, copied: [] });
   await close();
 });
 

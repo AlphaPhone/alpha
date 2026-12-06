@@ -62,6 +62,7 @@ const checklistDraftLayer = "notes-checklist-draft";
 const shareLayer = "notes-share";
 const voicePlaybackLayer = "notes-voice-playback";
 const voiceNoteLayer = "notes-voice-note";
+const voiceTranscribingLayer = "notes-voice-transcribing";
 const voiceTranscriptLayer = "notes-voice-transcript-review";
 const noteActionsTitle = "Note actions";
 const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
@@ -869,6 +870,7 @@ function VoiceNote(props: NoteDetailProps) {
   const review = runtime.runSync(VoiceReview);
   const staged = useSyncExternalStore(review.subscribe, review.snapshot, review.snapshot);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
   const state = voice.state;
@@ -937,6 +939,29 @@ function VoiceNote(props: NoteDetailProps) {
   const sameClip = (live: VoiceNoteState) => live.showing && live.owner === state.owner && live.note === state.note
     && live.opened === state.opened && live.revision === state.revision
     && runtime.runSync(NoteContent).snapshot().collection === collection;
+  const canCancelTranscription = voice.can(cancel, "Owner");
+  const cancelTranscription = () => void voice.send(cancel, From.owner);
+  const transcribing = props.captureNotesReturn !== undefined && state.owner > 0 && note !== undefined && current
+    && audio && canRecognize && canCancelTranscription && state.play.status === "Idle" && !state.review.showing
+    && !state.sharing && !state.halting && !state.unconfirmed
+    && state.writing.outcome !== "Sent" && state.handoff.status !== "Loading";
+  const bindCancelTranscription = (button: HTMLButtonElement | null) => {
+    if (!button || !transcribing) return;
+    return thinScreenDestination(button, () => {
+      const pane = button.closest(`[data-alpha-thin-layer="${voiceTranscribingLayer}"]`);
+      const before = readVoice();
+      if (!pane || before !== state || !sameClip(before) || review.snapshot() !== staged) return undefined;
+      return (anchor) => {
+        const after = readVoice();
+        const retryButton = retryRef.current;
+        return anchor === pane && !button.isConnected && retryButton !== null && pane.contains(retryButton) && !retryButton.disabled
+          && sameClip(after) && after.listen.ticket === before.listen.ticket && after.listen.status === "Idle" && after.quiet
+          && after.asked === before.asked && after.heard === before.heard && after.added === before.added
+          && after.play === before.play && after.review === before.review && review.snapshot() === staged
+          && after.writing === before.writing && after.handoff === before.handoff && !after.sharing && !after.halting && !after.unconfirmed;
+      };
+    }, state);
+  };
   const transcriptReturnLayer = canStop ? voicePlaybackLayer
     : state.play.status === "Idle" || (state.play.status === "Loaded" && canPlay) ? voiceNoteLayer : undefined;
   const transcriptPlaying = transcriptReturnLayer === voicePlaybackLayer;
@@ -1079,7 +1104,7 @@ function VoiceNote(props: NoteDetailProps) {
     onAskTranscript={canUseTranscript ? () => void voice.send(ask, From.owner) : undefined}
     onCopyTranscript={copy}
     {...thin?.frame}
-    data-alpha-thin-layer={stopping ? voicePlaybackLayer : starting ? voiceNoteLayer : thin?.frame["data-alpha-thin-layer"]}
+    data-alpha-thin-layer={transcribing ? voiceTranscribingLayer : stopping ? voicePlaybackLayer : starting ? voiceNoteLayer : thin?.frame["data-alpha-thin-layer"]}
     onBack={close}
     feedback={<>
       <TransferNotice runtime={runtime} />
@@ -1094,10 +1119,12 @@ function VoiceNote(props: NoteDetailProps) {
       {state.listen.status === "Loading" && <div className="mt-4 flex items-center gap-2">
         <Spinner label={native() ? "Transcribing on this phone" : "Transcribing on this computer"} />
         <span className="text-sm text-muted-foreground">Transcribing…</span>
-        {voice.can(cancel, "Owner") && <Button variant="ghost" size="sm" aria-label="Cancel transcription" onClick={() => void voice.send(cancel, From.owner)}>Cancel</Button>}
+        {canCancelTranscription && <Button ref={transcribing ? bindCancelTranscription : undefined}
+          data-alpha-thin-control={transcribing ? voiceNoteLayer : undefined}
+          variant="ghost" size="sm" aria-label="Cancel transcription" onClick={cancelTranscription}>Cancel</Button>}
       </div>}
       {state.deaf && <Alert variant="warn" className="mt-4">Transcription failed</Alert>}
-      {canRetry && <Button className="mt-4" variant="secondary" onClick={() => generate(true)}>Try again</Button>}
+      {canRetry && <Button ref={retryRef} className="mt-4" variant="secondary" onClick={() => generate(true)}>Try again</Button>}
       {canShowReview && <Button ref={bindTranscriptReview} data-alpha-thin-control={openReview ? voiceTranscriptLayer : undefined}
         className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, From.owner)}>Review transcript</Button>}
       {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}

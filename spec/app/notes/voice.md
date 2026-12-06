@@ -132,6 +132,12 @@ pure def transcribed(v: VoiceNote, ticket: int, ok: bool, by: Actor): VoiceNote 
 
 ### The owner cancels a transcription, and only the owner's Try again transcribes after a failure or a cancel
 
+While a saved voice note is open and transcribing with playback stopped,
+Ask Alpha can describe the progress and press Cancel transcription at the
+owner's request. The phone confirms the same note shows Try again for that
+cancelled request. It keeps the audio and transcript private, and a late
+result from the cancelled request cannot appear for review.
+
 ```quint
 pure def canCancelTranscription(v: VoiceNote, by: Actor): bool = by == Owner and v.listen.status == R::Loading
 

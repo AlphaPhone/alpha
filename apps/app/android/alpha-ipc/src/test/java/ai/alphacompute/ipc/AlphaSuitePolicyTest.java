@@ -2280,6 +2280,21 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, reviewShape.formatted(closeReview + "," + reviewOpener)));
         assertNull(ThinNotesObservation.offer(notes, reviewShape.formatted("")));
         assertNull(ThinNotesObservation.offer(wrongCarrier, reviewShape.formatted(closeReview)));
+        String transcribingShape = shape.replace("notes-voice-playback", "notes-voice-transcribing");
+        String cancelTranscribing = playButton.replace("Play recording", "Cancel transcription");
+        String transcribing = transcribingShape.formatted(cancelTranscribing);
+        var transcription = ThinNotesObservation.offer(notes, transcribing);
+        assertNotNull(transcription);
+        assertEquals("Voice transcription", transcription.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Cancel transcription", null, false)), transcription.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, transcribing));
+        assertNull(ThinNotesObservation.offer(photos, transcribing.replace("\"view\":\"notes\"", "\"view\":\"photos\"")));
+        assertNull(ThinNotesObservation.offer(notes, detail.formatted(cancelTranscribing)));
+        assertNull(ThinNotesObservation.offer(notes, reviewShape.formatted(cancelTranscribing)));
+        assertNull(ThinNotesObservation.offer(notes, transcribing.replace("Cancel transcription", "Try again")));
+        assertNull(ThinNotesObservation.offer(notes, transcribing.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(notes, transcribing.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(ThinNotesObservation.offer(notes, transcribingShape.formatted(cancelTranscribing + "," + reviewOpener)));
         assertNotNull(ThinNotesObservation.offer(notes, fullDetail.replace("," + playButton, "")));
         assertNull(ThinNotesObservation.offer(notes, detail.formatted(playButton
             + ",{\"role\":\"button\",\"label\":\"More\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}")));
