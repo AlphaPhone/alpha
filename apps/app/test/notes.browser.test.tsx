@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { describeScreen, seeScreen } from "../src/assistant/screen-dom.ts";
 import { closeAll, later, only, openOver } from "./alpha.tsx";
 import { developedRecording, note } from "./fakes/notes.ts";
 import { scene, services } from "./fakes/scene.ts";
@@ -760,6 +761,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(offered()?.controls.find(({ label }) => label === "Back to notes")).toMatchObject({
     id: expect.any(String), role: "button", consequence: "destructive",
   });
+  const format = page.getByRole("button", { name: "Turn into text", exact: true });
+  await expect.element(format).toBeEnabled();
+  expect(offered()?.controls.find(({ label }) => label === "Turn into text")).toMatchObject({
+    id: expect.any(String), role: "button", consequence: "destructive",
+  });
   await expect.element(title).toHaveValue("Groceries");
   expect(offered()?.controls.find(({ label }) => label === "Title")).toMatchObject({
     id: expect.any(String), role: "field", consequence: "outward",
@@ -768,6 +774,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     layer: "notes-checklist-draft",
     controls: [
       { id: expect.any(String), role: "button", label: "Back to notes", consequence: "destructive" },
+      { id: expect.any(String), role: "button", label: "Turn into text", consequence: "destructive" },
       { id: expect.any(String), role: "button", label: "More" },
       { id: expect.any(String), role: "button", label: "Done", consequence: "destructive" },
       { id: expect.any(String), role: "field", label: "Title", consequence: "outward" },
@@ -791,7 +798,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(field.element()).toBe(input);
   expect(document.activeElement).toBe(holdFocus);
   expect(host.alphaThinScreen?.perform(current, "Replay")).toBe("refused");
-  expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches|Turn into text/u);
+  expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches/u);
   expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
 
   const trigger = more.element();
@@ -963,14 +970,39 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(world.notes.revision).toBe(revision + 4);
   const formatItem = "Another owner item converted to text";
   await field.fill(formatItem);
-  await page.getByRole("button", { name: "Turn into text", exact: true }).click();
+  await expect.element(format).toBeEnabled();
+  const formatHandle = () => offered()?.controls.find(({ label }) => label === "Turn into text")?.id ?? "";
+  await expect.poll(formatHandle).not.toBe("");
+  const staleFormat = formatHandle();
+  await field.fill("Owner revised the trailing item while reviewing the format");
+  await field.fill(formatItem);
+  expect(host.alphaThinScreen?.perform(staleFormat, undefined, true)).toBe("refused");
+  expect(host.alphaThinScreen?.perform(formatHandle())).toBe("refused");
+  const formattingEditor = field.element().closest("section");
+  const checklistRows = Array.from(formattingEditor?.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]') ?? [], ({ value }) => value);
+  const convertedText = [...checklistRows, formatItem].join("\n");
+  const approvedFormat = formatHandle();
+  expect(approvedFormat).not.toBe("");
+  const converted = host.alphaThinScreen?.perform(approvedFormat, undefined, true);
+  await expect.poll(() => converted === "pending" ? host.alphaThinScreen?.status(approvedFormat) : converted).toBe("applied");
+  await expect.element(format).not.toBeInTheDocument();
+  await expect.element(field).not.toBeInTheDocument();
   const body = page.getByRole("textbox", { name: "Note", exact: true });
-  await expect.poll(() => {
-    const text = body.query();
-    return text instanceof HTMLTextAreaElement ? text.value : "";
-  }).toContain(`${item}\n${doneItem}\n${ownerItem}\n${formatItem}`);
+  await expect.element(body).toHaveValue(convertedText);
+  expect(body.element().closest("section")).toBe(formattingEditor);
+  expect(read()?.offer?.layer).toBe("notes-editor");
+  expect(JSON.stringify(read())).not.toMatch(/Weekend groceries list|Oat milk|local peaches|Another owner item/u);
+  const seen = seeScreen(document);
+  const description = seen && describeScreen(seen, "notes", 1);
+  expect(description?.controls).toEqual(expect.arrayContaining([
+    expect.objectContaining({ role: "field", label: "Title" }), expect.objectContaining({ role: "field", label: "Note" }),
+  ]));
+  expect(JSON.stringify(description)).not.toMatch(/Weekend groceries list|Oat milk|local peaches|Another owner item/u);
+  expect([world.notes.revision, savedChecklist()?.format?.kind]).toEqual([revision + 4, "list"]);
+  expect(host.alphaThinScreen?.perform(approvedFormat, undefined, true)).toBe("refused");
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  await expect.poll(() => savedChecklist()?.body).toContain(formatItem);
+  await expect.poll(() => savedChecklist()?.body).toContain(convertedText);
+  expect(savedChecklist()?.format?.kind).toBe("text");
   await expect.element(reopened).toBeVisible();
   await close();
 });

@@ -115,6 +115,10 @@ type FieldProps = { readonly drafts: Drafts; readonly edit: Edit; readonly locke
 
 const pendingItemText = ({ text }: PendingValue) => text.trim().slice(0, 500);
 
+function checklistAsText(items: DraftWords["items"], trailing: string): string {
+  return [...items.map(({ t }) => t), ...(trailing === "" ? [] : [trailing])].join("\n");
+}
+
 function pendingItemAt(editor: Element, pending: PendingValue): HTMLInputElement | null {
   const field = editor.querySelector<HTMLInputElement>('input[aria-label="New item"]');
   return field && field.value === pending.text && field.dataset.alphaDraftRevision === String(pending.revision) ? field : null;
@@ -173,13 +177,13 @@ const TitleField = memo(function TitleField({ drafts, edit, locked, offered, che
     });
   };
   return <NoteTitle ref={checklist?.current ? bindTitle : undefined} data-alpha-thin-control={offered || checklist?.current ? "" : undefined}
-    data-alpha-draft-revision={checklist?.revision} data-screen-value-withheld={checklist ? "" : undefined} maxLength={240}
+    data-alpha-draft-revision={checklist?.revision} data-screen-value-withheld="" maxLength={240}
     value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => changeTitle(event.currentTarget.value)} />;
 });
 
 /** A text note's words as they are typed: what a key typed in them draws again. */
 const BodyField = memo(function BodyField({ drafts, edit, locked }: FieldProps) {
-  return <NoteBody data-alpha-thin-control="" maxLength={20_000} value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
+  return <NoteBody data-alpha-thin-control="" data-screen-value-withheld="" maxLength={20_000} value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
     const body = event.currentTarget.value.slice(0, 20_000);
     edit((draft) => ({ ...draft, body }));
   }} />;
@@ -367,6 +371,35 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       };
     }, heldDraft, "local-draft");
   };
+  const changeFormat = () => {
+    const trailing = pendingItemText(pending.snapshot());
+    if (checklist && trailing !== "") pending.set("");
+    edit((draft) => draft.kind === "Checklist"
+      ? { ...draft, kind: "Text", body: checklistAsText(draft.items, trailing), items: [] }
+      : { ...draft, kind: "Checklist", items: draft.body.split("\n").filter((line) => line.trim() !== "").map((t) => ({ id: fresh(), t: t.slice(0, 500), done: false })), body: "" });
+  };
+  const bindFormat = (button: HTMLButtonElement | null) => {
+    if (!button || !currentChecklist || heldDraft?.kind !== "Checklist") return;
+    return thinScreenDestination(button, () => {
+      const editor = button.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+      const next = pending.snapshot();
+      if (!editor || !pendingItemAt(editor, next) || !currentChecklist()) return undefined;
+      const trailing = pendingItemText(next);
+      const expected = checklistAsText(heldDraft.items, trailing);
+      return (anchor) => {
+        const latest = readEditor();
+        const after = content.snapshot().draft;
+        const item = pending.snapshot();
+        return anchor === editor && editor.contains(button) && button.getAttribute("aria-label") === "Turn into checklist"
+          && editor.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')?.value === expected
+          && latest.showing && latest.owner === current.owner && latest.note === current.note && latest.kind === "Text"
+          && latest.draft.edits === current.draft.edits + 1
+          && after?.kind === "Text" && after.owner === heldDraft.owner && after.id === heldDraft.id
+          && after.creation === heldDraft.creation && after.title === heldDraft.title && after.body === expected && after.items.length === 0
+          && (trailing === "" ? item === next : item.text === "" && item.revision === next.revision + 1);
+      };
+    }, heldDraft, "local-draft");
+  };
   const offerMore = heldDraft !== undefined && (thinDraft || currentChecklist !== undefined) && actions.can(sharing, "Owner");
   const describeActions = heldDraft !== undefined && (kind === "Text" || checklist) && menuBound && actionsState.open && !reviewed;
   const bindMore = (trigger: HTMLButtonElement | null) => {
@@ -477,13 +510,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       kind={checklist ? "list" : "text"}
       status={status}
       menu={menu}
-      onFormat={editable ? () => {
-        const trailing = pendingItemText(pending.snapshot());
-        if (checklist && trailing !== "") pending.set("");
-        edit((draft) => draft.kind === "Checklist"
-          ? { ...draft, kind: "Text", body: [...draft.items.map((row) => row.t), ...(trailing !== "" ? [trailing] : [])].join("\n"), items: [] }
-          : { ...draft, kind: "Checklist", items: draft.body.split("\n").filter((line) => line.trim() !== "").map((t) => ({ id: fresh(), t: t.slice(0, 500), done: false })), body: "" });
-      } : undefined}
+      onFormat={editable ? changeFormat : undefined}
+      formatButtonProps={currentChecklist ? { ref: bindFormat, "data-alpha-thin-control": "notes-editor" } : undefined}
       onBack={close}
       onDone={close}
       doneButtonProps={offerExit ? { ref: bindEditorExit, "data-alpha-thin-control": "notes-list" } : undefined}
