@@ -1540,11 +1540,14 @@ describe("Browser hit-test", () => {
     const { cloud } = services(world);
     let offlineAccounts: Promise<void> | undefined;
     let sentPage: Promise<void> | undefined;
+    let refreshedInbox: Promise<void> | undefined;
     const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
       const url = new URL(request.url);
       if (offlineAccounts !== undefined && url.pathname === "/api/v1/eliza/google/accounts") await offlineAccounts;
       const answer = await cloud(request);
       if (sentPage !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:sent") await sentPage;
+      if (refreshedInbox !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
+        && !url.searchParams.has("pageToken")) await refreshedInbox;
       return answer;
     } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
     const app = await mount();
@@ -1604,6 +1607,56 @@ describe("Browser hit-test", () => {
       expect.objectContaining({ label: "Compose", id: expect.any(String) }),
       expect.objectContaining({ label: "More folders", id: expect.any(String) }),
     ]));
+    const options = page.getByRole("button", { name: "Mail options", exact: true });
+    await expect.element(options).toBeEnabled();
+    const opener = thinOffer()?.controls.find(({ label }) => label === "Mail options");
+    await options.click();
+    const refreshMail = page.getByRole("menuitem", { name: "Refresh", exact: true });
+    await expect.element(refreshMail).toBeEnabled();
+    await expect.element(page.getByRole("menuitem", { name: "Select emails", exact: true })).toBeVisible();
+    const firstOptions = thinOffer();
+    expect({ opener, menu: firstOptions }).toMatchObject({
+      opener: { role: "button", label: "Mail options", id: expect.any(String) },
+      menu: { layer: "inbox-options", controls: [{ role: "button", label: "Refresh", id: expect.any(String) }] },
+    });
+    const staleRefresh = firstOptions?.controls[0]?.id ?? "";
+    await userEvent.keyboard("{Escape}");
+    await expect.element(refreshMail).not.toBeInTheDocument();
+    await options.click();
+    await expect.element(refreshMail).toBeEnabled();
+    expect(thinBridge()?.perform(staleRefresh)).toBe("refused");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(refreshMail).not.toBeInTheDocument();
+    await actThin("Mail options");
+    await expect.element(refreshMail).toBeEnabled();
+    const offeredRefresh = thinOffer();
+    expect(offeredRefresh).toMatchObject({ view: "inbox", layer: "inbox-options", controls: [{ role: "button", label: "Refresh", id: expect.any(String) }] });
+    expect(JSON.stringify(offeredRefresh)).not.toMatch(/Select emails|Google account|Revised term sheet|gmail.example/u);
+    const menu = refreshMail.element().closest("[data-alpha-thin-layer='inbox-options']");
+    const refreshId = offeredRefresh?.controls[0]?.id ?? "";
+    const heldRefresh = Promise.withResolvers<void>();
+    const arrived = "Latest Inbox result after refresh";
+    world.inbox.mail.unshift(letter(78, arrived, ["INBOX"]));
+    const newRow = list.getByRole("button", { name: new RegExp(arrived, "u") });
+    const inboxReads = () => world.inbox.pageReads.filter(({ query, cursor }) => query === "in:inbox" && cursor === null).length;
+    const priorReads = inboxReads();
+    refreshedInbox = heldRefresh.promise;
+    try {
+      expect(thinBridge()?.perform(refreshId)).toBe("pending");
+      await expect.poll(inboxReads).toBe(priorReads + 1);
+      await expect.element(refreshMail).not.toBeInTheDocument();
+      await expect.element(newRow).not.toBeInTheDocument();
+      expect(thinBridge()?.status(refreshId)).toBe("pending");
+      heldRefresh.resolve();
+      await expect.poll(() => thinBridge()?.status(refreshId)).toBe("applied");
+    } finally {
+      refreshedInbox = undefined;
+      heldRefresh.resolve();
+    }
+    await expect.element(newRow).toBeVisible();
+    expect(menu?.isConnected).toBe(false);
+    expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
+    await expect.element(standup).toBeEnabled();
     const openSearch = page.getByRole("button", { name: "Search email", exact: true });
     const search = page.getByRole("searchbox", { name: "Search mail", exact: true });
     const closeSearch = page.getByRole("button", { name: "Back to inbox", exact: true });

@@ -81,6 +81,8 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     onClearSelection?: () => void;
     /** Reads the first page again; offered while mail can be read and no read is under way. */
     onRefresh?: () => void;
+    /** Binds the real Mail options button and Refresh item on a current standalone folder. */
+    thinOptions?: { readonly open: RefCallback<HTMLButtonElement>; readonly refresh: RefCallback<HTMLDivElement> } | undefined;
     /** Starts a new message; offered once an account is chosen. */
     onCompose?: () => void;
     composeLayer?: string;
@@ -114,7 +116,7 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
 export function InboxListScreen({
   account, onBack, launcher = false, folder, unavailable, onChooseFolder, thinChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch, thinLoadMore,
   notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
-  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
+  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, thinOptions, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
   const focusSearchAfterCloseRef = useRef(false);
   const opening = thinSearch?.to === "inbox-search" ? thinSearch.navigate : undefined;
@@ -135,6 +137,7 @@ export function InboxListScreen({
   const compose = asksSignIn ? undefined : onCompose;
   const hasAccount = account !== undefined;
   const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading || onAddAccount);
+  const withheldOptions = thinOptions === undefined ? undefined : "";
   const actions = (
     <>
       <Button variant="ghost" size="icon" aria-label="Search email" data-alpha-thin-control={opening ? "inbox-search" : undefined}
@@ -142,17 +145,20 @@ export function InboxListScreen({
       {!asksSignIn ? <Button variant="ghost" size="icon" aria-label="Compose" data-alpha-thin-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
       {hasOptions ? (
         <Menu>
-          <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options"><Ellipsis aria-hidden /></Button></MenuTrigger>
-          <MenuContent className="min-w-52">
+          <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options" ref={thinOptions?.open}
+            data-alpha-thin-control={thinOptions === undefined ? undefined : "inbox-options"}><Ellipsis aria-hidden /></Button></MenuTrigger>
+          <MenuContent className="min-w-52" aria-label={thinOptions === undefined ? undefined : "Mail options"}
+            data-alpha-thin-layer={thinOptions === undefined ? undefined : "inbox-options"}>
             {onRefresh || loading ? (
-              <MenuItem disabled={!onRefresh} aria-busy={loading || undefined} onSelect={onRefresh}>
+              <MenuItem ref={thinOptions?.refresh} data-alpha-thin-control={thinOptions === undefined ? undefined : "inbox-list"}
+                disabled={!onRefresh} aria-busy={loading || undefined} onSelect={onRefresh}>
                 <RotateCw aria-hidden className={cn("size-5.5", loading && "motion-safe:animate-spin")} />
                 Refresh
               </MenuItem>
             ) : null}
-            <MenuItem disabled={!onStartSelection && !onFinishSelection} onSelect={onFinishSelection ?? onStartSelection}><Check aria-hidden className="size-5.5" />{onFinishSelection ? "Finish selection" : folder === "drafts" ? "Select drafts" : "Select emails"}</MenuItem>
+            <MenuItem disabled={!onStartSelection && !onFinishSelection} data-screen-withheld={withheldOptions} onSelect={onFinishSelection ?? onStartSelection}><Check aria-hidden className="size-5.5" />{onFinishSelection ? "Finish selection" : folder === "drafts" ? "Select drafts" : "Select emails"}</MenuItem>
             {onAddAccount ? (
-              <MenuItem onSelect={onAddAccount}><Plus aria-hidden className="size-5.5" />Add another Google account</MenuItem>
+              <MenuItem data-screen-withheld={withheldOptions} onSelect={onAddAccount}><Plus aria-hidden className="size-5.5" />Add another Google account</MenuItem>
             ) : null}
             {onFinishSelection ? (
               <>

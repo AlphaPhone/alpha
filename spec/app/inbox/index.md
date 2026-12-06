@@ -252,6 +252,11 @@ pure def sometimesAnEmptySearchIsOpen(s: Mailbox): bool = s.searching and s.sele
 
 Retry after a failed read is the same.
 
+In standalone Inbox, Ask Alpha can open Mail options on a fresh, ordinary
+folder and press its Refresh. The menu closes and the same folder shows the
+newly accepted first page or empty state. Mail selection and account
+changes stay with the owner.
+
 ```quint
 pure def canRefresh(s: Mailbox): bool =
   readable(s) and s.list.status != R::Loading and searchableIn(s.selected.folder, s)

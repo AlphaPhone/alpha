@@ -458,6 +458,24 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void admitsOnlyRefreshInTheSignedInboxOptionsMenu() {
+        var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-options","revision":12,"controls":[
+            {"role":"button","label":"Refresh","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        var menu = ThinNotesObservation.offer(inbox, offered);
+        assertNotNull(menu);
+        assertEquals("Mail options", menu.publicTitle());
+        assertTrue(ThinNotesObservation.refreshesInbox(inbox, menu.layer(), menu.controls().get(0).role(), menu.controls().get(0).label()));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-options", "inbox-list")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"label\":\"Refresh\"", "\"label\":\"Select emails\"")));
+        assertNotNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-options", "inbox-list").replace("Refresh", "Mail options")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

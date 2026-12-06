@@ -7,7 +7,7 @@ import {
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
 import { type ReactNode, type RefCallback, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type Folder, type Mailbox, accessOf, chooseFolder, loadMore, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
+import { type Folder, type Mailbox, accessOf, chooseFolder, loadMore, readable, refresh as readFirstPage, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
@@ -331,6 +331,13 @@ function listedMessageNodes(list: Element, accepted: ReadonlyArray<Letter>): Ele
   const rows = Array.from(list.children);
   return rows.length === accepted.length && rows.every((row, index) => row.getAttribute("data-inbox-row") === String(accepted[index]?.message))
     ? rows : undefined;
+}
+
+function inboxOptionsOf(trigger: HTMLButtonElement): HTMLElement | undefined {
+  const owned = trigger.getAttribute("aria-controls");
+  if (owned === null || trigger.getAttribute("aria-expanded") !== "true") return undefined;
+  const menu = trigger.ownerDocument.getElementById(owned);
+  return menu?.matches("[data-alpha-thin-layer='inbox-options'][data-state='open']") ? menu : undefined;
 }
 
 function messageVisitOf({ account, message, body, revision, fromPhone }: MessageView, card: MailCard | undefined): string {
@@ -664,7 +671,14 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       : undefined;
   };
   const cards = (number: number) => mail.card(number);
-  const refresh = can({ type: "refresh" }) ? () => void send({ type: "refresh" }) : undefined;
+  const refreshEvent = { type: "refresh" } as const;
+  let refreshGuard: ((current: Mailbox) => boolean) | undefined;
+  const refresh = can(refreshEvent) ? () => {
+    const guard = refreshGuard;
+    refreshGuard = undefined;
+    if (guard === undefined) void send(refreshEvent);
+    else void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(refreshEvent, guard)));
+  } : undefined;
   const retryList = refresh ?? retryAccess;
   const route = shell?.route;
   const signIn = route === undefined ? undefined : () => {
@@ -767,6 +781,42 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const ownedFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
     && mail.generation() === owner && mail.generation(account) === generation && mail.grant(account) === grant
     && current.selected.account === account && current.selected.folder === currentFolder && freshFolderReady(current);
+  const firstPageShown = (pane: HTMLElement, current: Mailbox, target: Folder, ticket: number) => {
+    if (!ownedFolder(current, target) || current.list.ticket !== ticket || current.pages !== 1
+      || pane.dataset.alphaThinReady !== listVisitOf(current, owner, generation)) return false;
+    const list = pane.querySelector("ul[aria-label='Email messages']");
+    return current.total === 0 ? pane.querySelector("[data-inbox-empty]") !== null
+      : list !== null && listedMessageNodes(list, mail.shown(current))?.length === current.total;
+  };
+  const optionsVisit = folderReadVisit !== undefined && refresh !== undefined ? JSON.stringify([folderReadVisit, state.revision]) : undefined;
+  const optionsCurrent = (pane: HTMLElement, trigger: HTMLButtonElement, current: Mailbox) => retainedListRef.current === pane && !pane.inert
+    && pane.contains(trigger) && ownedFolder(current, folder) && listVisitOf(current, owner, generation) === folderReadVisit && current.revision === state.revision;
+  const bindOptions: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || optionsVisit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const pane = retainedListRef.current;
+      const machine = runtime.runSync(List);
+      if (!pane || button.getAttribute("aria-expanded") !== "false" || !optionsCurrent(pane, button, runtime.runSync(machine.get()))) return undefined;
+      return (anchor) => anchor === inboxOptionsOf(button) && optionsCurrent(pane, button, runtime.runSync(machine.get()));
+    }, optionsVisit);
+  };
+  const bindRefresh: RefCallback<HTMLDivElement> = (item) => {
+    if (!item || optionsVisit === undefined) return;
+    return thinScreenDestination(item, () => {
+      const pane = retainedListRef.current;
+      const button = pane?.querySelector<HTMLButtonElement>("button[aria-label='Mail options']");
+      const menu = button && inboxOptionsOf(button);
+      if (!pane || !button || !menu?.contains(item)) return undefined;
+      const machine = runtime.runSync(List);
+      const before = runtime.runSync(machine.get());
+      const current = (now: Mailbox) => optionsCurrent(pane, button, now);
+      if (!current(before)) return undefined;
+      const ticket = readFirstPage(before).state.list.ticket;
+      refreshGuard = current;
+      return (anchor) => anchor === pane && retainedListRef.current === pane && !pane.inert && pane.contains(button)
+        && !menu.isConnected && button.getAttribute("aria-expanded") === "false" && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
+    }, optionsVisit, "read");
+  };
   const nextPage = { type: "loadMore" } as const;
   const pagingVisit = folderReadVisit !== undefined && can(nextPage) ? JSON.stringify([folderReadVisit, state.cursor, state.revision]) : undefined;
   let pagingGuard: ((current: Mailbox) => boolean) | undefined;
@@ -830,11 +880,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         folderGuard = { folder: target, current };
         return (anchor) => {
           const after = runtime.runSync(machine.get());
-          if (anchor !== pane || !mounted() || button.getAttribute("aria-pressed") !== "true" || !ownedFolder(after, target)
-            || after.list.ticket !== ticket || after.pages !== 1 || pane.dataset.alphaThinReady !== listVisitOf(after, owner, generation)) return false;
-          const list = pane.querySelector("ul[aria-label='Email messages']");
-          return after.total === 0 ? pane.querySelector("[data-inbox-empty]") !== null
-            : list !== null && listedMessageNodes(list, mail.shown(after))?.length === after.total;
+          return anchor === pane && mounted() && button.getAttribute("aria-pressed") === "true" && firstPageShown(pane, after, target, ticket);
         };
       }, JSON.stringify([folderReadVisit, state.revision, target]), "read");
     };
@@ -934,6 +980,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onMarkRead={chosenChange("MarkRead")}
           onMarkUnread={chosenChange("MarkUnread")}
           onRefresh={refresh}
+          thinOptions={optionsVisit === undefined ? undefined : { open: bindOptions, refresh: bindRefresh }}
           onCompose={selectingDrafts ? undefined : onBegin({ kind: "Fresh", account })}
           composeLayer={readable(state) && !readerOpen && !selecting && !selectingDrafts ? inboxComposeLayer : undefined}
           accounts={accounts}

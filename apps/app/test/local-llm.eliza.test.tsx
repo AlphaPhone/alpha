@@ -278,6 +278,14 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         controls: [{ role: "toggle", label }], operation: { type: "screen_press", label },
       }) as const),
       {
+        text: "Press Mail options", view: "inbox", layer: "inbox-list",
+        controls: [{ role: "button", label: "Mail options" }], operation: { type: "screen_press", label: "Mail options" },
+      },
+      {
+        text: "Press Refresh", view: "inbox", layer: "inbox-options",
+        controls: [{ role: "button", label: "Refresh" }], operation: { type: "screen_press", label: "Refresh" },
+      },
+      {
         text: "Press Vibrate", view: "clock", layer: "clock-alarm-draft",
         controls: [{ role: "toggle", label: "Vibrate" }],
         operation: { type: "screen_press", label: "Vibrate" },
@@ -1013,6 +1021,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Attachment is open in Inbox. I can see Close." },
         { view: "inbox", layer: "inbox-attachment", title: "fixture-private-file.txt", button: "Close",
           reply: "In Inbox, I can see Close." },
+        { view: "inbox", layer: "inbox-options", title: "Mail options", button: "Refresh",
+          reply: "Mail options is open in Inbox. I can see Refresh." },
+        { view: "inbox", layer: "inbox-options", title: "Private email subject", button: "Refresh",
+          reply: "In Inbox, I can see Refresh." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",
