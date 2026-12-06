@@ -13,6 +13,7 @@ import {
   type PendingReviewSummary,
 } from "../src/assistant/pending-reviews.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
+import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { closeAll, drawn, later, only, type open, press, underAct, until } from "./alpha.tsx";
 import { agentRequest } from "./fakes/calendar.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
@@ -306,11 +307,9 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
 
     await lowerToBar(alpha);
 
-    world.telegram.status = {
-      ...world.telegram.status,
-      auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
-      user: world.telegram.me,
-    };
+    const telegram = await alpha.runtime.runPromise(TelegramDesk);
+    await drawn(() => alpha.runtime.runPromise(telegram.step({ kind: "phone", phone: "+14155550100" })));
+    await drawn(() => alpha.runtime.runPromise(telegram.step({ kind: "code", code: world.telegram.code })));
     const proposal = { id: 77, chat: "user:100", title: "Alex", text: "On my way", revision: 1 };
     await speakAndAwaitReview(
       world,
