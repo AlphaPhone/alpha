@@ -252,6 +252,11 @@ confirmed it. The same editor still showed its one original item. After
 restarting Notes and reopening the checklist, **New item** was blank and
 the original item was still the only saved item.
 
+With the same signed Core and Workflows from `810c921a25`, **Press Close
+Clock** dismissed the Clock alarms dialog and returned to the same Add to
+Workflows screen. Core confirmed the press. Reopening Clock alarms showed
+the same unsent synthetic alarm label in the draft.
+
 With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
 pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
 The elected Assistant read the draft controls, Core confirmed the action,
