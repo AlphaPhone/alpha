@@ -341,22 +341,37 @@ describe("Browser hit-test", () => {
     await expect.element(sheet).not.toBeInTheDocument();
   });
 
-  it('Opens, fills, and clears the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+  it('Opens, fills, clears, and closes the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
+    const pinned = [
+      { id: "city-54", city: "Rome", region: "Italy", timeZone: "Europe/Rome", order: 0 },
+      { id: "city-45", city: "Paris", region: "France", timeZone: "Europe/Paris", order: 1 },
+    ];
+    world.clock.world = pinned;
+    world.clock.version = 1;
     await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
     const add = page.getByRole("button", { name: "Add city", exact: true });
+    const worldClock = page.getByRole("region", { name: "World Clock", exact: true });
+    await expect.element(worldClock.getByRole("button", { name: "Paris options", exact: true })).toBeVisible();
+    const retainedWorld = worldClock.element();
+    const worldButtons = () => Array.from(retainedWorld.querySelectorAll("button[aria-label$=' options']"), (button) => button.getAttribute("aria-label"));
+    expect(worldButtons()).toEqual(["Rome options", "Paris options"]);
     await expect.element(add).toBeVisible();
     await expect.poll(() => thinOffer()?.layer).toBe("clock-world");
     await actThin("Add city");
 
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
+    const close = sheet.getByRole("button", { name: "Close add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
     const london = sheet.getByRole("button", { name: /^London\b/ });
+    await expect.element(close).toBeEnabled();
     await expect.element(search).toBeVisible();
+    await expect.element(search).toHaveFocus();
     await expect.element(london).toBeVisible();
     const picker = thinOffer();
     expect(picker).toMatchObject({ view: "clock", layer: "clock-add-city", controls: [
+      { id: expect.any(String), role: "button", label: "Close add city" },
       { id: expect.any(String), role: "field", label: "Search cities" },
     ] });
     const field = await actThin("Search cities", "Tokyo");
@@ -377,12 +392,26 @@ describe("Browser hit-test", () => {
     await actThin("Clear");
     await expect.element(search).toHaveValue("");
     await expect.element(london).toBeVisible();
-    expect([sheet.element() === retainedSheet, search.element() === retainedSearch, world.clock.world]).toEqual([true, true, []]);
+    expect([sheet.element() === retainedSheet, search.element() === retainedSearch, world.clock.world]).toEqual([true, true, pinned]);
 
+    await actThin("Search cities", "Tokyo");
+    await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
+    await actThin("Close add city");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect([worldClock.element() === retainedWorld, worldButtons(), world.clock.world]).toEqual([true, ["Rome options", "Paris options"], pinned]);
+    await actThin("Add city");
+    await expect.element(search).toHaveValue("");
+    const staleClose = thinOffer()?.controls.find(({ label }) => label === "Close add city")?.id ?? "";
+    expect(staleClose).not.toBe("");
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
+    await actThin("Add city");
+    await expect.element(close).toBeEnabled();
+    expect(thinBridge()?.perform(staleClose)).toBe("refused");
+    await actThin("Close add city");
+    await expect.element(sheet).not.toBeInTheDocument();
     await expect.element(add).toBeVisible();
-    expect(world.clock.world).toEqual([]);
+    expect([worldButtons(), world.clock.world]).toEqual([["Rome options", "Paris options"], pinned]);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

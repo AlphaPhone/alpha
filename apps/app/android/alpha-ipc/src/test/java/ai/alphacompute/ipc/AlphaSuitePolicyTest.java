@@ -193,6 +193,30 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, offered.replace(cancel, "\"role\":\"button\",\"label\":\"Cancel\"")));
     }
 
+    @Test public void admitsTheFixedControlsOnTheSignedClockCityPicker() {
+        var policy = AlphaSuitePolicy.defaults();
+        var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
+        var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-add-city","revision":3,"controls":[
+              {"role":"button","label":"Close add city","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"field","label":"Search cities","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"},
+              {"role":"button","label":"Clear","id":"d1222868-ee84-4b79-8f3b-85504961a3b0"}]}
+            """;
+        var cityPicker = ThinNotesObservation.offer(clock, offered);
+        assertNotNull(cityPicker);
+        assertEquals("Add city", cityPicker.publicTitle());
+        assertEquals(List.of("Close add city", "Search cities", "Clear"),
+            cityPicker.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(maps, offered.replace("\"clock\"", "\"maps\"")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("clock-add-city", "clock-world")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("Close add city", "London")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("\"label\":\"Search cities\"", "\"label\":\"Search cities\",\"value\":\"private query\"")));
+    }
+
     @Test public void photosFocusIsLimitedToCurrentMediaPreviewActions() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

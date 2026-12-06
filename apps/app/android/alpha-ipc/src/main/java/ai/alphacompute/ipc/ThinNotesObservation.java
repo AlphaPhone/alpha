@@ -176,6 +176,7 @@ public final class ThinNotesObservation {
             };
             boolean savedAlarm = "clock-alarm-edit".equals(layer);
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
+            boolean cityPicker = "clock-add-city".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
             boolean display = "settings-display".equals(layer);
@@ -215,8 +216,9 @@ public final class ThinNotesObservation {
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu) && (!telegram || controls.length() != 1)) return null;
             if (telegramSearch && (!telegram || controls.length() != 2)) return null;
-            if ((alarmDraft || savedAlarm) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ((alarmDraft || savedAlarm || cityPicker) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() != 1) return null;
+            if (cityPicker && controls.length() > 3) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -251,6 +253,7 @@ public final class ThinNotesObservation {
                 case "calendar-new-event" -> "New event";
                 case "clock-alarm-edit" -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
+                case "clock-add-city" -> "Add city";
                 case "phone-voicemail-playback" -> "Voicemail playback";
                 case "maps-search" -> "Map search";
                 case "maps-place" -> "Place details";
@@ -290,6 +293,7 @@ public final class ThinNotesObservation {
                     || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
+                if ("Close add city".equals(label) && !cityPicker) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
                     && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
                 if (browserAddress && !("field".equals(role) && "Address".equals(label))
@@ -353,6 +357,8 @@ public final class ThinNotesObservation {
                         || ("Close chat search".equals(label) && !telegramSearch)
                         || ("Search in chat".equals(label) && !telegramMenu && !telegramSearch)))
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
+                    || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
+                        && !("button".equals(role) && ("Clear".equals(label) || "Close add city".equals(label)))))
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || (mapsSearch && "Clear search".equals(label) && id == null)
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
