@@ -242,6 +242,17 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, inboxLayer.replace("Back to Privacy", "Google & email")));
         assertNull(ThinNotesObservation.offer(settings, inboxLayer.replace("Back to Privacy", "Load images")));
         assertNull(ThinNotesObservation.offer(settings, inboxLayer.replace("\"revision\":8", "\"revision\":8,\"text\":\"private-inbox@example.invalid\"")));
+        String displayLayer = back.replace("settings-app-permissions", "settings-display").replace("Back to Privacy", "Back to General");
+        var display = ThinNotesObservation.offer(settings, displayLayer);
+        assertNotNull(display);
+        assertEquals("Display", display.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to General", null, false)), display.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, displayLayer));
+        assertNull(ThinNotesObservation.offer(files, displayLayer.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        String currentChoices = displayLayer.replace("}]", "},{\"role\":\"option\",\"label\":\"Dark\"},{\"role\":\"toggle\",\"label\":\"115 percent\"}]");
+        var withChoices = ThinNotesObservation.offer(settings, currentChoices);
+        assertNotNull(withChoices);
+        assertEquals(List.of("Back to General", "Dark", "115 percent"), withChoices.controls().stream().map(ThinNotesObservation.Control::label).toList());
     }
 
     @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {

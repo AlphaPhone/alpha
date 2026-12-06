@@ -2874,8 +2874,11 @@ describe("Browser hit-test", () => {
     }
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
+    const displayRow = page.getByRole("button", { name: /^Display\b/ });
+    const displayHeading = page.getByRole("heading", { name: "Display", exact: true });
+    const displayBack = page.getByRole("button", { name: "Back to General", exact: true });
     await actThin("Display");
-    await expect.element(page.getByRole("heading", { name: "Display", exact: true })).toBeVisible();
+    await expect.element(displayHeading).toBeVisible();
     const dark = page.getByRole("radio", { name: "Dark", exact: true });
     const larger = page.getByRole("button", { name: "115 percent", exact: true });
     await expect.element(dark).toBeEnabled();
@@ -2898,13 +2901,23 @@ describe("Browser hit-test", () => {
     const system = page.getByRole("radio", { name: "System", exact: true });
     const systemId = thinOffer()?.controls.find(({ label }) => label === "System")?.id ?? "";
     refuseAppearance = true;
+    let delayedDisplayId = "";
     try {
       expect(status?.perform(systemId)).toBe("pending");
       await expect.element(system).toHaveAttribute("aria-checked", "true");
       expect(status?.status(systemId)).toBe("pending");
+      await displayBack.click();
+      await expect.element(displayRow).toHaveFocus();
+      const displayHandle = () => thinOffer()?.controls.find(({ label }) => label === "Display")?.id;
+      await expect.poll(displayHandle).toBeDefined();
+      delayedDisplayId = displayHandle() ?? "";
+      expect(status?.perform(delayedDisplayId)).toBe("pending");
+      await expect.element(displayHeading).toBeVisible();
+      expect(status?.status(delayedDisplayId)).toBe("pending");
     } finally {
       refusal.resolve(false);
     }
+    await expect.poll(() => status?.status(delayedDisplayId)).toBe("applied");
     await expect.poll(() => status?.status(systemId)).toBe("uncertain");
     await expect.element(dark).toHaveAttribute("aria-checked", "true");
     await expect.element(page.getByText("Not saved. Nothing changed")).toBeVisible();
@@ -2913,12 +2926,15 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.filter(({ label }) => ownerControls.includes(label))).toEqual([]);
 
     const stale = thinOffer()?.controls.find(({ label }) => label === "System")?.id ?? "";
-    await page.getByRole("button", { name: "Back to General", exact: true }).click();
+    const staleDisplayBack = thinOffer()?.controls.find(({ label }) => label === "Back to General")?.id ?? "";
+    await displayBack.click();
     await expect.element(general).toBeVisible();
     expect(thinBridge()?.perform(stale)).toBe("refused");
     await actThin("Display");
+    expect(thinBridge()?.perform(staleDisplayBack)).toBe("refused");
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
+    await expect.element(displayRow).toHaveFocus();
     await actThin("Back to Settings");
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
     await actThin("About");

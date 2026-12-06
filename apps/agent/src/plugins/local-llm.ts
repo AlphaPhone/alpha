@@ -699,6 +699,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-sound", "Sound"],
     ["settings-battery", "Battery"],
     ["settings-notifications", "Notifications"],
+    ["settings-display", "Display"],
     ["settings-privacy-notifications", "Notifications"],
     ["settings-privacy", "Privacy"],
     ["settings-privacy-calendar", "Calendar"],

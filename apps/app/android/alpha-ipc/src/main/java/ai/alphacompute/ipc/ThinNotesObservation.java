@@ -137,6 +137,7 @@ public final class ThinNotesObservation {
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
+            boolean display = "settings-display".equals(layer);
             String privacyChildTitle = SETTINGS_PRIVACY_CHILD_TITLES.get(layer);
             boolean privacy = "settings-privacy".equals(layer);
             String settingsTitle = appPermissions ? "App permissions" : privacy ? "Privacy" : privacyChildTitle != null ? privacyChildTitle
@@ -167,6 +168,7 @@ public final class ThinNotesObservation {
             if (savedAlarm && controls.length() != 1) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
+            if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
@@ -205,6 +207,7 @@ public final class ThinNotesObservation {
                 case "slack-thread" -> "Thread";
                 case "workflows-run-history" -> "Run history";
                 case "workflows-run-details" -> "Run details";
+                case "settings-display" -> "Display";
                 default -> settingsTitle == null ? mediaInfoTitle : settingsTitle;
             };
             Set<String> ids = new HashSet<>();

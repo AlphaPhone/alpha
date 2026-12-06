@@ -148,6 +148,10 @@ title and use Back to Settings. Each press reports the page actually shown,
 and Back puts focus on the row that opened Privacy. The other Privacy
 controls and their values stay in Settings.
 
+In standalone Settings, opening Display from General is reported once the
+Display page shows the settled preference state. Ask Alpha can describe
+Display by its fixed title and return to General at the Display row.
+
 ```quint
 pure def canOpen(s: Settings, page: Page): bool =
   page != Top and page != BrowserPasswordsPage and page != PrivacyNotifications and parent(page) == s.page and admitted(s, page)
