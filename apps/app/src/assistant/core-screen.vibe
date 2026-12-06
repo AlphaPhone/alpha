@@ -3,7 +3,7 @@ import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, 
 import { Agent, relayedAgent } from "../platform/agent.vibe"
 import { getNativeScreen, performNativeScreenAction, type NativeScreenAction } from "../platform/contextBridge.vibe"
 import { choicesDocument, preferenceKeys } from "../platform/preferenceDocuments.vibe"
-import { coreScreenEnrollment } from "./media-review.vibe"
+import { coreScreenEnrollment, proposedReview } from "./media-review.vibe"
 import { nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
 
 module native {
@@ -57,6 +57,7 @@ const preparedReview = Schema.decodeUnknownOption(Schema.Struct({
 }))
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const screenNoLongerCurrent = { kind: "finished", text: "I couldn’t start that action because the screen changed or expired." } as const
+const screenReviewUnavailable = { kind: "finished", text: "I couldn’t show the approval card, so the screen action didn’t run." } as const
 
 effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
   const { runtime } = try Agent
@@ -106,9 +107,11 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   if (result.kind !== "Replied") return { kind: "failed" } as const
   const finished = { kind: "finished", text: result.reply.text } as const
   const offers = try tryPromise(() => enrolled.offered(result.reply.userMessageId, result.reply.actionResults))
-  if (offers.length !== 1) return finished
-  const proposal = offers[0]
-  if (proposal === undefined) return finished
+  const [proposal] = offers
+  if (offers.length !== 1 || proposal === undefined) {
+    if (!proposedReview(result.reply.actionResults)) return finished
+    return (try tryPromise(current)) ? screenReviewUnavailable : screenNoLongerCurrent
+  }
   if (!(try tryPromise(current)) || proposal.expiresAt <= (try Clock.currentTimeMillis)) return screenNoLongerCurrent
   const operation = proposal.operation
   const needsPreparation = operation.type === "screen_press" && offer.reviewable?.some((index) => {
@@ -117,13 +120,13 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   }) === true
   const run = screenRunNow(operation, false, visit)
   if (run === "ControlNotRun" && !needsPreparation) {
-    return proposal.direct ? { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const : finished
+    return proposal.direct ? { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const : screenReviewUnavailable
   }
   const prepared = needsPreparation
     ? preparedReview(try tryPromise(() => port.prepare({ id: input.id, lease: offer.lease, label: operation.label })))
     : Option.none()
   if (needsPreparation && !(try tryPromise(current))) return screenNoLongerCurrent
-  if (needsPreparation && Option.isNone(prepared)) return finished
+  if (needsPreparation && Option.isNone(prepared)) return screenReviewUnavailable
   const words = Option.isSome(prepared) ? { title: prepared.value.title, detail: prepared.value.detail } : screenWords(operation, visit)
   const checked = readOperation(operation)
   const direct = !needsPreparation && proposal.direct && checked !== undefined && mayRunDirectly(checked, "NoBinding", true)

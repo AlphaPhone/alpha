@@ -907,6 +907,9 @@ that names the control ("Press “Delete”") and where it stands (the layer,
 tab and heading in front, the group it sits in, and its fields and their
 contents). The control runs only after the owner approves and only while
 it stands where the card showed it.
+While the screen is current, when Core cannot match a pending screen review
+to a single proposal or prepare its approval card, it tells the owner that
+the card could not be shown and the screen action did not run.
 An Inbox draft field stays bound to the composer session, account and
 draft in front at the time of the request. An offered rewrite also stops
 if that draft's revision changes before approval.
