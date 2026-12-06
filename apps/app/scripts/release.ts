@@ -1236,7 +1236,8 @@ const commands = {
     const [file = ""] = yield* attempt(() => found.need("request"));
     for (const name of CUSTODY_SECRETS) delete process.env[name];
     const scratch = found.values.scratch ?? "/dev/shm";
-    const request = yield* attempt(() => pixelSigningRequest(file, scratch));
+    yield* attempt(() => requirePixelSigningHost(scratch));
+    const request = yield* attempt(() => pixelSigningRequest(file));
     yield* admitPixelTargetFiles(request.targetFiles);
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
@@ -2026,8 +2027,7 @@ function tail(file: string) {
   }
 }
 
-/** A full-image release uses the source, signing maps and tools admitted for this build by the protected workflow. */
-function pixelSigningRequest(file: string, scratch: string) {
+function requirePixelSigningHost(scratch: string) {
   if (process.platform !== "linux" || execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") {
     return refuse("Pixel signing requires Linux and a memory-backed scratch directory");
   }
@@ -2040,6 +2040,10 @@ function pixelSigningRequest(file: string, scratch: string) {
     const options = execFileSync("findmnt", ["-n", "-o", "VFS-OPTIONS", "-T", directory], { encoding: "utf8" }).trim().split(",");
     if (!options.includes("nosymfollow")) return refuse("Pixel archive extraction needs a private no-follow filesystem");
   }
+}
+
+/** Admits the full-image request and selects the APK verifier installed by the signer image. */
+export function pixelSigningRequest(file: string) {
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
     || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest"].some((field) => Object.hasOwn(request, field))
@@ -2051,7 +2055,7 @@ function pixelSigningRequest(file: string, scratch: string) {
   if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
   const out = resolve(request.out);
   if (existsSync(out)) return refuse("the Pixel release output already exists");
-  return { ...request, targetFiles, out };
+  return { ...request, targetFiles, out, apksigner: "/usr/local/bin/apksigner" };
 }
 
 /** Opens the signing packet after the production target has passed SDK and Alpha admission. */
