@@ -1,6 +1,6 @@
 // spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Folders come before files in every sort: by name in the phone's order of names, by date the newest first, by size the largest first; choosing the sort again turns the order within the folders and within the files"; spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
-import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
+import { Effect, Exit, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
 import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type RefCallback, type RefObject, type SetStateAction } from "react";
 import { type Event as FilesEvent, type Files as FilesState, Machine, type Order } from "../../gen/app__files.effect.vibe";
@@ -34,6 +34,7 @@ import { Scan } from "./Scan.tsx";
 import { fileRowHeld, selectListedFile } from "./files.vibe";
 import { type scan, startScan } from "./scan.vibe";
 import { From } from "../runtime/index.vibe";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
@@ -513,6 +514,7 @@ export function Files({ runtime, alpha }: FilesProps) {
   const [draft, setDraft] = useState<FilterDraft>({ text: "", kind: undefined, from: 0, visit: "" });
   const [filtering, setFiltering] = useState(false);
   const libraryRef = useRef<HTMLDivElement>(null);
+  const selectedDetailsRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLButtonElement>(null);
   const hold = useCallback((held: () => void) => {
     const fiber = runtime.runFork(fileRowHeld(held));
@@ -765,27 +767,44 @@ export function Files({ runtime, alpha }: FilesProps) {
   const canDetails = detailsEvent !== undefined && owner(detailsEvent);
   const openDetailsVisit = canDetails ? selectionVisit : undefined;
   const closeDetailsVisit = ordinaryFolder ? selectedDetailsVisit(state) : undefined;
+  const captureSelectedDetails = (button: HTMLButtonElement, operation: "open" | "close", visit: string) => {
+    const library = libraryRef.current;
+    const before = readFiles();
+    if (!detailsEvent || !library || library.dataset.alphaThinReady !== filterVisit || before.items !== state.items
+      || before.picked !== state.picked || before.picked[0] !== detailsEvent.target) return undefined;
+    const dialog = selectedDetailsRef.current;
+    const rows = heldSelectionRows(library, before);
+    if (!rows) return undefined;
+    const keepsSelection = (current: FilesState) => libraryRef.current === library && current.picked === before.picked && rows(current, "keep");
+    const current = (source: FilesState) => dialog !== null && selectedDetailsRef.current === dialog && dialog.contains(button)
+      && dialog.matches(selectedDetailsDialog) && seesDetails(dialog) && seeScreen(button.ownerDocument)?.root === dialog
+      && keepsSelection(source) && selectedDetailsVisit(source) === visit;
+    if (operation === "open" ? !library.contains(button) || selectedFolderVisit(before) !== visit || !enabled(before, detailsEvent, "Owner")
+      : !current(before)) return undefined;
+    const arrived = (anchor: Element) => {
+      const after = readFiles();
+      if (!keepsSelection(after)) return false;
+      return operation === "open"
+        ? anchor === selectedDetailsRef.current && seesDetails(anchor) && selectedDetailsVisit(after) === visit
+        : anchor === library && !dialog?.isConnected && selectedFolderVisit(after) === visit;
+    };
+    return { library, current, arrived };
+  };
   const bindSelectedDetails = (operation: "open" | "close", visit: string): RefCallback<HTMLButtonElement> => (button) => {
-    if (!button || !detailsEvent) return;
-    return thinScreenDestination(button, () => {
-      const library = libraryRef.current;
-      const before = readFiles();
-      if (!library || library.dataset.alphaThinReady !== filterVisit || before.items !== state.items || before.picked !== state.picked
-        || before.picked[0] !== detailsEvent.target) return undefined;
-      const dialog = operation === "close" ? button.closest(selectedDetailsDialog) : null;
-      if (operation === "open") {
-        if (!library.contains(button) || selectedFolderVisit(before) !== visit || !enabled(before, detailsEvent, "Owner")) return undefined;
-      } else if (!dialog?.querySelector('dl[aria-label="Details"]') || selectedDetailsVisit(before) !== visit) return undefined;
-      const rows = heldSelectionRows(library, before);
-      if (!rows) return undefined;
-      return (anchor) => {
-        const after = readFiles();
-        if (libraryRef.current !== library || after.picked !== before.picked || !rows(after, "keep")) return false;
-        return operation === "open"
-          ? anchor.matches(selectedDetailsDialog) && anchor.querySelector('dl[aria-label="Details"]') !== null && selectedDetailsVisit(after) === visit
-          : anchor === library && !dialog?.isConnected && selectedFolderVisit(after) === visit;
-      };
-    }, state.picked);
+    if (!button) return;
+    return thinScreenDestination(button, () => captureSelectedDetails(button, operation, visit)?.arrived, state.picked);
+  };
+  const closeDetails = (button?: HTMLButtonElement) => {
+    if (!owner(closeDetailsEvent)) return;
+    const press = button && closeDetailsVisit !== undefined ? captureSelectedDetails(button, "close", closeDetailsVisit) : undefined;
+    if (button && closeDetailsVisit !== undefined && press === undefined) {
+      reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    const answer = runtime.runPromiseExit(Machine.use((files) => files.send(closeDetailsEvent, From.owner, press?.current)));
+    if (button && press) reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit)
+      ? () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library)
+      : false));
   };
   return (
     <section aria-label="Files" className={frame}>
@@ -915,7 +934,8 @@ export function Files({ runtime, alpha }: FilesProps) {
       </div>
       <FileLayers runtime={runtime} state={state} destination={destination} destinationCancel={destinationCancel} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming}
         namingBack={activeNaming?.work === "Rename" && markedVisit !== undefined ? markedLayer : "files-library"}
-        selectedDetailsClose={closeDetailsVisit === undefined ? undefined : bindSelectedDetails("close", closeDetailsVisit)}
+        selectedDetailsClose={closeDetailsVisit === undefined ? undefined : { dialog: selectedDetailsRef, button: bindSelectedDetails("close", closeDetailsVisit) }}
+        closeDetails={closeDetails}
         setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
       <Preview runtime={runtime} day={day} />
       {scanner}
@@ -1005,7 +1025,8 @@ type FileLayersProps = {
   readonly picked: readonly Item[];
   readonly naming: Naming | undefined;
   readonly namingBack: "files-library" | "files-selection" | typeof singleSelectionLayer;
-  readonly selectedDetailsClose: RefCallback<HTMLButtonElement> | undefined;
+  readonly selectedDetailsClose: { readonly dialog: RefObject<HTMLDivElement | null>; readonly button: RefCallback<HTMLButtonElement> } | undefined;
+  readonly closeDetails: (button?: HTMLButtonElement) => void;
   readonly setNaming: Dispatch<SetStateAction<Naming | undefined>>;
   readonly owner: (event: FilesEvent) => boolean;
   readonly tell: (event: FilesEvent) => void;
@@ -1013,7 +1034,11 @@ type FileLayersProps = {
   readonly location: (item: Item) => string;
 };
 
-function FileLayers({ runtime, state, destination, destinationCancel, onMoved, picked, naming, namingBack, selectedDetailsClose, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
+function seesDetails(dialog: Element): boolean {
+  return dialog.querySelector('dl[aria-label="Details"]') !== null;
+}
+
+function FileLayers({ runtime, state, destination, destinationCancel, onMoved, picked, naming, namingBack, selectedDetailsClose, closeDetails, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
   const [details] = detailed(state);
   const { change } = state;
   const namingEvent = naming === undefined ? undefined : naming.destinationRead === undefined
@@ -1025,7 +1050,6 @@ function FileLayers({ runtime, state, destination, destinationCancel, onMoved, p
   const renamedFrom = naming?.work === "Rename" ? picked[0]?.name : undefined;
   const validDraft = namingEvent !== undefined && validFileName(namingEvent.name) !== undefined && owner(namingEvent);
   const closeNaming = () => setNaming((draft) => draft === naming ? undefined : draft);
-  const closeDetails = () => { if (owner(closeDetailsEvent)) tell(closeDetailsEvent); };
   const submitName = () => {
     if (validDraft) { tell(namingEvent); closeNaming(); }
   };
@@ -1058,16 +1082,20 @@ function FileLayers({ runtime, state, destination, destinationCancel, onMoved, p
         onConfirm={() => tell({ type: "confirmDelete" })}
       />
       <FilesCard open={details !== undefined} onOpenChange={(open) => { if (!open) closeDetails(); }} title={details?.name ?? ""}
-        thinReadOnlyLayer={selectedDetailsClose === undefined ? undefined : selectedDetailsLayer}>
+        thinReadOnlyLayer={selectedDetailsClose === undefined ? undefined : selectedDetailsLayer}
+        readOnlyScreen={selectedDetailsClose === undefined ? undefined : { label: "File details", ref: selectedDetailsClose.dialog }}>
         {details !== undefined && (
-          <dl aria-label="Details" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
+          <dl aria-label="Details" data-screen-withheld={selectedDetailsClose === undefined ? undefined : ""}
+            className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
             <dt className="text-muted-foreground">Type</dt><dd className="wrap-anywhere">{typeOf(details)}</dd>
             {details.kind !== "Folder" && <><dt className="text-muted-foreground">Size</dt><dd className="wrap-anywhere">{details.bytes >= 1024 ? `${sized(details.bytes)} (${details.bytes.toLocaleString()} bytes)` : sized(details.bytes)}</dd></>}
             {details.revision > 0 && Number.isFinite(details.revision) && <><dt className="text-muted-foreground">Modified</dt><dd className="wrap-anywhere"><time dateTime={new Date(details.revision).toISOString()}>{changedFully.format(new Date(details.revision))}</time></dd></>}
             <dt className="text-muted-foreground">Location</dt><dd className="wrap-anywhere">{location(details)}</dd>
           </dl>
         )}
-        <div className="mt-4.5 flex justify-end"><button type="button" className={filesCardCancel} onClick={closeDetails} ref={selectedDetailsClose}
+        <div className="mt-4.5 flex justify-end"><button type="button" className={filesCardCancel}
+          onClick={(event) => closeDetails(event.currentTarget)} ref={selectedDetailsClose?.button}
+          data-screen-press-receipt={selectedDetailsClose === undefined ? undefined : ""}
           data-screen-label={selectedDetailsClose === undefined ? undefined : "Close details"}
           data-alpha-thin-control={selectedDetailsClose === undefined ? undefined : singleSelectionLayer}>Close</button></div>
       </FilesCard>
