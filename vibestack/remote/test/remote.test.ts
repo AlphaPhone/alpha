@@ -759,13 +759,13 @@ describe("run links", () => {
       const project = parseRemoteProject({ setup, include: [], node: process.versions.node, timeoutMinutes: 600, commands: { check: limits } }, "vibestack.json: remote", "strict");
       const runId = `${label}-${path.basename(home)}`;
       const run = await startRun(home, runId, { ...request, script: "check", needs: requirementsFor([project], "check") });
-      const exit = await until(() => run.find("exit"), "the exit frame").catch((error: unknown) => {
+      const exit = await until(() => run.find("exit"), `the ${label} exit frame`).catch((cause: unknown) => {
         const job = path.join(home, ".vibestack", "runs", runId, "job.json");
-        if (label === "suspend" && fs.existsSync(job)) {
-          const owner = JSON.parse(fs.readFileSync(job, "utf8")) as JobState;
-          if (owner.s === "live" && isLive(runId, owner)) process.kill(owner.pid, "SIGCONT");
-        }
-        throw error;
+        const owner: JobState | null = fs.existsSync(job) ? JSON.parse(fs.readFileSync(job, "utf8")) : null;
+        const live = isLive(runId, owner);
+        if (label === "suspend" && live && owner?.s === "live") process.kill(owner.pid, "SIGCONT");
+        const last = run.frames().at(-1)?.frame.t;
+        throw new Error(`${label} owner ${owner?.s}, live ${live}, last frame ${last}, link exit ${run.child.exitCode ?? run.child.signalCode}, stdout ${text(run.frames())}, stderr ${text(run.frames(), "err")}`, { cause });
       });
       run.send({ t: "bye" }, 2);
       await run.closed;
