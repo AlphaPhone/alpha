@@ -90,6 +90,30 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-still-editor", "button", "Cancel edit"));
     }
 
+    @Test public void requiresTheSignedClipEditorForTrimPlaybackControls() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-clip-editor","revision":8,
+             "controls":[{"role":"button","label":"Preview trim","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var start = ThinNotesObservation.offer(photos, offer);
+        var pause = ThinNotesObservation.offer(photos, offer.replace("Preview trim", "Pause preview"));
+        assertNotNull(start);
+        assertNotNull(pause);
+        assertEquals("Edit video", start.publicTitle());
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, start.layer(), "button", start.controls().getFirst().label()));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, pause.layer(), "button", pause.controls().getFirst().label()));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Preview trim"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offer));
+        assertNull(ThinNotesObservation.offer(photos, offer.replace("photos-clip-editor", "photos-clip-viewer")));
+        assertNull(ThinNotesObservation.offer(files, offer.replace("\"photos\"", "\"files\"")));
+        assertNull(ThinNotesObservation.offer(photos, offer.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(photos, offer.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
+    }
+
     @Test public void admitsFixedFileMenuTitlesAndTheirControls() {
         var policy = AlphaSuitePolicy.defaults();
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);

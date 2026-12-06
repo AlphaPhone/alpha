@@ -77,6 +77,10 @@ public final class ThinNotesObservation {
         }
     }
 
+    private static boolean trimPlaybackLabel(String label) {
+        return "Preview trim".equals(label) || "Pause preview".equals(label);
+    }
+
     private static boolean photosAlbumNameLayer(String layer) {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }
@@ -103,7 +107,9 @@ public final class ThinNotesObservation {
             boolean browserSwitcher = "browser-switcher".equals(layer);
             boolean browserMenu = "browser-menu".equals(layer);
             boolean browserFind = "browser-find".equals(layer);
-            boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean photosApp = "photos".equals(profile.app().id());
+            boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
+            boolean photoClipEditor = "photos-clip-editor".equals(layer);
             boolean photoAlbum = "photos-album-grid".equals(layer);
             boolean photoAlbumTools = "photos-albums-tools".equals(layer);
             boolean photoName = photosAlbumNameLayer(layer);
@@ -189,6 +195,7 @@ public final class ThinNotesObservation {
                 case "photos-new-album" -> "New album";
                 case "photos-rename-album" -> "Rename album";
                 case "photos-crop" -> "Crop photo";
+                case "photos-clip-editor" -> photos ? "Edit video" : null;
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
                 case "inbox-search" -> "Search mail";
@@ -237,6 +244,8 @@ public final class ThinNotesObservation {
                     || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
+                    || ((photosApp || photoClipEditor) && trimPlaybackLabel(label)
+                        && (!photos || !photoClipEditor || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
                         || "field".equals(role) && "Search mail".equals(label))))
@@ -329,6 +338,7 @@ public final class ThinNotesObservation {
             (("photos-sections".equals(layer) || "photos-album-grid".equals(layer) || "photos-library-grid".equals(layer)) && "Photos tools".equals(label))
                 || ("photos-selection-tools".equals(layer) && "Select".equals(label))
                 || ("photos-selection".equals(layer) && "Cancel selection".equals(label))
+                || ("photos-clip-editor".equals(layer) && trimPlaybackLabel(label))
                 || ("photos-albums-tools".equals(layer) && "New album".equals(label))
                 || ("photos-album-tools".equals(layer) && ("Select".equals(label) || "Rename album".equals(label)))
                 || (photosAlbumNameLayer(layer) && "Cancel".equals(label)))) return true;

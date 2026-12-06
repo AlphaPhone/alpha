@@ -1,6 +1,6 @@
 // spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"
 import { Crop, Pause, Play, RotateCw } from "lucide-react";
-import { useRef, type PointerEvent } from "react";
+import { useRef, type PointerEvent, type RefCallback } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import type { Edit } from "../../gen/app__photos__viewer.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
@@ -12,6 +12,7 @@ interface Props {
   readonly position: number;
   readonly playing: boolean;
   readonly onPreview?: () => void;
+  readonly previewControl?: RefCallback<HTMLButtonElement>;
   readonly onTrim?: (start: number, end: number) => void;
   readonly onRotate?: () => Promise<boolean>;
   readonly onCrop?: () => void;
@@ -37,7 +38,7 @@ function trimSeconds(text: string): number | undefined {
 }
 
 /** Trim, preview, rotate and center crop the exact clip on screen. */
-export function ClipEditor({ duration, edit, position, playing, onPreview, onTrim, onRotate, onCrop, onRetry, status, thinRevision }: Props) {
+export function ClipEditor({ duration, edit, position, playing, onPreview, previewControl, onTrim, onRotate, onCrop, onRetry, status, thinRevision }: Props) {
   const timelineRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<DOMRect | undefined>(undefined);
   const percent = (tenths: number) => `${tenths / Math.max(duration, 1) * 100}%`;
@@ -56,7 +57,8 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, onTri
   return (
     <div className="max-h-[55%] shrink-0 overflow-y-auto bg-foreground/[0.066667] px-6 pt-2 pb-[max(--spacing(5),var(--alpha-safe-bottom,0px))] [@media(max-height:480px)]:pt-1">
       <div className="mb-2 flex justify-center">
-        <Button variant="ghost" size="icon" className="size-11" aria-label={playing ? "Pause preview" : "Preview trim"} disabled={onPreview === undefined} onClick={onPreview}>
+        <Button variant="ghost" size="icon" className="size-11" aria-label={playing ? "Pause preview" : "Preview trim"}
+          ref={previewControl} data-alpha-thin-control={previewControl === undefined ? undefined : ""} disabled={onPreview === undefined} onClick={onPreview}>
           {playing ? <Pause /> : <Play />}
         </Button>
       </div>

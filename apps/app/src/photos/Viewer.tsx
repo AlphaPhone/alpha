@@ -17,7 +17,7 @@ import { Device } from "../platform/index.vibe";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
 const messages = {
@@ -223,27 +223,30 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   }
   const rewind = { type: "seek", position: clipEditor ? state.edit.start : 0 } satisfies Event;
   const replay = state.kind === "Clip" && atEnd(state) && (!clipEditor || decoding?.loaded === true) && allows(rewind);
-  function playClip(clip: HTMLVideoElement, position: number) {
+  function playClip(clip: HTMLVideoElement, position: number): Promise<boolean> {
     scrub.drop();
     clip.currentTime = position / 10;
     const playing = clip.play();
-    void send({ type: "play" }, From.owner);
-    void playing.catch(() => { if (videoRef.current === clip && clip.getAttribute("src") === current.uri) void send({ type: "pause" }, From.owner); });
+    const sent = send({ type: "play" }, From.owner);
+    return playing.then(async () => Exit.isSuccess(await sent), () => {
+      if (videoRef.current === clip && clip.getAttribute("src") === current.uri) void send({ type: "pause" }, From.owner);
+      return false;
+    });
   }
-  function toggle() {
+  function toggle(): Promise<boolean> | undefined {
     const clip = videoRef.current;
-    if (!clip || !state) return;
+    if (!clip || !state) return undefined;
     if (allows({ type: "pause" })) {
       clip.pause();
-      action({ type: "pause" });
-    } else if (allows({ type: "play" })) {
-      playClip(clip, state.position);
-    } else if (replay) {
-      void send(rewind, From.owner).then((rewound) => {
-        if (Exit.isSuccess(rewound) && videoRef.current === clip && clip.getAttribute("src") === current.uri && canPlay(rewound.value.state, "Owner")) playClip(clip, rewind.position);
-      });
+      return send({ type: "pause" }, From.owner).then(Exit.isSuccess);
     }
+    if (allows({ type: "play" })) return playClip(clip, state.position);
+    if (!replay) return undefined;
+    return send(rewind, From.owner).then((rewound) =>
+      Exit.isSuccess(rewound) && videoRef.current === clip && clip.getAttribute("src") === current.uri && canPlay(rewound.value.state, "Owner")
+        ? playClip(clip, rewind.position) : false);
   }
+  const ownerPlayback = () => { void toggle(); };
   function played(ended = false) {
     const clip = videoRef.current;
     if (clip === null || !state?.playing) return;
@@ -292,6 +295,35 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const thinEditReady = thinClip === "photos-clip-editor" && canEditClip && preview !== undefined && preview.image === current.uri;
   const thinOpeningReady = thinEditReady && edited?.image === current.uri
     && state.preview.showing && state.preview.shown === state.preview.revision;
+  const canPreview = canEditClip && (allows({ type: "play" }) || allows({ type: "pause" }) || replay);
+  const previewWitness = standalone && stillScreenAllowed && thinOpeningReady && canPreview
+    && !state.secure && state.openedBy === "Owner" && state.origin === "LibraryItem" ? JSON.stringify([
+      state.open, state.read.ticket, state.revision, state.preview.revision, current.uri,
+      state.edit.start, state.edit.end, state.playing, state.playing ? null : state.position,
+    ]) : undefined;
+  const bindPreview = (button: HTMLButtonElement | null) => {
+    if (!button || previewWitness === undefined) return undefined;
+    return thinScreenConfirmation(button, previewWitness, async (press, here) => {
+      const clip = videoRef.current;
+      const editor = viewerRef.current;
+      if (!clip || !editor?.contains(clip) || !editor.contains(button)) return false;
+      const exact = (playing: boolean) => {
+        const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+        const media = shelves.media.snapshot();
+        return videoRef.current === clip && viewerRef.current === editor && clip.isConnected && clip.getAttribute("src") === current.uri
+          && media.photo === state.open && media.uri === current.uri && live.visible && !live.gone && !live.secure && live.editing
+          && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
+          && live.revision === state.revision && live.preview.revision === state.preview.revision && live.preview.showing
+          && live.preview.shown === state.preview.shown && live.edit.start === state.edit.start && live.edit.end === state.edit.end
+          && live.playing === playing && clip.paused !== playing
+          && (!playing || (clip.currentTime >= live.edit.start / 10 && clip.currentTime < live.edit.end / 10));
+      };
+      if (!exact(state.playing)) return false;
+      let finished: Promise<boolean> | undefined;
+      if (!press(() => { finished = toggle(); })) return false;
+      return (await finished) === true && here() && exact(!state.playing);
+    });
+  };
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
   const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
   const thinStillAllowed = showing && state.kind === "Still" && stillScreenAllowed && !state.secure && !inTrash && !backToCamera
@@ -383,7 +415,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   );
   const playOverlay = showing && state.kind === "Clip" && !state.editing ? (
     <Button variant="ghost" size="icon" className={cn("absolute top-1/2 left-1/2 z-20 size-18 -translate-1/2 rounded-full bg-background/70 font-normal text-foreground hover:bg-background/80 motion-safe:transition-opacity", state.playing && !chrome && hiddenChrome)}
-      disabled={!allows({ type: "pause" }) && !allows({ type: "play" }) && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={toggle}>
+      disabled={!allows({ type: "pause" }) && !allows({ type: "play" }) && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={ownerPlayback}>
       {state.playing ? <Pause className="size-7" /> : <Play className="size-7 fill-current" />}
     </Button>
   ) : undefined;
@@ -428,7 +460,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
         }} />
       {clipEditor && <AtPosition runtime={runtime}>{(position) => <ClipEditor key={state.read.ticket} duration={state.duration} edit={state.edit} position={position} playing={state.playing} status={editStatus}
         thinRevision={thinEditReady ? `${state.read.ticket}:${state.preview.revision}` : undefined}
-        onPreview={canEditClip && (allows({ type: "play" }) || allows({ type: "pause" }) || replay) ? toggle : undefined}
+        onPreview={canPreview ? ownerPlayback : undefined} previewControl={previewWitness === undefined ? undefined : bindPreview}
         onTrim={canEditClip ? (start, end) => {
           const clip = videoRef.current;
           const event = { type: "trim", start, end } satisfies Event;

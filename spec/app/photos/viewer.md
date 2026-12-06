@@ -311,6 +311,11 @@ reports it as the video plays, and playing stops at the end. The viewer
 shows the elapsed time and total length. The owner can mute or unmute the
 video without changing its playback position.
 
+In standalone Photos, Ask Alpha can press Preview trim or Pause preview
+on the current loaded video edit. The press is confirmed only when the
+same player and trim show the requested playback state. Previewing leaves
+the draft and the saved video unchanged.
+
 ```quint
 pure def canPlay(s: Viewer, by: Actor): bool =
   by == Owner and shown(s) and s.kind == Clip and not(s.playing) and s.position < upTo(s)

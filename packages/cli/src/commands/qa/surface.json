@@ -184,6 +184,7 @@
     {"id":"photos.albums-tab","area":"photos","kind":"button","what":"Show albums, from Photos or from Home","cases":["camera-photos.albums","camera-photos.albums-from-home"],"journeys":["photos.test.tsx"]},
     {"id":"photos.standalone-select","area":"photos","kind":"flow","what":"Open and cancel the empty selection in the current standalone Photos Library or album","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.album-back","area":"photos","kind":"button","what":"Return from the current standalone album to the loaded Albums list","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
+    {"id":"photos.standalone-preview-trim","area":"photos","kind":"flow","what":"Play and pause the current unsaved Photos video trim","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-rotate","area":"photos","kind":"flow","what":"Rotate the current unsaved photo preview and use Cancel to restore the original","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.standalone-crop","area":"photos","kind":"flow","what":"Open Crop for the current still photo, choose or reset its aspect, and cancel back to its unsaved edit","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.see-open-album","area":"photos","kind":"see","what":"Describe the open album in standalone Photos while keeping its name and media private","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},

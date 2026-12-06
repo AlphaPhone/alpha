@@ -233,6 +233,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_fill", label: "Phone", value: phone },
       },
       {
+        text: "Press Preview trim", view: "photos", layer: "photos-clip-editor",
+        controls: [{ role: "button", label: "Preview trim" }],
+        operation: { type: "screen_press", label: "Preview trim" },
+      },
+      {
+        text: "Press Pause preview", view: "photos", layer: "photos-clip-editor",
+        controls: [{ role: "button", label: "Pause preview" }],
+        operation: { type: "screen_press", label: "Pause preview" },
+      },
+      {
         text: `Fill Search your notes with ${email}`, view: "notes", layer: "notes-list",
         controls: [{ role: "field", label: "Search your notes" }],
         operation: { type: "screen_fill", label: "Search your notes", value: email },
@@ -537,6 +547,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Rename album is open in Photos. I can see Cancel." },
         { view: "photos", layer: "photos-rename-album", title: "Fixture private album", button: "Cancel",
           reply: "In Photos, I can see Cancel." },
+        { view: "photos", layer: "photos-clip-editor", title: "Edit video", button: "Preview trim",
+          reply: "Edit video is open in Photos. I can see Preview trim." },
+        { view: "photos", layer: "photos-clip-editor", title: "Fixture private video", button: "Pause preview",
+          reply: "In Photos, I can see Pause preview." },
         { view: "photos", layer: "photos-crop", title: "Crop photo", button: "Cancel crop",
           reply: "Crop photo is open in Photos. I can see Cancel crop." },
         { view: "photos", layer: "photos-album-grid", title: "Photo album",

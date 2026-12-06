@@ -806,7 +806,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   const offer = () => bridge?.read()?.offer;
   const offeredId = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
   const apply = async (label: string, value?: string) => {
-    await expect.poll(() => offeredId(label)).toBeDefined();
+    await expect.poll(() => offeredId(label), { message: label }).toBeDefined();
     const id = offeredId(label) ?? "";
     const outcome = bridge?.perform(id, value);
     await expect.poll(() => outcome === "pending" ? bridge?.status(id) : outcome).toBe("applied");
@@ -847,6 +847,48 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   await expect.element(end).toHaveAttribute("aria-valuenow", "5");
   await apply("End seconds", "3.7");
   await expect.element(end).toHaveAttribute("aria-valuenow", "3.7");
+
+  const playPreview = page.getByRole("button", { name: "Preview trim", exact: true });
+  const pausePreview = page.getByRole("button", { name: "Pause preview", exact: true });
+  await expect.element(playPreview).toBeEnabled();
+  await expect.poll(() => offeredId("Preview trim"), { message: "Preview trim" }).toBeDefined();
+  const olderPreview = offeredId("Preview trim") ?? "";
+  const endControl = end.element();
+  if (!(endControl instanceof HTMLElement)) throw new Error("The trim preview needs its mounted End seconds slider");
+  endControl.focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(end).toHaveAttribute("aria-valuenow", "3.6");
+  expect(bridge?.perform(olderPreview)).toBe("refused");
+  const player = document.querySelector("video");
+  if (!player) throw new Error("The trim preview needs a mounted player");
+  expect(player.paused).toBe(true);
+  const trimmed = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  const playback = Promise.withResolvers<void>();
+  const nativePlay = player.play;
+  await expect.poll(() => offeredId("Preview trim"), { message: "Preview trim" }).toBeDefined();
+  player.play = () => playback.promise;
+  try {
+    const rejectedPreview = offeredId("Preview trim") ?? "";
+    expect(bridge?.perform(rejectedPreview)).toBe("pending");
+    expect(player.paused).toBe(true);
+    expect(bridge?.status(rejectedPreview)).toBe("pending");
+    playback.reject(new DOMException("The player refused to start", "NotAllowedError"));
+    await expect.poll(() => bridge?.status(rejectedPreview)).toBe("uncertain");
+    await expect.element(playPreview).toBeEnabled();
+  } finally {
+    player.play = nativePlay;
+    playback.resolve();
+  }
+  await apply("Preview trim");
+  await expect.element(pausePreview).toBeEnabled();
+  expect([document.querySelector("video") === player, player.paused]).toEqual([true, false]);
+  expect(player.currentTime).toBeGreaterThanOrEqual(trimmed.edit.start / 10);
+  expect(player.currentTime).toBeLessThan(trimmed.edit.end / 10);
+  await apply("Pause preview");
+  await expect.element(playPreview).toBeEnabled();
+  const paused = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  expect([document.querySelector("video") === player, player.paused, paused.playing, paused.open, paused.read.ticket, paused.preview.revision, paused.edit, saved])
+    .toEqual([true, true, false, trimmed.open, trimmed.read.ticket, trimmed.preview.revision, trimmed.edit, 0]);
 
   const obsolete = offeredId("Rotate video") ?? "";
   await page.getByRole("button", { name: "Close video editor", exact: true }).click();
