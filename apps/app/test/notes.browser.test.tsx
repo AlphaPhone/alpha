@@ -1226,7 +1226,7 @@ it('Launcher Recently deleted (spec/app/notes/trash.md, "Story: Leave Recently d
   const item = page.getByRole("menuitem", { name: "Recently deleted", exact: true });
   const menuAsk = page.getByRole("dialog").filter({ has: item }).getByRole("region", { name: "Ask Alpha", exact: true });
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askToPress = async (label: "Recently deleted" | "Back to notes", id: string, dock: typeof ask) => {
+  const askToPress = async (label: "Recently deleted" | "Back to notes" | "Cancel", id: string, dock: typeof ask) => {
     const open = dock.getByRole("button", { name: "Open conversation", exact: true });
     if (open.query() !== null) await open.click();
     await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
@@ -1262,6 +1262,21 @@ it('Launcher Recently deleted (spec/app/notes/trash.md, "Story: Leave Recently d
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "loaded-launcher-trash", outcome: "applied" }));
   const row = trash.getByRole("button", { name: title, exact: true });
   await expect.element(row).toBeVisible();
+  const retained = trash.element();
+  if (minimize.query() !== null) await minimize.click();
+  await trash.getByRole("button", { name: "Empty Recently deleted", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Delete all?", exact: true });
+  await expect.element(confirmation.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+  expect(seeScreen(document)?.controls.map(({ control }) => ({ role: control.role, label: control.label })))
+    .toEqual([{ role: "button", label: "Cancel" }]);
+  const confirmationAsk = confirmation.getByRole("region", { name: "Ask Alpha", exact: true });
+  await askToPress("Cancel", "cancel-empty-launcher-trash", confirmationAsk);
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Delete all?", controls: [{ role: "button", label: "Cancel" }] } });
+  expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private|"label":"Delete all"/u);
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "cancel-empty-launcher-trash", outcome: "applied" }));
+  await expect.element(confirmation).not.toBeInTheDocument();
+  await expect.element(row).toBeVisible();
+  expect(trash.element()).toBe(retained);
   await askToPress("Back to notes", "leave-launcher-trash", ask);
   expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Back to notes" }] } });
   expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private|Empty Recently deleted|Recover|Delete now/u);
@@ -1301,6 +1316,22 @@ it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash
   const bin = read()?.offer;
   expect(bin).toMatchObject({ layer: "notes-trash", controls: [{ id: expect.any(String), role: "button", label: "Back to notes" }] });
   expect(JSON.stringify(bin)).not.toMatch(/Private|Recover|Erase|Empty/u);
+  const empty = page.getByRole("button", { name: "Empty Recently deleted", exact: true });
+  await empty.click();
+  const confirmation = page.getByRole("dialog", { name: "Delete all?", exact: true });
+  await expect.element(confirmation.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+  const review = read()?.offer;
+  expect(review).toMatchObject({ layer: "notes-trash-empty-review", controls: [{ role: "button", label: "Cancel", id: expect.any(String) }] });
+  expect(JSON.stringify(review)).not.toMatch(/Private|Delete all/u);
+  const retiredCancel = review?.controls[0]?.id ?? "";
+  await userEvent.keyboard("{Escape}");
+  await expect.element(confirmation).not.toBeInTheDocument();
+  await empty.click();
+  await expect.element(confirmation).toBeVisible();
+  expect(host.alphaThinScreen?.perform(retiredCancel)).toBe("refused");
+  await pressNamed("Cancel");
+  await expect.element(confirmation).not.toBeInTheDocument();
+  await expect.element(row).toBeVisible();
   const oldBack = bin?.controls[0]?.id ?? "";
   await row.click();
   const entrySheet = page.getByRole("dialog", { name: `Recover “${title}”?` });

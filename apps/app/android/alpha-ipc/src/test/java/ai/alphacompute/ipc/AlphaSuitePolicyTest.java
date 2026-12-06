@@ -2645,7 +2645,7 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void admitsOnlyBackRetryAndFixedTitlesForPreviousNotesAndTrash() {
+    @Test public void admitsBackRetryAndCancelWithFixedTitlesForPreviousNotesAndTrash() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
         String panel = """
@@ -2692,6 +2692,15 @@ public final class AlphaSuitePolicyTest {
         for (String label : List.of("Private deleted memo", "Recover", "Delete now", "Empty Recently deleted")) {
             assertNull(ThinNotesObservation.offer(notes, trash.replace("Back to notes", label)));
         }
+        String emptyReview = panel.replace("notes-previous-list", "notes-trash-empty-review").replace("Return to Notes", "Cancel");
+        var confirmation = ThinNotesObservation.offer(notes, emptyReview);
+        assertNotNull(confirmation);
+        assertEquals("Delete all?", confirmation.publicTitle());
+        assertEquals(List.of("Cancel"), confirmation.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, emptyReview));
+        assertNull(ThinNotesObservation.offer(notes, emptyReview.replace("Cancel", "Delete all")));
+        assertNull(ThinNotesObservation.offer(notes, emptyReview.replace("Cancel", "Private deleted memo")));
+        assertNull(ThinNotesObservation.offer(notes, emptyReview.replace("\"button\"", "\"field\"")));
     }
 
     @Test public void describesSignedContactsLayersWithPublicTitles() {
