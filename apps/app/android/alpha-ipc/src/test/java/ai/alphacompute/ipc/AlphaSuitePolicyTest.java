@@ -858,6 +858,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(otherCarrier, findOffer));
         assertNull(ThinNotesObservation.offer(browser, findOffer.replace("Close find in page", "Next match")));
         assertNull(ThinNotesObservation.offer(browser, findOffer.replace("\"label\":\"Find in page\"", "\"label\":\"Find in page\",\"value\":\"private query\"")));
+
+        String libraryOffer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-library","revision":8,
+             "controls":[{"role":"button","label":"Back to page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"tab","label":"Bookmarks"},
+                         {"role":"tab","label":"History","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                         {"role":"button","label":"Retry","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var library = ThinNotesObservation.offer(browser, libraryOffer);
+        assertNotNull(library);
+        assertEquals("Browser library", library.publicTitle());
+        assertEquals(List.of("Back to page", "Bookmarks", "History", "Retry"), library.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, libraryOffer));
+        assertNull(ThinNotesObservation.offer(files, libraryOffer.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(browser, libraryOffer.replace("Retry", "Clear history")));
+        assertNull(ThinNotesObservation.offer(browser, libraryOffer.replace("\"role\":\"button\",\"label\":\"Retry\"", "\"role\":\"tab\",\"label\":\"Retry\"")));
+        assertNull(ThinNotesObservation.offer(browser, libraryOffer.replace(",\"id\":\"b54c40df-7eb4-4cfe-ad11-6095294b63c4\"", "")));
     }
 
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {

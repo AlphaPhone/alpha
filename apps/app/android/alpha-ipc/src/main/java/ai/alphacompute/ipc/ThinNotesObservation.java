@@ -116,6 +116,7 @@ public final class ThinNotesObservation {
             boolean browserSwitcher = "browser-switcher".equals(layer);
             boolean browserMenu = "browser-menu".equals(layer);
             boolean browserFind = "browser-find".equals(layer);
+            boolean browserLibrary = "browser-library".equals(layer);
             boolean photosApp = "photos".equals(profile.app().id());
             boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
             boolean photoClip = "photos-clip-editor".equals(layer) || "photos-clip-viewer".equals(layer);
@@ -164,6 +165,7 @@ public final class ThinNotesObservation {
             if (fileTrash && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
+            if (browserLibrary && (!browser || controls.length() > 4)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
             if (photoSections && (!photos || controls.length() > 3)) return null;
             if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection) && (!photos || controls.length() != 1)) return null;
@@ -202,6 +204,7 @@ public final class ThinNotesObservation {
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
                 case "browser-find" -> "Find in page";
+                case "browser-library" -> "Browser library";
                 case "clock-alarm-edit" -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
                 case "maps-place" -> "Place details";
@@ -245,6 +248,8 @@ public final class ThinNotesObservation {
                     || "Library, bookmarks and history".equals(label)))) return null;
                 if (browserFind && !("field".equals(role) && "Find in page".equals(label))
                     && !("button".equals(role) && "Close find in page".equals(label))) return null;
+                if (browserLibrary && !("tab".equals(role) && ("Bookmarks".equals(label) || "History".equals(label)))
+                    && !("button".equals(role) && ("Back to page".equals(label) || "Retry".equals(label)))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
@@ -277,6 +282,7 @@ public final class ThinNotesObservation {
                         || "field".equals(role) && "To".equals(label))))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
+                    || (browserLibrary && "Retry".equals(label) && id == null)
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)

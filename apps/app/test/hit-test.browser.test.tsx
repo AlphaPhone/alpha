@@ -4228,8 +4228,44 @@ describe("Browser hit-test", () => {
     await expect.element(menuPanel).not.toBeInTheDocument();
     await openMenu();
     expect(thinBridge()?.perform(retiredMenu)).toBe("refused");
+    world.browser.refusing = ["bookmarks"];
     await actThin(libraryLabel);
     await libraryShown();
+    const retryButton = page.getByRole("button", { name: "Retry", exact: true });
+    const retryControl = () => thinOffer()?.controls.find(({ label }) => label === "Retry");
+    const libraryReads = () => world.browser.calls.filter((call) => call === "bookmarks").length;
+    await expect.element(retryButton).toBeVisible();
+    expect(thinOffer()).toMatchObject({ view: "browser", layer: "browser-library" });
+    expect(retryControl()).toEqual({ role: "button", label: "Retry", id: expect.any(String) });
+    const staleRetry = retryControl()?.id ?? "";
+    const readsBeforeRetry = libraryReads();
+    await actThin("History");
+    await expect.element(history).toHaveAttribute("aria-selected", "true");
+    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+    expect(libraryReads()).toBe(readsBeforeRetry);
+    await actThin("Retry");
+    await expect.element(retryButton).toBeVisible();
+    expect(libraryReads()).toBe(readsBeforeRetry + 1);
+
+    const recovered = Promise.withResolvers<void>();
+    delete world.browser.refusing;
+    world.browser.holdBookmarks = recovered.promise;
+    const recoveryId = retryControl()?.id ?? "";
+    try {
+      expect(thinBridge()?.perform(recoveryId)).toBe("pending");
+      await expect.element(page.getByLabelText("Loading history", { exact: true })).toBeVisible();
+      expect(thinBridge()?.status(recoveryId)).toBe("pending");
+      await expect.element(retryButton).not.toBeInTheDocument();
+    } finally {
+      delete world.browser.holdBookmarks;
+      recovered.resolve();
+    }
+    await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
+    await expect.poll(() => thinBridge()?.status(recoveryId)).toBe("applied");
+    expect(libraryReads()).toBe(readsBeforeRetry + 2);
+    await expect.element(history).toHaveAttribute("aria-selected", "true");
+    libraryOffer("History");
+    await actThin("Bookmarks");
     await expect.element(page.getByText(bookmark.title, { exact: true })).toBeVisible();
     libraryOffer("Bookmarks");
     await actThin("History");
