@@ -191,7 +191,7 @@ public final class ThinNotesObservation {
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
             boolean notesOptions = "notes-options".equals(layer);
-            boolean notesEditorActions = "notes-editor-actions".equals(layer);
+            boolean notesActionsMenu = "notes-editor-actions".equals(layer) || "notes-detail-actions".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             boolean notesDetail = "notes-linked-note".equals(layer) || "notes-voice-note".equals(layer);
@@ -203,9 +203,9 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions ? 4 : notesFolderRename ? 2 : 1))) return null;
-            if ((notesSelection || notesDetail) && controls.length() != 1) return null;
-            if (notesEditorActions && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
+                    || controls.length() > (notesOptions ? 4 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+            if ((notesSelection && controls.length() != 1) || (notesDetail && controls.length() == 0)) return null;
+            if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
@@ -335,7 +335,7 @@ public final class ThinNotesObservation {
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
-                && !digestList && !digestDraft && !appPermissions && !notesFolderRename && !notesEditorActions && notesBack == null) return null;
+                && !digestList && !digestDraft && !appPermissions && !notesFolderRename && !notesActionsMenu && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -345,7 +345,7 @@ public final class ThinNotesObservation {
             String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
             String publicTitle = contactsTitle != null ? contactsTitle : switch (layer) {
                 case "notes-options" -> "Notes options";
-                case "notes-editor-actions" -> "Note actions";
+                case "notes-editor-actions", "notes-detail-actions" -> "Note actions";
                 case "notes-selection-empty", "notes-selection" -> "Select notes";
                 case "notes-folder-rename" -> "Rename folder";
                 case "notes-previous-list" -> "Previous notes";
@@ -457,7 +457,7 @@ public final class ThinNotesObservation {
                     && "button".equals(role) && "Close file".equals(label);
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
-                boolean notesMore = notesEditor(profile, layer) && "More".equals(label) && "button".equals(role)
+                boolean notesMore = (notesEditor(profile, layer) || notesDetail) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
@@ -466,7 +466,7 @@ public final class ThinNotesObservation {
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
-                    || (notesBack != null && (id == null || !"button".equals(role) || !notesBack.equals(label)
+                    || (notesBack != null && !notesMore && (id == null || !"button".equals(role) || !notesBack.equals(label)
                         || (notesDetail && (disabled || consequence != null))))
                     || (VIEW.equals(profile.app().id()) && "More".equals(label) && !notesMore)
                     || (VIEW.equals(profile.app().id()) && "Clear filter".equals(label)
@@ -562,6 +562,8 @@ public final class ThinNotesObservation {
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
+                || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            if (notesDetail && (allowed.stream().noneMatch(control -> "Back to notes".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if (telegramSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))

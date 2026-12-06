@@ -484,6 +484,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Pause preview" },
       },
       {
+        text: "Press More", view: "notes", layer: "notes-linked-note",
+        controls: [{ role: "button", label: "Back to notes" }, { role: "button", label: "More" }],
+        operation: { type: "screen_press", label: "More" },
+      },
+      {
+        text: "Press More", view: "notes", layer: "notes-voice-note",
+        controls: [{ role: "button", label: "Back to notes" }, { role: "button", label: "More" }],
+        operation: { type: "screen_press", label: "More" },
+      },
+      {
         text: "Press Back to notes", view: "notes", layer: "notes-linked-note",
         controls: [{ role: "button", label: "Back to notes" }],
         operation: { type: "screen_press", label: "Back to notes" },
@@ -830,6 +840,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "notes", layer: "notes-editor-actions", title: "Note actions", question: "What menu is open?",
           reply: "Note actions is open." },
         { view: "notes", layer: "notes-editor-actions", title: "Private note title", question: "What menu is open?",
+          reply: "The current view is Notes. The menu title is unavailable." },
+        { view: "notes", layer: "notes-detail-actions", title: "Note actions", question: "What menu is open?",
+          reply: "Note actions is open." },
+        { view: "notes", layer: "notes-detail-actions", title: "Private attachment title", question: "What menu is open?",
           reply: "The current view is Notes. The menu title is unavailable." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Select",
           reply: "Notes options is open in Notes. I can see Select." },

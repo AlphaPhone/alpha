@@ -1646,13 +1646,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-list", more)));
         assertNull(ThinNotesObservation.offer(notes, editor.replace("button", "field")));
         assertNull(ThinNotesObservation.offer(notes, editor.replace("\"label\":\"More\"", "\"label\":\"More\",\"disabled\":true")));
-        var menu = ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", ""));
-        assertNotNull(menu);
-        assertEquals("Note actions", menu.publicTitle());
-        assertEquals(List.of(), menu.controls());
-        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted("notes-editor-actions", "")));
-        for (String label : List.of("More", "Share note", "Pin", "Delete", "Move to private folder", "Screen draft title")) {
-            assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", more.replace("More", label))));
+        for (String layer : List.of("notes-editor-actions", "notes-detail-actions")) {
+            var menu = ThinNotesObservation.offer(notes, shape.formatted(layer, ""));
+            assertNotNull(menu);
+            assertEquals("Note actions", menu.publicTitle());
+            assertEquals(List.of(), menu.controls());
+            assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(layer, "")));
+            for (String label : List.of("More", "Share note", "Pin", "Delete", "Move to private folder", "Screen draft title")) {
+                assertNull(ThinNotesObservation.offer(notes, shape.formatted(layer, more.replace("More", label))));
+            }
         }
     }
 
@@ -1738,11 +1740,13 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-rename", "field", "Folder name", "Line\nBreak"));
     }
 
-    @Test public void admitsOnlyBackForTheCurrentNotesLinkAndVoiceDetails() {
+    @Test public void admitsBackWithOptionalMoreForTheCurrentNotesLinkAndVoiceDetails() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
         String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c4";
         String back = "{\"role\":\"button\",\"label\":\"Back to notes\",\"id\":\"" + id + "\"}";
+        String moreId = "c54c40df-7eb4-4cfe-ad11-6095294b63c5";
+        String more = back.replace("Back to notes", "More").replace(id, moreId);
         String base = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"%s","revision":7,"controls":[%s]}
             """;
@@ -1752,9 +1756,14 @@ public final class AlphaSuitePolicyTest {
             assertNotNull(accepted);
             assertNull(accepted.publicTitle());
             assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to notes", null, false)), accepted.controls());
+            var withMore = ThinNotesObservation.offer(notes, base.formatted(layer, back + "," + more));
+            assertNotNull(withMore);
+            assertEquals(List.of("Back to notes", "More"), withMore.controls().stream().map(ThinNotesObservation.Control::label).toList());
             assertNull(ThinNotesObservation.offer(wrongCarrier, value));
+            assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, more)));
             assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, "")));
-            assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, back + "," + back)));
+            assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, back + "," + back.replace(id, moreId))));
+            assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, back + "," + more.replace("More", "Share note"))));
             assertNull(ThinNotesObservation.offer(notes, value.replace("button", "field")));
             assertNull(ThinNotesObservation.offer(notes, value.replace("\"label\":\"Back to notes\"", "\"label\":\"Back to notes\",\"disabled\":true")));
             for (String label : List.of("Play recording", "Open private source", "Private note title")) {

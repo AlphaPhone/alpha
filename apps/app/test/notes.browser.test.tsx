@@ -316,20 +316,46 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   const shelf = linkRow.closest('[data-alpha-subview="notes-list"]');
   const offeredBack = (layer: string) => {
     const offer = read()?.offer;
-    expect(offer).toMatchObject({ layer, controls: [{ id: expect.any(String), role: "button", label: "Back to notes" }] });
+    expect(offer).toMatchObject({ layer, controls: [
+      { id: expect.any(String), role: "button", label: "Back to notes" },
+      { id: expect.any(String), role: "button", label: "More" },
+    ] });
     expect(JSON.stringify(offer)).not.toMatch(/on-device agents|Design sync|https:|play recording|transcript/i);
     return offer?.controls[0]?.id ?? "";
+  };
+  const detailActions = async () => {
+    const more = page.getByRole("button", { name: "More", exact: true });
+    const menu = page.getByRole("menu", { name: "Note actions", exact: true });
+    await expect.element(more).toBeVisible();
+    const trigger = more.element();
+    const old = read()?.offer?.controls.find(({ label }) => label === "More")?.id ?? "";
+    expect(old).not.toBe("");
+    await more.click();
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(host.alphaThinScreen?.perform(old)).toBe("refused");
+    await pressNamed("More");
+    await expect.element(menu).toBeVisible();
+    expect(menu.element().id).toBe(trigger.getAttribute("aria-controls"));
+    await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
+    expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-detail-actions", controls: [] }) });
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(more.element()).toBe(trigger);
   };
 
   await link.click();
   const linkDetail = page.getByRole("region", { name: linkTitle, exact: true });
   await expect.element(linkDetail).toBeVisible();
+  await expect.element(linkDetail.getByRole("button", { name: "More", exact: true })).toBeEnabled();
   const oldLink = offeredBack("notes-linked-note");
   await back.click();
   await expect.element(linkDetail).not.toBeInTheDocument();
   await link.click();
   await expect.element(linkDetail).toBeVisible();
   expect(host.alphaThinScreen?.perform(oldLink)).toBe("refused");
+  await detailActions();
   const beforeReview = offeredBack("notes-linked-note");
   await linkDetail.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: "Remove source", exact: true }).click();
@@ -346,6 +372,7 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   await voice.click();
   const voiceDetail = page.getByRole("region", { name: voiceTitle, exact: true });
   await expect.element(voiceDetail).toBeVisible();
+  await detailActions();
   const play = voiceDetail.getByRole("button", { name: "Play recording", exact: true });
   await expect.element(play).toBeEnabled();
   const beforePlaying = offeredBack("notes-voice-note");

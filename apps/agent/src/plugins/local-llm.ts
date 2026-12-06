@@ -697,6 +697,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["notes", new Map([
     ["notes-options", "Notes options"],
     ["notes-editor-actions", "Note actions"],
+    ["notes-detail-actions", "Note actions"],
     ["notes-selection-empty", "Select notes"],
     ["notes-selection", "Select notes"],
     ["notes-folder-rename", "Rename folder"],

@@ -558,8 +558,10 @@ editors, deletion, and review surfaces stay on the phone.
 In the current saved plain-text editor, Ask Alpha can press More and
 describe the fixed Note actions title. The menu's actions remain with
 the owner.
-An owner-opened link note or idle voice note can offer only Back to notes.
-It returns to the same loaded list without opening a link or using playback.
+An owner-opened link note or idle voice note can offer More and Back to notes.
+More reports the fixed Note actions title while its choices stay with the
+owner. Back returns to the same loaded list. Neither action opens a link
+or uses playback.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.
