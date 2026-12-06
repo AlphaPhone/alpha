@@ -1937,7 +1937,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         if (!isLatest(session) || (card.target !== undefined && !sameTarget(card.target, try messageTarget())) || (card.sms !== undefined && !(try sameSms(card.sms)))
           || (card.voicemail !== undefined && !sameVoicemail(card.voicemail, try voicemailTarget()))
           || card.enrollmentId !== session.identity.enrollmentId || card.conversation !== chosen
-          || card.revision !== showing.revision || showing.sensitive || time >= card.expiresAt) return false
+          || (card.asked !== true && card.revision !== showing.revision) || showing.sensitive || time >= card.expiresAt) return false
         if (card.read !== undefined && (board.known(chosen)?.record.id !== card.read.origin.conversationId
           || (try chats.get()).page.ticket !== card.read.pageTicket
           || !board.page(card.read.pageTicket).some((line) => line.mine && line.id === card.read?.origin.inReplyTo))) return false
@@ -1947,7 +1947,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
             && (try card.spokenSms.current) && (try reviewContext(card.revision, conversation))
         }
         return (try sameReviewRequest(card, board.lastSentId))
-          && (card.reviewRequest === undefined || (try reviewContext(card.revision, conversation)))
+          && (card.reviewRequest === undefined || card.asked === true || (try reviewContext(card.revision, conversation)))
       }
       effect function current(session: Session, approving = false): boolean!! {
         return (try matches(session)) && (try enrollmentIsCurrent(session)) && (try matches(session))
