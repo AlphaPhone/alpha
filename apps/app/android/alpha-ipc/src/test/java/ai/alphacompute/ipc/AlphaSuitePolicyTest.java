@@ -251,6 +251,42 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.needsActionFocus(photos, editor.layer(), "button", "Save"));
     }
 
+    @Test public void photosRenameUsesOnlyTheSignedAlbumMenuAndLocalNameDraft() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String menuOffer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-album-tools","revision":8,
+             "controls":[{"role":"button","label":"Select","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Rename album","id":"644ec0a6-e56e-4ed4-aaf0-53b384d24285"}]}
+            """;
+        var menu = ThinNotesObservation.offer(photos, menuOffer);
+        assertNotNull(menu);
+        assertEquals("Photos tools", menu.publicTitle());
+        assertEquals(List.of("Select", "Rename album"), menu.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, menu.layer(), "button", "Select"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, menu.layer(), "button", "Rename album"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, menuOffer));
+        assertNull(ThinNotesObservation.offer(photos, menuOffer.replace("Rename album", "Delete album")));
+
+        String draftOffer = menuOffer.replace("photos-album-tools", "photos-rename-album")
+            .replace("\"role\":\"button\",\"label\":\"Select\"", "\"role\":\"field\",\"label\":\"Album name\"")
+            .replace("Rename album", "Cancel");
+        var draft = ThinNotesObservation.offer(photos, draftOffer);
+        assertNotNull(draft);
+        assertEquals("Rename album", draft.publicTitle());
+        assertEquals(List.of("Album name", "Cancel"), draft.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, draft.layer(), "button", "Cancel"));
+        assertTrue(ThinNotesObservation.acceptsInput(photos, draft.layer(), "field", "Album name", "A".repeat(80)));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, draft.layer(), "field", "Album name", "A".repeat(81)));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, draft.layer(), "field", "Album name", "A\nB"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, draftOffer));
+        assertNull(ThinNotesObservation.offer(files, draftOffer.replace("\"photos\"", "\"files\"")));
+        assertNull(ThinNotesObservation.offer(photos, draftOffer.replace("Cancel", "Save")));
+        assertNull(ThinNotesObservation.offer(photos, draftOffer.replace("Album name", "Fixture private album")));
+    }
+
     @Test public void photosSelectionOffersOnlyItsTwoFixedSurfaceControls() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

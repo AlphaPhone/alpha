@@ -897,9 +897,11 @@ Ask Alpha is available in the album chooser and the name sheet. It can
 open New album and fill Album name. Saving that name or choosing an
 existing album to add photos to requires the owner's review.
 In standalone Photos, Ask Alpha can press Photos tools, open New album
-from the current Albums list, fill the local Album name and Cancel back
-to the same list. The offer uses fixed labels and keeps the draft name
-and existing albums private. Save remains an owner action.
+from the current Albums list or Rename album over the owned album showing,
+fill the local Album name and Cancel back to the same list or album.
+Renaming uses the displayed owned album and its current read. The offer
+uses fixed labels and keeps the existing and draft names private. Save
+remains an owner action.
 
 ### A new album opens over the Albums tab or from "Add to album"; Rename and Delete open over the album showing; "Add to album" opens over a selection
 

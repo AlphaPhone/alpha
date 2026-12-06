@@ -118,7 +118,7 @@ it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look 
 });
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"
-// spec/app/photos/index.md, "An album opens from the albums listed, and closes back to them"; spec/app/photos/index.md, "Story: Select photos"
+// spec/app/photos/index.md, "An album opens from the albums listed, and closes back to them"; spec/app/photos/index.md, "Story: Select photos"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"
 // spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {
   const world = { ...scene(), phone: true };
@@ -404,7 +404,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   };
   await goBack();
   await expect.element(page.getByRole("tab", { name: "Library", exact: true })).toHaveAttribute("aria-selected", "true");
-  const selectionRoundTrip = async (item: string) => {
+  const selectionRoundTrip = async (item: string, ownedAlbum = false) => {
     const parent = grid();
     const current = await runtime.runPromise(Library.use((machine) => machine.get()));
     const reads = world.photos.readCount;
@@ -417,8 +417,9 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     await expect.element(page.getByRole("button", { name: "Photos tools", exact: true })).toBeEnabled();
     await pressOffered("Photos tools");
     await expect.element(select).toBeEnabled();
-    expect(offer()).toMatchObject({ view: "photos", layer: "photos-selection-tools",
-      controls: [{ role: "button", label: "Select", id: expect.any(String) }] });
+    expect(offer()).toMatchObject({ view: "photos", layer: ownedAlbum ? "photos-album-tools" : "photos-selection-tools",
+      controls: [{ role: "button", label: "Select", id: expect.any(String) },
+        ...(ownedAlbum ? [{ role: "button", label: "Rename album", id: expect.any(String) }] : [])] });
     await pressOffered("Select");
     await expect.element(emptySelection).toBeVisible();
     const selecting = bridge?.read();
@@ -476,7 +477,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   ] });
   expect(JSON.stringify(albumRead)).not.toMatch(/Outdoor walks|Clip\.mp4|Camera\.jpg/u);
   expect(albumRead?.reviewOffer).toBeUndefined();
-  await selectionRoundTrip("Clip.mp4");
+  await selectionRoundTrip("Clip.mp4", true);
   const retired = id(albumBack.label);
   const loadingAlbums = Promise.withResolvers<void>();
   world.photos.albumList = async () => {
@@ -496,9 +497,20 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
   await press("Private empty album");
   await expect.element(page.getByText("No photos", { exact: true })).toBeVisible();
-  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [albumBack] });
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [
+    albumBack, { label: "Photos tools", role: "button", id: expect.any(String) },
+  ] });
   expect(JSON.stringify(offer())).not.toContain("Private empty album");
   expect(bridge?.perform(retired)).toBe("refused");
+  const emptyGrid = grid();
+  await pressOffered("Photos tools");
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-tools",
+    controls: [{ label: "Rename album", role: "button", id: expect.any(String) }] });
+  await pressOffered("Rename album");
+  await expect.element(page.getByRole("textbox", { name: "Album name", exact: true })).toHaveValue("Private empty album");
+  await pressOffered("Cancel");
+  await expect.element(page.getByText("No photos", { exact: true })).toBeVisible();
+  expect(grid()).toBe(emptyGrid);
   await pressOffered(albumBack.label);
   await expect.element(album).toBeVisible();
   const albums = await runtime.runPromise(Library.use((machine) => machine.get()));
@@ -545,15 +557,52 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     .toEqual([albumList, "Albums", 0, albums.library.ticket, providerBefore, []]);
   await album.click();
   await until(alpha, runtime, Library, (state) => state.album !== 0 && state.library.status === "Loaded");
-  await tools.click();
+  const renameOrigin = grid();
+  const beforeRename = await runtime.runPromise(Library.use((machine) => machine.get()));
+  const renameReads = world.photos.readCount;
+  let albumWrites = 0;
+  world.photos.changeAlbum = async () => {
+    albumWrites += 1;
+    throw new Error("An album draft cannot write to the provider");
+  };
   const rename = page.getByRole("menuitem", { name: "Rename album", exact: true });
-  await expect.element(rename).toBeVisible();
-  expect(id("Rename album")).toBe("");
-  await rename.click();
   const renameDraft = page.getByRole("dialog", { name: "Rename album", exact: true });
-  await expect.element(renameDraft.getByRole("textbox", { name: "Album name", exact: true })).toHaveValue("Outdoor walks");
-  expect(id("Album name")).toBe("");
-  await renameDraft.getByRole("button", { name: "Cancel", exact: true }).click();
+  const renameName = renameDraft.getByRole("textbox", { name: "Album name", exact: true });
+  await pressOffered("Photos tools");
+  await expect.element(rename).toBeEnabled();
+  const renameMenu = offer();
+  await pressOffered("Rename album");
+  expect(renameMenu).toMatchObject({ view: "photos", layer: "photos-album-tools",
+    controls: [{ label: "Select", role: "button", id: expect.any(String) }, { label: "Rename album", role: "button", id: expect.any(String) }] });
+  await expect.element(renameName).toHaveValue("Outdoor walks");
+  const renamed = offer();
+  expect(renamed).toMatchObject({ view: "photos", layer: "photos-rename-album" });
+  expect(renamed?.controls.map(({ label, role }) => [label, role]).toSorted()).toEqual([["Album name", "field"], ["Cancel", "button"]]);
+  expect(JSON.stringify([renameMenu, renamed])).not.toMatch(/Outdoor walks|album-outdoors|Clip\.mp4|Delete album|Save/u);
+  expect(bridge?.perform(id("Album name"), "Sunday walks")).toBe("applied");
+  await expect.element(renameName).toHaveValue("Sunday walks");
+  expect(JSON.stringify(bridge?.read())).not.toContain("Sunday walks");
+  const retiredRename = id("Album name");
+  await renameName.fill("Owner draft");
+  expect(bridge?.perform(retiredRename, "Earlier draft")).toBe("refused");
+  expect(bridge?.perform(id("Album name"), "A".repeat(81))).toBe("refused");
+  expect(bridge?.perform(id("Album name"), "One\nTwo")).toBe("refused");
+  const staleRename = id("Album name");
+  await pressOffered("Cancel");
+  await expect.element(renameDraft).not.toBeInTheDocument();
+  await expect.element(page.getByRole("heading", { name: "Outdoor walks", exact: true })).toBeVisible();
+  expect(grid()).toBe(renameOrigin);
+
+  await pressOffered("Photos tools");
+  await pressOffered("Rename album");
+  await expect.element(renameName).toHaveValue("Outdoor walks");
+  expect(bridge?.perform(staleRename, "Retired name")).toBe("refused");
+  await pressOffered("Cancel");
+  await expect.element(renameDraft).not.toBeInTheDocument();
+  expect(grid()).toBe(renameOrigin);
+  const afterRename = await runtime.runPromise(Library.use((machine) => machine.get()));
+  expect([afterRename.album, afterRename.library.ticket, afterRename.revision, afterRename.rows, world.photos.readCount, albumWrites, world.photos.albums, world.photos.saves])
+    .toEqual([beforeRename.album, beforeRename.library.ticket, beforeRename.revision, beforeRename.rows, renameReads, 0, providerBefore, []]);
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
