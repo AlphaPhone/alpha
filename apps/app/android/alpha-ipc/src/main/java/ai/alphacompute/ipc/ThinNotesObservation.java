@@ -485,6 +485,8 @@ public final class ThinNotesObservation {
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
+                        && (!alarmDraft || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
                         || !(settingsBack.equals(label) || label.equals(settingsForward))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))

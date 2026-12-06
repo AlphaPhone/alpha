@@ -126,8 +126,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     }, savedVisit);
   };
 
-  const timeVisit = standalone && thinDraft !== undefined && view.state?.sheet.tag === "NewAlarm"
-    ? JSON.stringify([hour, minute, hour24]) : undefined;
+  const inNewAlarm = standalone && thinDraft !== undefined && view.state?.sheet.tag === "NewAlarm";
+  const timeVisit = inNewAlarm ? JSON.stringify([hour, minute, hour24]) : undefined;
   const timeButton = (step: TimeStep) => ({
     "data-alpha-thin-control": timeVisit === undefined ? undefined : thinDraft,
     onClick: () => setTime((previous) => steppedTime(previous, step)),
@@ -301,7 +301,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
 
             <div className="flex items-center justify-between pt-0.5">
               <Label htmlFor="alarm-vibrate-switch">Vibrate</Label>
-              <Switch id="alarm-vibrate-switch" aria-label="Vibrate" checked={vibrate} onCheckedChange={setVibrate} />
+              <Switch id="alarm-vibrate-switch" aria-label="Vibrate" data-alpha-thin-control={inNewAlarm ? "" : undefined}
+                checked={vibrate} onCheckedChange={setVibrate} />
             </div>
           </div>
         </div>

@@ -19,7 +19,10 @@ and the same draft must show the exact new time before a press is confirmed.
 The draft also lets Ask Alpha toggle individual repeat days or apply
 Weekdays, Weekends, Every day or One-time. Ask Alpha confirms the change
 when the same draft shows the chosen preset or the new state of the day.
-Any change to the selected days retires the earlier offer. Ask Alpha can cancel the draft.
+Any change to the selected days retires the earlier offer. Ask Alpha can also
+toggle Vibrate and confirm the new setting in the same unsaved draft. This
+choice changes the draft without vibrating the phone. Ask Alpha can cancel
+the draft.
 The owner previews the sound, saves the alarm and grants permissions.
 On an unchanged, loaded saved alarm, Ask Alpha can press Cancel and return
 to the same Alarms tab. Changes to the draft withhold that action, and the

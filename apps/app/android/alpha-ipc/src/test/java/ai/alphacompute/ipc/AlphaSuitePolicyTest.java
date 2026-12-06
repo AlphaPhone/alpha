@@ -1200,16 +1200,20 @@ public final class AlphaSuitePolicyTest {
         var contacts = new ThinNotesObservation.Profile(policy.ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
         String draft = """
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-alarm-draft","revision":9,
-             "controls":[{"role":"toggle","label":"Monday","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},{"role":"toggle","label":"One-time","disabled":true}]}
+             "controls":[{"role":"toggle","label":"Monday","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},{"role":"toggle","label":"One-time","disabled":true},
+                         {"role":"toggle","label":"Vibrate","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
             """;
         var offered = ThinNotesObservation.offer(clock, draft);
         assertNotNull(offered);
         assertEquals("New alarm", offered.publicTitle());
-        assertEquals(List.of("Monday", "One-time"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(List.of("Monday", "One-time", "Vibrate"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(offered.controls().get(1).id());
         assertNull(ThinNotesObservation.offer(defaultCarrier, draft));
         assertNull(ThinNotesObservation.offer(contacts, draft.replace("\"clock\"", "\"contacts\"")));
         assertNull(ThinNotesObservation.offer(clock, draft.replace("\"revision\":9", "\"revision\":9,\"title\":\"Private alarm\"")));
+        assertNull(ThinNotesObservation.offer(clock, draft.replace("clock-alarm-draft", "clock-alarms")));
+        assertNull(ThinNotesObservation.offer(clock, draft.replace("\"role\":\"toggle\",\"label\":\"Vibrate\"", "\"role\":\"button\",\"label\":\"Vibrate\"")));
+        assertNull(ThinNotesObservation.offer(clock, draft.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"", "")));
     }
 
     @Test public void admitsOnlyBackFromAnInboxMessage() {

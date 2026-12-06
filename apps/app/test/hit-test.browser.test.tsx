@@ -574,6 +574,38 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.layer).toBe("clock-alarm-draft");
     await expect.element(snooze).toHaveTextContent("20m");
     await expect.element(label).toHaveValue("Morning walk");
+    const vibrate = draft.getByRole("switch", { name: "Vibrate", exact: true });
+    vibrate.element().scrollIntoView({ block: "center" });
+    await expect.element(vibrate).toBeEnabled();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    const vibrationOffer = () => thinOffer()?.controls.find(({ label }) => label === "Vibrate");
+    const ownerVibration = vibrationOffer();
+    expect(ownerVibration).toMatchObject({ role: "toggle", label: "Vibrate", id: expect.any(String) });
+    const retainedSwitch = vibrate.element();
+    await vibrate.click();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "false");
+    await vibrate.click();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    expect(thinBridge()?.perform(ownerVibration?.id ?? "")).toBe("refused");
+
+    await actThin("Vibrate");
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "false");
+    await actThin("Vibrate");
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    expect(vibrate.element()).toBe(retainedSwitch);
+    expect(draft.element()).toBe(sameDraft);
+    expect([shownTime(), activeDays(), world.clock.alarms, clockWrites]).toEqual([[firstHour, "00", "AM"], [], [savedAlarm, otherAlarm], []]);
+    await expect.element(label).toHaveValue("Morning walk");
+    await expect.element(snooze).toHaveTextContent("20m");
+    await expect.element(sound).toHaveTextContent("Chime");
+
+    const closedVibration = vibrationOffer()?.id ?? "";
+    expect(closedVibration).not.toBe("");
+    await draft.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(draft).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Add alarm", exact: true }).click();
+    await expect.element(vibrate).toHaveAttribute("aria-checked", "true");
+    expect(thinBridge()?.perform(closedVibration)).toBe("refused");
     await actThin("Cancel");
     await expect.element(draft).not.toBeInTheDocument();
     expect(thinOffer()?.layer).toBe("clock-alarms");

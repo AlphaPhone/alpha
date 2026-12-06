@@ -372,6 +372,7 @@
     {"id":"clock.alarm-time-controls","area":"clock","kind":"button","what":"Adjust the hour, minute or AM/PM in the same new Clock alarm draft","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"clock.alarm-repeat-choice","area":"clock","kind":"button","what":"Select repeat days or presets in the new packaged Clock alarm draft","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"clock.alarm-snooze-choice","area":"clock","kind":"button","what":"Choose a named Snooze duration through Ask Alpha in the alarm draft","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"clock.alarm-vibrate-choice","area":"clock","kind":"button","what":"Toggle the visible Vibrate setting in the same unsaved new alarm","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"clock.alarm-toggle","area":"clock","kind":"crud-update","resource":"alarm","what":"Turn an alarm off or on","cases":["clock-reminders.alarm-off"],"journeys":["clock.test.tsx"]},
     {"id":"clock.alarm-delete","area":"clock","kind":"crud-delete","resource":"alarm","what":"Delete an alarm","cases":["clock-reminders.alarm-delete","clock-reminders.alarm-delete-past","clock-reminders.alarm-delete-jog","clock-reminders.alarm-delete-ring-check"],"journeys":["clock.test.tsx"]},
     {"id":"clock.alarm-ringing","area":"clock","kind":"button","what":"Snooze or dismiss a ringing alarm","cases":["clock-reminders.alarm-snooze-not-ringing","clock-reminders.alarm-dismiss-not-ringing","help.snooze-dismiss-alarm"],"journeys":["clock.test.tsx"]},
