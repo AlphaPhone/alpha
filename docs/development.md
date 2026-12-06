@@ -261,9 +261,11 @@ builds, not a release-signed update on a phone.
 
 ### Cut a Pixel release from GitHub
 
-Successful CI on a push to `main` starts the launcher release. Publishing the APK starts
-[the Pixel workflow](../.github/workflows/release-pixel.yml). It checks that the public
-launcher channel still names that APK and records the build input. The next launcher can
+To cut a routine release, merge the reviewed change into `main`. When CI and the
+Android checks pass for that commit, GitHub builds, signs, and publishes the launcher
+automatically. Follow the [launcher release runs](https://github.com/AlphaPhone/alpha/actions/workflows/release.yml)
+for its version. Publishing the APK starts [the Pixel workflow](../.github/workflows/release-pixel.yml).
+It checks that the public launcher channel still names that APK and records the build input. The next launcher can
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the production OS channel and opens the versioned downloads. The
@@ -564,14 +566,15 @@ the launcher floor and queues the Pixel workflow. Its `release-ledger-<attempt>`
 the recorded signer file and the IDs and digests of both original GitHub artifacts.
 Use the successful **reconcile** run ID and attempt for subsequent Pixel builds.
 
-**Download a completed version.** The protected OS publication verifies the
-single OTA at the production OS URL before the combined GitHub release
-opens. The launcher's stable feed advances as soon as its publication
-succeeds, while its Pixel download page is still a draft. All public OTA
-downloads stay on GitHub. A signed whole OTA at or above 2 GiB holds both
-publication paths before any public OS upload or manifest change. The
-handset's general limit for reading an OS update manifest remains 12 GiB
-for the archive it describes.
+**Download a completed version.** Phones can receive the signed launcher while
+its Pixel download page is still a draft. The OS publisher attaches the signed
+APK, factory image (in parts when needed), whole OTA, AVB public key, release
+record, and index to that draft. It publishes the versioned release, downloads
+its files anonymously to check their sizes and SHA-256 digests, then advances
+the stable OS manifest that enrolled phones read. All public OTA downloads stay on GitHub. A signed whole
+OTA at or above 2 GiB holds OS publication before any public OS upload or
+manifest change. The handset's general limit for the archive described by an OS
+update manifest is 12 GiB.
 
 Open `alpha-v<version>` in GitHub Releases, or download its assets to an empty
 directory. Set `VERSION` to the launcher version printed by the release.
@@ -589,10 +592,10 @@ that reuses the same launcher has its own
 `alpha-os-<buildNumber>` release if that launcher version already has a
 completed bundle. Use that tag in the same download command.
 
-Verify the files from the download directory. This also downloads the whole OTA
-for this release, even after a newer OTA reaches the channel. When GitHub holds
-the factory image in parts, the command assembles them in index order and checks
-the complete image. Each file is checked against its indexed size and SHA-256.
+Verify the files from the download directory. If the whole OTA is missing, the
+command fetches it from the release index's URL, even after a newer OTA reaches
+the channel. When GitHub holds the factory image in parts, the command assembles
+them in index order and checks the complete image. Each file is checked against its indexed size and SHA-256.
 
 ```sh
 (
