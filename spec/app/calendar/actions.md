@@ -1,13 +1,14 @@
 # The agent's Calendar actions on the phone
 
-The agent can ask to create an event in the phone's own calendar, read the
-next event, and read, change or delete the event the owner has open in
-[Calendar](./index.md). None of these runs directly: each goes first to the
+The agent can ask to create an event in the phone's own calendar, and read,
+change or delete the event the owner has open in [Calendar](./index.md). None of these runs directly: each goes first to the
 owner's card in the conversation, which the approvals area shows, then to
 Android's own review, which the owner may cancel. A new event the agent only
 proposes, or a change to an event the owner pointed at, is not one of these
 actions: it opens Calendar's own form, which the owner saves
-([editor](./editor.md)), and opening that draft needs no approval card. What
+([editor](./editor.md)), and opening that draft needs no approval card. Nor
+is a read of the days the owner asked about or of the next event, which
+[sharing](./sharing.md) reads from the phone's own calendar at once. What
 the phone offers the agent and what it tells it back are the
 [sharing](./sharing.md) rules; this is Calendar's part of each action.
 
@@ -19,8 +20,8 @@ the phone offers the agent and what it tells it back are the
 
 ### One action at a time, with the screen it is bound to and what the phone's review answered
 
-An action creates an event on the phone, reads the next event, or reads,
-changes or deletes the open event. It holds the screen it is bound to,
+An action creates an event on the phone, or reads, changes or deletes the
+open event. It holds the screen it is bound to,
 whether that screen is sensitive or hidden, the event open there by its
 number (0 for none) and whether it is still as it was read, Android's
 access, the owner's card, the phone's review and how the action ended. A
@@ -28,7 +29,7 @@ deletion the phone holds for its Undo window is counted until it is sent
 or undone.
 
 ```quint
-type Action = CreateOnPhone | ReadNext | ReadOpen | ChangeOpen | DeleteOpen
+type Action = CreateOnPhone | ReadOpen | ChangeOpen | DeleteOpen
 type Screen = OnHome | OnCalendar | Elsewhere
 type Review = NotAsked | Reviewing | Cancelled | Refused | Applied | Waits | Unanswered
 type Ending = Running | Done | Failed | Unknown
@@ -47,7 +48,7 @@ pure val initial: Actions = {
 
 pure val openValues = Set(0, 1)
 
-pure def unbound(act: Action): bool = act == CreateOnPhone or act == ReadNext
+pure def unbound(act: Action): bool = act == CreateOnPhone
 
 pure def idle(s: Actions): bool = not(s.approved)
 
@@ -96,7 +97,7 @@ pure def alwaysAnActionStartsCleanAndBound(s: Actions): bool =
     and (running(s) implies not(s.holding))
 ```
 
-### Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review
+### Creating on the phone asks Android for access first; a refusal fails before the phone's review
 
 A refused access, or a screen that changed while access was asked, ends the
 action before the phone's calendar is called: it failed, and needs no

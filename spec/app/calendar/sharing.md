@@ -167,8 +167,8 @@ pure def lawEndingAsTheRangeStartsIsOutside(begins: int): bool = begins < 5 impl
 
 ## Story: Hear what is on my days, and change the event I pointed at, without a card
 
-> As the owner, I want "what's on my calendar today?" answered from my
-> phone's own calendar at once, and "change the 5pm event to 6pm" to open
+> As the owner, I want "what's on my calendar today?" and "what's next?"
+> answered from my phone's own calendar at once, and "change the 5pm event to 6pm" to open
 > that event's form with the change filled in, so that I never approve a
 > read I just asked for, and nothing is saved until I save it.
 
@@ -184,7 +184,13 @@ event. Where Android has not let Calendar read the phone's calendar, the
 answer says so, and Ask Alpha tells the owner to give Calendar access;
 nothing asks Android for it. A read the phone could not make tells the
 agent nothing. Ask Alpha shows the agent's answer under the owner's
-message.
+message. The agent's read of the next event (`calendar_read_next`) is read
+the same way, from now to the start of the thirtieth day after today: the
+phone tells the agent the one event that is on, all day, or starts soonest
+in that time, by its title and times alone, with the phone's zone, or that
+there is none. A next read cannot say that Calendar lacks access, so there
+it tells the agent nothing, as it does when the phone gave more events
+than it reads at once.
 
 ```quint
 type DayRead = DayShared | DayNeedsAccess | DayUnavailable

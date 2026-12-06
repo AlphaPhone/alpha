@@ -8,6 +8,15 @@ import { civilDay, dayStart, localDate, minutesOf, wallDateTime } from "./time.t
 /** The agent's read of the days the owner asked about. */
 export type DayRead = Extract<DeviceOperation, { readonly type: "calendar_read_day" }>;
 
+/** The agent's read of the next event. */
+export type NextRead = Extract<DeviceOperation, { readonly type: "calendar_read_next" }>;
+
+/** The next event as the agent is told of it: an all-day one by its UTC dates, and whether it is already on. */
+export interface NextShared extends SharedEvent {
+  readonly timing: "ongoing" | "upcoming";
+  readonly timeZone: string;
+}
+
 /** The agent's change to an event the owner pointed at. */
 export type EventEdit = Extract<DeviceOperation, { readonly type: "calendar_edit_local" }>;
 
@@ -71,6 +80,22 @@ export function eventsOn(events: ReadonlyArray<AndroidCalendarEvent>, first: num
     .filter((event) => Number.isFinite(event.begin) && Number.isFinite(event.end) && within(event.begin, event.end, from, to))
     .sort((left, right) => left.begin - right.begin || left.end - right.end || left.title.localeCompare(right.title));
   return { events: found.slice(0, mostShared).map(sharedEvent), all: found.length <= mostShared };
+}
+
+/**
+ * The phone's event that is on now all day or starts soonest from `now` up to `until`: an all-day one from the start of its own
+ * day, a timed one only from `now`, ties going to the shorter, then by title; `null` where there is none.
+ * @throws {never}
+ */
+export function nextOf(events: ReadonlyArray<AndroidCalendarEvent>, now: number, until: number, timeZone: string): NextShared | null {
+  const [next] = events
+    .map((event) => ({ event, from: event.allDay ? localDate(instant(event.begin)) : event.begin, to: event.allDay ? localDate(instant(event.end)) : event.end }))
+    .filter(({ event, from, to }) => Number.isFinite(from) && Number.isFinite(to) && from < until
+      && (event.allDay ? to > from && to > dayStart(civilDay(now)) : from >= now && to >= from))
+    .sort((left, right) => left.from - right.from || left.to - right.to || (left.event.title ?? "").localeCompare(right.event.title ?? ""));
+  if (next === undefined) return null;
+  const { title, start, end, allDay } = sharedEvent({ title: next.event.title ?? "", begin: next.event.begin, end: next.event.end, allDay: next.event.allDay });
+  return { title, start, end, allDay, timing: allDay && next.from < now ? "ongoing" : "upcoming", timeZone };
 }
 
 /** Titles as a pointed-at event compares them: NFKC-normalized, trimmed, runs of spaces folded and case folded. @throws {never} */

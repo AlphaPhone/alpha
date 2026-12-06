@@ -94,7 +94,7 @@ export function calendarOperationWords(op: CalendarOperation): { readonly title:
       title: "Share what is on your calendar",
       detail: `${op.days === undefined || op.days === 1 ? dayWords(op.date) : `${op.days} days from ${dayWords(op.date)}`}, from this phone's own calendar. Titles and times only, never places, notes or guests.`,
     }
-    case "calendar_read_next": return { title: "Share your next Calendar event", detail: "The phone reads its own calendar and shows you the event before it is shared." }
+    case "calendar_read_next": return { title: "Share your next Calendar event", detail: "The next event of the coming 30 days, from this phone's own calendar. Title and times only, never places, notes or guests." }
     case "calendar_create": return { title: "Add an event to the calendar you chose", detail: detailOf(op.fields, "chosen") }
     case "calendar_read_selected": return { title: "Share the event you have open", detail: "Only the open event is shared, after you review it." }
     case "calendar_update": return { title: "Change the event you have open", detail: detailOf(op.fields, "open") }
@@ -146,7 +146,6 @@ function sameTitle(title: string, name: string): boolean {
 function actOf(op: CalendarOperation): Action | undefined {
   switch (op.type) {
     case "calendar_create": return "CreateOnPhone"
-    case "calendar_read_next": return "ReadNext"
     case "calendar_read_selected": return "ReadOpen"
     case "calendar_update": return "ChangeOpen"
     case "calendar_delete": return "DeleteOpen"
@@ -172,16 +171,16 @@ function reviewEvent(status: string): Actions.Event {
     : { type: "unanswered" }
 }
 
-// spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen"; spec/app/calendar/actions.md, "Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"; spec/app/calendar/actions.md, "A deletion is only held, and what the agent is told is unknown while Undo can still win"
+// spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen"; spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"; spec/app/calendar/actions.md, "A deletion is only held, and what the agent is told is unknown while Undo can still win"
 /** One action the owner's card approved, run through the phone's own review once the screen it is bound to holds. */
 effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCall, record: (result: unknown) => unknown) {
   const machine = try Actions.Machine
   const phone = try PhoneCalendar
-  const unbound = act === "CreateOnPhone" || act === "ReadNext"
+  const unbound = act === "CreateOnPhone"
   const open = try openNow()
   const target = "target" in exact ? exact.target : undefined
   const bound = unbound || (target !== undefined && sameTarget(open, target))
-  const access = unbound ? (act === "CreateOnPhone" ? phone.requestAccess() : phone.readAccess()) catch () => false : true
+  const access = unbound ? phone.requestAccess() catch () => false : true
   const { screen, hidden } = try bindingNow()
   effect function send(event: Actions.Event): (Actions.Actions | undefined)!! {
     return machine.send(event) catch () => undefined

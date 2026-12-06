@@ -132,7 +132,7 @@ const readReceipt = Schema.Struct({ ...journalBinding.fields, operationId: Schem
   agentAttemptId: Schema.NonEmptyString, acknowledged: Schema.Literal(true), evidence: Schema.Struct({ result: Schema.Unknown }),
 })
 type ReadOrigin = typeof readOrigin.Type
-type ReviewedRead = Extract<DeviceOperation, { type: "sms_latest_sender" | "messages_read_selected" | "voicemail_read_selected" | "calendar_availability" | "calls_read_recent" | "messages_read_recent" | "calendar_read_day" | "calendar_create_local" | "calendar_edit_local" }>
+type ReviewedRead = Extract<DeviceOperation, { type: "sms_latest_sender" | "messages_read_selected" | "voicemail_read_selected" | "calendar_availability" | "calls_read_recent" | "messages_read_recent" | "calendar_read_day" | "calendar_read_next" | "calendar_create_local" | "calendar_edit_local" }>
 interface BoundRead { readonly origin: ReadOrigin; readonly pageTicket: number }
 
 type Proposal = typeof listed.Type.proposals[number]
@@ -382,13 +382,14 @@ export function namedReviewQuery(operation: DeviceOperation): string | undefined
 function reviewedRead(operation: DeviceOperation): operation is ReviewedRead {
   return operation.type === "sms_latest_sender" || operation.type === "messages_read_selected"
     || operation.type === "voicemail_read_selected" || operation.type === "calendar_availability" || operation.type === "calls_read_recent"
-    || operation.type === "messages_read_recent" || operation.type === "calendar_read_day" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
+    || operation.type === "messages_read_recent" || operation.type === "calendar_read_day" || operation.type === "calendar_read_next"
+    || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
 }
 
 /** Whether `operation` is a read that runs at once, with no card, when the owner's own message asked for it: its result goes only to the owner's agent, to answer that message. */
 function readsAsAsked(operation: DeviceOperation): boolean {
-  return operation.type === "calls_read_recent" || operation.type === "messages_read_recent"
-    || operation.type === "calendar_read_day" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
+  return operation.type === "calls_read_recent" || operation.type === "messages_read_recent" || operation.type === "calendar_read_day"
+    || operation.type === "calendar_read_next" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
 }
 
 function acceptsRead(opened: Session, operation: ReviewedRead): boolean {
@@ -397,6 +398,7 @@ function acceptsRead(opened: Session, operation: ReviewedRead): boolean {
   if (operation.type === "voicemail_read_selected") return capabilities.has("voicemail.read.v1")
   if (operation.type === "calendar_availability") return capabilities.has("calendar.availability-read.v1")
   if (operation.type === "calendar_read_day") return capabilities.has("calendar.day-read.v1")
+  if (operation.type === "calendar_read_next") return capabilities.has("calendar.next-read.v1")
   if (operation.type === "calendar_edit_local") return capabilities.has("calendar.edit-draft.v1")
   if (operation.type === "calendar_create_local") return capabilities.has("calendar.draft.v1")
   if (operation.type === "calls_read_recent") return capabilities.has("calls.recent-read.v1")
@@ -587,7 +589,7 @@ function offeredBy(reply: DeviceActionReply, actions: ReadonlyMap<string, ReplyA
 }
 
 /** What a reviewed read found, in v119's words (Alpha 45f6bed30: `ui/telephony/telephony-receipt-text.ts:179-196`). */
-function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | { readonly kind: "messages-read" | "voicemail-read" | "calendar_availability" | "calls-recent" | "messages-recent" } | { readonly kind: "calendar_read_day" | "calendar_edit_local" | "calendar-draft"; readonly status: string }): string {
+function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | { readonly kind: "messages-read" | "voicemail-read" | "calendar_availability" | "calendar_read_next" | "calls-recent" | "messages-recent" } | { readonly kind: "calendar_read_day" | "calendar_edit_local" | "calendar-draft"; readonly status: string }): string {
   switch (result.kind) {
     case "calendar_read_day": return result.status === "read" ? "Read your phone’s calendar." : "Calendar needs access to your phone’s calendar."
     case "calendar_edit_local": return result.status === "opened" ? "Check the change in Calendar and save it." : "No event was changed."
@@ -597,6 +599,7 @@ function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | {
     case "messages-read": return "Shared the open thread."
     case "voicemail-read": return "Shared the open voicemail."
     case "calendar_availability": return "Shared your availability."
+    case "calendar_read_next": return "Read your phone’s calendar."
     case "sms-latest-sender": return result.status !== "found" ? result.status === "empty" ? "No incoming SMS messages." : "The latest incoming SMS has no readable phone number."
       : "address" in result ? result.address : `Latest incoming SMS sender ends in ${result.numberEnding}.`
   }
@@ -1657,6 +1660,10 @@ const mediaReviewContext = effect {
       const answered = operation.type === "calendar_read_day"
         ? readResult<"calendar_read_day">(operation, entry.evidence.result) : readResult<"calendar_edit_local">(operation, entry.evidence.result)
       return answered === undefined ? undefined : { attempt: entry.agentAttemptId, said: readSaid(answered) }
+    }
+    if (operation.type === "calendar_read_next") {
+      const next = readResult<"calendar_read_next">(operation, entry.evidence.result)
+      return next === undefined ? undefined : { attempt: entry.agentAttemptId, said: readSaid(next) }
     }
     if (operation.type === "calendar_create_local") {
       const drafted = readResult<"calendar_create_local">(operation, entry.evidence.result)
