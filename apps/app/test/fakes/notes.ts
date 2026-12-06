@@ -44,6 +44,7 @@ export interface NotesScene {
   failing: boolean;
   /** Number of initial /api/auth/me probes to fail with 503 before answering. */
   authMeFailures?: number;
+  beforeOwnerAuth?: () => Promise<void>;
   beforeOwnerCapabilities?: () => Promise<void>;
   /** Whether a write to the store fails while reads still answer, as an agent that cannot change its notes answers. */
   refusing: boolean;
@@ -630,7 +631,8 @@ export function notesRoutes(scene: NotesScene, now: () => number): Route[] {
           scene.authMeFailures = (scene.authMeFailures ?? 0) - 1;
           return refused(503);
         }
-        return Response.json({ identity: { kind: "owner", id: scene.owner }, access: { role: "OWNER", mode: "local" } });
+        const answer = () => Response.json({ identity: { kind: "owner", id: scene.owner }, access: { role: "OWNER", mode: "local" } });
+        return scene.beforeOwnerAuth === undefined ? answer() : scene.beforeOwnerAuth().then(answer);
       }
       if (request.method === "GET" && url.pathname === "/api/client-devices/capabilities") {
         const answer = () => Response.json({ protocol: 1, agentId: scene.owner, identityId: scene.ownerIdentity,
