@@ -293,6 +293,12 @@ With signed Core from `eb7a20492b` and Notes from `a899bb4c67`, Ask Alpha
 pressed **Close share** while the 1:09 synthetic recording played. Core
 showed **Done.** The Share dialog closed and the same note still showed
 **Stop recording playback**.
+With signed Core and Notes from `57c0d81ffc`, **Fill New item** left the
+synthetic text in the open checklist's pending field and Core showed
+**Done.** A fresh Assistant conversation offered **Add item** for review.
+After approval, the pending field cleared and one new item appeared. It
+remained after restarting Notes. Core reported that it could not confirm
+the press.
 
 With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
