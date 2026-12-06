@@ -228,7 +228,7 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare || notesVoicePlayback)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions || notesChecklist ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+                    || controls.length() > (notesChecklist ? 5 : notesOptions ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
             if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
                 || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
@@ -509,6 +509,7 @@ public final class ThinNotesObservation {
                     && id != null && !disabled && consequence == null;
                 boolean notesDone = finishesNotesEditor(profile, layer, role, label);
                 boolean notesAdd = addsNotesChecklistItem(profile, layer, role, label);
+                boolean notesTitle = notesChecklistTitle(profile, layer, role, label);
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
@@ -519,8 +520,9 @@ public final class ThinNotesObservation {
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
                     || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
                         && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
-                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
+                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
+                    || (notesTitle && (id == null || disabled || !"outward".equals(consequence)))
                     || ((notesAdd || (VIEW.equals(profile.app().id()) && "Add item".equals(label)))
                         && (!notesAdd || id == null || disabled || !"destructive".equals(consequence)))
                     || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
@@ -677,6 +679,7 @@ public final class ThinNotesObservation {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
         if (finishesNotesEditor(profile, layer, role, label) || addsNotesChecklistItem(profile, layer, role, label)) return "destructive";
+        if (notesChecklistTitle(profile, layer, role, label)) return "outward";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
         return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
@@ -701,14 +704,20 @@ public final class ThinNotesObservation {
             && "notes-voice-playback".equals(layer) && "button".equals(role) && "Stop recording playback".equals(label);
     }
 
+    private static boolean notesChecklistView(Profile profile, String layer) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-checklist-draft".equals(layer);
+    }
+
     private static boolean notesChecklistItem(Profile profile, String layer, String role, String label) {
-        return VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-checklist-draft".equals(layer)
-            && "field".equals(role) && "New item".equals(label);
+        return notesChecklistView(profile, layer) && "field".equals(role) && "New item".equals(label);
     }
 
     private static boolean addsNotesChecklistItem(Profile profile, String layer, String role, String label) {
-        return VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-checklist-draft".equals(layer)
-            && "button".equals(role) && "Add item".equals(label);
+        return notesChecklistView(profile, layer) && "button".equals(role) && "Add item".equals(label);
+    }
+
+    private static boolean notesChecklistTitle(Profile profile, String layer, String role, String label) {
+        return notesChecklistView(profile, layer) && "field".equals(role) && "Title".equals(label);
     }
 
     private static boolean messageComposer(Profile profile, String layer) {
@@ -750,7 +759,8 @@ public final class ThinNotesObservation {
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
         boolean checklistItem = notesChecklistItem(profile, layer, role, label);
-        if (("notes-checklist-draft".equals(layer) || (note && "New item".equals(label))) && !checklistItem) return false;
+        if (("notes-checklist-draft".equals(layer) || (note && "New item".equals(label))) && !checklistItem
+            && !notesChecklistTitle(profile, layer, role, label)) return false;
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
         boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && photosAlbumNameLayer(layer)
             && "field".equals(role) && "Album name".equals(label);

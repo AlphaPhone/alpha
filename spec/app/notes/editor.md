@@ -174,6 +174,9 @@ Ask Alpha can fill the visible New item field of the current saved
 checklist in standalone Notes. It uses the same pending text as owner
 typing, without adding or saving the item. The owner's Add item, Done,
 Back and format controls keep their existing behavior.
+Ask Alpha can replace the saved checklist's Title after the owner approves
+that value. The same title field shows the replacement while the items and
+pending New item remain as they were. The normal writer keeps the edit.
 Ask Alpha can press Add item after the owner approves the exact pending text
 on that saved checklist. The same editor shows one new unticked row and an
 empty New item field. The ordinary writer saves the edit on its own schedule.

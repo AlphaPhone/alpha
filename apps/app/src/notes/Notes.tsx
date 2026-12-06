@@ -147,11 +147,34 @@ function sameButCount(before: Editor.Editor | undefined, after: Editor.Editor | 
 }
 
 /** The title as it is typed: what a key typed in it draws again. */
-const TitleField = memo(function TitleField({ drafts, edit, locked, offered }: FieldProps & { readonly offered: boolean }) {
-  return <NoteTitle data-alpha-thin-control={offered ? "" : undefined} maxLength={240} value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
-    const title = event.currentTarget.value.slice(0, 240);
-    edit((draft) => ({ ...draft, title }));
-  }} />;
+const TitleField = memo(function TitleField({ drafts, edit, locked, offered, checklist }: FieldProps & {
+  readonly offered: boolean;
+  readonly checklist?: { readonly current?: () => boolean; readonly revision: string };
+}) {
+  const changeTitle = (value: string) => edit((draft) => ({ ...draft, title: value.slice(0, 240) }));
+  const bindTitle = (field: HTMLInputElement | null) => {
+    if (!field || !checklist?.current) return;
+    const { current, revision } = checklist;
+    return bindScreenFill(field, (value) => {
+      const editor = field.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+      const before = drafts.snapshot().draft;
+      if (!editor || before?.kind !== "Checklist" || !current() || field.readOnly
+        || field.dataset.alphaDraftRevision !== revision || field.value !== before.title || value.length > field.maxLength) return undefined;
+      return {
+        retainedField: true,
+        apply: () => changeTitle(value),
+        confirmed: () => {
+          const after = drafts.snapshot().draft;
+          return editor.isConnected && editor.contains(field) && field.value === value && after?.title === value
+            && after.kind === "Checklist" && after.owner === before.owner && after.id === before.id
+            && after.creation === before.creation && after.items === before.items;
+        },
+      };
+    });
+  };
+  return <NoteTitle ref={checklist?.current ? bindTitle : undefined} data-alpha-thin-control={offered || checklist?.current ? "" : undefined}
+    data-alpha-draft-revision={checklist?.revision} data-screen-value-withheld={checklist ? "" : undefined} maxLength={240}
+    value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => changeTitle(event.currentTarget.value)} />;
 });
 
 /** A text note's words as they are typed: what a key typed in them draws again. */
@@ -444,7 +467,9 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       data-alpha-subview="notes-editor"
       data-alpha-thin-layer={thinDraft ? "notes-editor" : checklist && openSavedNote(current) && !reviewed && !menuOpen ? checklistDraftLayer : undefined}
       backLayer={thinDraft && close ? "notes-list" : undefined}
-      title={<TitleField drafts={content} edit={edit} locked={!editable} offered={thinDraft} />}
+      title={<TitleField drafts={content} edit={edit} locked={!editable} offered={thinDraft} checklist={checklist ? {
+        current: currentChecklist, revision: JSON.stringify([current.ticket, current.draft.base, current.draft.edits]),
+      } : undefined} />}
       body={checklist ? <ChecklistField drafts={content} edit={edit} locked={!editable} creation={creation}
         pending={pending} currentEditor={currentChecklist} onAddItem={flushPendingNext} /> : <BodyField drafts={content} edit={edit} locked={!editable} />}
       kind={checklist ? "list" : "text"}

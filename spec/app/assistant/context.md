@@ -564,6 +564,9 @@ outcome of a save.
 Add item on a saved checklist requires approval for the exact pending item.
 The receipt confirms the new row and empty New item field in the same editor.
 The normal Notes writer reports any storage failure separately.
+Filling Title on a saved checklist also needs approval for the exact
+replacement. The receipt checks the same Title field while the items stay
+in place. The title value stays out of screen descriptions.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
 In the current saved plain-text editor, Ask Alpha can press More and
