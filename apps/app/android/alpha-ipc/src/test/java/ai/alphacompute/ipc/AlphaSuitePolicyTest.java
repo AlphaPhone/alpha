@@ -179,6 +179,17 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, nested.replace("Back to Privacy", "Back to General")));
         assertNull(ThinNotesObservation.offer(settings, nested.replace("Back to Privacy", "Private channel name")));
         assertNull(ThinNotesObservation.offer(settings, nested.replace("settings-privacy-notifications", "settings-notifications")));
+        String privacyLayer = pair.replace("settings-app-permissions", "settings-privacy")
+            .replace("Back to Privacy", "Back to Settings").replace("\"Notifications\"", "\"Permissions\"");
+        var privacy = ThinNotesObservation.offer(settings, privacyLayer);
+        assertNotNull(privacy);
+        assertEquals("Privacy", privacy.publicTitle());
+        assertEquals(List.of("Back to Settings", "Permissions"), privacy.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, privacyLayer));
+        assertNull(ThinNotesObservation.offer(files, privacyLayer.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("Back to Settings", "Back to Privacy")));
+        assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("\"Permissions\"", "\"Password manager\"")));
+        assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("\"button\"", "\"field\"")));
     }
 
     @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {

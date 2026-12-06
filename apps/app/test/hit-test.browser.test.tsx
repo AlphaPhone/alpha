@@ -2875,9 +2875,26 @@ describe("Browser hit-test", () => {
     await actThin("Back to About");
     await actThin("Back to Settings");
 
-    await page.getByRole("button", { name: "Privacy", exact: true }).click();
+    const privacyRow = page.getByRole("button", { name: "Privacy", exact: true });
+    await expect.element(privacyRow).toBeEnabled();
+    page.getByRole("button", { name: "About", exact: true }).element().focus({ preventScroll: true });
+    const privacyId = await actThin("Privacy");
+    const privacyScreen = page.getByRole("heading", { name: "Privacy", exact: true });
+    await expect.element(privacyScreen).toBeVisible();
+    const ownerPrivacy = page.getByRole("button", { name: "Password manager", exact: true });
+    await expect.element(ownerPrivacy).toBeEnabled();
+    ownerPrivacy.element().focus({ preventScroll: true });
     const permissionsRow = page.getByRole("button", { name: "Permissions", exact: true });
-    await permissionsRow.click();
+    const controlsInPrivacy = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy", revision: expect.any(Number),
+      controls: [
+        { role: "button", label: "Back to Settings", id: expect.any(String) },
+        { role: "button", label: "Permissions", id: expect.any(String) },
+      ],
+    };
+    await expect.poll(thinOffer).toEqual(controlsInPrivacy);
+    expect(thinBridge()?.perform(privacyId)).toBe("refused");
+    const permissionsId = await actThin("Permissions");
     await expect.element(page.getByRole("heading", { name: "App permissions", exact: true })).toBeVisible();
     const permissionCamera = page.getByRole("button", { name: /^Camera\b/ });
     const permissionBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
@@ -2894,11 +2911,12 @@ describe("Browser hit-test", () => {
     });
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
     const backId = await actThin("Back to Privacy");
-    await expect.element(page.getByRole("heading", { name: "Privacy", exact: true })).toBeVisible();
+    await expect.element(privacyScreen).toBeVisible();
     await expect.element(permissionsRow).toHaveFocus();
-    expect(thinOffer()).toBeUndefined();
+    expect(thinBridge()?.perform(permissionsId)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(controlsInPrivacy);
     expect([settings.settings.opened.length, settings.settings.hostFacts.permissions]).toEqual([beforePermissions, grantsBefore]);
-    await permissionsRow.click();
+    await actThin("Permissions");
     await expect.element(permissionBack).toBeEnabled();
     expect(thinBridge()?.perform(backId)).toBe("refused");
     await expect.poll(() => thinOffer()?.controls[0]?.id).toBeDefined();
@@ -2923,9 +2941,12 @@ describe("Browser hit-test", () => {
     });
     expect(thinBridge()?.perform(notificationsId)).toBe("refused");
     await actThin("Back to Privacy");
-    await expect.element(page.getByRole("heading", { name: "Privacy", exact: true })).toBeVisible();
+    await expect.element(privacyScreen).toBeVisible();
     await expect.element(permissionsRow).toHaveFocus();
-    expect(thinOffer()).toBeUndefined();
+    await expect.poll(thinOffer).toEqual(controlsInPrivacy);
+    await actThin("Back to Settings");
+    await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+    await expect.element(privacyRow).toHaveFocus();
     expect([settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions]).toEqual([["privacy"], grantsBefore]);
   }, 30_000);
 

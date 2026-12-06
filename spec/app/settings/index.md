@@ -142,6 +142,12 @@ pure def alwaysEveryPageShownIsAdmitted(s: Settings): bool = admitted(s, s.page)
 
 ### A row opens only an admitted page that hangs from the page showing, at its top
 
+On the standalone phone, Ask Alpha can use the Privacy row in Settings and
+the Permissions row in Privacy. In Privacy it can describe the fixed page
+title and use Back to Settings. Each press reports the page actually shown,
+and Back puts focus on the row that opened Privacy. The other Privacy
+controls and their values stay in Settings.
+
 ```quint
 pure def canOpen(s: Settings, page: Page): bool =
   page != Top and page != BrowserPasswordsPage and page != PrivacyNotifications and parent(page) == s.page and admitted(s, page)

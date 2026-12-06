@@ -1821,6 +1821,18 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Back to Privacy", nestedNotifications)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",
         }));
+        const privacy = { view: "settings", displayed: [
+          { role: "button", label: "Back to Settings" }, { role: "button", label: "Permissions" },
+        ], reading: { layer: "settings-privacy", text: "Privacy" } } as const;
+        expect(await ask("What is on this screen", privacy)).toMatchObject({
+          text: "[answer] Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "Privacy" }),
+        );
+        for (const label of ["Permissions", "Back to Settings"]) {
+          expect(await ask(`Press ${label}`, privacy)).toMatchObject(proposal({ type: "screen_press", label }));
+        }
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
