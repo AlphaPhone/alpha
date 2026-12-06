@@ -350,6 +350,16 @@ the proposed name, color and icon for approval. Core confirmed the approved
 creation. The synthetic list appeared once in My Lists and remained after
 restarting Reminders.
 
+A lab Core built from `ef0f56c323` with the Eliza reply fix
+`a24186e313` confirmed **Press New list** and **Fill Name** in one
+conversation with signed Reminders from `cb5ab3a5c1`. **Press Create
+list** in that conversation showed a request for review without the
+approval card. The filled draft stayed open. A fresh conversation
+showed the exact name, color and icon in the card. After approval once,
+Core showed **Done.** Reminders displayed one new list and still showed
+it after restart. This test used a separate lab Core and kept the
+official Eliza pin.
+
 With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
 pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
 The elected Assistant read the draft controls, Core confirmed the action,
