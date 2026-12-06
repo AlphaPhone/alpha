@@ -348,6 +348,13 @@ Core showed **Done.** The pending field cleared, one new checkbox appeared,
 and the existing items stayed in place. The new checkbox remained after
 restarting Notes and reopening the checklist.
 
+With signed Notes and Core from `9b3deaaf94`, Ask Alpha listed **Turn into
+checklist** in the open text note. The next command in that conversation
+returned review text without a card. In a fresh Assistant conversation the
+same command opened the owner's card with both exact proposed rows. One
+approval returned **Done.** The original title and both unchecked items
+were still present after restarting Notes and reopening the note.
+
 With signed Core and Notes from `74562a8360`, Ask Alpha read the open
 checklist and named the four checkmark controls by row. **Press Check item 4**
 showed the owner an approval for that checkmark and its autosave consequence.
