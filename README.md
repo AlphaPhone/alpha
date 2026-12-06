@@ -207,6 +207,11 @@ same three entries and no saved album. An earlier fill received its
 proposal after the original screen offer expired and left the draft blank.
 An earlier Cancel reached the turn deadline before dispatch. Reopening the
 Assistant from Photos obtained a fresh offer for the confirmed Cancel.
+With Core and Contacts from `d7b506`, Ask Alpha opened **New contact**,
+pressed **Add phone** and filled the newly visible **Phone 2** field with
+a synthetic number. **Cancel** returned to the original five-entry list
+without saving the draft. This Cancel succeeded from a fresh Assistant
+visit after an earlier request reached the turn deadline before dispatch.
 
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
