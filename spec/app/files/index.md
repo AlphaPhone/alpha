@@ -463,6 +463,12 @@ pure def sometimesFilesWasHandedDownloads(s: Files): bool = s.handed and browse(
 
 ### The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed
 
+Ask Alpha can press the existing Details button for the one marked item in
+an ordinary settled standalone Files folder. Its offer for that card uses
+the fixed File details title and Close details control. Closing returns to
+the same marked item and mounted listing without another storage operation.
+The item's name, path, modified time and size remain in the owner's view.
+
 ```quint
 pure def canShowDetails(s: Files, target: int, by: Actor): bool =
   by == Owner and browse(s) == Showing and has(s.items, target) and s.details != target

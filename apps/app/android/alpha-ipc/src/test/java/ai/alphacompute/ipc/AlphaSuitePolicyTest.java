@@ -576,6 +576,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, withRename.replace("files-selection-single", "files-selection-empty")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), singleSelection));
 
+        String withDetails = withRename.replace("]}", ", {\"role\":\"button\",\"label\":\"Details\",\"id\":\"1ca123df-2bfa-4e30-9344-7ca55f6815a2\"}]}");
+        var selectedWithDetails = ThinNotesObservation.offer(files, withDetails);
+        assertNotNull(selectedWithDetails);
+        assertEquals(List.of("Cancel selection", "Rename", "Details"), selectedWithDetails.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(files, withDetails.replace("\"Details\"", "\"Rename\"")));
+        assertNull(ThinNotesObservation.offer(files, withDetails.replace("\"Details\"", "\"Open private.txt\"")));
+
+        String selectedDetails = singleSelection.replace("files-selection-single", "files-selection-details").replace("Cancel selection", "Close details");
+        var selectedCard = ThinNotesObservation.offer(files, selectedDetails);
+        assertNotNull(selectedCard);
+        assertEquals("File details", selectedCard.publicTitle());
+        assertEquals(handle, selectedCard.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, selectedDetails.replace("Close details", "Share")));
+        assertNull(ThinNotesObservation.offer(files, selectedDetails.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, selectedDetails.replace("\"revision\":8", "\"revision\":8,\"title\":\"private.txt\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), selectedDetails));
+
         String copy = selection.replace("files-selection", "files-copy-to").replace("Cancel selection", "Cancel");
         var destination = ThinNotesObservation.offer(files, copy);
         assertNotNull(destination);

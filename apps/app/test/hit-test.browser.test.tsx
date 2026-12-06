@@ -1507,6 +1507,7 @@ describe("Browser hit-test", () => {
     const downloadRow = browseRows.getByRole("button", { name: unindexedName, exact: true });
     const singleSelectionTitle = page.getByRole("heading", { name: "1 selected", exact: true });
     const selectionBar = page.getByRole("toolbar", { name: "Selection actions", exact: true });
+    const ownerDetails = page.getByRole("button", { name: "Details", exact: true });
     const selectOne = async () => {
       selectDownload.element().focus();
       await userEvent.keyboard(" ");
@@ -1516,6 +1517,7 @@ describe("Browser hit-test", () => {
       const offer = thinOffer();
       expect(offer).toMatchObject({ view: "files", layer: "files-selection-single", controls: [
         { role: "button", label: "Cancel selection", id: expect.any(String) },
+        { role: "button", label: "Details", id: expect.any(String) },
         { role: "button", label: "Rename", id: expect.any(String) },
       ] });
       return offer;
@@ -1524,7 +1526,26 @@ describe("Browser hit-test", () => {
     for (const label of ["Rename", "Copy", "Move"]) {
       await expect.element(selectionBar.getByRole("button", { name: label, exact: true })).toBeEnabled();
     }
+    await expect.element(ownerDetails).toBeEnabled();
     expect(JSON.stringify(selectedFileOffer())).not.toMatch(/Unindexed download|Private download folder|Copy|Move/u);
+    const detailsDialog = page.getByRole("dialog", { name: unindexedName, exact: true });
+    const ownerCloseDetails = detailsDialog.getByRole("button", { name: "Close", exact: true });
+    await actThin("Details");
+    await expect.element(detailsDialog.getByText("Location", { exact: true })).toBeVisible();
+    const markedDetailsOffer = thinOffer();
+    expect(markedDetailsOffer).toMatchObject({ view: "files", layer: "files-selection-details", controls: [
+      { role: "button", label: "Close details", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(markedDetailsOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage|Location|Modified|Size|Download\//u);
+    await ownerCloseDetails.click();
+    await expect.element(detailsDialog).not.toBeInTheDocument();
+    await ownerDetails.click();
+    await expect.element(ownerCloseDetails).toBeVisible();
+    expect(thinBridge()?.perform(markedDetailsOffer?.controls[0]?.id ?? "")).toBe("refused");
+    await actThin("Close details");
+    await expect.element(detailsDialog).not.toBeInTheDocument();
+    await expect.element(downloadRow).toHaveAttribute("aria-pressed", "true");
+    expect([sameRows(), library.files.calls.slice(callsBeforeSelection), paths()]).toEqual([true, [], original]);
     await actThin("Rename");
     await checkDraft("Rename", "files-rename", "Rename", "unsubmitted-name.txt");
     await expect.element(downloadRow).toHaveAttribute("aria-pressed", "true");

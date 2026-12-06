@@ -234,6 +234,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const phone = "+1 415 555 0102";
     const compactPhone = "4155550139";
     const email = "ada@example.com";
+    const singleFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Details" }, { role: "button", label: "Rename" }] as const;
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
@@ -273,13 +274,23 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       },
       {
         text: "Press Cancel selection", view: "files", layer: "files-selection-single",
-        controls: [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Rename" }],
+        controls: singleFileControls,
         operation: { type: "screen_press", label: "Cancel selection" },
       },
       {
         text: "Press Rename", view: "files", layer: "files-selection-single",
-        controls: [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Rename" }],
+        controls: singleFileControls,
         operation: { type: "screen_press", label: "Rename" },
+      },
+      {
+        text: "Press Details", view: "files", layer: "files-selection-single",
+        controls: singleFileControls,
+        operation: { type: "screen_press", label: "Details" },
+      },
+      {
+        text: "Press Close details", view: "files", layer: "files-selection-details",
+        controls: [{ role: "button", label: "Close details" }],
+        operation: { type: "screen_press", label: "Close details" },
       },
       {
         text: "Press Add to album", view: "photos", layer: "photos-selected-items",
@@ -644,6 +655,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "File selection is open in Files. I can see Cancel selection." },
         { view: "files", layer: "files-selection-single", title: "Private file name", button: "Cancel selection",
           reply: "In Files, I can see Cancel selection." },
+        { view: "files", layer: "files-selection-details", title: "File details", button: "Close details",
+          reply: "File details is open in Files. I can see Close details." },
+        { view: "files", layer: "files-selection-details", title: "Private file name", button: "Close details",
+          reply: "In Files, I can see Close details." },
         { view: "files", layer: "files-copy-to", title: "Copy to", button: "Cancel",
           reply: "Copy to is open in Files. I can see Cancel." },
         { view: "files", layer: "files-copy-to", title: "Private destination", button: "Cancel",
