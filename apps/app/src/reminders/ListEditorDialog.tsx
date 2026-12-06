@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { DeleteMode } from "../../gen/app__reminders.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
+import type { ReviewedReminderListResult } from "./reminders.vibe";
 import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel, listIconLabel } from "./visuals.tsx";
 
 /** The signed overview behind an ordinary list editor, bound to its current read. */
@@ -12,7 +13,7 @@ export interface ListEditorReturn {
   readonly layer: "reminders-lists" | "reminders-items";
   readonly marker: string;
   readonly current: () => boolean;
-  readonly save?: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) => Promise<"applied" | "refused" | "uncertain">;
+  readonly save?: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) => Promise<ReviewedReminderListResult>;
 }
 
 /** Dialog for creating or renaming a custom reminder list with color and icon choices. */
@@ -40,6 +41,7 @@ export function ListEditorDialog({
   const draft = useMemo(() => ({}), [name, color, icon, initial, returnTo?.layer, returnTo?.marker]);
   const mountedDraft = useRef<object | null>(null);
   const trimmed = name.trim();
+  const saveLabel = initial ? "Save list" : "Create list";
 
   const bindClose = (button: HTMLButtonElement | null) => {
     if (button === null || returnTo === undefined) return;
@@ -54,7 +56,7 @@ export function ListEditorDialog({
   };
 
   const bindSave = (button: HTMLButtonElement | null) => {
-    if (button === null || initial === null || returnTo?.save === undefined || trimmed === "") return;
+    if (button === null || returnTo?.save === undefined || trimmed === "") return;
     const { save, layer, current } = returnTo;
     mountedDraft.current = draft;
     const retire = thinScreenReview(button, draft, () => {
@@ -63,21 +65,22 @@ export function ListEditorDialog({
       const list = app?.querySelector(`[data-alpha-thin-layer="${layer}"]`);
       if (submittingRef.current || !current() || !dialog?.contains(button) || !list) return Promise.resolve(undefined);
       const sameDraft = () => mountedDraft.current === draft && dialog.isConnected && dialog.contains(button);
+      const action = initial ? `Save “${initial.name}” as “${trimmed}”.` : `Create “${trimmed}”.`;
       return Promise.resolve({
-        title: "Save list",
-        detail: `Save “${initial.name}” as “${trimmed}”. Color ${listColorLabel(color)}. Icon ${listIconLabel(icon)}.`,
+        title: saveLabel,
+        detail: `${action} Color ${listColorLabel(color)}. Icon ${listIconLabel(icon)}.`,
         perform: async (approved) => {
           if (submittingRef.current) return "refused";
           submittingRef.current = true;
           setSubmitting(true);
           try {
             const result = await save(trimmed, color, icon, async () => sameDraft() && current() && await approved());
-            if (result !== "applied") return result;
+            if (result.kind !== "applied") return result.kind;
             if (!sameDraft()) return "uncertain";
             // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- the approval receipt must observe the actual returned list
             flushSync(onClose);
             const row = Array.from(list.querySelectorAll("[data-alpha-reminders-list]"))
-              .find((candidate) => candidate.getAttribute("data-alpha-reminders-list") === initial.id);
+              .find((candidate) => candidate.getAttribute("data-alpha-reminders-list") === result.record.id);
             const visibleName = layer === "reminders-items" ? list.querySelector("h1")?.textContent === trimmed
               : Array.from(row?.querySelectorAll('button[aria-label]') ?? []).some((control) => control.getAttribute("aria-label") === `Manage ${trimmed}`);
             return !dialog.isConnected && list.isConnected && visibleName ? "applied" : "uncertain";
@@ -177,7 +180,7 @@ export function ListEditorDialog({
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
             <Button type="button" variant="secondary" data-alpha-thin-control="reminders-lists" onClick={onClose}>Cancel</Button>
-            <Button type="button" ref={bindSave} data-alpha-thin-control="" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" ref={bindSave} data-alpha-thin-control="" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{saveLabel}</Button>
           </div>
         </div>
       </DialogContent>

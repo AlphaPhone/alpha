@@ -1706,7 +1706,7 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(other, offer, reviewJson));
     }
 
-    @Test public void reviewsOnlyAnExistingRemindersListSave() {
+    @Test public void reviewsExactlyOneCurrentRemindersListWrite() {
         var app = AlphaSuitePolicy.defaults().ruleForView("Reminders");
         var profile = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
         String offered = """
@@ -1725,6 +1725,10 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(profile, offer, review.replace("Save list", "Create list")));
         var disabled = ThinNotesObservation.offer(profile, offered.replace("\"outward\"", "\"outward\",\"disabled\":true"));
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(profile, disabled, review));
+        var create = ThinNotesObservation.offer(profile, offered.replace("Save list", "Create list"));
+        assertEquals(Map.of("Create list", handle), ThinNotesObservation.reviewOffer(profile, create, review.replace("Save list", "Create list")));
+        var twoActions = ThinNotesObservation.offer(profile, offered.replace("]}", ", {\"role\":\"button\",\"label\":\"Create list\",\"consequence\":\"outward\"}]}"));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(profile, twoActions, review));
     }
 
     @Test public void preservesOnlyLineFeedAndTabForEligibleThinValues() {

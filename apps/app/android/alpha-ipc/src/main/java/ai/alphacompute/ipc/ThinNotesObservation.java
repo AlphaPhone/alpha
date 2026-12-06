@@ -760,7 +760,12 @@ public final class ThinNotesObservation {
         String label = switch (profile.app().id()) {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
-            case "reminders" -> APP_ACTION.equals(profile.carrier()) && "reminders-list-draft".equals(offer.layer()) ? "Save list" : null;
+            case "reminders" -> {
+                if (!APP_ACTION.equals(profile.carrier()) || !"reminders-list-draft".equals(offer.layer())) yield null;
+                var actions = offer.controls().stream().map(Control::label)
+                    .filter(name -> "Save list".equals(name) || "Create list".equals(name)).toList();
+                yield actions.size() == 1 ? actions.get(0) : null;
+            }
             default -> null;
         };
         if (label == null) return Map.of();

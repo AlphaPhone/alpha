@@ -921,7 +921,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       return live.front && !live.searchOpen && live.selectedId === 0 && live.sync.ticket === state.sync.ticket
         && live.sync.status === state.sync.status && listMark(live) === marker && store.snapshot() === storeView;
     },
-    ...(listBeingEdited !== null && state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
+    ...(state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
       ? { save: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) =>
         runtime.runPromise(saveReviewedReminderList(listBeingEdited, name, color, icon, current)) }
       : {}),

@@ -192,6 +192,30 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   await expect.element(lists.getByRole("heading", { name: "Trip errands", exact: true })).toBeVisible();
   expect(document.querySelector('[data-alpha-thin-layer="reminders-items"]')).toBe(itemsView);
   expect(world.reminders.lists).toMatchObject([kept[0], { id: "archived", name: "Trip errands" }]);
+
+  await lists.getByRole("button", { name: "Back", exact: true }).click();
+  await openList.click();
+  const create = editor.getByRole("button", { name: "Create list", exact: true });
+  await name.fill("Review fixture errands");
+  await expect.element(create).toBeEnabled();
+  const createBridge = bridge();
+  const offerToCreate = createBridge?.read();
+  const createId = offerToCreate?.reviewOffer?.controls.find(({ label }) => label === "Create list")?.id;
+  if (!createBridge || !createId) throw new Error("The visible Create list has no review handle");
+  expect(JSON.stringify(offerToCreate)).not.toContain("Review fixture errands");
+  expect(createBridge.perform(createId)).toBe("refused");
+  expect(createBridge.prepare(createId)).toBe("pending");
+  await expect.poll(() => createBridge.reviewStatus(createId)).toMatchObject({ status: "prepared", reviewTitle: "Create list",
+    reviewDetail: expect.stringContaining('Create “Review fixture errands”.') });
+  const createReview = createBridge.reviewStatus(createId);
+  if (typeof createReview === "string") throw new Error("The exact new list review was not prepared");
+  expect(world.reminders.lists).toHaveLength(2);
+  expect(createBridge.commit(createReview.reviewNonce)).toBe("pending");
+  await expect.poll(() => createBridge.status(createReview.reviewNonce)).toBe("applied");
+  await expect.element(editor).not.toBeInTheDocument();
+  await expect.element(lists.getByRole("button", { name: "Manage Review fixture errands", exact: true })).toBeVisible();
+  expect(world.reminders.lists).toMatchObject([kept[0], { id: "archived", name: "Trip errands" }, { name: "Review fixture errands" }]);
+  expect(createBridge.commit(createReview.reviewNonce)).toBe("refused");
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

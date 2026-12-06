@@ -277,12 +277,12 @@ editor's close button while no save is underway. This dismisses the
 unsubmitted draft and returns to the same lists or list view without
 writing. A close request from an earlier editor cannot close its replacement.
 
-In that editor, Ask Alpha can offer **Save list** for the existing custom
-list. The owner's review names the original list and exactly the new name,
-color and icon. The approval applies only to the same mounted draft while
-its list and the Reminders view are current. Saving waits for the exact write
-to be confirmed before Ask Alpha closes the editor and confirms the change
-on the returned list view.
+In that editor, Ask Alpha can offer **Create list** or **Save list**. The
+owner's review names exactly the new name, color and icon, along with the
+original list during an edit. The approval applies only to the same mounted
+draft while the Reminders view is current. An edit also requires the original
+list. Ask Alpha waits for the exact write to be confirmed before closing the
+editor and confirming the change on the returned list view.
 
 ```quint
 pure def canCreateList(s: Reminders): bool = not(writing(s)) and s.lists.length() < 32
