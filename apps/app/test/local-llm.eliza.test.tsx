@@ -254,6 +254,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Step 2" },
       },
       {
+        text: "Press Compose text", view: "workflows", layer: "workflows-step-operation-options",
+        controls: [{ role: "option", label: "Supplied text" }, { role: "option", label: "Compose text" }],
+        operation: { type: "screen_press", label: "Compose text" },
+      },
+      {
         text: "Press Alternative 1", view: "maps", layer: "maps-directions",
         controls: [{ role: "toggle", label: "Alternative 1" }, { role: "toggle", label: "Alternative 2" }],
         operation: { type: "screen_press", label: "Alternative 1" },
@@ -1068,6 +1073,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "workflows", layer: "workflows-step-input-options", title: "Input from",
           options: [{ role: "option" as const, label: "Step 1" }, { role: "option" as const, label: "Step 2" }],
           reply: "Input from is open in Workflows. I can see Step 1 and Step 2." },
+        { view: "workflows", layer: "workflows-step-operation-options", title: "Step",
+          options: [{ role: "option" as const, label: "Check for text" }, { role: "option" as const, label: "Compose text" }],
+          reply: "Step is open in Workflows. I can see Check for text and Compose text." },
         { view: "workflows", layer: "workflows-clock-alarms", title: "Private Clock label", button: "Close Clock",
           reply: "In Workflows, I can see Close Clock." },
         { view: "inbox", layer: "inbox-attachment", title: "Attachment", button: "Close",

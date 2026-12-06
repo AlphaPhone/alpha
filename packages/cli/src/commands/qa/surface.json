@@ -483,6 +483,7 @@
     {"id":"workflows.description-draft","area":"workflows","kind":"field","what":"Fill the open workflow description draft and cancel back to its builder","cases":[],"journeys":["workflows.browser.test.tsx","core-screen.eliza.test.tsx"]},
     {"id":"workflows.compose-input","area":"workflows","kind":"field","what":"Choose an earlier step in the current standalone Compose text draft","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"workflows.compose-input-options","area":"workflows","kind":"button","what":"Press a visible Step option in the open standalone Input from picker","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"workflows.step-operation-options","area":"workflows","kind":"button","what":"Read the open Step picker and choose Supplied text or Compose text in an empty step draft","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"workflows.help","area":"workflows","kind":"help","what":"Explain creating a workflow","cases":["help.create-workflow","help.rename-workflow"],"journeys":[]},
     {"id":"notes.open","area":"notes","kind":"open","what":"Open Notes","cases":["notes-files.open-notes","screen.open-notes","notes-files.open-notes-after-home-folder"],"journeys":["notes.test.tsx"]},
     {"id":"notes.see","area":"notes","kind":"see","what":"What is on Notes, as the agent reads it","cases":["screen.see-notes"],"journeys":[]},
