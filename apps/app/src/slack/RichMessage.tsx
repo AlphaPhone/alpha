@@ -18,14 +18,18 @@ const URL_IN_TEXT = /https?:\/\/[^\s<>|]+/giu;
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/iu;
 
 function trimLinkPunctuation(raw: string): string {
-  let clean = raw.replace(/[.,!?;:]+$/u, "");
-  while (clean.endsWith(")")) {
-    const opens = (clean.match(/\(/gu) ?? []).length;
-    const closes = (clean.match(/\)/gu) ?? []).length;
-    if (closes <= opens) break;
-    clean = clean.slice(0, -1);
+  const stripped = raw.replace(/[.,!?;:]+$/u, "");
+  let depth = 0;
+  let end = stripped.length;
+  for (let i = 0; i < stripped.length; i += 1) {
+    if (stripped[i] === "(") depth += 1;
+    else if (stripped[i] === ")") depth -= 1;
   }
-  return clean;
+  while (depth < 0 && end > 0 && stripped[end - 1] === ")") {
+    end -= 1;
+    depth += 1;
+  }
+  return stripped.slice(0, end);
 }
 
 function keyedItems<T>(items: readonly T[], baseKey: (item: T) => string): readonly { readonly key: string; readonly item: T }[] {
@@ -60,24 +64,29 @@ function renderLinkedText(text: string): readonly LinkedPiece[] {
 }
 
 function InlineMention({ mention }: { mention: MessageMention }) {
-  const inner = (
-    <>
-      {mention.picture ? <Avatar size="xs" name={mention.name} src={mention.picture.src} aria-hidden /> : null}
-      <span>@{mention.name}</span>
-    </>
-  );
-  const pill = cn(
+  const className = cn(
     "inline-flex max-w-full items-center gap-1 rounded-full bg-primary/10 py-px pr-1.5 align-baseline font-medium text-primary",
-    mention.picture ? "pl-0.5" : "pl-1.5",
+    mention.picture === undefined ? "pl-1.5" : "pl-0.5",
   );
-  if (!mention.onOpen) return <span className={pill}>{inner}</span>;
+  const avatar = mention.picture === undefined ? null : (
+    <Avatar size="xs" name={mention.name} src={mention.picture.src} aria-hidden />
+  );
+  if (mention.onOpen === undefined) {
+    return (
+      <span className={className}>
+        {avatar}
+        <span>@{mention.name}</span>
+      </span>
+    );
+  }
   return (
     <button
       type="button"
       onClick={mention.onOpen}
-      className={cn(focusRing, pill, "transition-colors duration-fast ease-standard hover:bg-primary/20")}
+      className={cn(focusRing, className, "transition-colors duration-fast ease-standard hover:bg-primary/20")}
     >
-      {inner}
+      {avatar}
+      <span>@{mention.name}</span>
     </button>
   );
 }
