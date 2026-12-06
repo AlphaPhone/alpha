@@ -286,7 +286,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await close();
 });
 
-// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"
+// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"
 it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -319,8 +319,9 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
     expect(offer).toMatchObject({ layer, controls: [
       { id: expect.any(String), role: "button", label: "Back to notes" },
       { id: expect.any(String), role: "button", label: "More" },
+      ...(layer === "notes-voice-note" ? [{ id: expect.any(String), role: "button", label: "Play recording" }] : []),
     ] });
-    expect(JSON.stringify(offer)).not.toMatch(/on-device agents|Design sync|https:|play recording|transcript/i);
+    expect(JSON.stringify(offer)).not.toMatch(/on-device agents|Design sync|https:|transcript/i);
     return offer?.controls[0]?.id ?? "";
   };
   const detailActions = async () => {
@@ -376,10 +377,30 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   const play = voiceDetail.getByRole("button", { name: "Play recording", exact: true });
   await expect.element(play).toBeEnabled();
   const beforePlaying = offeredBack("notes-voice-note");
-  await play.click();
+  const playHandle = () => read()?.offer?.controls.find(({ label }) => label === "Play recording")?.id ?? "";
   const stop = voiceDetail.getByRole("button", { name: "Stop recording playback", exact: true });
-  await expect.element(stop).toBeVisible();
-  await expect.poll(() => world.notes.playing?.noteId).toBe(noteId);
+  const start = async (late?: () => void) => {
+    const release = Promise.withResolvers<void>();
+    world.notes.playGate = release.promise;
+    const playId = playHandle();
+    expect(playId).not.toBe("");
+    try {
+      expect(host.alphaThinScreen?.perform(playId)).toBe("pending");
+      await expect.element(stop).toBeVisible();
+      await expect.poll(() => world.notes.preparingPlayback).toBe(true);
+      expect(world.notes.playing).toBeUndefined();
+      late?.();
+      expect(host.alphaThinScreen?.status(playId)).toBe("pending");
+    } finally {
+      delete world.notes.playGate;
+      release.resolve();
+    }
+    await expect.poll(() => world.notes.playing).toEqual({ audioId, noteId, offsetMs: 0 });
+    await expect.poll(() => host.alphaThinScreen?.status(playId)).toBe("applied");
+  };
+  await start();
+  const late = world.notes.tellPlaybackStarted;
+  expect(late).toBeDefined();
   expect(host.alphaThinScreen?.perform(beforePlaying)).toBe("refused");
   const stopOffer = () => read()?.offer;
   expect(stopOffer()).toMatchObject({ layer: "notes-voice-playback", controls: [
@@ -391,9 +412,8 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   const earlierClip = stopHandle();
   world.notes.endPlaying?.();
   await expect.element(play).toBeEnabled();
-  await play.click();
+  await start(late);
   await expect.element(stop).toBeEnabled();
-  await expect.poll(() => world.notes.playing?.noteId).toBe(noteId);
   expect(stop.element()).toBe(player);
   expect(host.alphaThinScreen?.perform(earlierClip)).toBe("refused");
   expect(world.notes.playing?.noteId).toBe(noteId);
@@ -425,6 +445,13 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   expect(play.element()).toBe(player);
   await expect.poll(() => world.notes.playing).toBeUndefined();
   offeredBack("notes-voice-note");
+  const previousVisitPlay = playHandle();
+  await pressNamed("Back to notes");
+  await expect.element(voiceDetail).not.toBeInTheDocument();
+  await voice.click();
+  await expect.element(play).toBeEnabled();
+  expect(host.alphaThinScreen?.perform(previousVisitPlay)).toBe("refused");
+  expect(world.notes.playing).toBeUndefined();
   await pressNamed("Back to notes");
   await expect.element(voiceDetail).not.toBeInTheDocument();
   expect(voice.element()).toBe(voiceRow);

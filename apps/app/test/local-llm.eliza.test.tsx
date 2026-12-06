@@ -566,6 +566,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Back to notes" },
       },
       {
+        text: "Press Play recording", view: "notes", layer: "notes-voice-note",
+        controls: [{ role: "button", label: "Back to notes" }, { role: "button", label: "More" }, { role: "button", label: "Play recording" }],
+        operation: { type: "screen_press", label: "Play recording" },
+      },
+      {
         text: "Press More", view: "notes", layer: "notes-editor",
         controls: [
           { role: "button", label: "Back to notes", consequence: "destructive" },

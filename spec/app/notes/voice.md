@@ -391,6 +391,9 @@ screen offers playback controls when the note has retained audio the phone
 or browser can play. Before making a browser clip audible, the browser
 matches its saved recording and note IDs against the current selection.
 Leaving the page stops playback and retires the clip URL.
+In standalone Notes, Ask Alpha can press Play recording for the current saved
+voice note. It confirms the same playback request only after the player
+starts and the same note displays Stop recording playback.
 
 ```quint
 pure def canPlay(v: VoiceNote, from: int, by: Actor): bool =

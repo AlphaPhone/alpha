@@ -218,7 +218,8 @@ public final class ThinNotesObservation {
             boolean notesShare = "notes-share".equals(layer);
             boolean notesVoicePlayback = "notes-voice-playback".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
-            boolean notesDetail = "notes-linked-note".equals(layer) || "notes-voice-note".equals(layer);
+            boolean notesVoice = "notes-voice-note".equals(layer);
+            boolean notesDetail = "notes-linked-note".equals(layer) || notesVoice;
             String notesBack = switch (layer) {
                 case "notes-previous-list" -> "Return to Notes";
                 case "notes-previous-note" -> "Back to previous notes";
@@ -227,7 +228,7 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare || notesVoicePlayback)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions ? 4 : notesChecklist ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+                    || controls.length() > (notesOptions ? 4 : notesChecklist || notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
             if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
                 || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
@@ -505,6 +506,7 @@ public final class ThinNotesObservation {
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 boolean notesDone = finishesNotesEditor(profile, layer, role, label);
+                boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
@@ -520,7 +522,8 @@ public final class ThinNotesObservation {
                         && (!notesDone || id == null || disabled || !"destructive".equals(consequence)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
-                    || (notesBack != null && !notesMore && (id == null || !"button".equals(role) || !notesBack.equals(label)
+                    || (VIEW.equals(profile.app().id()) && "Play recording".equals(label) && !notesPlay)
+                    || (notesBack != null && !notesMore && !notesPlay && (id == null || !"button".equals(role) || !notesBack.equals(label)
                         || (notesDetail && (disabled || consequence != null))))
                     || (VIEW.equals(profile.app().id()) && "More".equals(label) && !notesMore)
                     || (VIEW.equals(profile.app().id()) && "Clear filter".equals(label)
@@ -681,6 +684,11 @@ public final class ThinNotesObservation {
             && ("notes-editor".equals(layer) || "notes-checklist-draft".equals(layer)) && "button".equals(role) && "Done".equals(label);
     }
 
+    public static boolean startsNotesRecording(Profile profile, String layer, String role, String label) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
+            && "notes-voice-note".equals(layer) && "button".equals(role) && "Play recording".equals(label);
+    }
+
     public static boolean stopsNotesRecording(Profile profile, String layer, String role, String label) {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
             && "notes-voice-playback".equals(layer) && "button".equals(role) && "Stop recording playback".equals(label);
@@ -767,6 +775,7 @@ public final class ThinNotesObservation {
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null) return false;
         if ("messages-conversation".equals(layer) && messageDraftField(profile, layer, role, label)) return true;
+        if (startsNotesRecording(profile, layer, role, label)) return true;
         if (phoneVoicemailPlayback(profile, layer)) return "button".equals(role) && "Play".equals(label);
         if ("telegram".equals(profile.app().id())) {
             return APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (telegramChatTools(layer, label)

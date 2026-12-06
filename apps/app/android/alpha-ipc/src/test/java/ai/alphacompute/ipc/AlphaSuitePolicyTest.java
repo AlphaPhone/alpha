@@ -1931,7 +1931,7 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void admitsOnlyStopOfSignedNotesVoicePlayback() {
+    @Test public void admitsExactSignedNotesVoicePlaybackControls() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
@@ -1964,6 +1964,33 @@ public final class AlphaSuitePolicyTest {
             "\"label\":\"Stop recording playback\",\"disabled\":true")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("\"label\":\"Stop recording playback\"",
             "\"label\":\"Stop recording playback\",\"value\":\"Private notes\"")));
+
+        String playButton = entry.replace("Stop recording playback", "Play recording");
+        String detail = shape.replace("notes-voice-playback", "notes-voice-note");
+        String ready = detail.formatted(playButton);
+        var play = ThinNotesObservation.offer(notes, ready);
+        assertNotNull(play);
+        assertEquals("Voice note", play.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Play recording", null, false)), play.controls());
+        String fullDetail = detail.formatted("""
+            {"role":"button","label":"Back to notes","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+            {"role":"button","label":"More","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},%s
+            """.formatted(playButton));
+        var complete = ThinNotesObservation.offer(notes, fullDetail);
+        assertNotNull(complete);
+        assertEquals(3, complete.controls().size());
+        assertNotNull(ThinNotesObservation.offer(notes, fullDetail.replace("," + playButton, "")));
+        assertTrue(ThinNotesObservation.needsActionFocus(notes, "notes-voice-note", "button", "Play recording"));
+        assertFalse(ThinNotesObservation.needsActionFocus(notes, "notes-voice-playback", "button", "Stop recording playback"));
+        assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, "notes-voice-note", "button", "Play recording"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, ready));
+        assertNull(ThinNotesObservation.offer(photos, ready.replace("\"view\":\"notes\"", "\"view\":\"photos\"")));
+        assertNull(ThinNotesObservation.offer(notes, ready.replace("notes-voice-note", "notes-linked-note")));
+        assertNull(ThinNotesObservation.offer(notes, ready.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(notes, ready.replace(",\"id\":\"" + id + "\"", "")));
+        for (String extra : List.of("\"disabled\":true", "\"value\":\"Private recording\"", "\"consequence\":\"outward\"")) {
+            assertNull(ThinNotesObservation.offer(notes, ready.replace("\"label\":\"Play recording\"", "\"label\":\"Play recording\"," + extra)));
+        }
     }
 
     @Test public void admitsOnlyThePendingFieldAndMoreOfASignedNotesChecklist() {

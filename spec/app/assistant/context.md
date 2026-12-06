@@ -573,9 +573,10 @@ An owner-opened link note or idle voice note can offer More and Back to notes.
 More reports the fixed Note actions title while its choices stay with the
 owner. Back returns to the same loaded list. Neither action opens a link
 or uses playback.
-When the owner plays a saved voice note, Ask Alpha can see its fixed Voice
-note title and press Stop recording playback. The phone confirms the stop
-and displays Play recording for the same note before the receipt succeeds.
+Ask Alpha can see the fixed Voice note title and press Play recording or
+Stop recording playback for the current saved voice note. The receipt waits
+for the phone to confirm that the same recording has started or stopped and
+then for the note to display the corresponding Stop or Play control.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.

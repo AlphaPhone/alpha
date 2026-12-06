@@ -262,6 +262,7 @@ public final class ThinNotesPlugin extends Plugin {
 
     @PluginMethod public void play(PluginCall call) {
         long generation = playRequests.capture();
+        String requestId = call.getString("requestId");
         onDisk(call, () -> {
             String id = RecordingStore.id(call.getString("audioId"));
             RecordingStore store = recordings();
@@ -293,6 +294,9 @@ public final class ThinNotesPlugin extends Plugin {
                             int from = Math.max(0, call.getInt("offsetMs", 0));
                             if (from > 0) ready.seekTo(Math.min(ready.getDuration(), from));
                             ready.start();
+                            if (NotePlaybackGate.validRequestId(requestId) && playRequests.current(generation) && ready.isPlaying()) {
+                                notifyListeners("playbackStarted", new JSObject().put("requestId", requestId));
+                            }
                         } catch (RuntimeException unavailable) {
                             endedPlayback(false);
                         }
