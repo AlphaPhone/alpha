@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -16,14 +18,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class AssistantActivity : ComponentActivity() {
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaAssistantDatabase
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var store: AssistantStore
+    private var isActivityResumed by mutableStateOf(false)
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -36,6 +43,7 @@ class AssistantActivity : ComponentActivity() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "assistant")
         database = AlphaAssistantDatabase(applicationContext)
         voiceBridge = AndroidSpeechVoiceBridge(applicationContext)
         store = AssistantStore(
@@ -49,6 +57,13 @@ class AssistantActivity : ComponentActivity() {
             AlphaAppTheme {
                 val uiState by store.uiState.collectAsState()
                 val connectionState by transport.connectionState.collectAsState()
+                val contextSnapshot = remember(uiState) { AssistantContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
 
                 LaunchedEffect(connectionState.mode) {
                     if (connectionState.mode == TransportMode.BINDER_LIVE) {
@@ -89,15 +104,29 @@ class AssistantActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        contextPublisher.connect()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
     }
 
     override fun onStop() {
         store.closeVoiceSheet()
+        contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
+        contextPublisher.close()
         store.release()
         database.close()
         super.onDestroy()
@@ -119,6 +148,10 @@ class AssistantActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            AssistantAgentOpenHandler.apply(store, verified)
+            return
+        }
         val draft = AssistantShareIntentParser.extractDraft(
             action = intent.action,
             mimeType = intent.type,

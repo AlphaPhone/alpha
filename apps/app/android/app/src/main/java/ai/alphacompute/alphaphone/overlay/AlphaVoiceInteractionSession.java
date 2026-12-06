@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
@@ -400,18 +401,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         Uri uri = Uri.parse(rawUri);
         if (!AlphaIpcContract.SCHEME_ALPHA.equals(uri.getScheme())) return false;
         String appId = uri.getHost();
-        AlphaSuitePolicy.AppRule rule = suitePolicy.ruleForId(appId);
-        if (rule == null) return false;
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(suitePolicy, appId);
+        if (candidates.isEmpty()) return false;
         if (payloadJson != null && payloadJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
             return false;
         }
-        Intent intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, uri)
-            .setPackage(rule.applicationId())
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra(AlphaIpcContract.EXTRA_NONCE, UUID.randomUUID().toString());
+        IAlphaActionCallback.Stub callback = null;
         if (claimId != null && !claimId.isEmpty()) {
-            intent.putExtra(AlphaIpcContract.EXTRA_CLAIM_ID, claimId);
-            IAlphaActionCallback.Stub callback = new IAlphaActionCallback.Stub() {
+            callback = new IAlphaActionCallback.Stub() {
                 @Override public void onResult(String id, boolean switched, String resultJson, String errorCode) {
                     JSONObject receipt = new JSONObject();
                     try {
@@ -426,23 +423,39 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                     webViewPool.emitActionResult(receipt);
                 }
             };
-            Bundle callbackExtras = new Bundle();
-            callbackExtras.putBinder(AlphaIpcContract.EXTRA_CALLBACK, callback.asBinder());
-            intent.putExtras(callbackExtras);
         }
-        if (payloadJson != null && !payloadJson.isEmpty()) {
-            intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, payloadJson);
-        }
-        try {
-            Bundle options = null;
-            if (Build.VERSION.SDK_INT >= 34) {
-                options = ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
+        Context ctx = getContext();
+        android.content.pm.PackageManager packages = ctx.getPackageManager();
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!AlphaIpcContract.hasCoreSignature(ctx, pkg)) continue;
+            Intent intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, uri)
+                .setPackage(pkg)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(AlphaIpcContract.EXTRA_NONCE, UUID.randomUUID().toString());
+            if (callback != null) {
+                intent.putExtra(AlphaIpcContract.EXTRA_CLAIM_ID, claimId);
+                Bundle callbackExtras = new Bundle();
+                callbackExtras.putBinder(AlphaIpcContract.EXTRA_CALLBACK, callback.asBinder());
+                intent.putExtras(callbackExtras);
             }
-            getContext().startActivity(intent, options);
-            return true;
-        } catch (RuntimeException unavailable) {
-            return false;
+            if (payloadJson != null && !payloadJson.isEmpty()) {
+                intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, payloadJson);
+            }
+            if (candidates.size() > 1 && packages != null && packages.resolveActivity(intent, 0) == null) {
+                continue;
+            }
+            try {
+                Bundle options = null;
+                if (Build.VERSION.SDK_INT >= 34) {
+                    options = ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
+                }
+                ctx.startActivity(intent, options);
+                return true;
+            } catch (RuntimeException unavailable) {
+            }
         }
+        return false;
     }
 
     private void configureOverlayWindow() {

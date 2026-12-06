@@ -85,7 +85,7 @@ public final class AlphaContextRegistryService extends Service {
                 throw new IllegalArgumentException("Context view is required");
             }
             AlphaSuitePolicy.AppRule rule = policy.ruleForPackage(callingPkg);
-            if (rule != null && rule.view() != null && !rule.view().equals(view)) {
+            if (rule != null && !isViewAuthorizedForRule(rule, view)) {
                 throw new SecurityException("Package " + callingPkg + " cannot publish context for view " + view);
             }
             String bounded = snapshotJson == null ? "{}" : snapshotJson;
@@ -168,6 +168,20 @@ public final class AlphaContextRegistryService extends Service {
             }
         }
     };
+
+    /** Validates that a suite package may only publish foreground context for its own authorized view. */
+    public static boolean isViewAuthorizedForRule(AlphaSuitePolicy.AppRule rule, String view) {
+        if (rule == null || view == null || view.isBlank()) return false;
+        if (rule.view() != null) {
+            return rule.view().equals(view);
+        }
+        String id = rule.id();
+        if (id != null && id.startsWith("native_")) {
+            String nativeView = id.substring("native_".length());
+            return nativeView.equalsIgnoreCase(view) || id.equalsIgnoreCase(view);
+        }
+        return true;
+    }
 
     /** In-process accessor for AlphaCore's {@code AlphaVoiceInteractionSession} to read unexpired active app context. */
     public static String currentActiveContextJson() {

@@ -1,10 +1,14 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -227,5 +231,54 @@ class PhoneLogicTest {
         val voicemailLog = store.uiState.value.recents.first { it.id == "log-2" }
         assertNotNull(voicemailLog.agentInsight)
         assertTrue(voicemailLog.agentInsight!!.isVoicemailSummary)
+    }
+
+    @Test
+    fun contextBuilderMarksActiveCallSensitiveWithoutNumberAndAgentOpenNeverAutoDials() {
+        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
+        store.startCall("4155550142")
+        val callSnapshot = PhoneContextBuilder.fromState(store.uiState.value)
+        val callWire = callSnapshot.toBoundedSnapshotJson()
+        assertEquals("phone", callSnapshot.view)
+        assertEquals("active_call", callSnapshot.screen)
+        assertTrue(callSnapshot.sensitive)
+        assertEquals("Maya Lin", callSnapshot.summary)
+        assertFalse(callWire.contains("4155550142"))
+        store.endCall()
+
+        store.startCall("4155559999")
+        val unsavedCallSnapshot = PhoneContextBuilder.fromState(store.uiState.value)
+        val unsavedCallWire = unsavedCallSnapshot.toBoundedSnapshotJson()
+        assertEquals("Active call", unsavedCallSnapshot.summary)
+        assertTrue(unsavedCallSnapshot.sensitive)
+        assertFalse(unsavedCallWire.contains("9999"))
+        store.endCall()
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val dialOpen = VerifiedAgentOpen(
+            uri = "alpha://phone/dial?number=4155550188",
+            claimId = "p-1",
+            ticket = 1,
+            nonce = "np-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(PhoneAgentOpenHandler.apply(store, dialOpen))
+        assertEquals(PhoneTab.KEYPAD, store.uiState.value.selectedTab)
+        assertEquals("4155550188", store.uiState.value.dialInput)
+        assertNull(store.uiState.value.activeCall)
+        assertEquals(true to null, replies.last())
+
+        val contactsTab = VerifiedAgentOpen(
+            uri = "alpha://native_phone/contacts?search=Maya",
+            claimId = "p-2",
+            ticket = 2,
+            nonce = "np-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(PhoneAgentOpenHandler.apply(store, contactsTab))
+        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+        assertEquals("Maya", store.uiState.value.searchQuery)
     }
 }
