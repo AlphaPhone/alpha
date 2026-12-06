@@ -87,6 +87,11 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "com.google.android.permissioncontroller",
   "com.android.packageinstaller",
   "com.google.android.packageinstaller",
+  "com.android.credentialmanager",
+  "com.android.vpndialogs",
+  "com.android.certinstaller",
+  "com.android.keychain",
+  "com.android.managedprovisioning",
   "com.android.systemui",
   "com.android.settings",
   "com.google.android.apps.walletnfcrel",
@@ -95,8 +100,17 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "com.onepassword.android",
   "com.agilebits.onepassword",
   "keepass2android.keepass2android",
+  "org.keepassxc.android",
+  "com.kunzisoft.keepass.free",
+  "com.kunzisoft.keepass.libre",
+  "com.lastpass.lpandroid",
+  "com.dashlane",
+  "com.nordpass.android.app.password.manager",
   "com.google.android.apps.authenticator2",
   "com.authy.authy",
+  "com.azure.authenticator",
+  "com.yubico.yubioath",
+  "com.beemdevelopment.aegis",
   "ai.alphacompute.alphaphone",
   "ai.alphacompute.calendar",
   "ai.alphacompute.workflows",
@@ -343,9 +357,9 @@ export function isBlockedTarget(packageName: string, activityName?: string): boo
   if (pkg === "" || BLOCKED_PACKAGES.has(pkg)) return true;
   const restrictedActivities = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
   if (restrictedActivities === undefined) return false;
-  const activity = (activityName ?? "").trim();
+  const activity = (activityName ?? "").trim().toLowerCase();
   if (activity === "") return false;
-  return restrictedActivities.some((marker) => activity.includes(marker));
+  return restrictedActivities.some((marker) => activity.includes(marker.toLowerCase()));
 }
 
 /** Whether `op` requires a live matching foreground snapshot before dispatch. */
