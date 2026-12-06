@@ -43,6 +43,10 @@ public final class AlphaLocalModelManager {
     public static final String MODELS_DIR_NAME = "local-models";
     /** Rejection code returned when a large model download is attempted on a metered cellular link without opt-in. */
     public static final String ERROR_METERED_NETWORK = "METERED_NETWORK_REQUIRED";
+    public static final long CONSTRAINED_RAM_CEILING_MB = 9_216L;
+    public static final long UI_HIDDEN_HEADROOM_FLOOR_MB = 2_560L;
+    public static final long RUNNING_MODERATE_HEADROOM_FLOOR_MB = 2_048L;
+    private static final int TRIM_LEVEL_RUNNING_MODERATE = 5;
     private static final int TRIM_LEVEL_RUNNING_LOW = 10;
     private static final int TRIM_LEVEL_RUNNING_CRITICAL = 15;
 
@@ -74,12 +78,16 @@ public final class AlphaLocalModelManager {
         void onProgress(DownloadProgress progress);
     }
 
-    /** Supplies total device RAM and free storage in MiB. */
+    /** Supplies total device RAM, live memory pressure, and free storage in MiB. */
     public interface DeviceMetricsProvider {
         /** Total usable RAM in MiB. */
         long totalRamMb();
         /** Available storage in MiB on the model storage filesystem. */
         long freeDiskMb();
+        /** Currently available RAM in MiB from ActivityManager, or -1 when unknown. */
+        default long availableRamMb() { return -1L; }
+        /** True when Android reports the device is currently in a low-memory state. */
+        default boolean isLowMemory() { return false; }
     }
 
     /** HTTP transfer abstraction supporting {@code Range} headers for resumable downloads. */
@@ -131,6 +139,8 @@ public final class AlphaLocalModelManager {
     private final Object stateLock = new Object();
 
     private volatile Runnable memoryReleaseHook;
+    private volatile String lastEvictionReason;
+    private volatile long lastEvictionAtMs;
     private String mode = "cloud";
     private String activeModelId = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
     private String activeStatus = "idle";
@@ -640,25 +650,81 @@ public final class AlphaLocalModelManager {
             .put("activeModelId", activeModelId());
     }
 
+    /** Returns the reason string for the most recent memory-pressure or workload eviction, or null. */
+    public String lastEvictionReason() {
+        return lastEvictionReason;
+    }
+
+    /** Returns the epoch millisecond timestamp of the most recent eviction, or 0 if none occurred. */
+    public long lastEvictionAtMs() {
+        return lastEvictionAtMs;
+    }
+
+    /**
+     * Proactively evicts resident local model weights prior to launching a heavy external workload
+     * such as the AVF Debian Linux Terminal on an 8 GB device.
+     */
+    public boolean evictForWorkload(String reason) {
+        String normalized = (reason == null || reason.isBlank()) ? "external_workload" : reason.trim();
+        evictWeights(normalized);
+        return true;
+    }
+
     /** Handles Android {@code onTrimMemory(int)} callbacks by releasing native model weights under pressure. */
     public boolean onTrimMemory(int level) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-            || level == TRIM_LEVEL_RUNNING_CRITICAL
-            || level == TRIM_LEVEL_RUNNING_LOW) {
-            triggerMemoryRelease();
-            synchronized (stateLock) {
-                if ("ready".equals(activeStatus)) {
-                    activeStatus = "idle";
-                }
-            }
+        String reason = evictionReasonForTrim(level);
+        if (reason != null) {
+            evictWeights(reason);
             return true;
         }
         return false;
     }
 
+    private String evictionReasonForTrim(int level) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            return "trim_background";
+        }
+        if (level == TRIM_LEVEL_RUNNING_CRITICAL) {
+            return "trim_running_critical";
+        }
+        if (level == TRIM_LEVEL_RUNNING_LOW) {
+            return "trim_running_low";
+        }
+        long totalRamMb = metricsProvider.totalRamMb();
+        long availableRamMb = metricsProvider.availableRamMb();
+        boolean lowMemory = metricsProvider.isLowMemory();
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            if (totalRamMb > 0L && totalRamMb <= CONSTRAINED_RAM_CEILING_MB) {
+                return "trim_ui_hidden_constrained_ram";
+            }
+            if (lowMemory || (availableRamMb >= 0L && availableRamMb < UI_HIDDEN_HEADROOM_FLOOR_MB)) {
+                return "trim_ui_hidden_low_headroom";
+            }
+            return null;
+        }
+        if (level == TRIM_LEVEL_RUNNING_MODERATE
+            && (lowMemory || (availableRamMb >= 0L && availableRamMb < RUNNING_MODERATE_HEADROOM_FLOOR_MB))) {
+            return "trim_running_moderate_low_ram";
+        }
+        return null;
+    }
+
+    private void evictWeights(String reason) {
+        triggerMemoryRelease();
+        lastEvictionReason = reason;
+        lastEvictionAtMs = System.currentTimeMillis();
+        synchronized (stateLock) {
+            if ("ready".equals(activeStatus)) {
+                activeStatus = "idle";
+            }
+        }
+    }
+
     /** Builds a full status JSON payload for Settings and the resident agent. */
     public JSONObject statusJson(boolean engineAvailable, String socketPath) throws JSONException {
         long totalRamMb = metricsProvider.totalRamMb();
+        long availableRamMb = metricsProvider.availableRamMb();
+        boolean lowMemory = metricsProvider.isLowMemory();
         long freeDiskMb = metricsProvider.freeDiskMb();
         JSONArray models = new JSONArray();
         String currentActiveId = activeModelId();
@@ -692,7 +758,7 @@ public final class AlphaLocalModelManager {
             }
             models.put(item);
         }
-        return new JSONObject()
+        JSONObject out = new JSONObject()
             .put("mode", mode())
             .put("activeModelId", currentActiveId)
             .put("activeStatus", currentActiveStatus)
@@ -700,10 +766,19 @@ public final class AlphaLocalModelManager {
             .put("socketPath", socketPath == null ? JSONObject.NULL : socketPath)
             .put("metered", isNetworkMetered())
             .put("deviceRamMb", totalRamMb)
+            .put("availableRamMb", availableRamMb)
+            .put("lowMemory", lowMemory)
+            .put("constrainedRamDevice", totalRamMb > 0L && totalRamMb <= CONSTRAINED_RAM_CEILING_MB)
             .put("freeDiskMb", freeDiskMb)
             .put("ramTier", AlphaLocalLlmCatalog.ramTier(totalRamMb))
             .put("modelsRoot", modelsRoot.getAbsolutePath())
             .put("models", models);
+        String evictionReason = lastEvictionReason;
+        if (evictionReason != null) {
+            out.put("lastEvictionReason", evictionReason)
+                .put("lastEvictionAtMs", lastEvictionAtMs);
+        }
+        return out;
     }
 
     /** Computes lowercase hexadecimal SHA-256 of {@code file}. */
@@ -824,12 +899,29 @@ public final class AlphaLocalModelManager {
 
     private static DeviceMetricsProvider androidMetricsProvider(Context context, File root) {
         return new DeviceMetricsProvider() {
-            @Override public long totalRamMb() {
+            private ActivityManager.MemoryInfo readMemoryInfo() {
                 ActivityManager manager = context.getSystemService(ActivityManager.class);
-                if (manager == null) return 8192L;
+                if (manager == null) return null;
                 ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
                 manager.getMemoryInfo(info);
+                return info;
+            }
+
+            @Override public long totalRamMb() {
+                ActivityManager.MemoryInfo info = readMemoryInfo();
+                if (info == null) return 8192L;
                 return info.totalMem > 0L ? info.totalMem / (1024L * 1024L) : 8192L;
+            }
+
+            @Override public long availableRamMb() {
+                ActivityManager.MemoryInfo info = readMemoryInfo();
+                if (info == null || info.availMem < 0L) return -1L;
+                return info.availMem / (1024L * 1024L);
+            }
+
+            @Override public boolean isLowMemory() {
+                ActivityManager.MemoryInfo info = readMemoryInfo();
+                return info != null && info.lowMemory;
             }
 
             @Override public long freeDiskMb() {
