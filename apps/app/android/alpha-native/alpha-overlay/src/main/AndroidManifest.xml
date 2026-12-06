@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />
+
     <!-- Guarded at runtime before initializing SpeechRecognizer; graceful fallback if ungranted -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Android 11+ package visibility for resident Alpha agent broker and system speech recognition -->
     <queries>
+        <package android:name="ai.alphacompute.alphaphone" />
         <intent>
             <action android:name="ai.alphacompute.ipc.ACTION_AGENT_BROKER" />
         </intent>
@@ -38,6 +41,53 @@
             </intent-filter>
 
             <intent-filter>
+                <action android:name="ai.alphacompute.os.overlay.ASK_ALPHA" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <activity-alias
+            android:name=".AlphaAssistEntryAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".AlphaAssistSheetActivity">
+            <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
@@ -46,7 +96,7 @@
                 <action android:name="ai.alphacompute.alphaphone.TEXT_ASK" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <!-- Pure native Android 16 Phone Use Live HUD, Human Takeover & Notification Digest Overlay -->
         <activity

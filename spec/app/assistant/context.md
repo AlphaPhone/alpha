@@ -265,15 +265,30 @@ pure def lawAPeerThatDoesNotTakeTheScreenGetsNoDay(observed: bool, onCalendar: b
   not(sendsDay(observed, onCalendar, { takes: false, declaresLocation: true, declaresPage: true }))
 ```
 
-### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in
+### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects
 
 So Ask Alpha answers "How much battery do I have left?" or "What account am
 I signed in with?" from what the phone read, and never from a guess. As a
-turn is sent the phone reads its battery level and whether it is charging,
-its media, ring and alarm volumes as percentages of each stream, the
-appearance and text size Alpha holds, and whether an Alpha account is signed
-in, with that account's email address or, where it has none, its phone
-number. Each part goes only where the phone could read it: Android is given
+turn is sent the phone reads its battery level, whether it is charging and
+whether it is plugged in (a phone holding a full charge, or one that paused
+charging to spare the battery, is plugged in without charging), its media,
+ring and alarm volumes as percentages of each stream, the appearance and
+text size Alpha holds, whether an Alpha account is signed in, with that
+account's email address or, where it has none, its phone number, and
+Alpha's installed version name and build with what its last update check
+found ([Updates](../update/index.md), "Each turn tells the agent the
+installed build and what the last check found: an update that installs
+here, nothing newer, a newer build signed with another key, a check that
+failed, or an install under way"), so "What version am I on?" and "How do I
+install it?" are answered from what Alpha holds. It also says whether the
+phone collects other apps' notifications for Alpha, as the policy chosen in
+Settings ([Collection](../notices/collection.md), "Story: Manage collection
+in Settings") stands: off, paused, on without Android's notification access,
+or on with no app chosen; and while it collects, how many notifications each
+app has out as the phone lists them, never a title or text, beside how many
+of Alpha's own notices are out. So "What notifications do I have?" is
+answered from it, and with collecting off the answer says so and that it is
+turned on in Settings → General → Notifications, never a guess. Each part goes only where the phone could read it: Android is given
 a moment to answer, and a part it did not answer in time is left out, never
 filled in. It goes beside the observation as `phoneStatus` when the peer
 takes the screen, and never from a sensitive screen. The account's contact goes to the
@@ -491,8 +506,8 @@ description of what the view in front draws as the turn is sent, beside the
 observation and bound to its view and revision
 (eliza's turn context, `spec/agent/conversation/turnContext.md` there, has
 its form and bounds); an agent that does not take the screen gets no
-description. Alpha reads it from the view's own accessibility tree, with no code
-of the view's own: each control a person could press or fill, by its role
+description. On a renderer page, Alpha reads it from the view's own accessibility
+tree: each control a person could press or fill, by its role
 (button, field, toggle, tab, link or option) and its accessible name (its
 `aria-label`, the element that labels it, its `<label>`, its placeholder or
 its own text), with what a field holds, whether a toggle is on, which tab or
@@ -511,7 +526,24 @@ press or fill can therefore name one control.
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
-native surface. A password, one-time-code or payment-card field is
+native surface that provides no app-owned screen description. On the native
+Notes list, the elected Alpha assistant and Notes verify each other's app
+identity and signer. Notes offers the search and layout controls by their
+visible names, without any search value, note content or editor controls. The
+offering is bound to the current activity and displayed list. Leaving the
+screen, changing the displayed list or acting once retires it. The packaged
+WebView Notes app can report the visible list heading and its public header
+buttons through the same elected Assistant gesture. It sends those labels
+as text and offers no device actions. Its note titles, contents, editor,
+and privately entered values stay on the phone.
+In AlphaCore's floating Ask Alpha sheet, a request started by the Android
+Assistant gesture can carry the same Notes list description while See
+screen is on and the sheet and foreground activity stay current. Core
+reads the offer when the owner sends and gives the resident the same
+view and revision in both the observation and the description. Closing
+the sheet or turning See screen off ends that permission. The launcher
+Assistant carries out named Notes controls through its usual review flow.
+A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
 review and approval card, and every dialog in which the owner reviews what
@@ -522,18 +554,52 @@ own consent or operation: the body of an email, the bubbles of a
 conversation and the previews of conversations and emails, the call log,
 voicemail and the keypad, and every Call and Send control of a call, text,
 email or chat, so a call or a message goes only through its own reviewed
-operation; a code the owner types for an account is marked secret. While a
+operation; a code the owner types for an account is marked secret. A
+question a view asks the owner before something of theirs is done, opened
+by the owner's tap or by a press the owner asked for, is not withheld:
+Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
+email?”, a draft's “Save to Gmail Drafts?”; the deletion of a list, a
+note, a recording, a message, an event, an album, a model, photos for good,
+or files into or out of the Trash (“Move … to the Trash?”, “Delete
+permanently?”, “Empty Trash?”); Files' “Name conflict”; discarding a
+calendar draft; clearing completed reminders, the problem log, browsing data
+or history; removing or pausing an automation or a digest; and restarting
+Alpha, recovering device settings, signing out of Alpha Cloud and
+disconnecting Google. The view marks such a question
+`data-screen-asks`, and it is described as the layer in front, with its
+title, its text and its buttons, and each consequential button marked as
+answering that question (`answers`); a send inside one, the body of an email as
+it would go, and the subjects and senders of the emails or drafts it names
+stay withheld as everywhere, its title giving their count. A question that
+pays, or that gives a provider, a cloud or the agent more of the owner's
+data (a plan change or cancellation, a key or Cloud switch, cloud speech,
+reading other apps' notifications, a private page handed to another
+browser), one that answers someone else (declining an invitation), and one
+that sets something going that acts later on its own or runs it now
+(creating, editing, turning on or resuming an automation or a digest,
+running a missed digest) is described but not marked as asking, as is
+every confirmation a view does not mark. A question that reviews what the agent proposed or
+what it may read (the agent's own page, a Photos request, a notice or an
+email shared with Alpha, a workflow to save) stays withheld. While a
 withheld layer stands in front, or the page is covered with no layer over
 it, the description holds no control and no text. Ask Alpha's own sheet
 covers nothing here: Home under it, at any height, is the view in front, as
 an open view is, and Home's cards and Apps tile, which stay drawn but take
-no input while Ask Alpha is open, are described with its tiles, the
+no input while Ask Alpha is open, are described with its tiles and as
+disabled, since no tap reaches them while it is open, the
 previews of conversations, email and calls on those cards withheld as
-everywhere (a part kept
+everywhere. A view, or Home, under Ask Alpha at full height is described
+as it draws, its controls as its own and not disabled, since a press or
+fill of one lowers Ask Alpha to its sheet first (a part kept
 from input only while Ask Alpha stands over it is marked
-`data-screen-shown`). A sensitive screen sends no
+`data-screen-shown`, and `data-screen-lowers` only while that is Ask Alpha
+at full height). Home under Talk beside it in landscape is described as it
+draws, its controls disabled, since nothing a press does lowers Talk. A
+sensitive screen sends no
 description, and neither do Wallet, Passwords or Approvals, whatever they
-show. When there is more than fits, the controls on the visible part of the
+show: a turn from one of those views states its screen sensitive, as a
+sensitive screen's turn does, so the agent is told the view is private and
+names nothing on it. When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
 cut; a very large page is read only up to a bound, and the description
 says so too.
@@ -547,8 +613,15 @@ with such a word (Send, Call, Answer, Accept, Join, Pay, Share, Delete,
 Remove, Clear, Deny, Decline, Unsubscribe, Sign out and their like) or holds
 Send, Call, Pay, Delete or Sign out anywhere, or a link that is not a web
 address of Alpha's own. A control a view itself marks
-`data-consequence="none"` is not consequential whatever its name: a note's
-row, named by the title the owner wrote, only opens or selects that note.
+`data-consequence="none"` is not consequential whatever its name: the
+control that backs out of or closes a dialog or sheet, such as a list
+deletion's “Cancel delete list”, only closes it; a note's
+row, named by the title the owner wrote, only opens or selects that note,
+a chip's clear control the view marks as a filter's or a search's ("Clear
+filter") only takes that filter or search away, leaving every item as it
+was, while a chip that removes a picture from a draft stays consequential,
+and a photo's "Remove from
+favorites" only unmarks it, as "Favorite" marks it again.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WithheldView
@@ -564,6 +637,10 @@ pure def lawAWithheldViewIsNeverDescribed(observed: bool, sensitive: bool, peer:
 
 pure def lawAnUntoldTurnDescribesNothing(sensitive: bool, shown: ScreenView, peer: Peer): bool =
   not(describesScreen(false, sensitive, shown, peer))
+
+pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive or shown == WithheldView
+
+pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
 ```
 
 ### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review
@@ -576,7 +653,10 @@ there, has the rule the agent and the phone share). The phone finds the control 
 the screen as it is now, by the same reading and the same matching, and
 does nothing when the label names none or several, when the control is
 disabled, on a sensitive or withheld view, or once the owner's request or
-the described screen visit is no longer current. On Home the owner's
+the described screen visit is no longer current. The phone binds the control
+to the foreground view or layer that held it when the request was sent.
+Closing a layer ends that visit, even when a reopened layer uses the same
+title and control label. On Home the owner's
 typed or spoken request must explicitly ask to press, tap or click the
 control by its entire visible name. Home does not allow a screen fill.
 “Press Notes” uses the visible Notes control. “Open Notes” uses Alpha's
@@ -584,15 +664,23 @@ ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
 held as typing does and submits nothing, and never into a read-only field,
 so the view's own handlers, and every guard of its machine, decide what
-happens.
+happens. While Ask Alpha stands at full height over the view, where no tap
+of the owner's reaches the control either, the phone lowers Ask Alpha to its sheet, as
+Back does, once it has found the control and that it may run, then finds
+it again and presses or fills it; a step that may not run leaves Ask Alpha
+where it stands.
 
-A press or fill of a control that is not consequential, proposed for the
-owner's own message whose words name it or supply the text to fill, runs
-right after the reply with no card. Ask before Alpha acts covers the
-actions named in Settings (`spec/app/settings/preferences.md`). Several
-controls of one reply run in order, stopping at the first that does not run
-or once the view, layer, tab or heading in front has changed. Every
-consequential control and every other press or fill requires a review card
+A press or fill of a control that is not consequential, or a press of a
+consequential button answering a `data-screen-asks` question in front,
+proposed for the owner's own message whose words name it, choose that
+answer or supply the text to fill, runs right after the reply with no
+card; an answering button never waits on a review card, and runs only
+directly for the turn that described it as answering. Ask before Alpha
+acts covers the actions named in Settings
+(`spec/app/settings/preferences.md`). Several controls of one reply run
+in order, stopping at the first that does not run or once the view,
+layer, tab or heading in front has changed. Every other consequential
+control and every other press or fill requires a review card
 that names the control ("Press “Delete”") and where it stands (the layer,
 tab and heading in front, the group it sits in, and its fields and their
 contents). The control runs only after the owner approves and only while

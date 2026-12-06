@@ -1,5 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
-import { ConversationRecord, TurnController, statusRead, type TurnTransport } from "@elizaos/agent";
+import { ConversationRecord, statusRead } from "@elizaos/agent";
 import { createNotesClient } from "@elizaos/plugin-notes-client";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
@@ -9,7 +9,7 @@ import {
   type AppleFoundationModelPlugin,
 } from "../src/platform/index.vibe";
 import { BrowserAsyncContextStorage, IosElizaAgentHost, ensureIosCoreHostPrimitives } from "../src/platform/iosAgentRuntime.ts";
-import { foundationText, framesAbortedOnceStarted, freshIosStores, nativeListeners, nativeStreamStart, sseEvents } from "./fakes/ios.ts";
+import { foundationText, framesAbortedOnceStarted, freshIosStores, iosTurnController, nativeListeners, nativeStreamStart, sseEvents } from "./fakes/ios.ts";
 
 function createFakeFoundationModel(
   capturedPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }>,
@@ -329,25 +329,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect(decoded.id).toBeTruthy();
     expect(decoded.roomId).toBeTruthy();
 
-    const transport: TurnTransport = {
-      request: async (path, body) => (await host.request({ method: body === undefined ? "GET" : "POST", path, ...(body ? { body: body as Record<string, unknown> } : {}) })).data,
-      stream: async (path, body, signal) => {
-        const chunks: Uint8Array[] = [];
-        const enc = new TextEncoder();
-        await host.stream({ method: "POST", path, body: body as Record<string, unknown> }, (chunk) => chunks.push(enc.encode(chunk)), signal);
-        return {
-          status: 200,
-          headers: { "content-type": "text/event-stream" },
-          body: {
-            async *[Symbol.asyncIterator]() {
-              await Promise.resolve();
-              for (const c of chunks) yield c;
-            },
-          },
-        };
-      },
-    };
-    const controller = new TurnController(transport);
+    const controller = await iosTurnController(host);
     await controller.bind(decoded);
     const previews: string[] = [];
     const streamedResult = await controller.send(
@@ -530,11 +512,15 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     }
 
     const priorNotes = new Set(offlineHost.notes.snapshot().notes.map(({ id }) => id));
-    await offlineHost.request({
+    const notesAtReceipt: number[] = [];
+    await offlineHost.stream({
       method: "POST",
-      path: "/api/conversations/conv-nav-direct/messages",
+      path: "/api/conversations/conv-nav-direct/messages/stream",
       body: { text: "Create a new note titled “test note”" },
+    }, (chunk) => {
+      if (sseEvents([chunk])[0]?.type === "acknowledgment") notesAtReceipt.push(offlineHost.notes.snapshot().notes.length);
     });
+    expect(notesAtReceipt).toEqual([priorNotes.size]);
     expect(offlineHost.notes.snapshot().notes.filter(({ id }) => !priorNotes.has(id))).toMatchObject([{ title: "test note", body: "" }]);
   });
 

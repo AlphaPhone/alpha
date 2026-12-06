@@ -126,6 +126,44 @@ public final class ReversibleProfileControllerTest {
         check(restored.result.getJSONArray("restoredKeys").length() == 1, "restored DND only");
         check(restored.result.getJSONArray("preservedManualEdits").length() == 1, "preserved manual notification silence edit");
         check("custom_vip_only".equals(store.read(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "manual edit intact");
+
+        ReversibleProfileController.SettingStore readOnlyStore = new ReversibleProfileController.SettingStore() {
+            @Override
+            public String read(ReversibleProfileController.SettingKey key) {
+                return "off";
+            }
+
+            @Override
+            public boolean write(ReversibleProfileController.SettingKey key, String value) {
+                return false;
+            }
+        };
+        AlphaUiControlExecutor deniedExecutor = new AlphaUiControlExecutor(
+            null,
+            null,
+            null,
+            null,
+            () -> true,
+            0L,
+            null,
+            null,
+            new ReversibleProfileController(readOnlyStore)
+        );
+        AlphaUiControlExecutor.StepOutcome denied = deniedExecutor.executeOperation(
+            new JSONObject().put("type", "profile_apply").put("profileId", "focus"),
+            0,
+            ""
+        );
+        check("refused".equals(denied.outcome), "denied writes refuse instead of reporting done");
+        check("PROFILE_WRITE_DENIED".equals(denied.refusalCode), "denied writes report PROFILE_WRITE_DENIED");
+        check(denied.result != null && denied.result.getJSONArray("failedKeys").length() == 2, "failedKeys lists both refused keys");
+        check(!denied.result.has("receiptId"), "denied writes carry no receipt id");
+        AlphaUiControlExecutor.StepOutcome noReceipt = deniedExecutor.executeOperation(
+            new JSONObject().put("type", "profile_restore").put("receiptId", "profile-1"),
+            0,
+            ""
+        );
+        check("RECEIPT_NOT_FOUND".equals(noReceipt.refusalCode), "denied writes store no restorable receipt");
     }
 
     @Test

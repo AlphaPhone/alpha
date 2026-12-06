@@ -1,6 +1,6 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"
 import type { ClockSound } from "@repo/launcher-records";
-import { Button, Chip, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Switch } from "@repo/ui";
+import { Button, Chip, ChoiceSelect, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Switch } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { Minus, Plus, Trash2, Volume2 } from "lucide-react";
 import { useState } from "react";
@@ -30,6 +30,8 @@ import {
   toggleDayBit,
 } from "./time.ts";
 import { useClockMeta, useClockReading } from "./useClockStore.ts";
+
+const snoozeChoices = SNOOZE_OPTIONS.map((minutes) => ({ value: String(minutes), label: `${minutes}m` }));
 
 export interface AlarmEditorSheetProps {
   /** Resident Clock runtime plus Toasts for undoable delete. */
@@ -218,20 +220,12 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
 
             <div className="flex items-center gap-2">
               <Label htmlFor="alarm-snooze-select" className="w-18 shrink-0">Snooze</Label>
-              <Select
-                value={String(snoozeMinutes)}
+              <ChoiceSelect id="alarm-snooze-select" label="Snooze duration" value={String(snoozeMinutes)}
+                choices={snoozeChoices} className="flex-1 bg-background"
                 onValueChange={(next) => {
                   const parsed = Number(next);
                   if (Number.isInteger(parsed) && SNOOZE_OPTIONS.includes(parsed)) setSnoozeMinutes(parsed);
-                }}
-              >
-                <SelectTrigger id="alarm-snooze-select" aria-label="Snooze duration" className="flex-1 bg-background" />
-                <SelectContent>
-                  {SNOOZE_OPTIONS.map((mins) => (
-                    <SelectItem key={mins} value={String(mins)}>{`${mins}m`}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                }} />
             </div>
 
             <div className="flex items-center justify-between pt-0.5">

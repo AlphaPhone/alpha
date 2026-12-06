@@ -1,9 +1,23 @@
 // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
 import type {
-  SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
+  SlackAccountView, SlackActivityView, SlackCommandCatalogEntry, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
-import type {
-  Person, Proposal, Status, TelegramChat, TelegramChatPhoto, TelegramMediaData, TelegramMessage, TelegramPeerProfile, UpdateMeProfileInput,
+import {
+  isHttpsUrl,
+  type BotCallbackInput,
+  type Person,
+  type Proposal,
+  type RequestWebAppInput,
+  type Status,
+  type TelegramBotCallbackAnswer,
+  type TelegramBotCommand,
+  type TelegramChat,
+  type TelegramChatPhoto,
+  type TelegramMediaData,
+  type TelegramMessage,
+  type TelegramPeerProfile,
+  type TelegramWebApp,
+  type UpdateMeProfileInput,
 } from "@elizaos/plugin-telegram-client";
 import { type Faked, plugin } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
@@ -53,7 +67,24 @@ export interface SlackScene {
   revoked: string[];
   /** What the messages were searched for, in order. */
   readonly searched: string[];
+  readonly commands: SlackCommandCatalogEntry[];
+  readonly ranCommands: Array<{
+    readonly accountId: string;
+    readonly channel: string;
+    readonly command: string;
+    readonly text?: string | undefined;
+    readonly threadTs?: string | undefined;
+  }>;
 }
+
+const DEFAULT_SLACK_COMMANDS: SlackCommandCatalogEntry[] = [
+  { name: "me", usage: "/me <action>", description: "Send an action message in this conversation" },
+  { name: "shrug", usage: "/shrug <text>", description: "Append a shrug to your message" },
+  { name: "topic", usage: "/topic <text>", description: "Set the topic for this conversation" },
+  { name: "leave", usage: "/leave", description: "Leave the current channel" },
+  { name: "mute", usage: "/mute", description: "Mute notifications for this conversation" },
+  { name: "unmute", usage: "/unmute", description: "Unmute notifications for this conversation" },
+];
 
 export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/callback"): SlackScene {
   return {
@@ -66,6 +97,8 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
     started: new Set(), marked: [], posted: [], uploadedFiles: [], revoked: [], searched: [], userLookups: [],
+    commands: DEFAULT_SLACK_COMMANDS.map((entry) => ({ ...entry })),
+    ranCommands: [],
   };
 }
 
@@ -336,6 +369,61 @@ export function slackRoutes(scene: SlackScene): Route[] {
             : { ...one, reactions: body.add === true ? [...one.reactions.filter((r) => r.name !== body.name), { name: String(body.name), count: 1, mine: true }] : one.reactions.filter((r) => r.name !== body.name) }));
           return Response.json(done);
         }
+        if (get && rest === "commands") {
+          return Response.json({ commands: scene.commands });
+        }
+        if (!get && rest === "commands") {
+          const channel = typeof body.channel === "string" ? body.channel : "";
+          const rawCmd = typeof body.command === "string" ? body.command.trim().replace(/^\/+/u, "").toLowerCase() : "";
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          const threadTs = typeof body.threadTs === "string" ? body.threadTs : undefined;
+          const target = conversations.find((one) => one.id === channel);
+          if (target === undefined) return refused(404, "SLACK_NO_CONVERSATION");
+          const allowed = scene.commands.some((entry) => entry.name === rawCmd);
+          if (!allowed) return Response.json({ error: { code: "SLACK_UNKNOWN_COMMAND", message: `Unknown command /${rawCmd}.` } }, { status: 400 });
+          if ((rawCmd === "me" || rawCmd === "shrug" || rawCmd === "topic") && text === "") {
+            return Response.json({ error: { code: "SlackBadRequest", message: "Unsupported Slack slash command or missing required arguments." } }, { status: 400 });
+          }
+          if (rawCmd === "me" && threadTs !== undefined) {
+            return Response.json({ error: { code: "SlackBadRequest", message: "Slack /me messages cannot be posted inside a thread." } }, { status: 400 });
+          }
+          scene.ranCommands.push({
+            accountId: owner.accountId,
+            channel,
+            command: rawCmd,
+            ...(text === "" ? {} : { text }),
+            ...(threadTs === undefined ? {} : { threadTs }),
+          });
+          if (rawCmd === "me" || rawCmd === "shrug") {
+            const ts = `1700003${String(scene.ranCommands.length).padStart(3, "0")}.000100`;
+            const postedText = rawCmd === "shrug" ? `${text} \u00af\\_(\u30c4)_/\u00af` : text;
+            const posted: SlackMessageView = {
+              ts,
+              user: owner.userId,
+              userName: owner.userName,
+              text: postedText,
+              replyCount: 0,
+              reactions: [],
+              edited: false,
+              own: true,
+              ...(threadTs === undefined ? {} : { threadTs }),
+            };
+            const shown = scene.messages.get(key(owner.accountId, channel)) ?? [];
+            scene.messages.set(key(owner.accountId, channel), [posted, ...shown]);
+            return Response.json({ ok: true, kind: "posted", message: `Ran /${rawCmd}.`, ts });
+          }
+          if (rawCmd === "topic") {
+            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, topic: text } : one));
+            return Response.json({ ok: true, kind: "updated", message: "Updated channel topic." });
+          }
+          if (rawCmd === "mute" || rawCmd === "unmute") {
+            const muted = rawCmd === "mute";
+            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, muted } : one));
+            return Response.json({ ok: true, kind: "muted", message: muted ? "Muted conversation." : "Unmuted conversation." });
+          }
+          scene.conversations.set(owner.accountId, conversations.filter((one) => one.id !== channel));
+          return Response.json({ ok: true, kind: "left", message: "Left channel." });
+        }
         if (get && rest === "search") {
           const query = (url.searchParams.get("query") ?? "").toLowerCase();
           scene.searched.push(query);
@@ -375,6 +463,12 @@ export interface TelegramScene {
   readonly forwarded: Array<{ readonly fromChat: string; readonly toChat: string; readonly messages: readonly number[]; readonly dropAuthor: boolean }>;
   readonly pins: Array<{ readonly chat: string; readonly message: number; readonly unpin: boolean }>;
   readonly sentMedia: Array<{ readonly chat: string; readonly kind: string; readonly mime: string; readonly fileName?: string; readonly caption?: string; readonly replyTo?: number; readonly duration?: number; readonly base64: string }>;
+  readonly botCommands: Map<string, readonly TelegramBotCommand[]>;
+  readonly botCommandReads: string[];
+  readonly botCallbacks: Array<{ readonly chat: string; readonly message: number; readonly data: string }>;
+  botCallbackResponder?: (input: BotCallbackInput) => Promise<TelegramBotCallbackAnswer | Response> | TelegramBotCallbackAnswer | Response;
+  readonly webAppRequests: Array<RequestWebAppInput>;
+  webAppResponder?: (input: RequestWebAppInput) => Promise<TelegramWebApp | Response> | TelegramWebApp | Response;
   /** Each chat's messages, newest first. */
   readonly messages: Map<string, TelegramMessage[]>;
   readonly people: Person[];
@@ -394,6 +488,7 @@ export function telegramScene(): TelegramScene {
     served: true, configured: true, status: { configured: true, auth: auth("SignedOut"), now: 1 }, code: "12345", password: undefined,
     me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], media: new Map(), mediaReads: [],
     profiles: new Map(), profileReads: [], meProfileUpdates: [], forwarded: [], pins: [], sentMedia: [],
+    botCommands: new Map(), botCommandReads: [], botCallbacks: [], webAppRequests: [],
     messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
   };
 }
@@ -555,6 +650,53 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             const unpin = body.unpin === true;
             scene.pins.push({ chat, message: messageId, unpin });
             return Response.json({ outcome: "delivered", chat, message: messageId, pinned: !unpin });
+          }
+          case "bot-callback": {
+            const messageId = Number(body.message ?? 0);
+            const data = typeof body.data === "string" ? body.data : "";
+            if (chat === "" || !Number.isInteger(messageId) || messageId <= 0 || data === "") {
+              return Response.json({ error: { code: "TELEGRAM_INVALID_REQUEST", message: "Invalid bot callback" } }, { status: 400 });
+            }
+            const input: BotCallbackInput = { chat, message: messageId, data };
+            scene.botCallbacks.push(input);
+            if (scene.botCallbackResponder !== undefined) {
+              const replied = await scene.botCallbackResponder(input);
+              return replied instanceof Response ? replied : Response.json(replied);
+            }
+            return Response.json({ alert: false } satisfies TelegramBotCallbackAnswer);
+          }
+          case "bot-commands": {
+            if (chat === "") {
+              return Response.json({ error: { code: "TELEGRAM_INVALID_REQUEST", message: "Invalid chat" } }, { status: 400 });
+            }
+            scene.botCommandReads.push(chat);
+            return Response.json({ commands: [...(scene.botCommands.get(chat) ?? [])] });
+          }
+          case "web-app": {
+            const bot = typeof body.bot === "string" ? body.bot : (chat.startsWith("user:") ? chat : undefined);
+            const requestedUrl = typeof body.url === "string" ? body.url : undefined;
+            const simple = body.simple === true;
+            if (chat === "" || bot === undefined || !bot.startsWith("user:")) {
+              return Response.json({ error: { code: "TELEGRAM_INVALID_REQUEST", message: "Invalid web app bot" } }, { status: 400 });
+            }
+            if (requestedUrl !== undefined && !isHttpsUrl(requestedUrl)) {
+              return Response.json({ error: { code: "TELEGRAM_INVALID_REQUEST", message: "Mini App URL must use https" } }, { status: 400 });
+            }
+            if (simple && requestedUrl === undefined) {
+              return Response.json({ error: { code: "TELEGRAM_INVALID_REQUEST", message: "Simple Mini App requires an https URL" } }, { status: 400 });
+            }
+            const input: RequestWebAppInput = {
+              chat,
+              ...(typeof body.bot === "string" ? { bot: body.bot } : {}),
+              ...(requestedUrl === undefined ? {} : { url: requestedUrl }),
+              ...(simple ? { simple: true } : {}),
+            };
+            scene.webAppRequests.push(input);
+            if (scene.webAppResponder !== undefined) {
+              const replied = await scene.webAppResponder(input);
+              return replied instanceof Response ? replied : Response.json(replied);
+            }
+            return Response.json({ url: requestedUrl ?? "https://mini.example.test/launch" } satisfies TelegramWebApp);
           }
           case "profile": {
             const offset = Number(url.searchParams.get("offset") ?? "0");

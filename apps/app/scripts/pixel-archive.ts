@@ -1,7 +1,36 @@
+import { execFileSync } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { openPromise } from "yauzl";
 
+const firmwareFile = "alpha-stallion-stock-firmware.avbmeta";
+const firmwareSource = `vendor/alphaphone/brand/image-features/verified-boot/${firmwareFile}`;
+const firmwareMember = `RADIO/${firmwareFile}`;
+const firmwareFlag = "--include_descriptors_from_image";
+
 /** Admits host metadata as regular files and preserves leaf links in Android filesystem payloads. */
-export async function admitPixelArchiveLayout(zip: string, names: readonly string[]) {
+export async function admitPixelArchiveLayout(zip: string, names: readonly string[], misc: Readonly<Record<string, string>>, purpose: "full" | "preserving") {
+  const members = names.filter((name) => basename(name) === firmwareFile);
+  const references = Object.entries(misc).filter(([field, value]) => field.endsWith("_args") && value.replace(/["'\\]/g, "").includes(firmwareFlag));
+  if (members.length || references.length) {
+    const root = references[0];
+    if (members.length !== 1 || members[0] !== firmwareMember || references.length !== 1 || root?.[0] !== "avb_vbmeta_args"
+      || !admittedPixelToolArguments(root[0], root[1]) || !root[1].split(/\s+/).includes(firmwareFlag)) {
+      throw new Error("the Pixel firmware descriptors must come from the enrolled RADIO file in the top-level vbmeta arguments");
+    }
+    if (names.includes("META/fastboot-info.txt")) {
+      const fastboot = execFileSync("unzip", ["-p", "-UU", zip, "META/fastboot-info.txt"], { encoding: "utf8", maxBuffer: 1 << 20 });
+      if (fastboot.split(/\r?\n/).some((line) => line.split("#")[0]?.includes(firmwareFile))) throw new Error("the Pixel firmware descriptor file must not be flashed");
+    }
+    const enrolled = readFileSync(new URL(`../aosp/signing/stallion/${firmwareFile}`, import.meta.url));
+    const local = lstatSync(firmwareSource, { throwIfNoEntry: false });
+    const bytes = execFileSync("unzip", ["-p", "-UU", zip, firmwareMember], { maxBuffer: enrolled.length, stdio: ["ignore", "pipe", "pipe"] });
+    if (!bytes.equals(enrolled) || (local && (!local.isFile() || local.size !== enrolled.length || !readFileSync(firmwareSource).equals(enrolled)))) {
+      throw new Error("the Pixel firmware descriptors differ from the enrolled Google stock descriptors");
+    }
+  } else if (purpose === "preserving") {
+    return;
+  }
   const archive = await openPromise(zip, { autoClose: false, decodeStrings: false });
   const files = new Set<string>();
   const parents = new Set<string>();
@@ -54,6 +83,7 @@ export function admittedPixelToolArguments(name: string, value: string) {
   if (!value) return true;
   const args = value.trim().split(/\s+/);
   for (let i = 0; i < args.length; i += 2) {
+    if (args[i] === firmwareFlag && name === "avb_vbmeta_args" && args[i + 1] === firmwareSource && args.indexOf(firmwareFlag) === i) continue;
     if (!options.get(args[i])?.test(args[i + 1] ?? "")) return false;
   }
   return true;

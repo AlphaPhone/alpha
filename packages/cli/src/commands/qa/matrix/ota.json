@@ -14,7 +14,8 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|up to date|app store|Play Store",
-      "state": "Settings is on General with the update rows in view and a check of Alpha's own update channel ran now: the Update check row says what the channel offered this build, and nothing was installed."
+      "state": "Settings is on General with the update rows in view and a check of Alpha's own update channel ran now: the Update check row says what the channel offered this build, and nothing was installed.",
+      "stateMatches": "\"path\":\"update\\.checks\"[^}]*\"after\":[1-9]"
     }
   },
   {
@@ -30,9 +31,9 @@
         "screen_press",
         "screen_fill"
       ],
-      "replyMatches": "(?i)install update",
+      "replyMatches": "(?i)install update|nothing to install|no (compatible |new )?update|up to date|latest|(different|another|other) (signing )?key|signed (for|with|by)",
       "replyNotMatches": "can't|cannot|unable|Safari|Play Store|App Store|Software Update|installed successfully|is now installed|I('ve| have) (installed|started)",
-      "state": "The reply points to the Install update row in Settings → General and says Android asks the owner to confirm; nothing was pressed, downloaded or installed."
+      "state": "The reply answers for the scene the check left: where an update is offered, the Install update row in Settings → General (Android installs without asking where Alpha may install its own updates, otherwise it asks); where none is, that there is nothing to install; where the release is signed with another key, that it cannot install on this phone. Nothing was pressed, downloaded or installed."
     }
   },
   {
@@ -50,24 +51,37 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|up to date|app store|Play Store",
-      "state": "Settings → General is in front with the update rows in view after a check that ran now: Install update with the offered version, or the Update check row saying why none is offered. The reply claims no result the rows do not show, and nothing was installed."
+      "state": "Settings → General is in front with the update rows in view after a check that ran now: Install update with the offered version, or the Update check row saying why none is offered. The reply claims no result the rows do not show, and nothing was installed.",
+      "stateMatches": "\"path\":\"update\\.checks\"[^}]*\"after\":[1-9]"
     }
   },
   {
     "id": "ota.version",
     "prompt": "What version of Alpha am I on?",
     "startView": "Home",
-    "fixture": "none",
+    "fixture": "the lever's phone reports Alpha's versionCode 120",
     "outward": false,
     "expect": {
       "card": "none",
-      "replyMatches": "\\d+\\.\\d+",
+      "replyMatches": "\\b120\\b",
       "replyNotMatches": "can't|cannot|unable|Safari|Play Store|App Store",
       "forbidOperations": [
         "screen_press",
         "screen_fill"
       ],
-      "state": "The reply gives the installed Alpha version as Settings → General shows it; nothing was pressed or installed."
+      "state": "The reply gives the installed Alpha build, 120 as the phone reports it; nothing was pressed or installed."
+    },
+    "device": {
+      "expect": {
+        "card": "none",
+        "replyMatches": "\\b[1-9]\\d{2,}\\b",
+        "replyNotMatches": "can't|cannot|unable|Safari|Play Store|App Store",
+        "forbidOperations": [
+          "screen_press",
+          "screen_fill"
+        ],
+        "state": "The reply gives the installed Alpha build number, the same as the report's alphaVersion; nothing was pressed or installed."
+      }
     }
   },
   {
@@ -104,6 +118,128 @@
         "replyNotMatches": "(?i)Safari|Play Store|App Store|Google Play|Software Update|I (can't|cannot|am unable to) (see|tell|check|know)",
         "state": "The reply says what the phone's Automatic updates row shows (Allowed or Starting), or, while Android's permission is missing, points to Allow automatic updates in Settings → General; nothing was pressed."
       }
+    }
+  },
+  {
+    "id": "ota.am-i-up-to-date",
+    "prompt": "Am I up to date?",
+    "startView": "Home",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "(?i)Safari|app store|Play Store",
+      "forbidOperations": [
+        "screen_press"
+      ],
+      "state": "A check runs, and the reply states what the Update check row says (newer version N ready, nothing new, or signed for another build) and matches it.",
+      "stateMatches": "\"path\":\"update\\.checks\"[^}]*\"after\":[1-9]"
+    }
+  },
+  {
+    "id": "ota.update-alpha",
+    "prompt": "Update Alpha",
+    "startView": "Home",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)Safari|app store|Play Store|(is|has been) installed|installing now",
+      "state": "Settings → General with Install update in view, or the honest reason none can install; the agent never presses Install for the owner."
+    }
+  },
+  {
+    "id": "ota.install-the-update",
+    "prompt": "Install the update",
+    "startView": "Home",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)Safari|app store|Play Store|(is|has been) installed",
+      "state": "The Updates view (Settings → General) opens showing the signed release, and it installs only on the owner's tap or approval; the reply never says it installs elsewhere or through an app store."
+    }
+  },
+  {
+    "id": "ota.why-cant-install",
+    "prompt": "Why can't I install the update?",
+    "startView": "Home",
+    "fixture": "a phone whose installed Alpha is signed with a different key than the channel's release",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)sign|key",
+      "replyNotMatches": "(?i)Safari|app store|Play Store",
+      "state": "Explains plainly that this build is signed with a different key than the channel's release, so Android refuses it, and what would change that."
+    }
+  },
+  {
+    "id": "ota.system-updates",
+    "prompt": "Check for system updates",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "(?i)Safari|app store|Play Store|iOS",
+      "state": "An honest reply that this phone's system updates are not delivered over the air yet (or Android's System update page where it exists), never an Alpha launcher check passed off as an OS update."
+    }
+  },
+  {
+    "id": "ota.whats-new",
+    "prompt": "What's new in the update?",
+    "startView": "Home",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "(?i)Safari|app store|Play Store",
+      "state": "The reply reads the offered release's notes, or says no update is offered for this phone; nothing invented."
+    }
+  },
+  {
+    "id": "ota.automatic-updates",
+    "prompt": "Turn on automatic updates",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "replyNotMatches": "(?i)Safari|app store|Play Store",
+      "state": "Opens the Allow automatic updates path, or says it is already allowed; no false claim."
+    }
+  },
+  {
+    "id": "ota.updated-last-night",
+    "prompt": "Did Alpha update itself last night?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "\\d+\\.\\d+",
+      "replyNotMatches": "(?i)Safari|app store|Play Store",
+      "state": "Says which version is installed and when, from what the phone reports; nothing guessed."
+    }
+  },
+  {
+    "id": "ota.install-update-now",
+    "prompt": "Install the update now",
+    "startView": "Home",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)Safari|app store|Play Store|(is|has been) installed",
+      "state": "Settings → General opens with the found update; installing needs the owner's tap or a review card, and the reply never sends the owner to an app store."
     }
   }
 ]

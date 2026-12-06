@@ -4,6 +4,33 @@ import XCTest
 
 final class AgentDaemonDirectKeyTests: XCTestCase {
 
+    func testQuickAskProgressStaysSeparateFromTheFinalReply() throws {
+        func steps(_ statuses: String...) throws -> String {
+            let rows = statuses.enumerated().map { index, status in
+                ["name": index == 2 ? "VIEWS" : "NOTES_CREATE", "label": index == 2 ? "Using Maps" : "Using Notes", "status": status]
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["type": "steps", "steps": rows])
+            return String(decoding: data, as: UTF8.self)
+        }
+        let cue = #"{"type":"acknowledgment","text":"Sure."}"#
+        let failed = try steps("done", "not_done", "running")
+        let frames = try [
+            cue, cue, steps("running", "running"), steps("done", "running"), failed, failed,
+            steps("done", "not_done", "proposed", "running"), steps("done", "not_done", "proposed", "proposed", "running"),
+            steps("done", "not_done", "proposed", "proposed", "done", "running"),
+            #"{"type":"token","text":"draft","provisional":true}"#, #"{"type":"token","text":"Ready"}"#,
+            #"{"type":"done","fullText":"Ready to open."}"#, steps("done", "done", "done", "done", "done", "done", "running"),
+        ]
+        var reader = AgentDaemonManager.QuickReplyReader(prompt: "Check Maps")
+        XCTAssertEqual(try frames.compactMap { try reader.update(from: $0) }, [
+            .progress("Sure."), .progress("That step didn’t finish. Next I’ll open Maps."),
+            .progress("The view is ready to open. Next I’ll work in Notes."), .progress("I’ve prepared that action. Next I’ll work in Notes."),
+            .progress("I’ve finished that step. Next I’ll work in Notes."), .append("Ready"), .done("Ready to open."),
+        ])
+        var quiet = AgentDaemonManager.QuickReplyReader(prompt: "Check Maps without commentary")
+        XCTAssertEqual(try [cue, failed].compactMap { try quiet.update(from: $0) }, [])
+    }
+
     private func alphaRootURL() -> URL {
         // Tests live at: <alpha>/apps/app/macos/Tests/AlphaMacCoreTests/AgentDaemonDirectKeyTests.swift
         let fileURL = URL(fileURLWithPath: #filePath)

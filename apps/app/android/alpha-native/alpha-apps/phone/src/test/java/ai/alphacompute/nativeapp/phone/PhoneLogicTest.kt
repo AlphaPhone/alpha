@@ -1,10 +1,14 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,8 +55,38 @@ class PhoneLogicTest {
         }
     }
 
+    private fun fixtureContacts(): List<ContactEntry> = listOf(
+        ContactEntry("c-maya", "Maya Lin", "(415) 555-0142", isFavorite = true),
+        ContactEntry("c-sam", "Sam Patel", "(415) 555-0188", isFavorite = true),
+        ContactEntry("c-priya", "Dr. Priya Nair", "(415) 555-0194", isFavorite = false),
+    )
+
+    private fun fixtureCallLogs(): List<CallLogEntry> = listOf(
+        CallLogEntry(
+            id = "log-2",
+            contactId = "c-priya",
+            displayName = "Dr. Priya Nair",
+            phoneNumber = "(415) 555-0194",
+            direction = CallDirection.VOICEMAIL,
+            groupLabel = "Today",
+            timeLabel = "1:42 PM",
+            durationLabel = "0:38",
+        ),
+        CallLogEntry(
+            id = "log-3",
+            contactId = null,
+            displayName = null,
+            phoneNumber = "(415) 890-2410",
+            direction = CallDirection.MISSED,
+            groupLabel = "Today",
+            timeLabel = "11:18 AM",
+        ),
+    )
+
     private fun createStore(
         systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
+        initialContacts: List<ContactEntry> = emptyList(),
+        initialRecents: List<CallLogEntry> = emptyList(),
     ): PhoneStore {
         val transport = ResilientAlphaAgentTransport(
             probe = object : BinderBrokerProbe {
@@ -60,12 +94,32 @@ class PhoneLogicTest {
                 override fun unbind() = Unit
             },
         )
-        return PhoneStore(transport, systemProvider)
+        return PhoneStore(transport, systemProvider, initialContacts, initialRecents)
+    }
+
+    @Test
+    fun startsEmptyWithoutFakeContactsOrCallLogsOnFreshDevice() {
+        val ungrantedStore = createStore()
+        ungrantedStore.refreshFromSystemProviders()
+        assertTrue(ungrantedStore.uiState.value.contacts.isEmpty())
+        assertTrue(ungrantedStore.uiState.value.recents.isEmpty())
+        assertEquals(PhoneDataSource.PERMISSION_REQUIRED, ungrantedStore.uiState.value.contactsSource)
+        assertEquals(PhoneDataSource.PERMISSION_REQUIRED, ungrantedStore.uiState.value.recentsSource)
+
+        val grantedEmptyProvider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, readCallLog = true),
+        )
+        val emptyDeviceStore = createStore(grantedEmptyProvider)
+        emptyDeviceStore.refreshFromSystemProviders()
+        assertTrue(emptyDeviceStore.uiState.value.contacts.isEmpty())
+        assertTrue(emptyDeviceStore.uiState.value.recents.isEmpty())
+        assertEquals(PhoneDataSource.SYSTEM_PROVIDER, emptyDeviceStore.uiState.value.contactsSource)
+        assertEquals(PhoneDataSource.SYSTEM_PROVIDER, emptyDeviceStore.uiState.value.recentsSource)
     }
 
     @Test
     fun t9DialMatcherMatchesByNameLettersAndPhoneDigits() {
-        val contacts = defaultContacts()
+        val contacts = fixtureContacts()
 
         val byFirstName = T9DialMatcher.matchContacts("6292", contacts)
         assertEquals("Maya Lin", byFirstName.first().name)
@@ -143,7 +197,7 @@ class PhoneLogicTest {
 
     @Test
     fun contactsConsolidationUpdatesRecentsAndT9SearchImmediately() {
-        val store = createStore()
+        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
         store.addContact(name = "Blue Bottle", phoneNumber = "4158902410", role = "Coffee", isFavorite = true)
 
         val state = store.uiState.value
@@ -161,7 +215,7 @@ class PhoneLogicTest {
 
     @Test
     fun placingCallLogsOutgoingEntryAndEnrichesVoicemailLookup() = runTest {
-        val store = createStore()
+        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
         val initialCount = store.uiState.value.recents.size
 
         store.startCall("4155550142")
@@ -177,5 +231,54 @@ class PhoneLogicTest {
         val voicemailLog = store.uiState.value.recents.first { it.id == "log-2" }
         assertNotNull(voicemailLog.agentInsight)
         assertTrue(voicemailLog.agentInsight!!.isVoicemailSummary)
+    }
+
+    @Test
+    fun contextBuilderMarksActiveCallSensitiveWithoutNumberAndAgentOpenNeverAutoDials() {
+        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
+        store.startCall("4155550142")
+        val callSnapshot = PhoneContextBuilder.fromState(store.uiState.value)
+        val callWire = callSnapshot.toBoundedSnapshotJson()
+        assertEquals("phone", callSnapshot.view)
+        assertEquals("active_call", callSnapshot.screen)
+        assertTrue(callSnapshot.sensitive)
+        assertEquals("Maya Lin", callSnapshot.summary)
+        assertFalse(callWire.contains("4155550142"))
+        store.endCall()
+
+        store.startCall("4155559999")
+        val unsavedCallSnapshot = PhoneContextBuilder.fromState(store.uiState.value)
+        val unsavedCallWire = unsavedCallSnapshot.toBoundedSnapshotJson()
+        assertEquals("Active call", unsavedCallSnapshot.summary)
+        assertTrue(unsavedCallSnapshot.sensitive)
+        assertFalse(unsavedCallWire.contains("9999"))
+        store.endCall()
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val dialOpen = VerifiedAgentOpen(
+            uri = "alpha://phone/dial?number=4155550188",
+            claimId = "p-1",
+            ticket = 1,
+            nonce = "np-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(PhoneAgentOpenHandler.apply(store, dialOpen))
+        assertEquals(PhoneTab.KEYPAD, store.uiState.value.selectedTab)
+        assertEquals("4155550188", store.uiState.value.dialInput)
+        assertNull(store.uiState.value.activeCall)
+        assertEquals(true to null, replies.last())
+
+        val contactsTab = VerifiedAgentOpen(
+            uri = "alpha://native_phone/contacts?search=Maya",
+            claimId = "p-2",
+            ticket = 2,
+            nonce = "np-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(PhoneAgentOpenHandler.apply(store, contactsTab))
+        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+        assertEquals("Maya", store.uiState.value.searchQuery)
     }
 }

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardConfigurationPath, vendorManifestPath, type verifyDeviceSource } from "@elizaos/os";
 import { type Effect, Schema } from "effect";
+import imagePatches from "../aosp/branding/pixel-image-patches.json" with { type: "json" };
 import release from "../aosp/pixel10a-release.json" with { type: "json" };
 import product from "../aosp/pixel10a.json" with { type: "json" };
 
@@ -29,24 +30,13 @@ export function soongNativePatch() {
     patchFile: asset("patches/soong-app-native/soong-app-native.patch") };
 }
 
-const brandingPatch = (name: string, directory: string, patchFileName: string) => {
-  const base = new URL(`../aosp/branding/${directory}/`, import.meta.url);
-  const manifestFile = fileURLToPath(new URL("manifest.json", base));
-  return {
-    name,
-    manifestFile,
-    manifestSha256: digest(readFileSync(manifestFile)),
-    patchFile: fileURLToPath(new URL(patchFileName, base)),
-  };
-};
-
 /** Source changes required in both Pixel image build and signing guests. */
 export function pixelImagePatches() {
-  return [
-    soongNativePatch(),
-    brandingPatch("alpha-alarm-volume", "alarm-volume", "alpha-alarm-volume.patch"),
-    brandingPatch("alpha-shared-storage", "shared-storage", "alpha-shared-storage.patch"),
-  ];
+  return [soongNativePatch(), ...imagePatches.map((file) => {
+    const patch = new URL(`../aosp/branding/${file}`, import.meta.url);
+    const manifestFile = fileURLToPath(new URL("manifest.json", patch));
+    return { name: basename(file, ".patch"), manifestFile, manifestSha256: digest(readFileSync(manifestFile)), patchFile: fileURLToPath(patch) };
+  })];
 }
 
 type SourceInputs = Pick<Parameters<typeof verifyDeviceSource>[0], "sourceRoot" | "patches"> & { readonly factory: string };

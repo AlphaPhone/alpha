@@ -5,10 +5,10 @@ import { InboxPill } from "./InboxPill.tsx";
 import type { InboxRecipient } from "./InboxRecipientField.tsx";
 
 const operations = {
-  send: { title: "Send this email?", confirm: "Send" },
-  save: { title: "Save to Gmail Drafts?", confirm: "Save" },
-  replace: { title: "Replace the copy in Gmail?", confirm: "Replace" },
-  deleteCopy: { title: "Delete the Gmail draft?", confirm: "Delete" },
+  send: { title: "Send this email?", confirm: "Send", consequence: "outward" },
+  save: { title: "Save to Gmail Drafts?", confirm: "Save", consequence: "outward" },
+  replace: { title: "Replace the copy in Gmail?", confirm: "Replace", consequence: "destructive" },
+  deleteCopy: { title: "Delete the Gmail draft?", confirm: "Delete", consequence: "destructive" },
 } as const;
 
 export type InboxDraftReviewProps = {
@@ -54,20 +54,21 @@ const lines = ["to", "cc", "bcc"] as const;
  * @model spec/app/inbox/sending.md
  */
 export function InboxDraftReview({ open, operation, from, to, cc = [], bcc = [], subject, text, attachments = [], repeat = false, changed = false, onConfirm, confirming = false, onReviewAgain, onCancel }: InboxDraftReviewProps) {
-  const { title, confirm } = operations[operation];
+  const { title, confirm, consequence } = operations[operation];
   const people = { to, cc, bcc };
   const unaddressed = operation === "send" && (to.length + cc.length + bcc.length === 0 || [...to, ...cc, ...bcc].some((r) => !r.valid));
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next && !confirming) onCancel(); }}>
       <SheetContent
+        data-screen-asks=""
         title={title}
         actions={
           <>
-            <SheetClose asChild><Button variant="secondary" disabled={confirming}>Cancel</Button></SheetClose>
+            <SheetClose asChild><Button variant="secondary" data-consequence="none" disabled={confirming}>Cancel</Button></SheetClose>
             {changed ? (
               onReviewAgain ? <Button onClick={onReviewAgain}>Review again</Button> : null
             ) : (
-              <Button variant={operation === "deleteCopy" || operation === "replace" ? "destructive" : "primary"} loading={confirming} disabled={!onConfirm} onClick={onConfirm}>{confirm}</Button>
+              <Button variant={consequence === "destructive" ? "destructive" : "primary"} consequence={consequence} {...(operation === "send" ? { "data-screen-withheld": "" } : {})} loading={confirming} disabled={!onConfirm} onClick={onConfirm}>{confirm}</Button>
             )}
           </>
         }
@@ -77,7 +78,7 @@ export function InboxDraftReview({ open, operation, from, to, cc = [], bcc = [],
           {repeat ? <InboxNotice kind="mayHaveGone" /> : null}
           {operation === "replace" || operation === "deleteCopy" ? <InboxNotice kind="cannotUndo" /> : null}
           {unaddressed ? <InboxNotice kind="needsRecipient" /> : null}
-          <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-3 text-base">
+          <dl data-screen-withheld="" className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-3 text-base">
             <dt className="text-sm text-muted-foreground">From</dt>
             <dd className="min-w-0 break-words">{from}</dd>
             {lines.map((line) =>
@@ -97,7 +98,7 @@ export function InboxDraftReview({ open, operation, from, to, cc = [], bcc = [],
               </>
             ) : null}
           </dl>
-          {operation !== "deleteCopy" ? <section aria-label="Message" className="min-w-0 border-t pt-4"><p className="text-base wrap-anywhere whitespace-pre-wrap">{text || "(no message)"}</p></section> : null}
+          {operation !== "deleteCopy" ? <section aria-label="Message" data-screen-withheld="" className="min-w-0 border-t pt-4"><p className="text-base wrap-anywhere whitespace-pre-wrap">{text || "(no message)"}</p></section> : null}
         </div>
       </SheetContent>
     </Sheet>

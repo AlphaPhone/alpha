@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
@@ -34,6 +35,21 @@
                 <data android:scheme="smsto" />
                 <data android:scheme="mms" />
                 <data android:scheme="mmsto" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="ai.alphacompute.permission.AGENT_IPC"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.AGENT_OPEN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="alpha" android:host="messages" />
+                <data android:scheme="alpha" android:host="native_messages" />
             </intent-filter>
         </activity>
 

@@ -7,13 +7,14 @@
 //   ignoreIssues senders.auth.vibe exports  From.* namespace members are read inside .vibe bodies that vibelang/knip strips
 //   ignoreIssues filesClient.ts exports     loadFilesClient() namespace members are read inside .vibe bodies that vibelang/knip strips
 //   cli adb                                 the system's own, run by packages/cli/src/commands/qa/device-adb.ts
+//   cli gcloud                              the system's own, run by packages/cli/src/commands/pixel-bundle.ts for stable publication storage tokens
 //   cli pactl, pw-record                    the system's own, run by packages/cli/src/commands/qa/voice-host-audio.ts for the host speaker and microphone
 //   eliza-harness openssl                   the system's own, run by packages/eliza-harness/src/services.ts for the local cloud's certificate
 //   eliza-harness entry src/qa.ts           spawned as a standalone service by packages/cli/src/commands/qa/services.ts
 //   root @vitest/browser                    loaded by Vitest's browser mode, beside @vitest/browser-playwright
 //   root @repo/design-system                read as files by vibestack/design/test/design.test.ts
 //   apps adb, openssl                       the system's own, run by apps/app/scripts/release.ts and its tests for pilot updates, readback and key custody
-//   apps/app findmnt                        the system's own, run by apps/app/scripts/release.ts for a directory's mount options
+//   apps/app findmnt, make                  the system's own, run by apps/app/scripts/release.ts for mount options and apps/app/test/image.test.ts for makefile clauses
 //   apps/app project scripts/release.ts, scripts/pixel-archive.ts  the release script and the archive check it imports, the one user of yauzl
 //   apps/app entry test/eliza/qa.run.tsx    run by packages/cli/src/commands/qa/run.ts via vitest --config test/eliza/qa.config.ts
 //   apps/app ffmpeg, test/capture/run.ts    the system's own, which joins the capture's videos; the capture is run by `pnpm cli capture`, and loads its flows through Vite
@@ -113,7 +114,7 @@ export default {
         "src/**/*.ts",
         "test/**/*.ts"
       ],
-      "ignoreBinaries": ["adb", "flock", "pactl", "pw-record"],
+      "ignoreBinaries": ["adb", "flock", "gcloud", "pactl", "pw-record"],
       "ignoreDependencies": [
         "vibestack"
       ]
@@ -190,7 +191,7 @@ export default {
       ...app,
       entry: [...app.entry, "src/slack-browser.tsx", "src/slack-return.tsx", "test/eliza/qa.run.tsx", "scripts/release.ts", "test/capture/run.ts", "test/capture/flows/index.ts"],
       project: [...app.project, "scripts/release.ts", "scripts/pixel-archive.ts"],
-      ignoreBinaries: [...app.ignoreBinaries, "findmnt", "ffmpeg"],
+      ignoreBinaries: [...app.ignoreBinaries, "findmnt", "ffmpeg", "make"],
       ignoreDependencies: [...app.ignoreDependencies, "@capacitor/android", "@tesseract.js-data/eng", "tesseract.js", "tesseract.js-core"]
     }
   }

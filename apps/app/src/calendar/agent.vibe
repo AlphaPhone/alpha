@@ -182,10 +182,12 @@ effect function rowsFor(request: Request, cached: ReadonlyArray<Row>): ReadonlyA
 
 // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
 /** Read the agent's calendar list each time the card reads its request, so the card names the calendar whether or not Calendar was opened and never by one the agent no longer lists, as v119 read the sources for each card (45f6bed30 calendar-approval-adapter.ts:33-37, calendar-approval-fields.ts:17). */
-effect function nameSource(): void!!(Agent | Shown) {
+effect function nameSource(): void!!(Agent | Requests | Shown) {
   const shown = try Shown
+  const requests = try Requests
+  const owner = requests.owner()
   const listed = ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/calendars"), Calendars) catch () => undefined
-  if (listed !== undefined) shown.listed(listed.calendars)
+  if (listed !== undefined && requests.owner() === owner) shown.listed(listed.calendars)
 }
 
 // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"
@@ -353,11 +355,11 @@ const expiring = started(effect {
 }, "watching Calendar proposal expiry")
 
 // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"
-/** Each read of the day reads the agent's approvals list too. */
+/** Read resident approvals on startup and when a day read answers. An abandoned day read leaves listing to the owner change. */
 const listing = started(effect {
   const view = try View.Machine
   try Stream.runForEach(Stream.changesWith(view.changes, (a, b) => a.google.ticket === b.google.ticket && a.google.status === b.google.status),
-    (state) => (state.google.status === "Loading" ? Effect.void : listRequests()))
+    (state) => (state.google.ticket === 0 || state.google.status === "Loaded" || state.google.status === "Failed" ? listRequests() : Effect.void))
 }, "reading the agent's requests")
 
 // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"

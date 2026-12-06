@@ -66,8 +66,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          job: promotion-unit
-          verification: "false"
+          job: build-and-unit-fresh
+          verification: "true"
           cache-verification: "false"
           eliza: "true"
           playwright: "true"
@@ -121,10 +121,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          job: promotion-app-test-${{ matrix.shard }}
+          job: app-test-promotion-${{ matrix.shard }}
           verification: "false"
+          test-receipts: "true"
           cache-verification: "false"
           eliza: "true"
+          playwright: "true"
+          chromium-mode: shell
       - run: pnpm eliza
       - name: Build @repo/app test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
@@ -226,6 +229,8 @@ jobs:
           job: ${{ matrix.name }}
           verification: "true"
           cache-verification: "false"
+          playwright: "true"
+          chromium-mode: both
       - name: Run fresh ${{ matrix.task }}
         run: node vibestack/spec.ts tasks "${{ matrix.task }}" --force --concurrency=2 --log-order=stream
 

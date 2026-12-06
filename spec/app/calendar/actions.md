@@ -97,6 +97,20 @@ pure def alwaysAnActionStartsCleanAndBound(s: Actions): bool =
     and (running(s) implies not(s.holding))
 ```
 
+### The next event the owner shared answers the message that asked for it
+
+Whether the phone reads the next event at once, as the owner's own message
+asked, or after the owner approves its card, the phone's answer completes
+the owner's message, as every read the owner asks for or approves does:
+the agent's answer, naming the event or saying there is none in the next
+thirty days, stands under the owner's message. A read the phone could not
+make shares nothing, and a card says so.
+
+```quint
+pure def nextAnswered(shared: bool): bool = shared
+pure def lawOnlyASharedNextEventIsAnswered(shared: bool): bool = nextAnswered(shared) iff shared
+```
+
 ### Creating on the phone asks Android for access first; a refusal fails before the phone's review
 
 A refused access, or a screen that changed while access was asked, ends the

@@ -1,4 +1,4 @@
-// spec/app/settings/activity.md, "Story: Help the agent recover"; spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/chats.md, "Story: Find my conversations"
+// spec/app/settings/activity.md, "Story: Help the agent recover"; spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
 import { ListGroup, ListRow, SettingsNavRow } from "@repo/ui";
 import { Effect } from "effect";
 import { Clock, Plus, RotateCw, Undo2 } from "lucide-react";
@@ -9,9 +9,10 @@ import { making } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.vibe";
-import type { Area } from "../runtime/ui.tsx";
+import { type Area, useStore } from "../runtime/ui.tsx";
 import { type AssistantProps } from "./Assistant.tsx";
 import { freedom, holds } from "./assistant.vibe";
+import { chatsRead } from "./views.vibe";
 import { useSeen } from "./history.tsx";
 import assistant from "./index.tsx";
 import { type Seen, Talk } from "./talk.vibe";
@@ -23,7 +24,8 @@ const heldBy = (writing: ReturnType<typeof useComposer>["state"]) => writing ===
 
 /**
  * Where Alpha's earlier build kept the conversations: on Agent activity, New starts one and History lists the saved
- * ones, each restored into Ask Alpha with one press. As there, they are not offered while Alpha is answering.
+ * ones, each restored into Ask Alpha with one press. As there, they are not offered while Alpha is answering. Opened
+ * as Ask Alpha's chats, the page lists them from the read that view asked for.
  */
 function ConversationActions({ runtime }: AssistantProps) {
   const replying = useConversation(runtime, replyingOf).state;
@@ -32,6 +34,7 @@ function ConversationActions({ runtime }: AssistantProps) {
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const titles = useSeen(board, titlesOf);
   const [listing, setListing] = useState(false);
+  const asked = useStore(chatsRead);
   if (replying === undefined || !chats.state || held === undefined) return null;
   const shown = chats.state;
   const free = freedom(replying, held, shown.chosen);
@@ -43,7 +46,7 @@ function ConversationActions({ runtime }: AssistantProps) {
       if (canRaise(yield* shell.get(), "Full")) yield* shell.send({ type: "raise", detent: "Full" });
     }));
   };
-  const listed = listing && shown.list.status !== "Idle";
+  const listed = (listing || shown.list.ticket === asked) && shown.list.status !== "Idle";
   if (free.replying && !(listed && shown.list.status === "Failed")) return null;
   return (
     <ListGroup aria-label="Chat history">

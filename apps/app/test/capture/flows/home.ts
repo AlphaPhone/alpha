@@ -1,23 +1,10 @@
 import type { Locator, Page } from "playwright";
 import type { FakeEvent } from "../../fakes/calendar.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { agentOpens, tell } from "./shell.ts";
-
-/** Home's own layer, as a person can reach it. */
-const homeOf = (page: Page) => page.locator("[data-alpha-home-layer]:not([inert])");
+import { agentOpens, asLauncher, asksAlpha, hold, homeAgain, homeOf, openApps, raiseTextAsk, steady, tell, touch } from "./shell.ts";
 
 /** The tile of `id` on Home: `view:Notes`, or `app:` and an installed app's package and activity. */
 const tileOf = (page: Page, id: string) => page.locator(`[data-home-tile="${id}"]`);
-
-/** A finger held on `target` long enough for Home to take it as a long press. */
-async function hold(page: Page, target: Locator) {
-  const box = await target.boundingBox();
-  if (box === null) throw new Error("nothing to hold");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(1300);
-  await page.mouse.up();
-}
 
 /** `target` dragged onto `onto` with the finger down the whole way, with `midway` run while it is still held. */
 async function drag(page: Page, target: Locator, onto: Locator, midway: () => Promise<void>) {
@@ -32,25 +19,19 @@ async function drag(page: Page, target: Locator, onto: Locator, midway: () => Pr
   await page.mouse.up();
 }
 
-/** A finger's touch along `points`, sent as the touchscreen sends it. */
-async function touch(page: Page, points: readonly (readonly [number, number])[]) {
-  const session = await page.context().newCDPSession(page);
-  const [first, ...rest] = points;
-  if (first === undefined) return;
-  await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: first[0], y: first[1] }] });
-  for (const [x, y] of rest) await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
-  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  await session.detach();
-}
-
 /** A pull down on bare Home, from below the status band. */
 export const pull = (page: Page) => touch(page, [[300, 640], [300, 660], [300, 690], [300, 720], [300, 760]]);
 
-/** The card row scrolled with a finger's wheel until `found` is in sight. */
-async function inSight(page: Page, found: Locator) {
+export async function moveToCards(page: Page) {
   const box = await page.getByRole("region", { name: "Your day" }).boundingBox();
   if (box === null) throw new Error("Home draws no row of cards");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  return box;
+}
+
+/** The card row scrolled with a finger's wheel until `found` is in sight. */
+async function inSight(page: Page, found: Locator) {
+  const box = await moveToCards(page);
   for (let step = 0; step < 12; step += 1) {
     const at = await found.boundingBox();
     if (at !== null && at.x >= 0 && at.x + at.width <= box.x + box.width + 1) return;
@@ -59,9 +40,30 @@ async function inSight(page: Page, found: Locator) {
   }
 }
 
-/** Alpha is the phone's launcher: Android holds its Home role for it. */
-function asLauncher(world: PhoneWorld) {
-  world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+const tilesFull = () => {
+  const original = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")?.value as (this: Storage, key: string, value: string) => void;
+  Storage.prototype.setItem = function setItem(this: Storage, key: string, value: string) {
+    if (key === "alpha.home.tiles") throw new DOMException("The phone's storage is full", "QuotaExceededError");
+    original.call(this, key, value);
+  };
+};
+
+const briefReady = (world: PhoneWorld) => {
+  const at = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  (world.workflows as unknown as { nativeDigests: unknown }).nativeDigests = {
+    snapshot: { rows: [{ cursor: 1, runId: "run-1", workflowId: "workflow", workflowVersionId: "version", templateVersion: "template", scheduledAt: at, startedAt: at, completedAt: at, source: {}, status: "finished", output: "Good morning. Today: the 1:1 with Maya at 10:00 and the design review at 3:00 PM.", error: null }], backgroundEnabled: false, noticesAllowed: false, lease: "native-digest-lease", support: "nativeScheduled" },
+    incoming: undefined,
+    manualLeases: [],
+  };
+};
+
+async function openWalletAndReopenApps(page: Page, drawer: Locator, button: Locator, shot: Capture["shot"], press: Capture["press"], reopenedLabel: string) {
+  await button.click();
+  await drawer.waitFor({ state: "hidden" });
+  await shot("Wallet opened from Apps");
+  await press("home");
+  await openApps(page);
+  await shot(reopenedLabel);
 }
 
 /** Home saved with Notes and the phone's Clock and Mail beside Phone and Messages. */
@@ -112,15 +114,6 @@ async function raiseAsk(page: Page) {
   await page.waitForTimeout(700);
 }
 
-/** `flow`, begun only once Home has drawn Ask Alpha's bar, so that a slow first page is not taken for a missing control. */
-const steady = (flow: Flow): Flow => ({
-  ...flow,
-  async run(capture) {
-    if (flow.from !== "launch") await capture.page.getByRole("button", { name: "Open conversation" }).waitFor({ timeout: 240_000 });
-    await flow.run(capture);
-  },
-});
-
 export const home: AreaFlows = {
   area: "home",
   flows: ([
@@ -137,10 +130,7 @@ export const home: AreaFlows = {
       ],
       async run({ page, shot }) {
         await shot("Home");
-        const row = page.getByRole("region", { name: "Your day" });
-        const box = await row.boundingBox();
-        if (box === null) throw new Error("Home draws no row of cards");
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await moveToCards(page);
         for (const label of ["the second card", "the third card", "the fourth card", "the last card"]) {
           await page.mouse.wheel(300, 0);
           await shot(label);
@@ -232,13 +222,7 @@ export const home: AreaFlows = {
       },
       async run({ page, shot, onPhone }) {
         await shot("unreadable saved Home: defaults, and a notice");
-        await onPhone(() => {
-          const original = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")?.value as (this: Storage, key: string, value: string) => void;
-          Storage.prototype.setItem = function setItem(this: Storage, key: string, value: string) {
-            if (key === "alpha.home.tiles") throw new DOMException("The phone's storage is full", "QuotaExceededError");
-            original.call(this, key, value);
-          };
-        });
+        await onPhone(tilesFull);
         await hold(page, tileOf(page, "view:Notes"));
         await page.getByRole("button", { name: "Done" }).waitFor();
         await page.getByRole("button", { name: "Remove Maps" }).click({ force: true });
@@ -252,9 +236,7 @@ export const home: AreaFlows = {
       title: "Apps: search by name, then open one",
       stories: ['spec/app/home/drawer.md, "Story: Find an installed app by name"'],
       async run({ page, shot, press }) {
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
-        await drawer.waitFor();
+        const drawer = await openApps(page);
         await shot("Apps");
         const search = drawer.getByRole("searchbox", { name: "Search apps" });
         await search.fill("re");
@@ -262,13 +244,7 @@ export const home: AreaFlows = {
         await search.fill("zzz");
         await shot("no app matches");
         await search.fill("wal");
-        await drawer.getByRole("button", { name: /Wallet/ }).first().click();
-        await drawer.waitFor({ state: "hidden" });
-        await shot("Wallet opened from Apps");
-        await press("home");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await drawer.waitFor();
-        await shot("Apps again: the search cleared");
+        await openWalletAndReopenApps(page, drawer, drawer.getByRole("button", { name: /Wallet/ }).first(), shot, press, "Apps again: the search cleared");
       },
     },
     {
@@ -280,8 +256,7 @@ export const home: AreaFlows = {
           await page.locator(`[data-home-tile="view:${app}"]`).click();
           await page.waitForTimeout(1000);
           await shot(`${app} opened from its tile`);
-          await press("home");
-          await homeOf(page).first().waitFor();
+          await homeAgain(page, press);
         }
       },
     },
@@ -301,9 +276,7 @@ export const home: AreaFlows = {
         );
       },
       async run({ page, shot, press }) {
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
-        await drawer.waitFor();
+        const drawer = await openApps(page);
         await shot("Apps: the phone's apps and Alpha's not on Home");
         const search = drawer.getByRole("searchbox", { name: "Search apps" });
         await search.fill("clo");
@@ -323,21 +296,14 @@ export const home: AreaFlows = {
         await page.getByRole("menu", { name: "Clock" }).getByRole("menuitem", { name: "Add to Home" }).click();
         await drawer.waitFor({ state: "hidden" });
         await shot("Clock added to Home");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await drawer.waitFor();
+        await openApps(page);
         await hold(page, drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }));
         await page.getByRole("menu", { name: "Clock" }).waitFor();
         await shot("Clock's menu says On Home");
         await press("back");
         await shot("Back closed the menu, Apps stays");
         await search.fill("wal");
-        await drawer.getByRole("button", { name: /^Open Wallet/ }).click();
-        await drawer.waitFor({ state: "hidden" });
-        await shot("Wallet opened from Apps");
-        await press("home");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await drawer.waitFor();
-        await shot("Apps again: search cleared");
+        await openWalletAndReopenApps(page, drawer, drawer.getByRole("button", { name: /^Open Wallet/ }), shot, press, "Apps again: search cleared");
       },
     },
     {
@@ -352,8 +318,7 @@ export const home: AreaFlows = {
         world.launcher.unlisted = true;
       },
       async run({ page, shot, onPhone }) {
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
+        const drawer = await openApps(page, false);
         await drawer.getByText("Apps could not be read.").waitFor();
         await shot("Apps could not be read, Try again");
         await drawer.getByRole("button", { name: "Try again" }).click();
@@ -377,8 +342,7 @@ export const home: AreaFlows = {
       },
       async run({ page, shot }) {
         await shot("every one of Alpha's apps on Home");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
+        const drawer = await openApps(page, false);
         await drawer.getByText("No apps").waitFor();
         await shot("Apps: No apps");
       },
@@ -437,14 +401,12 @@ export const home: AreaFlows = {
         world.launcher.refusing.set("org.fixture.clock", "failed");
       },
       async run({ page, shot, press }) {
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
+        const drawer = await openApps(page, false);
         await drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }).click();
         await drawer.getByText(/Couldn't open Clock/).waitFor();
         await shot("Couldn't open Clock, said in Apps");
         await press("back");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await drawer.waitFor();
+        await openApps(page);
         await shot("Apps reopened without the old notice");
       },
     },
@@ -639,8 +601,7 @@ export const home: AreaFlows = {
           { packageName: "org.fixture.diary", activityName: "org.fixture.diary.Main", label: "Diary", user: "11", profile: "private", locked: true });
       },
       async run({ page, shot, onPhone }) {
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
+        const drawer = await openApps(page, false);
         await drawer.getByRole("button", { name: /Diary/ }).waitFor();
         await shot("a work profile's apps named Work, a locked private space's Private, locked");
         await onPhone((world) => {
@@ -656,15 +617,8 @@ export const home: AreaFlows = {
       title: "Add to Home from an app's menu, and the phone's storage full",
       stories: ['spec/app/home/index.md, "Story: Find an installed app in Apps"', 'spec/app/home/index.md, "Story: Hear what went wrong where I am"'],
       async run({ page, shot, onPhone }) {
-        await onPhone(() => {
-          const original = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")?.value as (this: Storage, key: string, value: string) => void;
-          Storage.prototype.setItem = function setItem(this: Storage, key: string, value: string) {
-            if (key === "alpha.home.tiles") throw new DOMException("The phone's storage is full", "QuotaExceededError");
-            original.call(this, key, value);
-          };
-        });
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
+        await onPhone(tilesFull);
+        const drawer = await openApps(page, false);
         const clock = drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ });
         await hold(page, clock);
         await page.getByRole("menu", { name: "Clock" }).getByRole("menuitem", { name: "Add to Home" }).click();
@@ -695,11 +649,7 @@ export const home: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, world, press } = capture;
-        const late = new Date();
-        late.setHours(23, 57, 0, 0);
-        await page.clock.install({ time: late });
-        await page.reload({ waitUntil: "domcontentloaded" });
-        await capture.home();
+        await nearMidnight(capture);
         const card = cardOf(page, /^Open calendar event: Night train/);
         await card.waitFor({ timeout: 60_000 });
         await shot("11:57 PM: the night train, read tonight");
@@ -714,8 +664,7 @@ export const home: AreaFlows = {
         await card.click();
         await page.waitForTimeout(2000);
         await shot("the card opened Calendar and asked again");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await page.waitForTimeout(2000);
         await shot("read again: the agenda up to date");
       },
@@ -727,16 +676,7 @@ export const home: AreaFlows = {
         'spec/app/home/cards.md, "Story: The other cards"',
         'spec/app/home/cards.md, "Story: Open my day from a card"',
       ],
-      phone: (world) => {
-        const at = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
-        const row = (cursor: number, status: string, output: string, hours: number) => ({ cursor, runId: `run-${String(cursor)}`, workflowId: "workflow", workflowVersionId: "version", templateVersion: "template",
-          scheduledAt: at(hours), startedAt: at(hours), completedAt: at(hours), source: {}, status, output, error: null });
-        (world.workflows as unknown as { nativeDigests: unknown }).nativeDigests = {
-          snapshot: { rows: [row(1, "finished", "Good morning. Today: the 1:1 with Maya at 10:00 and the design review at 3:00 PM.", 2)], backgroundEnabled: false, noticesAllowed: false, lease: "native-digest-lease", support: "nativeScheduled" },
-          incoming: undefined,
-          manualLeases: [],
-        };
-      },
+      phone: briefReady,
       async run(capture) {
         const { page, shot, press, open } = capture;
         const brief = cardOf(page, /^Open Latest brief|^Latest brief/).or(page.getByRole("region", { name: "Your day" }).getByRole("button").filter({ hasText: /^Latest brief/ })).first();
@@ -806,12 +746,9 @@ export const home: AreaFlows = {
         await page.getByRole("heading", { name: "Notes", level: 1 }).waitFor();
         await page.waitForTimeout(800);
         await shot("Notes opened beside Ask: Ask Alpha lowered to rest");
-        await press("home");
-        await homeOf(page).first().waitFor();
+        await homeAgain(page, press);
         await raiseAsk(page);
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        const drawer = page.getByRole("dialog", { name: "Apps" });
-        await drawer.waitFor();
+        const drawer = await openApps(page);
         await shot("Apps beside the Ask sheet");
         await drawer.getByRole("button", { name: "Close apps" }).click();
         await drawer.waitFor({ state: "hidden" });
@@ -828,9 +765,7 @@ export const home: AreaFlows = {
       id: "edit-ends",
       title: "Ask Alpha keeps the edit; Android's Ask Alpha and an app end it",
       stories: ['spec/app/home/index.md, "Story: Edit Home"'],
-      phone: (world) => {
-        world.settings.textAsk = { ticket: 0, canReturn: true, returned: [] };
-      },
+      phone: asksAlpha,
       async run(capture) {
         const { page, shot, press, onPhone } = capture;
         const done = page.getByRole("button", { name: "Done" });
@@ -845,12 +780,7 @@ export const home: AreaFlows = {
         await press("back");
         await done.waitFor();
         await shot("Back lowered Ask Alpha: still editing");
-        await onPhone((world) => {
-          if (world.settings.textAsk) world.settings.textAsk.ticket = 10;
-          window.dispatchEvent(new CustomEvent("alpha-text-ask", { detail: {} }));
-        });
-        await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor();
-        await page.waitForTimeout(600);
+        await raiseTextAsk(page, onPhone, 600);
         await shot("Android's Ask Alpha over Home");
         await page.getByRole("button", { name: "Close Ask Alpha" }).click();
         await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor({ state: "hidden" });
@@ -1097,14 +1027,7 @@ export const home: AreaFlows = {
       title: "The brief and mail cards beside the landscape Ask sheet",
       viewport: { width: 844, height: 390 },
       stories: ['spec/app/home/cards.md, "Story: Open my day from a card"'],
-      phone: (world) => {
-        const at = new Date(Date.now() - 2 * 3_600_000).toISOString();
-        (world.workflows as unknown as { nativeDigests: unknown }).nativeDigests = {
-          snapshot: { rows: [{ cursor: 1, runId: "run-1", workflowId: "workflow", workflowVersionId: "version", templateVersion: "template", scheduledAt: at, startedAt: at, completedAt: at, source: {}, status: "finished", output: "Good morning. Today: the 1:1 with Maya at 10:00.", error: null }], backgroundEnabled: false, noticesAllowed: false, lease: "native-digest-lease", support: "nativeScheduled" },
-          incoming: undefined,
-          manualLeases: [],
-        };
-      },
+      phone: briefReady,
       async run({ page, shot, press }) {
         const row = page.getByRole("region", { name: "Your day" });
         const cards = [

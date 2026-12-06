@@ -276,7 +276,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
     onShareChange: (share: SettingsShare, on: boolean) => offer((value) => ({ type: "setShare", share: sharesNamed[share], on: value, at: untimed }))(on),
     onRecover: can(recover, "Owner") ? openDialog : undefined,
     recovery: (
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={asking && can(recover, "Owner")}
         title="Recover device settings?"
         confirmLabel="Recover"
@@ -589,7 +589,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
           <Button variant="ghost" size="sm" onClick={dismiss}>Close review</Button>
         </Banner>
       ) : null}
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={review.showing && (canConfirm || archiving)}
         title="Restart Alpha?"
         confirmLabel="Archive and restart"

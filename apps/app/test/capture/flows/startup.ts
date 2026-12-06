@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
-import type { AreaFlows, Capture } from "../flow.ts";
+import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { type Answer, answer, answering, storageRefuses } from "./settings.ts";
+import { asLauncher, asksAlpha, textAsk, updateReady, updateSettled } from "./shell.ts";
 
 const walk = 'spec/app/startup/access.md, "Story: Walk through each access in order"';
 const allow = 'spec/app/startup/access.md, "Story: Allow, or go to Android\'s Settings"';
@@ -55,6 +56,49 @@ async function startAnswering({ page }: Capture, answers: { readonly [call: stri
 
 /** Saves of the walkthrough's progress fail from now on, as on a phone whose storage is full, or go through again. */
 const savesFail = ({ page }: Capture, failing: boolean) => storageRefuses(page, failing ? ["alpha/app/startup/access"] : []);
+
+const notificationsPromptGranted = (world: PhoneWorld) => {
+  world.settings.permissionStates.notifications = "prompt";
+  world.settings.permissionReplies.notifications = "granted";
+};
+
+const cameraPromptGranted = (world: PhoneWorld) => {
+  world.settings.permissionStates.camera = "prompt";
+  world.settings.permissionReplies.camera = "granted";
+};
+
+async function openDevProblemLog(capture: Capture, afterDeveloper?: () => Promise<void>) {
+  const { page } = capture;
+  await page.goto(`${page.url().split("?")[0] ?? ""}?tools=1`);
+  await capture.home();
+  await capture.open("Settings");
+  await tap(page, "Developer");
+  if (afterDeveloper !== undefined) await afterDeveloper();
+  await tap(page, "Problem log");
+  await page.getByRole("button", { name: "Clear problem log" }).waitFor();
+}
+
+async function clearProblemLog(page: Page, shot: Capture["shot"]) {
+  await tap(page, "Clear problem log");
+  await shot("clearing asks first");
+  await tap(page, "Clear log");
+  await page.getByRole("button", { name: "Clear problem log" }).waitFor({ state: "detached" });
+  await shot("cleared: no problems");
+}
+
+async function openAccessReview(capture: Capture, cameraSettings = true) {
+  const { page } = capture;
+  await privacy(capture);
+  await tap(page, "Review access setup");
+  await page.getByRole("button", { name: "Done" }).waitFor();
+  if (cameraSettings) await page.getByRole("button", { name: "Settings" }).nth(2).click();
+}
+
+async function askCameraHeld(capture: Capture) {
+  await openAccessReview(capture);
+  await answer(capture, { "AlphaDevice.requestAccessPermission": "held" });
+  await capture.page.getByRole("button", { name: "Allow", exact: true }).first().click();
+}
 
 /** Alpha started again with the code its page has not loaded yet out of reach, so that it cannot start. */
 async function breaks(page: Page) {
@@ -472,11 +516,7 @@ export const startup: AreaFlows = {
         await tap(page, "Problem log");
         await page.getByRole("button", { name: "Clear problem log" }).waitFor();
         await shot("the problem log: a crash and a failure to draw");
-        await tap(page, "Clear problem log");
-        await shot("clearing asks first");
-        await tap(page, "Clear log");
-        await page.getByRole("button", { name: "Clear problem log" }).waitFor({ state: "detached" });
-        await shot("cleared: no problems");
+        await clearProblemLog(page, shot);
       },
     },
     {
@@ -495,19 +535,9 @@ export const startup: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await page.goto(`${page.url().split("?")[0] ?? ""}?tools=1`);
-        await capture.home();
-        await capture.open("Settings");
-        await tap(page, "Developer");
-        await shot("a development build: Developer");
-        await tap(page, "Problem log");
-        await page.getByRole("button", { name: "Clear problem log" }).waitFor();
+        await openDevProblemLog(capture, () => shot("a development build: Developer"));
         await shot("fifty-five problems Android kept, one forty days old: the bridge to its log keeps fifty, and fifty are counted");
-        await tap(page, "Clear problem log");
-        await shot("clearing asks first");
-        await tap(page, "Clear log");
-        await page.getByRole("button", { name: "Clear problem log" }).waitFor({ state: "detached" });
-        await shot("cleared: no problems");
+        await clearProblemLog(page, shot);
         await page.evaluate(() => { sessionStorage.setItem("alpha-capture-cleared", "1"); });
         await page.reload();
         await page.getByRole("button", { name: "Developer", exact: true }).last().waitFor({ timeout: 90_000 });
@@ -540,10 +570,7 @@ export const startup: AreaFlows = {
       title: "A step whose save failed, asked again after a restart",
       from: "launch",
       stories: [walk, allow],
-      phone: (world) => {
-        world.settings.permissionStates.notifications = "prompt";
-        world.settings.permissionReplies.notifications = "granted";
-      },
+      phone: notificationsPromptGranted,
       async run(capture) {
         const { page, shot } = capture;
         await atStep(page, 1);
@@ -609,30 +636,19 @@ export const startup: AreaFlows = {
       title: "The walkthrough waits under an update and Android's text Ask Alpha",
       from: "launch",
       stories: [ready],
-      phone: (world) => {
-        world.settings.textAsk = { ticket: 0, canReturn: true, returned: [] };
-      },
+      phone: asksAlpha,
       async run(capture) {
         const { page, shot, onPhone } = capture;
         await atStep(page, 1);
         await shot("the walkthrough, nothing over it");
-        await onPhone((world) => {
-          world.update.state = { pending: true, phase: "preparing", activationId: "a1", bridgeId: "b1" };
-          (world.update as unknown as { tell: (event: string) => void }).tell("alphaUpdateReady");
-        });
+        await onPhone(updateReady);
         await page.getByText("Updating Alpha…").waitFor();
         await place(page).waitFor({ state: "detached" });
         await shot("an update over it: the walkthrough waits");
-        await onPhone((world) => {
-          world.update.state = { activationId: "a1", bridgeId: "b1", outcome: "canceled", resume: true, idle: true };
-          (world.update as unknown as { tell: (event: string) => void }).tell("alphaUpdateSettled");
-        });
+        await onPhone(updateSettled);
         await atStep(page, 1);
         await shot("the update cancelled: the walkthrough where it was");
-        await onPhone((world) => {
-          if (world.settings.textAsk) world.settings.textAsk.ticket = 10;
-          window.dispatchEvent(new CustomEvent("alpha-text-ask", { detail: {} }));
-        });
+        await onPhone(textAsk);
         await place(page).waitFor({ state: "detached" });
         await page.waitForTimeout(2_000);
         await shot("Android's text Ask Alpha called up: the walkthrough waits, and a blank page stands for Ask Alpha");
@@ -645,19 +661,11 @@ export const startup: AreaFlows = {
       id: "look-again-pending",
       title: "Done while Android's prompt is still open, and its answer after",
       stories: [again],
-      phone: (world) => {
-        world.settings.permissionStates.camera = "prompt";
-        world.settings.permissionReplies.camera = "granted";
-      },
+      phone: cameraPromptGranted,
       async run(capture) {
         const { page, shot } = capture;
         page.setDefaultTimeout(90_000);
-        await privacy(capture);
-        await tap(page, "Review access setup");
-        await page.getByRole("button", { name: "Done" }).waitFor();
-        await page.getByRole("button", { name: "Settings" }).nth(2).click();
-        await answer(capture, { "AlphaDevice.requestAccessPermission": "held" });
-        await page.getByRole("button", { name: "Allow", exact: true }).first().click();
+        await askCameraHeld(capture);
         await page.waitForTimeout(1_000);
         await shot("Allow tapped: Android's prompt open, the camera being asked");
         await tap(page, "Done");
@@ -704,30 +712,19 @@ export const startup: AreaFlows = {
         ];
       },
       async run(capture) {
-        const { page, shot } = capture;
-        page.setDefaultTimeout(90_000);
-        await page.goto(`${page.url().split("?")[0] ?? ""}?tools=1`);
-        await capture.home();
-        await capture.open("Settings");
-        await tap(page, "Developer");
-        await tap(page, "Problem log");
-        await page.getByRole("button", { name: "Clear problem log" }).waitFor();
-        await shot("a failure forty days old dropped, one of a minute ago kept: counted, without its time or kind");
+        capture.page.setDefaultTimeout(90_000);
+        await openDevProblemLog(capture);
+        await capture.shot("a failure forty days old dropped, one of a minute ago kept: counted, without its time or kind");
       },
     },
     {
       id: "look-again-allow",
       title: "Allow in a review, and Android's prompt after Done",
       stories: [again],
-      phone: (world) => {
-        world.settings.permissionStates.camera = "prompt";
-        world.settings.permissionReplies.camera = "granted";
-      },
+      phone: cameraPromptGranted,
       async run(capture) {
         const { page, shot } = capture;
-        await privacy(capture);
-        await tap(page, "Review access setup");
-        await page.getByRole("button", { name: "Done" }).waitFor();
+        await openAccessReview(capture, false);
         await shot("the review: the camera never asked");
         await page.getByRole("button", { name: "Settings" }).nth(2).click();
         await page.getByRole("button", { name: "Allow", exact: true }).first().waitFor();
@@ -745,9 +742,7 @@ export const startup: AreaFlows = {
       title: "Something went wrong while Alpha holds the Home role",
       from: "launch",
       stories: [wrong],
-      phone: (world) => {
-        world.settings.roles = world.settings.roles.map((role) => (role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role));
-      },
+      phone: asLauncher,
       async run(capture) {
         const { page, shot } = capture;
         await breaks(page);
@@ -759,10 +754,7 @@ export const startup: AreaFlows = {
       title: "My own Allow that Android refuses to read back: Couldn't confirm (AlphaDevicePlugin.java requestAccessPermission rejects 'Open and unlock Alpha before asking for access')",
       from: "launch",
       stories: [allow, walk],
-      phone: (world) => {
-        world.settings.permissionStates.notifications = "prompt";
-        world.settings.permissionReplies.notifications = "granted";
-      },
+      phone: notificationsPromptGranted,
       async run(capture) {
         const { page, shot } = capture;
         await atStep(page, 1);
@@ -806,19 +798,11 @@ export const startup: AreaFlows = {
       id: "look-again-stalls",
       title: "A review whose Android prompt never answers: Check after twenty seconds",
       stories: [again],
-      phone: (world) => {
-        world.settings.permissionStates.camera = "prompt";
-        world.settings.permissionReplies.camera = "granted";
-      },
+      phone: cameraPromptGranted,
       async run(capture) {
         const { page, shot } = capture;
         page.setDefaultTimeout(90_000);
-        await privacy(capture);
-        await tap(page, "Review access setup");
-        await page.getByRole("button", { name: "Done" }).waitFor();
-        await page.getByRole("button", { name: "Settings" }).nth(2).click();
-        await answer(capture, { "AlphaDevice.requestAccessPermission": "held" });
-        await page.getByRole("button", { name: "Allow", exact: true }).first().click();
+        await askCameraHeld(capture);
         await page.waitForTimeout(1_500);
         await shot("Allow tapped in a review: Android's prompt open, the camera being asked");
         await page.getByRole("button", { name: "Check", exact: true }).waitFor({ timeout: 40_000 });
@@ -843,10 +827,7 @@ export const startup: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         page.setDefaultTimeout(90_000);
-        await privacy(capture);
-        await tap(page, "Review access setup");
-        await page.getByRole("button", { name: "Done" }).waitFor();
-        await page.getByRole("button", { name: "Settings" }).nth(2).click();
+        await openAccessReview(capture);
         await page.getByRole("button", { name: "Allow", exact: true }).first().click();
         await page.getByText("Still off").waitFor();
         await shot("Android said no to the camera in a review: Still off, Settings offered");

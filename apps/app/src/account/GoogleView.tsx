@@ -149,7 +149,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         </ListRow>
       </ListGroup>
 
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={gooState.review.showing}
         title="Disconnect Google account?"
         confirmLabel="Confirm disconnect"

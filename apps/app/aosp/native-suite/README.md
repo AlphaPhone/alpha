@@ -2,10 +2,9 @@
 
 AOSP product and `system_ext` prebuilt packaging for the 6 pure native Kotlin + Jetpack Compose
 Material 3 APKs in `apps/app/android/alpha-native/`. Zero WebViews and zero Capacitor runtime
-dependencies are used in the native UI layer; every native app speaks to Alpha's resident
-background agent and Phase 1 OS bridges over Binder IPC.
+dependencies are used in the native UI layer.
 
-## Staged Native Modules
+## Native package definitions
 
 | Soong Module | Application ID | Partition | Overrides | Role |
 | --- | --- | --- | --- | --- |
@@ -28,28 +27,16 @@ background agent and Phase 1 OS bridges over Binder IPC.
     OKLCH RRO theme packs and navigation-mode overlays live).
   - `ai.alphacompute.os.overlay`: `android.permission.START_ACTIVITIES_FROM_BACKGROUND` (to launch
     target activities cleanly from the system assist overlay).
-  - Zero privileged grants are ever given to `com.google.android.*` or `com.android.vending`, and
-    zero prebuilt binary artifacts (`.apk`, `.so`, `.jar`, `.dex`) are committed in git; built APKs
-    are staged into `native-suite/apks/` during `aosp suite stage --with-native-ui`.
+  - The allowlist is scoped to the Settings and Overlay packages above.
 
-## Coexistence With Phase 1 Modules
+## Image staging
 
-Enable `--with-native-ui` alongside `--full-alpha-next` (or any explicit subset of Phase 1 modules:
-`control-bridge`, `sandboxed-play`, `launcher3`, `themes`):
-
-```bash
-pnpm --filter @repo/app aosp suite validate --full-alpha-next --with-native-ui
-pnpm --filter @repo/app aosp suite stage --target pixel10a --output /tmp/alpha-native-stage --full-alpha-next --with-native-ui
-```
-
-When `--with-native-ui` is enabled during staging:
-- The native dialer Soong module is named `AlphaNativePhone` (`ai.alphacompute.native.phone`) so
-  it never collides with the existing `/product/priv-app/AlphaPhone` launcher (`ai.alphacompute.alphaphone`)
-  even when coexisting, while keeping all Phase 1 platform bridges (`control-bridge`,
-  `sandboxed-play`, `launcher3`, `themes`) intact.
-- Default OS roles (`ASSISTANT`, `DIALER`, `SMS`, `NOTES`) resolve to the native Kotlin/Compose
-  application IDs (`ai.alphacompute.native.*`), and legacy thin WebView wrappers (`phone`,
-  `messages`, `notes`) are omitted to prevent duplicate `Dialer` / `messaging` Soong overrides.
+The entries in `Android.bp` describe six prebuilt APKs under `apks/`. The
+`--with-native-ui` switch belonged to the experimental cutover. The current
+`pnpm aosp suite stage` command packages the apps listed in
+[`android/suite/apps.json`](../../android/suite/apps.json). Alpha's launcher
+holds the Home, Assistant, Dialer and SMS roles. The suite's Browser and Notes
+apps hold their respective roles.
 
 ## Verification
 

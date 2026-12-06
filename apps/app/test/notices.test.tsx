@@ -68,6 +68,7 @@ import { Said } from "../src/notices/toasts.vibe";
 import { button, closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
 afterEach(closeAll);
@@ -300,6 +301,8 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await until(alpha, runtime, Notices, (s) => s.review.showing);
     expect(document.body.textContent).toContain("Ask Alpha about this notice");
     expect(document.body.textContent).toContain("Contract draft");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the notice shared with Alpha is withheld from the agent.
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
 
     await drawn(() => runtime.runPromise(closeNoticeQuestion(From.owner)));
     await until(alpha, runtime, Notices, (s) => !s.review.showing && s.waiting.token === 0);

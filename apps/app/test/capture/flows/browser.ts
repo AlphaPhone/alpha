@@ -1,7 +1,8 @@
 import type { Page } from "playwright";
 import { askedPage, textReview } from "../../fakes/text-review.ts";
-import type { AreaFlows, Capture, Flow } from "../flow.ts";
-import { control } from "./assistant.ts";
+import type { Scene } from "../../fakes/scene.ts";
+import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
+import { onThePhone, said, talking } from "./voice.ts";
 
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
 const tap = (page: Page, name: string | RegExp) => button(page, name).click();
@@ -100,6 +101,54 @@ const insecureSite = "cafe.example";
 /** The agent's BROWSER_OPEN refused: no operation, its code, and eliza's own words (plugin-browser `screen-open.vibe` and `proposal.vibe`, `REPLIES`). */
 const refusedOpen = [{ action: "BROWSER_OPEN", data: { actionName: "BROWSER_OPEN", code: "DEVICE_BROWSER_NOT_REQUESTED" } }];
 
+const failingSites = (world: PhoneWorld) => {
+  world.browser.failing.set("plain.example", "insecure");
+  world.browser.failing.set("down.example", "unreachable");
+};
+
+const agentOpenEnclave = (world: Scene) => {
+  world.ask.nextReplyChunks = ["It's on your screen to open."];
+  world.ask.nextActions = (metadata) => [{
+    action: "BROWSER_OPEN",
+    data: { actionName: "BROWSER_OPEN", mode: "open", operation: { type: "browser_navigate", url: "https://enclave.example/keys-in-hardware" }, clientId: String((metadata as { viewClientId?: unknown }).viewClientId), atOnce: false },
+  }];
+};
+
+const openFromPage = ({ onPhone }: Capture) => onPhone((world) => {
+  const opener = world.browser.shown?.id ?? "tab1";
+  const next = Math.max(0, ...[...world.browser.tabs.keys()].map((id) => Number(id.replace(/\D/g, "")) || 0)) + 1;
+  world.browser.openFromPage?.(opener, `tab${String(next)}`, "https://tables.example/nopa");
+});
+
+async function openPage(capture: Capture, address: string) {
+  await openBrowser(capture);
+  await go(capture.page, address);
+  await shown(capture.page);
+}
+
+async function openPrivatePage(page: Page, address: string) {
+  await inMenu(page, "New private tab");
+  await page.getByLabel("Address", { exact: true }).fill(address);
+  await page.getByLabel("Address", { exact: true }).press("Enter");
+  await shown(page);
+}
+
+async function openTwoTabs(capture: Capture) {
+  await openPage(capture, "news.example/on-device-agents");
+  await newTab(capture.page);
+  await go(capture.page, "enclave.example/keys-in-hardware");
+  await shown(capture.page);
+}
+
+async function fillTabs(page: Page) {
+  for (let at = 0; at < 8; at += 1) {
+    await tap(page, /^Tabs\b/);
+    if (!(await button(page, "New tab").isEnabled())) break;
+    await tap(page, "New tab");
+    if (await button(page, "Cancel editing").isVisible()) await tap(page, "Cancel editing");
+  }
+}
+
 async function newTab(page: Page) {
   await tap(page, /^Tabs\b/);
   await tap(page, "New tab");
@@ -135,7 +184,7 @@ export const browser: AreaFlows = {
         await shot("a private page");
         await tap(page, /^Tabs\b/);
         await shot("switcher: a private tab beside normal ones");
-        await tap(page, "Close New tab");
+        await tap(page, /^Close tab \d+, New tab$/);
         await shot("one tab closed");
         await page.locator("button[aria-current=true]").first().click();
         await shot("back on the tab picked");
@@ -185,15 +234,10 @@ export const browser: AreaFlows = {
         'spec/app/browser/address.md, "Story: Watch a page load"',
         'spec/app/browser/share.md, "Story: Open the page in another browser"',
       ],
-      phone: (world) => {
-        world.browser.failing.set("plain.example", "insecure");
-        world.browser.failing.set("down.example", "unreachable");
-      },
+      phone: failingSites,
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "plain.example");
-        await shown(page);
+        await openPage(capture, "plain.example");
         await shot("a site with no secure connection");
         await go(page, "down.example/today");
         await button(page, "Open in browser").waitFor();
@@ -250,10 +294,7 @@ export const browser: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await openBrowser(capture);
-        await inMenu(page, "New private tab");
-        await page.getByLabel("Address", { exact: true }).fill("enclave.example/keys-in-hardware");
-        await page.getByLabel("Address", { exact: true }).press("Enter");
-        await shown(page);
+        await openPrivatePage(page, "enclave.example/keys-in-hardware");
         await shot("a private page");
         await inMenu(page, "Open externally, passkeys unsupported here");
         await shot("leaving private browsing asks first");
@@ -318,9 +359,7 @@ export const browser: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot, press } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await inMenu(page, "Bookmark");
         await page.waitForTimeout(600);
         await tap(page, "Menu");
@@ -358,9 +397,7 @@ export const browser: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await inMenu(page, "Clear site data");
         await shot("clearing this site's data asks first");
         await onTop(page, "Clear data");
@@ -394,12 +431,7 @@ export const browser: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
-        await newTab(page);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openTwoTabs(capture);
         await inMenu(page, "New private tab");
         await tap(page, "Cancel editing");
         await tap(page, /^Tabs\b/);
@@ -421,9 +453,7 @@ export const browser: AreaFlows = {
       stories: ['spec/app/browser/share.md, "Story: Share the page"'],
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await inMenu(page, "Share");
         await page.waitForTimeout(600);
         await shot("handed to Android's share sheet, which Android draws: the page stays");
@@ -465,9 +495,7 @@ export const browser: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await inMenu(page, "Ask about page");
         await page.getByRole("dialog", { name: "Ask about selected content" }).waitFor();
         await shot("an excerpt of the page to review");
@@ -489,13 +517,7 @@ export const browser: AreaFlows = {
       id: "agent-open",
       title: "Let the agent open a page",
       stories: ['spec/app/browser/index.md, "Story: Let the agent open a page"'],
-      world(world) {
-        world.ask.nextReplyChunks = ["It's on your screen to open."];
-        world.ask.nextActions = (metadata) => [{
-          action: "BROWSER_OPEN",
-          data: { actionName: "BROWSER_OPEN", mode: "open", operation: { type: "browser_navigate", url: "https://enclave.example/keys-in-hardware" }, clientId: String((metadata as { viewClientId?: unknown }).viewClientId), atOnce: false },
-        }];
-      },
+      world: agentOpenEnclave,
       async run(capture) {
         const { page, shot } = capture;
         await openBrowser(capture);
@@ -514,15 +536,9 @@ export const browser: AreaFlows = {
       title: "Eight tabs, a tab a page opens, the last tab closed",
       stories: ['spec/app/browser/index.md, "Story: Open, pick and close tabs"'],
       async run(capture) {
-        const { page, shot, onPhone } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
-        await onPhone((world) => {
-          const opener = world.browser.shown?.id ?? "tab1";
-          const next = Math.max(0, ...[...world.browser.tabs.keys()].map((id) => Number(id.replace(/\D/g, "")) || 0)) + 1;
-          world.browser.openFromPage?.(opener, `tab${String(next)}`, "https://tables.example/nopa");
-        });
+        const { page, shot } = capture;
+        await openPage(capture, "news.example/on-device-agents");
+        await openFromPage(capture);
         await page.getByText("tables.exa").first().waitFor();
         await page.waitForTimeout(800);
         await shot("a page opened a new tab, its address in the bar");
@@ -605,9 +621,7 @@ export const browser: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await openBrowser(capture);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openPage(capture, "enclave.example/keys-in-hardware");
         await inMenu(page, "Ask about page");
         await page.waitForTimeout(600);
         await shot("Ask chosen: Alpha's part of the screen, over which Android draws its own Ask about this page? dialog");
@@ -642,9 +656,7 @@ export const browser: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openPage(capture, "enclave.example/keys-in-hardware");
         await tap(page, "Menu");
         const unavailable = page.getByRole("note", { name: "Page reading unavailable" }).or(page.getByRole("button", { name: "Page reading unavailable" }));
         await unavailable.first().waitFor();
@@ -661,9 +673,7 @@ export const browser: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openPage(capture, "enclave.example/keys-in-hardware");
         await tap(page, "Open conversation");
         await page.getByLabel("Message Alpha").fill("what is this page about?");
         await shot("a question typed while the page is in front");
@@ -711,10 +721,7 @@ export const browser: AreaFlows = {
       id: "load-failed",
       title: "A page that fails says why, in the sentence Android's tab host draws (AlphaBrowserCopy.pageError), copied by the fake host",
       stories: ['spec/app/browser/address.md, "Story: Watch a page load"'],
-      phone: (world) => {
-        world.browser.failing.set("plain.example", "insecure");
-        world.browser.failing.set("down.example", "unreachable");
-      },
+      phone: failingSites,
       async run(capture) {
         const { page, shot } = capture;
         await openBrowser(capture);
@@ -735,14 +742,7 @@ export const browser: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        const opensATab = () => onPhone((world) => {
-          const opener = world.browser.shown?.id ?? "tab1";
-          const next = Math.max(0, ...[...world.browser.tabs.keys()].map((id) => Number(id.replace(/\D/g, "")) || 0)) + 1;
-          world.browser.openFromPage?.(opener, `tab${String(next)}`, "https://tables.example/nopa");
-        });
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await onPhone((world) => {
           const id = world.browser.shown?.id;
           if (id !== undefined) world.browser.readdressFromPage?.(id, "https://news.example/on-device-agents?part=2");
@@ -757,23 +757,18 @@ export const browser: AreaFlows = {
         await page.getByLabel("Address", { exact: true }).press("Enter");
         await shown(page);
         await page.waitForTimeout(500);
-        await opensATab();
+        await openFromPage(capture);
         await page.waitForTimeout(1500);
         await shot("a private page opened a tab: private too, and what it shows");
         await tap(page, /^Tabs\b/);
         await shot("the switcher: the tab it opened is private");
         await page.getByRole("button", { name: /Keys in the chip/ }).first().click();
         await shown(page);
-        for (let at = 0; at < 8; at += 1) {
-          await tap(page, /^Tabs\b/);
-          if (!(await button(page, "New tab").isEnabled())) break;
-          await tap(page, "New tab");
-          if (await button(page, "Cancel editing").isVisible()) await tap(page, "Cancel editing");
-        }
+        await fillTabs(page);
         if (!(await page.getByRole("button", { name: /Keys in the chip/ }).first().isVisible())) await tap(page, /^Tabs\b/);
         await page.getByRole("button", { name: /Keys in the chip/ }).first().click();
         await shown(page);
-        await opensATab();
+        await openFromPage(capture);
         await page.waitForTimeout(1500);
         await shot("with eight tabs open, a tab a page opens is closed again at once");
         await tap(page, /^Tabs\b/);
@@ -790,12 +785,7 @@ export const browser: AreaFlows = {
       phone: keptSession,
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
-        await newTab(page);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openTwoTabs(capture);
         await inMenu(page, "New private tab");
         await tap(page, "Cancel editing");
         await page.waitForTimeout(1500);
@@ -862,9 +852,7 @@ export const browser: AreaFlows = {
           await page.getByText(words, { exact: true }).last().waitFor({ timeout: 30_000 });
           await page.waitForTimeout(2000);
         };
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await refusedAs("I didn't open that address.", "open ftp://plain.example/");
         await shot("an address that is not HTTPS: nothing opens");
         await refusedAs("Tell me the address, like example.com.", "open https://sam:secret@example.com/");
@@ -895,12 +883,7 @@ export const browser: AreaFlows = {
           await shot("Open on a card out of date: nothing opens");
         }
         if (await button(page, "Minimize chat").isVisible()) await tap(page, "Minimize chat");
-        for (let at = 0; at < 8; at += 1) {
-          await tap(page, /^Tabs\b/);
-          if (!(await button(page, "New tab").isEnabled())) break;
-          await tap(page, "New tab");
-          if (await button(page, "Cancel editing").isVisible()) await tap(page, "Cancel editing");
-        }
+        await fillTabs(page);
         if (await button(page, "Back to page").isVisible()) await tap(page, "Back to page");
         await asks("https://enclave.example/keys-in-hardware", true, "Opening the article.", "open enclave.example/keys-in-hardware");
         await shot("eight tabs are open: the agent's page has no room and does not open");
@@ -991,9 +974,7 @@ export const browser: AreaFlows = {
             : kind === "late" ? (guard) => new Promise((resolve) => { (globalThis as unknown as Boundary).captureResume = () => { resolve(unreadable(guard)); }; }) : undefined;
         }, how);
         await onPhone((world) => { world.browser.failing.set("cafe.example", "insecure"); });
-        await openBrowser(capture);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openPage(capture, "enclave.example/keys-in-hardware");
         await asks("what is this page about?", /I was given the text/);
         await shot("a committed HTTPS page goes with the question");
         await reads("sensitive");
@@ -1012,10 +993,7 @@ export const browser: AreaFlows = {
         await shot("a page not read within a second goes by address and title");
         await reads("read");
         await tap(page, "Minimize chat");
-        await inMenu(page, "New private tab");
-        await page.getByLabel("Address", { exact: true }).fill("enclave.example/keys-in-hardware");
-        await page.getByLabel("Address", { exact: true }).press("Enter");
-        await shown(page);
+        await openPrivatePage(page, "enclave.example/keys-in-hardware");
         await asks("and this private one?", /No page came/);
         await shot("a private tab hands over nothing");
         await tap(page, "Minimize chat");
@@ -1046,9 +1024,7 @@ export const browser: AreaFlows = {
         await page.getByRole("switch", { name: /^Browser page for Alpha/ }).first().scrollIntoViewIfNeeded();
         await shot("Browser page for Alpha switched off");
         await capture.press("home");
-        await openBrowser(capture);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openPage(capture, "enclave.example/keys-in-hardware");
         await asks("one more time?", /No page came/);
         await shot("with Browser page for Alpha off, nothing goes with the question");
       },
@@ -1133,10 +1109,7 @@ export const browser: AreaFlows = {
         await shot("the menu opened while a reading is under way: the reading ended");
         await capture.press("back");
         await reads("read");
-        await inMenu(page, "New private tab");
-        await page.getByLabel("Address", { exact: true }).fill("enclave.example/keys-in-hardware");
-        await page.getByLabel("Address", { exact: true }).press("Enter");
-        await shown(page);
+        await openPrivatePage(page, "enclave.example/keys-in-hardware");
         await inMenu(page, "Ask about page");
         await review.waitFor();
         await shot("an excerpt of a private page, reviewed when I choose it");
@@ -1289,9 +1262,7 @@ export const browser: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await tap(page, "Menu");
         await page.waitForTimeout(400);
         await onPhone((world) => {
@@ -1361,9 +1332,7 @@ export const browser: AreaFlows = {
       stories: ['spec/app/browser/address.md, "Story: Watch a page load"'],
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await tap(page, "Menu");
         await button(page, "Request desktop site").scrollIntoViewIfNeeded();
         await shot("the menu's last row offers the desktop site");
@@ -1425,12 +1394,7 @@ export const browser: AreaFlows = {
       phone: keptSession,
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
-        await newTab(page);
-        await go(page, "enclave.example/keys-in-hardware");
-        await shown(page);
+        await openTwoTabs(capture);
         await page.waitForTimeout(1500);
         await flag(page, "capture-unread", true);
         await restarted(page);
@@ -1482,9 +1446,7 @@ export const browser: AreaFlows = {
       phone: keptSession,
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await page.waitForTimeout(1500);
         await flag(page, "capture-unsaved", true);
         await newTab(page);
@@ -1509,36 +1471,16 @@ export const browser: AreaFlows = {
         world.telephony.textReview = textReview(world.notes.owner, "spoken-page", { type: "browser_navigate", url: "https://enclave.example/keys-in-hardware" });
       },
       async run(capture) {
-        const { page, shot, world, onPhone } = capture;
-        const talking = async () => {
-          await control(page, "Talk").click();
-          await control(page, "Stop voice conversation").waitFor();
-          await page.waitForTimeout(1500);
-        };
-        await talking();
-        await onPhone((phone) => {
-          const voice = phone.voice as unknown as { activeMicSession?: string; emitCloud?: (event: unknown) => void };
-          voice.emitCloud?.({ type: "error", code: "forbidden", sessionId: voice.activeMicSession });
-        });
-        await page.waitForTimeout(2000);
-        await control(page, "Stop voice conversation").click();
-        await control(page, "Talk").waitFor();
-        await page.waitForTimeout(800);
-        await control(page, "Minimize chat").click();
-        await page.waitForTimeout(1500);
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
-        await talking();
+        const { page, shot, world } = capture;
+        await onThePhone(capture);
+        await openPage(capture, "news.example/on-device-agents");
+        await talking(capture);
         await shot("Talk over Browser, listening");
         const review = world.telephony.textReview;
         if (review === undefined) throw new Error("no page to open");
         world.ask.nextReplyChunks = ["Opening enclave.example."];
         world.ask.nextActions = (_metadata, capabilities) => askedPage(review, `m${String(world.ask.said.length)}u`, capabilities);
-        await onPhone((phone, words) => {
-          const voice = phone.voice as unknown as { activeMicSession?: string; emitLocal?: (event: string, data: unknown) => void };
-          voice.emitLocal?.("liveCaptureTranscript", { captureId: voice.activeMicSession, final: { turnId: "turn-page", text: words, mode: "device" } });
-        }, "Open enclave.example/keys-in-hardware");
+        await said(capture, "Open enclave.example/keys-in-hardware");
         await page.getByText("enclave.example").first().waitFor({ timeout: 30_000 });
         await shown(page);
         await page.waitForTimeout(1500);
@@ -1550,18 +1492,10 @@ export const browser: AreaFlows = {
       title: "The agent's page on its card while I leave Browser, and through a restart",
       stories: ['spec/app/browser/index.md, "Story: Let the agent open a page"'],
       phone: keptSession,
-      world(world) {
-        world.ask.nextReplyChunks = ["It's on your screen to open."];
-        world.ask.nextActions = (metadata) => [{
-          action: "BROWSER_OPEN",
-          data: { actionName: "BROWSER_OPEN", mode: "open", operation: { type: "browser_navigate", url: "https://enclave.example/keys-in-hardware" }, clientId: String((metadata as { viewClientId?: unknown }).viewClientId), atOnce: false },
-        }];
-      },
+      world: agentOpenEnclave,
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await page.waitForTimeout(1500);
         await tap(page, "Open conversation");
         await page.getByLabel("Message Alpha").fill("show me the article about keys in the chip");
@@ -1586,9 +1520,7 @@ export const browser: AreaFlows = {
       stories: ['spec/app/browser/library.md, "Story: Keep bookmarks"'],
       async run(capture) {
         const { page, shot } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await stall(capture, "bookmarks");
         await library(page, "Bookmarks");
         await page.waitForTimeout(600);
@@ -1608,9 +1540,7 @@ export const browser: AreaFlows = {
       stories: ['spec/app/browser/share.md, "Story: Share the page"'],
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await tap(page, "Menu");
         await page.waitForTimeout(600);
         await onPhone((world) => {
@@ -1645,9 +1575,7 @@ export const browser: AreaFlows = {
         await capture.open("Inbox");
         await page.waitForTimeout(3000);
         await capture.press("home");
-        await openBrowser(capture);
-        await go(page, "news.example/on-device-agents");
-        await shown(page);
+        await openPage(capture, "news.example/on-device-agents");
         await tap(page, "Menu");
         await button(page, "Email this page").waitFor();
         await button(page, "Email this page").scrollIntoViewIfNeeded();

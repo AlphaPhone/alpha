@@ -115,7 +115,7 @@ export function Problems({ runtime, alpha, common }: AboutProps) {
   const word = logWords[DeveloperGen.logWord(state)];
   return (
     <>
-    <ConfirmDialog
+    <ConfirmDialog screen="asks"
       open={asking && can(clear)}
       title="Clear the problem log?"
       confirmLabel="Clear log"

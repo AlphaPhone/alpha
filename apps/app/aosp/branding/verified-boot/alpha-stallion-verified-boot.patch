@@ -1,0 +1,8 @@
+--- a/config/mk/google_devices/device/stallion/BoardConfig-base.mk
++++ b/config/mk/google_devices/device/stallion/BoardConfig-base.mk
+@@ -1 +1,5 @@
+ include vendor/adevtool/config/mk/google_devices/platform/zumapro/BoardConfig-common.mk
++
++ifeq ($(TARGET_PRODUCT),alpha_stallion_phone)
++include vendor/alphaphone/brand/image-features/verified-boot/BoardConfig.mk
++endif

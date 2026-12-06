@@ -500,9 +500,9 @@ pure def lawAReturnIsHeardOnlyFromHidden(wasShowing: bool): bool = news(wasShowi
 ## Story: Hear what my agent tells me on my phone
 
 > As the owner, I want what my agent tells me, such as a new Slack or
-> Telegram message or a draft waiting for my approval, to reach my phone's
-> notifications for the account I am signed in with, and tapping one to
-> open what it is about.
+> Telegram message, a draft waiting for my approval, or what a workflow I
+> scheduled or my check-in found, to reach my phone's notifications for the
+> account I am signed in with, and tapping one to open what it is about.
 
 ### The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's
 
@@ -528,19 +528,25 @@ pure def lawAnotherAccountWaitsForTheRetirement(shown: int, signedIn: int): bool
   signedIn != shown implies agentNoticesShownFor(shown, signedIn, false) == 0
 ```
 
-### The phone shows only the agent's notices that an app here opens from a tap: Slack's and Telegram's
+### The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's
 
 A notice of the agent reaches the shade only when its link names a
-conversation, thread or draft in Slack or a chat or proposal in Telegram,
-since those are the apps that open what a tap is about. Any other notice,
-such as a workflow's approval or result, which Workflows already shows
-with its own notice, or a reminder, task or chat reply, is not shown, so
-no tap opens nothing and nothing is announced twice.
+conversation, thread or draft in Slack, a chat or proposal in Telegram, or
+the owner's chat with the agent (eliza's `/chat` link, with the
+conversation and message it is about when it names them), since those are
+the apps that open what a tap is about. The chat link is how a scheduled
+prompt's result and a check-in reach the owner: eliza posts them with it
+([eliza's triggers](https://github.com/elizaOS/eliza/blob/develop/spec/agent/schedule/triggers.md),
+"A run that stored a reply leaves the owner one notice that opens its
+conversation"). Any other notice, such as a code workflow's approval or
+result, which Workflows already shows with its own notice, or a reminder,
+which Clock rings, is not shown, so no tap opens nothing and nothing is
+announced twice.
 
 ```quint
-type NoticeApp = NoticeForSlack | NoticeForTelegram | NoticeForNoApp
+type NoticeApp = NoticeForSlack | NoticeForTelegram | NoticeForAsk | NoticeForNoApp
 
-pure def agentNoticeShown(app: NoticeApp): bool = app == NoticeForSlack or app == NoticeForTelegram
+pure def agentNoticeShown(app: NoticeApp): bool = app == NoticeForSlack or app == NoticeForTelegram or app == NoticeForAsk
 
 pure def lawANoticeNoAppOpensIsNeverShown(app: NoticeApp): bool = agentNoticeShown(app) iff app != NoticeForNoApp
 ```
@@ -552,7 +558,12 @@ another account, or one whose tap was already spent, opens nothing. A tap
 that passes names the app's view, and that app decides what it opens
 ([Slack](../slack/index.md), "Story: Open Slack from its notice";
 [Telegram](../telegram/index.md), "Story: Open Telegram from its
-notice"). Alpha keeps only the newest tap until its app takes it.
+notice"). A tap on a chat notice raises Ask Alpha in full and opens the
+conversation the notice names, at the message it names, so a scheduled
+prompt's result shows even while another chat was open
+([chats](../assistant/chats.md), "A hit opens its conversation around its
+message, and another conversation only while the turn and the composer are
+free"). Alpha keeps only the newest tap until its app takes it.
 
 ```quint
 pure def agentNoticeTapOpens(postedFor: int, signedIn: int, unspent: bool): bool = signedIn > 0 and postedFor == signedIn and unspent

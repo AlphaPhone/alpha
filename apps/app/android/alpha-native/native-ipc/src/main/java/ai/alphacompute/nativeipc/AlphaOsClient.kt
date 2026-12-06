@@ -2,6 +2,7 @@ package ai.alphacompute.nativeipc
 
 import ai.alphacompute.control.AlphaControlBridgeClient
 import ai.alphacompute.control.AppFunctionsBridge
+import ai.alphacompute.control.AvfTerminalBridge
 import ai.alphacompute.control.ReversibleProfileController
 import ai.alphacompute.control.VirtualDisplaySessionManager
 import ai.alphacompute.ipc.AlphaIpcContract
@@ -49,7 +50,10 @@ class AlphaOsClient(
     themeController: AlphaThemeOverlayController? = null,
     profileManager: ReversibleProfileManager? = null,
     private val playBridge: AlphaPlayBridge? = context?.let { AlphaPlayBridge(it.applicationContext) },
+    private val avfBridge: AvfTerminalBridge? = context?.let { AvfTerminalBridge.forAndroid(it.applicationContext) },
+    private val onEvictLocalLlm: (() -> Boolean)? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val playStepDelayMs: Long = 450L,
     detectedRamGbOverride: Double? = null,
 ) {
@@ -106,6 +110,7 @@ class AlphaOsClient(
     private var agentBroker: IAlphaAgentBroker? = null
     private var agentServiceBound: Boolean = false
     private var playJob: Job? = null
+    private var avfLaunchJob: Job? = null
 
     private val agentConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -179,6 +184,7 @@ class AlphaOsClient(
             val hasWritePerms = ReversibleProfileManager.hasLiveOsWritePermissions(ctx)
 
             val refreshedThemes = activeThemeController.currentState()
+            val refreshedAvf = probeAvfState()
             val tierLabel = buildControlTierLabel(
                 appFunctionsReady = appFunctionsLive,
                 bridgeV2 = vdSupported,
@@ -204,6 +210,7 @@ class AlphaOsClient(
                     notifications = notificationEngine.currentState(),
                     sandboxedPlay = playStateMachine.currentState(),
                     themes = refreshedThemes,
+                    avfTerminal = refreshedAvf,
                 )
             }
         }
@@ -212,6 +219,7 @@ class AlphaOsClient(
     /** Release Binder bindings and background jobs. */
     fun close() {
         playJob?.cancel()
+        avfLaunchJob?.cancel()
         runCatching { virtualDisplaySessionManager.stopSession("client_closed") }
         val ctx = context?.applicationContext
         if (ctx != null && agentServiceBound) {
@@ -419,6 +427,81 @@ class AlphaOsClient(
         _state.update { it.copy(themes = updated) }
     }
 
+    fun refreshAvfTerminal() {
+        scope.launch(ioDispatcher) {
+            val refreshed = probeAvfState()
+            _state.update { it.copy(avfTerminal = refreshed) }
+        }
+    }
+
+    fun launchLinuxTerminal() {
+        val bridge = avfBridge ?: return
+        if (avfLaunchJob?.isActive == true) return
+        avfLaunchJob = scope.launch(ioDispatcher) {
+            val outcome = bridge.prepareAndLaunch {
+                requestCoreLocalLlmEviction()
+            }
+            val message = when {
+                outcome.launched() && outcome.evictedLocalLlm() ->
+                    "Released local model weights and launched Linux Terminal"
+                outcome.launched() && outcome.status().requiresLocalLlmEviction() ->
+                    "Launched Linux Terminal (could not confirm local model eviction)"
+                outcome.launched() ->
+                    "Launched Linux Terminal"
+                outcome.openedDeveloperOptions() ->
+                    "Opened Developer Options to enable Linux Terminal"
+                else ->
+                    outcome.error() ?: "Linux Terminal unavailable"
+            }
+            _state.update {
+                it.copy(
+                    avfTerminal = mapAvfStatus(
+                        status = outcome.status(),
+                        lastEvicted = outcome.evictedLocalLlm(),
+                        lastMessage = message,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun requestCoreLocalLlmEviction(): Boolean {
+        val overrideHook = onEvictLocalLlm
+        if (overrideHook != null) {
+            return runCatching { overrideHook.invoke() }.getOrDefault(false)
+        }
+        val broker = agentBroker ?: return false
+        return runCatching {
+            val raw = broker.lifecycleCommand("evictLocalLlm")
+            if (raw.isNullOrBlank()) return@runCatching false
+            val parsed = JSONObject(raw)
+            parsed.optBoolean("ok", false) && parsed.optBoolean("evicted", false)
+        }.getOrDefault(false)
+    }
+
+    private fun probeAvfState(): AvfTerminalState {
+        val bridge = avfBridge ?: return AvfTerminalState()
+        return runCatching { mapAvfStatus(bridge.probe(), lastEvicted = false, lastMessage = null) }
+            .getOrDefault(AvfTerminalState())
+    }
+
+    private fun mapAvfStatus(
+        status: AvfTerminalBridge.Status,
+        lastEvicted: Boolean,
+        lastMessage: String?,
+    ): AvfTerminalState = AvfTerminalState(
+        availability = status.availability().wireValue(),
+        statusLabel = status.statusLabel(),
+        summaryLine = status.summaryLine(),
+        protectedVmSupported = status.protectedVmSupported(),
+        nonProtectedVmSupported = status.nonProtectedVmSupported(),
+        terminalInstalled = status.terminalInstalled(),
+        terminalEnabled = status.terminalEnabled(),
+        requiresLocalLlmEviction = status.requiresLocalLlmEviction(),
+        lastEvictedBeforeLaunch = lastEvicted,
+        lastLaunchMessage = lastMessage,
+    )
+
     // ---- Internal helpers ----
 
     private fun buildInitialState(): AlphaOsUiState {
@@ -455,6 +538,7 @@ class AlphaOsClient(
             notifications = notificationEngine.currentState(),
             sandboxedPlay = playStateMachine.currentState(),
             themes = activeThemeController.currentState(),
+            avfTerminal = probeAvfState(),
         )
     }
 

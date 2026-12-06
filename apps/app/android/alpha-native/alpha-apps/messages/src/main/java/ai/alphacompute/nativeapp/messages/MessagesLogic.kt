@@ -1,5 +1,11 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,7 +18,7 @@ enum class MessageTransportKind(val label: String) {
 
 enum class MessagesDataSource {
     SYSTEM_TELEPHONY,
-    LOCAL_PREVIEW,
+    PERMISSION_REQUIRED,
 }
 
 data class MessageBubble(
@@ -42,8 +48,8 @@ data class MessageThread(
 }
 
 data class MessagesUiState(
-    val threads: List<MessageThread> = defaultMessageThreads(),
-    val dataSource: MessagesDataSource = MessagesDataSource.LOCAL_PREVIEW,
+    val threads: List<MessageThread> = emptyList(),
+    val dataSource: MessagesDataSource = MessagesDataSource.PERMISSION_REQUIRED,
     val permissions: SmsPermissionsSnapshot = SmsPermissionsSnapshot(),
     val activeThreadId: String? = null,
     val searchQuery: String = "",
@@ -157,182 +163,28 @@ object MessagesOrganizer {
     }
 }
 
-fun defaultMessageThreads(): List<MessageThread> = listOf(
-    MessageThread(
-        id = "msg-maya",
-        senderName = "Maya Lin",
-        phoneNumber = "(415) 555-0142",
-        transport = MessageTransportKind.RCS,
-        lastUpdatedEpochSec = 1_764_708_840L,
-        timeLabel = "2:14 PM",
-        unreadCount = 2,
-        isPinned = true,
-        notificationDigestHint = "confirmed 4:30 PM sync",
-        messages = listOf(
-            MessageBubble(
-                id = "m-1",
-                fromMe = false,
-                body = "Hey, still good for the 3:00 design sync?",
-                timeLabel = "1:55 PM",
-            ),
-            MessageBubble(
-                id = "m-2",
-                fromMe = true,
-                body = "Moved our design sync to 4:30 PM today.",
-                timeLabel = "2:12 PM",
-                deliveryLabel = "Read",
-            ),
-            MessageBubble(
-                id = "m-3",
-                fromMe = false,
-                body = "4:30 works even better for me.",
-                timeLabel = "2:13 PM",
-            ),
-            MessageBubble(
-                id = "m-4",
-                fromMe = false,
-                body = "I will bring the updated Material 3 type scale sheets.",
-                timeLabel = "2:14 PM",
-            ),
-        ),
-    ),
-    MessageThread(
-        id = "msg-sam",
-        senderName = "Sam Patel",
-        phoneNumber = "(415) 555-0188",
-        transport = MessageTransportKind.RCS,
-        lastUpdatedEpochSec = 1_764_707_100L,
-        timeLabel = "1:45 PM",
-        unreadCount = 1,
-        notificationDigestHint = "shared south gate access",
-        messages = listOf(
-            MessageBubble(
-                id = "s-1",
-                fromMe = true,
-                body = "Heading over to the lab around 5 to grab the test device.",
-                timeLabel = "1:30 PM",
-                deliveryLabel = "Read",
-            ),
-            MessageBubble(
-                id = "s-2",
-                fromMe = false,
-                body = "South lobby door is unlocked until 6. Ask front desk for bench 4.",
-                timeLabel = "1:45 PM",
-            ),
-        ),
-    ),
-    MessageThread(
-        id = "msg-elena",
-        senderName = "Elena Rostova",
-        phoneNumber = "(650) 555-0131",
-        transport = MessageTransportKind.RCS,
-        lastUpdatedEpochSec = 1_764_701_200L,
-        timeLabel = "12:06 PM",
-        unreadCount = 0,
-        messages = listOf(
-            MessageBubble(
-                id = "e-1",
-                fromMe = false,
-                body = "Battery telemetry on the Android 16 build stayed under 1.2%/hr idle.",
-                timeLabel = "12:02 PM",
-            ),
-            MessageBubble(
-                id = "e-2",
-                fromMe = true,
-                body = "Nice - zero GMS background wakeups showing up cleanly.",
-                timeLabel = "12:06 PM",
-                deliveryLabel = "Delivered · RCS",
-            ),
-        ),
-    ),
-    MessageThread(
-        id = "msg-david",
-        senderName = "David Chen",
-        phoneNumber = "(415) 555-0167",
-        transport = MessageTransportKind.SMS,
-        lastUpdatedEpochSec = 1_764_640_000L,
-        timeLabel = "Yesterday",
-        unreadCount = 0,
-        messages = listOf(
-            MessageBubble(
-                id = "d-1",
-                fromMe = false,
-                body = "Are we still doing ramen in Japantown on Saturday?",
-                timeLabel = "Yesterday, 7:15 PM",
-                dateGroup = "Yesterday",
-            ),
-            MessageBubble(
-                id = "d-2",
-                fromMe = true,
-                body = "Yes, 7:00 PM works. I will grab a spot on the waitlist.",
-                timeLabel = "Yesterday, 7:18 PM",
-                dateGroup = "Yesterday",
-                deliveryLabel = "Delivered · SMS",
-            ),
-        ),
-    ),
-    MessageThread(
-        id = "msg-bank",
-        senderName = "Mercury Security",
-        phoneNumber = "22000",
-        transport = MessageTransportKind.SMS,
-        lastUpdatedEpochSec = 1_764_630_000L,
-        timeLabel = "Yesterday",
-        unreadCount = 0,
-        isVerificationOtp = true,
-        messages = listOf(
-            MessageBubble(
-                id = "b-1",
-                fromMe = false,
-                body = "Your verification code is 491820. Do not share this code with anyone.",
-                timeLabel = "Yesterday, 4:25 PM",
-                dateGroup = "Yesterday",
-            ),
-        ),
-    ),
-    MessageThread(
-        id = "msg-noah",
-        senderName = "Noah Alvarez",
-        phoneNumber = "(415) 555-0175",
-        transport = MessageTransportKind.RCS,
-        lastUpdatedEpochSec = 1_764_550_000L,
-        timeLabel = "Mon",
-        unreadCount = 0,
-        messages = listOf(
-            MessageBubble(
-                id = "n-1",
-                fromMe = false,
-                body = "Uploaded the dry vocal stems to the shared folder.",
-                timeLabel = "Mon, 5:40 PM",
-                dateGroup = "Monday",
-            ),
-        ),
-    ),
-)
-
 class MessagesStore(
     private val smsProvider: SmsSystemProvider = NoOpSmsSystemProvider(),
-    initialThreads: List<MessageThread> = defaultMessageThreads(),
+    initialThreads: List<MessageThread> = emptyList(),
 ) {
     private val _uiState = MutableStateFlow(MessagesUiState(threads = initialThreads))
     val uiState: StateFlow<MessagesUiState> = _uiState.asStateFlow()
 
     private var messageCounter = 100
-    private var epochClock = 1_764_710_000L
+    private var epochClock = System.currentTimeMillis() / 1_000L
 
     /**
-     * Reads real Android `Telephony.Sms` threads when `READ_SMS` is granted and device SMS exist;
-     * keeps clean local preview state only when ungranted or empty.
+     * Reads real Android `Telephony.Sms` threads whenever `READ_SMS` is granted (including empty
+     * results on a fresh device) and reports `PERMISSION_REQUIRED` when ungranted.
      */
     fun refreshFromSystemTelephony() {
         val perms = smsProvider.permissionsSnapshot()
-        val sysThreads = if (perms.readSms) smsProvider.readSystemThreads() else null
-        val useSystem = !sysThreads.isNullOrEmpty()
+        val sysThreads = if (perms.readSms) smsProvider.readSystemThreads().orEmpty() else null
         _uiState.update { state ->
             state.copy(
                 permissions = perms,
-                threads = if (useSystem) sysThreads!! else state.threads,
-                dataSource = if (useSystem) MessagesDataSource.SYSTEM_TELEPHONY else MessagesDataSource.LOCAL_PREVIEW,
+                threads = sysThreads ?: state.threads,
+                dataSource = if (sysThreads != null) MessagesDataSource.SYSTEM_TELEPHONY else MessagesDataSource.PERMISSION_REQUIRED,
             )
         }
     }
@@ -491,5 +343,102 @@ class MessagesStore(
         if (userInitiatedSend && initialMessage.isNotBlank()) {
             sendMessage(explicitBody = initialMessage, userInitiatedTap = true)
         }
+    }
+}
+
+object MessagesContextBuilder {
+    private fun looksLikePhoneNumber(value: String): Boolean =
+        value.count { it.isDigit() } >= 7
+
+    fun fromState(state: MessagesUiState): ForegroundContextSnapshot {
+        val thread = state.activeThread
+        return if (thread != null) {
+            val isOtp = MessagesOrganizer.looksLikeSensitiveOtp(thread)
+            val safeSender = thread.senderName
+                .trim()
+                .takeIf { it.isNotEmpty() && !looksLikePhoneNumber(it) && it != thread.phoneNumber.trim() }
+                ?: "Conversation"
+            ForegroundContextSnapshot(
+                view = "messages",
+                route = if (isOtp) "/messages/thread/redacted" else "/messages/thread/${thread.id}",
+                screen = "thread",
+                focusedEntityId = if (isOtp) null else thread.id,
+                summary = if (isOtp) {
+                    "Verification thread (redacted)"
+                } else {
+                    safeSender
+                },
+                sensitive = isOtp,
+                metadata = mapOf(
+                    "transport" to thread.transport.label,
+                    "messageCount" to thread.messages.size.toString(),
+                    "redacted" to isOtp.toString(),
+                ),
+            )
+        } else {
+            val unread = MessagesOrganizer.totalUnreadCount(state.threads)
+            ForegroundContextSnapshot(
+                view = "messages",
+                route = "/messages",
+                screen = "inbox",
+                summary = "${state.threads.size} conversations, $unread unread",
+                sensitive = false,
+                metadata = mapOf(
+                    "threadCount" to state.threads.size.toString(),
+                    "unreadCount" to unread.toString(),
+                ),
+            )
+        }
+    }
+}
+
+object MessagesAgentOpenHandler {
+    fun apply(store: MessagesStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "messages")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
+        val explicitThreadId = when {
+            firstLower == "thread" -> target.secondSegment()
+            else -> target.queryOrPayload("threadId", "id")
+        }
+        if (!explicitThreadId.isNullOrBlank()) {
+            val exists = store.uiState.value.threads.any { it.id == explicitThreadId }
+            if (!exists) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            store.openThread(explicitThreadId)
+            val draftBody = target.queryOrPayload("body", "draft", "text")
+            if (!draftBody.isNullOrBlank()) {
+                store.updateComposer(draftBody)
+            }
+            verified.reply(true, """{"view":"messages","threadId":"${BinderJsonCodec.escape(explicitThreadId)}"}""", null)
+            return true
+        }
+        val recipientPhone = target.queryOrPayload("to", "phone", "phoneNumber")
+        if (!recipientPhone.isNullOrBlank()) {
+            val recipientName = target.queryOrPayload("name", "recipient") ?: recipientPhone
+            val draftBody = target.queryOrPayload("body", "draft", "text").orEmpty()
+            store.startOrOpenChat(
+                recipientName = recipientName,
+                phoneNumber = recipientPhone,
+                initialMessage = draftBody,
+                userInitiatedSend = false,
+            )
+            verified.reply(true, """{"view":"messages","action":"compose"}""", null)
+            return true
+        }
+        val search = target.queryOrPayload("search", "q")
+        if (!search.isNullOrBlank()) {
+            store.closeThread()
+            store.updateSearch(search)
+        } else if (firstLower == "inbox") {
+            store.closeThread()
+        }
+        verified.reply(true, """{"view":"messages"}""", null)
+        return true
     }
 }

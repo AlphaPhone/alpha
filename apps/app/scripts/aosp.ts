@@ -4,18 +4,18 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
-  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, otaMain, parseArgs,
-  prepareProductContribution, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
+  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseArgs,
+  prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
 import { Data, Effect, Schema } from "effect";
 import {
-  alphaChannel, alphaPrivileged, channelIsAlphas, firstBootGrants, grantsAdmitted, launcherAccess, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
-  readsSourceLock, signerRecordAdmitted, stageProblems, type OtaCommand, type Patch, type Stage, type Target,
+  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, firstBootGrants, grantsAdmitted, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
+  readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
@@ -42,7 +42,6 @@ const PRODUCTS: Readonly<Record<Target, string>> = { Cuttlefish: "aosp/cuttlefis
 const RELEASE = "aosp/pixel10a-release.json";
 const CHANNEL = "aosp/pixel10a-ota-channel.json";
 const KEY_MANIFEST = "aosp/signing/alpha-key-manifest.json";
-const ENROLLMENT = "aosp/pilot-system-update-enrollment.json";
 const RELEASE_SIGNER = "aosp/signing/release-signer.json";
 const SUITE_REGISTRY = "android/suite/apps.json";
 const SUITE_CONTROL_BRIDGE_DIR = "aosp/control-bridge";
@@ -117,6 +116,7 @@ const USAGE = [
   "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--purpose qualification] [--execute]",
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
+  "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
   "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes]",
   "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--aapt PATH] [--apksigner PATH]",
@@ -297,6 +297,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const launcherApk = join(output, "Launcher.apk");
     const tree = yield* aaptManifestTree(launcherApk, { aapt });
     const contribution = yield* prepareProductContribution((features) => Effect.gen(function* () {
+      if (stage.target === "Pixel10a") yield* attempt(() => stageStallionVerifiedBoot(source, features));
       yield* writeLauncherPolicy(features, launcher.packageName, tree);
       yield* requireClockProduct(features);
       yield* writeSecureCameraOverlay(features, camera.source);
@@ -325,6 +326,38 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
+const mountOwners = new Map([
+  ["system", "vbmeta_system"], ["system_dlkm", "vbmeta_system"], ["system_ext", "vbmeta_system"], ["product", "vbmeta_system"],
+  ["vendor", "vbmeta_vendor"], ["vendor_dlkm", "vbmeta"], ["boot", "boot"], ["init_boot", "init_boot"],
+]);
+
+/** Stages the AVB board inputs and retains all non-AVB flags from the verified vendor and recovery mount tables. */
+export function stageStallionVerifiedBoot(sourceRoot: string, features: string) {
+  const output = join(features, "verified-boot");
+  cpSync(fileURLToPath(new URL("../aosp/signing/stallion", import.meta.url)), output, { recursive: true, errorOnExist: true, force: false });
+  appendFileSync(join(features, "product.mk"), "PRODUCT_ALLOWED_ANDROIDMK_FILES += vendor/alphaphone/brand/image-features/verified-boot/Android.mk\n");
+  const vendor = join(sourceRoot, "vendor/google_devices/stallion/proprietary");
+  const files = ["vendor/etc/fstab.zuma", "vendor/etc/fstab.zumapro", "vendor_ramdisk/system/etc/fstab.zuma",
+    "vendor_ramdisk/system/etc/fstab.zumapro", "recovery/system/etc/recovery.fstab"];
+  for (const source of files) {
+    const seen = new Set<string>();
+    const table = readFileSync(join(vendor, source), "utf8").split("\n").map((line) => {
+      const block = /^\s*([^#\s]+)\s/.exec(line)?.[1];
+      if (block === undefined) return line;
+      const part = basename(block);
+      const owner = mountOwners.get(part);
+      if (owner === undefined) return line;
+      if (!/,avb=vbmeta(?=,|\s|$)/.test(line)) throw new Error(`Unexpected AVB mount flags for ${block} in ${source}`);
+      seen.add(part);
+      return line.replace(/,avb=vbmeta(?=,|\s|$)/, `,avb=${owner}`);
+    });
+    if (seen.size !== mountOwners.size) throw new Error(`Incomplete AVB mount table in ${source}`);
+    const target = join(output, source);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, table.join("\n"), { flag: "wx" });
+  }
+}
+
 /** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
 export function writeTelephonyDefaults(output: string, packageName: string): string {
   const config = "telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml";
@@ -341,6 +374,25 @@ export function writeTelephonyDefaults(output: string, packageName: string): str
     "\nalpha_telephony_defaults_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/telephony-defaults\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
   return config;
 }
+
+const CORE_PROVISIONING_CONFIG = "core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml";
+
+/** Writes a headless Alpha Core's framework defaults for the assistant and its own Autofill service, so Launcher3 keeps Home (spec/app/image/index.md). */
+function writeHeadlessCoreProvisioning(output: string, packageName: string, autofillService: string): void {
+  mkdirSync(dirname(join(output, CORE_PROVISIONING_CONFIG)), { recursive: true });
+  writeFileSync(join(output, CORE_PROVISIONING_CONFIG), [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<resources>",
+    `    <string name="config_defaultAssistant" translatable="false">${packageName}</string>`,
+    `    <string name="config_defaultAutofillService" translatable="false">${packageName}/${autofillService}</string>`,
+    "</resources>",
+    "",
+  ].join("\n"), { flag: "wx" });
+  appendFileSync(join(output, "product.mk"),
+    "\nalpha_core_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/core-provisioning\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_core_provisioning_dir)/overlay\n");
+}
+
+const coreShapeOf = (manifestTree: string): CoreShape => manifestTree.includes("android.intent.category.HOME") ? "HomeCore" : "HeadlessCore";
 
 /** What every stage provisions for Alpha's launcher: Home, the assistant (the Sense listener's entry on a listener image, Alpha's voice interaction otherwise), Autofill, all-files access, the phone and messages handlers, and a lock screen left to the system. */
 const launcherProvisioning = (listener: boolean) => ({
@@ -362,16 +414,17 @@ const SETTINGS_PROVIDER = "system/priv-app/SettingsProvider/SettingsProvider.apk
 const LOCATION_MODE = "integer/def_location_mode";
 
 /** Eliza's check of a staged launcher with Alpha's policy, every access an Alpha image gives and installing other apps left to the owner, and Alpha's own allow-list and first-boot grants (spec/app/image/index.md). */
-const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly packageName: string }) => Effect.gen(function* () {
-  const holdings = yield* launcherHoldings({ ...options, imageSdk: IMAGE_SDK, policy: { ownersChoices: [...ownersChoices], required: [...launcherAccess] } });
+const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly packageName: string; readonly core: CoreShape }) => Effect.gen(function* () {
+  const { core, ...launcher } = options;
+  const holdings = yield* launcherHoldings({ ...launcher, imageSdk: IMAGE_SDK, policy: { ownersChoices: [...ownersChoices], required: [...coreAccess(core)] } });
   const alphas = launcherProblems({ held: holdings.problems.length === 0, allowList: [...holdings.allowList], grants: [...holdings.grants] }).filter((problem) => problem !== "HoldingRefused");
   return { ...holdings, problems: [...holdings.problems, ...alphas] };
 });
 
 /** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, and location on by default. */
-const builtLauncherProblems = (options: { readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher }) => Effect.gen(function* () {
-  const { out, apk, aapt2, launcher } = options;
-  const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...launcherAccess] });
+const builtLauncherProblems = (options: { readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
+  const { out, apk, aapt2, launcher, core } = options;
+  const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core)] });
   const settings = yield* appliedResources({ out, aapt2, target: "com.android.providers.settings", base: SETTINGS_PROVIDER, resources: [LOCATION_MODE] });
   const location = settings.applied[LOCATION_MODE];
   const mode = location?.layers.at(-1)?.value ?? location?.base;
@@ -389,8 +442,8 @@ const builtLauncherProblems = (options: { readonly out: string; readonly apk: st
 });
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */
-const refuseUnheldLauncher = (staged: string, apk: string, aospSource: string, aapt: string, packageName: string) => Effect.gen(function* () {
-  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName });
+const refuseUnheldLauncher = (staged: string, apk: string, aospSource: string, aapt: string, packageName: string, core: CoreShape = "HomeCore") => Effect.gen(function* () {
+  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName, core });
   if (report.problems.length) return yield* new StageRefused({ problems: report.problems, message: `Refusing the staged launcher: ${report.problems.join(", ")}` });
   return report;
 });
@@ -399,9 +452,11 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const found = yield* attempt(() => flags(argv, { valued: ["staged", "apk", "aosp-source", "out", "aapt", "aapt2"] }));
   const [staged = "", apk = "", aospSource = ""] = yield* attempt(() => required(found, "staged", "apk", "aosp-source"));
   const launcher = yield* launcherOf("Pixel10a");
-  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt: found.values.aapt ?? "aapt", packageName: launcher.packageName });
+  const aapt = found.values.aapt ?? "aapt";
+  const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG)) ? coreShapeOf(yield* aaptManifestTree(apk, { aapt })) : "HomeCore";
+  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core });
   const out = found.values.out;
-  const built = out === undefined ? [] : yield* builtLauncherProblems({ out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher });
+  const built = out === undefined ? [] : yield* builtLauncherProblems({ out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
   const problems = [...report.problems, ...built];
   if (problems.length) return yield* new StageRefused({ problems, message: `The launcher would not hold everything it asks for: ${problems.join("; ")}` });
   return { ...report, built: out !== undefined, claims: "staging and build-tree evidence only: not a boot, roles granted on a device or acceptance" };
@@ -487,22 +542,13 @@ const keys = (argv: readonly string[]) => Effect.gen(function* () {
 const enroll = (argv: readonly string[]) => Effect.gen(function* () {
   const found = yield* attempt(() => flags(argv, { valued: ["checkout", "certificate", "product-makefile-sha256", "receipt", "purpose"], switches: ["execute"] }));
   const [checkout = "", certificate = "", productMakefileSha256 = "", receipt = ""] = yield* attempt(() => required(found, "checkout", "certificate", "product-makefile-sha256", "receipt"));
-  if (found.values.purpose === "qualification") {
-    const reviewed = yield* attempt(() => reviewedPixelQualification(app));
-    if (productMakefileSha256 !== reviewed.productMakefileSha256) {
-      return yield* new UsageError({ message: "The Pixel qualification applies to a different staged product makefile" });
-    }
-    const channel = { manifestUrl: reviewed.manifestUrl, hosts: [new URL(reviewed.manifestUrl).hostname], product: Os.pinned.product,
-      device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
-    return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate, productMakefileSha256, receipt, execute: found.switches.has("execute") });
+  if (found.values.purpose !== undefined && found.values.purpose !== "qualification") return yield* new UsageError({ message: "--purpose accepts qualification" });
+  const reviewed = yield* attempt(() => found.values.purpose === "qualification" ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app));
+  if (productMakefileSha256 !== reviewed.productMakefileSha256) {
+    return yield* new UsageError({ message: "The Pixel enrollment applies to a different staged product makefile" });
   }
-  if (found.values.purpose !== undefined) return yield* new UsageError({ message: "--purpose accepts qualification" });
-  const profile = yield* attempt(() => enrolledProfile());
-  if (!Os.isPinned(profile)) {
-    return yield* new UsageError({ message: `${ENROLLMENT} does not match the OS spec's pinned profile` });
-  }
-  const pilot = (yield* attempt(() => json(ENROLLMENT))) as { readonly manifestUrl: string; readonly hosts: readonly string[]; readonly product: string; readonly device: string; readonly otaCertificateSha256: string };
-  const channel = { manifestUrl: pilot.manifestUrl, hosts: pilot.hosts, product: pilot.product, device: pilot.device, otaCertificateSha256: pilot.otaCertificateSha256 };
+  const channel = { manifestUrl: reviewed.manifestUrl, hosts: reviewed.hosts, product: Os.pinned.product,
+    device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
   return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate, productMakefileSha256, receipt, execute: found.switches.has("execute") });
 });
 
@@ -514,14 +560,13 @@ const DRILLS: Readonly<Record<string, Os.Drill>> = {
   "signed-update": "SignedUpdate", "interrupted-update": "InterruptedUpdate", "compatible-rollback": "CompatibleRollback", "stock-recovery": "StockRecovery",
 };
 
-/** The profile the image's enrolment stages: the pilot enrolment's manifest, hosts, product, device and certificate, with the channel's verified-boot key. */
-function enrolledProfile(): Os.Profile {
-  const pilot = json(ENROLLMENT) as { readonly manifestUrl: string; readonly hosts: readonly string[]; readonly product: string; readonly device: string; readonly otaCertificateSha256: string; readonly rotatePlatformOrAVBKeys: boolean; readonly wipeData: boolean };
-  const channel = json(CHANNEL) as { readonly avbPublicKeySha256: string; readonly downgradeAllowed: boolean };
-  return {
-    manifest: pilot.manifestUrl, hosts: pilot.hosts.join(" "), product: pilot.product, device: pilot.device,
-    certificate: pilot.otaCertificateSha256, avb: channel.avbPublicKeySha256, rotate: pilot.rotatePlatformOrAVBKeys, wipe: pilot.wipeData, downgrade: channel.downgradeAllowed,
-  };
+/** Binds the public updater profile to the actual product channel and enrolled signing identities. */
+function enrolledProfile(root: string = app): Os.Profile {
+  const channel = Schema.decodeUnknownSync(Schema.Struct({ product: Schema.String, device: Schema.String,
+    otaCertificateSha256: Schema.String, avbPublicKeySha256: Schema.String, downgradeAllowed: Schema.Boolean,
+  }))(JSON.parse(readFileSync(join(root, CHANNEL), "utf8")));
+  return { ...Os.pinned, product: channel.product, device: channel.device, certificate: channel.otaCertificateSha256,
+    avb: channel.avbPublicKeySha256, downgrade: channel.downgradeAllowed };
 }
 
 function parseBuildDate(raw: unknown, file: string): number {
@@ -600,7 +645,10 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   const raw: unknown = JSON.parse(bytes.toString("utf8"));
   const qualification = purpose === "qualification" ? readQualificationApproval(raw) : undefined;
   const approval = qualification ?? readEnrollmentApproval(raw);
-  const manifestUrl = qualification === undefined ? Os.pinned.manifest : privateQualificationManifest(qualification.manifestUrl);
+  const profile = enrolledProfile(root);
+  if (!Os.isPinned(profile)) throw new UsageError({ message: "The configured Pixel product/channel signing identities differ from the production OS profile" });
+  const manifestUrl = qualification === undefined ? profile.manifest : privateQualificationManifest(qualification.manifestUrl);
+  const hosts = qualification === undefined ? profile.hosts.split(" ") : [new URL(manifestUrl).hostname];
   const evidenceNames = Object.keys(approval.evidence);
   const requiredEvidence = qualification === undefined ? [...Object.keys(GATES), ...Object.keys(DRILLS)] : Object.keys(DRILLS);
   if (evidenceNames.length !== requiredEvidence.length || !requiredEvidence.every((name) => Object.hasOwn(approval.evidence, name))) {
@@ -650,7 +698,7 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
     throw new UsageError({ message: "The channel does not name the reviewed known-good production image with every drill passed" });
   }
   const asset = manifest.url.split("/").at(-1) ?? "";
-  if (manifest.product !== Os.pinned.product || manifest.device !== Os.pinned.device || !osKept(manifest.url, asset)
+  if (manifest.product !== Os.pinned.product || manifest.device !== Os.pinned.device || !osKept(manifest.url, asset, Os.stableOsChannelTag)
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/.test(asset) || !Number.isSafeInteger(manifest.sizeBytes) || manifest.sizeBytes <= 0 || manifest.sizeBytes > Os.maxOsBytes
     || !Number.isSafeInteger(manifest.buildTimestamp) || manifest.buildTimestamp <= 0 || !publicProductionFingerprint(manifest.buildFingerprint)) {
     throw new UsageError({ message: "The reviewed OS publication does not name a production OTA of Alpha's channel" });
@@ -680,7 +728,7 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   if (sourceLock.sourceLock.sha256 !== approval.sourceLockSha256) throw new UsageError({ message: "The Pixel enrollment applies to a different source lock" });
   return {
     qualificationSha256: createHash("sha256").update(bytes).digest("hex"), productMakefileSha256: approval.productMakefileSha256,
-    manifestFile, manifestUrl, certificateSha256: Os.pinned.certificate,
+    manifestFile, manifestUrl, hosts, certificateSha256: profile.certificate,
     publishRun: approval.publication.run, publishAttempt: approval.publication.attempt, publishCommit: approval.publication.commit,
   };
 }
@@ -888,7 +936,22 @@ function checkModuleFiles(
   };
 }
 
-function validateControlBridgeModule(enabled: boolean, signerHex: string): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+type ModuleCheck = { readonly status: SuiteModuleStatus; readonly problems: readonly string[] };
+
+function moduleCheck(enabled: boolean, present: boolean, makefile: string, blueprint: string, problems: readonly string[]): ModuleCheck {
+  return {
+    status: {
+      enabled,
+      present,
+      makefile: present ? makefile : null,
+      makefileSha256: present ? sha256File(place(makefile)) : null,
+      blueprint: present ? blueprint : null,
+    },
+    problems,
+  };
+}
+
+function validateControlBridgeModule(enabled: boolean, signerHex: string): ModuleCheck {
   const makefile = `${SUITE_CONTROL_BRIDGE_DIR}/control-bridge.mk`;
   const blueprint = `${SUITE_CONTROL_BRIDGE_DIR}/Android.bp`;
   const requiredFiles = [
@@ -913,19 +976,10 @@ function validateControlBridgeModule(enabled: boolean, signerHex: string): { rea
     if (!service.includes("CAPTURE_SECURE_LAYERS = false")) problems.push("control-bridge must hardcode CAPTURE_SECURE_LAYERS = false");
     if (!signerBytesInSource(service, signerHex)) problems.push("control-bridge ALPHA_SIGNER_SHA256 does not match release-signer.json");
   }
-  return {
-    status: {
-      enabled,
-      present,
-      makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
-      blueprint: present ? blueprint : null,
-    },
-    problems,
-  };
+  return moduleCheck(enabled, present, makefile, blueprint, problems);
 }
 
-function validateSandboxedPlayModule(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateSandboxedPlayModule(enabled: boolean): ModuleCheck {
   const makefile = `${SUITE_SANDBOXED_PLAY_DIR}/sandboxed-play.mk`;
   const blueprint = `${SUITE_SANDBOXED_PLAY_DIR}/Android.bp`;
   const pinFile = `${SUITE_SANDBOXED_PLAY_DIR}/gmscompat-pin.json`;
@@ -975,19 +1029,10 @@ function validateSandboxedPlayModule(enabled: boolean): { readonly status: Suite
       }
     }
   }
-  return {
-    status: {
-      enabled,
-      present,
-      makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
-      blueprint: present ? blueprint : null,
-    },
-    problems,
-  };
+  return moduleCheck(enabled, present, makefile, blueprint, problems);
 }
 
-function validateThemesModule(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateThemesModule(enabled: boolean): ModuleCheck {
   const makefile = `${SUITE_THEMES_DIR}/themes.mk`;
   const blueprint = `${SUITE_THEMES_DIR}/Android.bp`;
   const { present, problems } = checkModuleFiles("themes", [blueprint, makefile, `${SUITE_THEMES_DIR}/theme-packs.manifest.json`], enabled);
@@ -998,19 +1043,10 @@ function validateThemesModule(enabled: boolean): { readonly status: SuiteModuleS
       }
     }
   }
-  return {
-    status: {
-      enabled,
-      present,
-      makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
-      blueprint: present ? blueprint : null,
-    },
-    problems,
-  };
+  return moduleCheck(enabled, present, makefile, blueprint, problems);
 }
 
-function validateLauncher3Module(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateLauncher3Module(enabled: boolean): ModuleCheck {
   const blueprint = `${SUITE_LAUNCHER3_DIR}/Android.bp`;
   const makefile = `${SUITE_LAUNCHER3_DIR}/launcher3.mk`;
   const hasBlueprint = existsSync(place(blueprint));
@@ -1436,8 +1472,22 @@ function copyDirectoryTreeClean(sourceDir: string, destinationDir: string): void
 
 function resolveStagedApkSource(apksDir: string, appId: string): string | undefined {
   const candidates = appId === "core"
-    ? ["launcher.apk", "launcher-debug.apk", "app-launcher-debug.apk", "alpha-launcher-debug.apk", "ai.alphacompute.alphaphone.apk"]
-    : [`${appId}.apk`, `${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
+    ? [
+      "launcher.apk",
+      "launcher-debug.apk",
+      "launcher-release.apk",
+      "app-launcher-debug.apk",
+      "app-launcher-release.apk",
+      "alpha-launcher-debug.apk",
+      "core.apk",
+      "core-debug.apk",
+      "core-release.apk",
+      "app-core-debug.apk",
+      "app-core-release.apk",
+      "alpha-core-debug.apk",
+      "ai.alphacompute.alphaphone.apk",
+    ]
+    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `ai.alphacompute.${appId}.apk`];
   for (const name of candidates) {
     const candidate = join(apksDir, name);
     if (existsSync(candidate)) return candidate;
@@ -1486,26 +1536,126 @@ const validateSuiteFor = (switches: ReadonlySet<string>, registryFile: string | 
   });
 };
 
-/** Stages Alpha's launcher into a suite as `pnpm aosp stage` does, with the same descriptor, provisioning and policy, and refuses it unless it holds everything it asks for. */
+/** Stages a headless Alpha Core APK (no CATEGORY_HOME) into the privileged launcher overlay directory when Launcher3 owns Home (spec/app/image/index.md). */
+const stageHeadlessCore = (options: {
+  readonly output: string; readonly apk: string; readonly target: Target;
+  readonly descriptor: Readonly<Record<string, unknown>>; readonly tree: string;
+}) => Effect.gen(function* () {
+  const valid = yield* validateDescriptor(options.descriptor);
+  const facts = manifestFacts(options.tree);
+  if (!facts.application.declared || facts.packageName !== valid.packageName) {
+    return yield* new StageRefused({
+      problems: [`headless core APK package ${facts.packageName ?? "unknown"} does not match ${valid.packageName}`],
+      message: `Refusing suite stage: headless core APK must declare <application> for ${valid.packageName}`,
+    });
+  }
+  const autofillService = facts.components.find((component) => component.tag === "service" && component.permission === "android.permission.BIND_AUTOFILL_SERVICE")?.name;
+  if (autofillService === undefined) {
+    return yield* new StageRefused({
+      problems: ["headless core APK declares no Autofill service"],
+      message: "Refusing suite stage: a headless core APK must declare a service protected by android.permission.BIND_AUTOFILL_SERVICE",
+    });
+  }
+  const declared = new Set(facts.permissions);
+  const missingPermissions = [...alphaPrivileged, ...firstBootGrants].filter((name) => !declared.has(name));
+  if (missingPermissions.length > 0) {
+    return yield* new StageRefused({
+      problems: missingPermissions.map((name) => `headless core APK missing permission ${name}`),
+      message: `Refusing suite stage: headless core APK does not declare ${missingPermissions.join(", ")}`,
+    });
+  }
+  const abi = NATIVE_ABI[options.target];
+  const abiTag = options.target === "Cuttlefish" ? "X86_64" : "Arm64";
+  const arch = NATIVE_ARCH[options.target];
+  const natives = yield* readNativeLibraries(yield* attempt(() => readFileSync(options.apk)), options.apk);
+  const forAbi = natives.filter((entry) => entry.library.abi === abiTag);
+  const invalidNatives = forAbi.filter((entry) => entry.library.check !== "EntryValid");
+  if (invalidNatives.length > 0) {
+    return yield* new StageRefused({
+      problems: invalidNatives.map((entry) => `${entry.entry}: ${entry.library.check}`),
+      message: `Refusing suite stage: invalid native library in headless core APK (${invalidNatives.map((entry) => entry.entry).join(", ")})`,
+    });
+  }
+  if (natives.some((entry) => entry.library.name === "libeliza_node.so") && !forAbi.some((entry) => entry.library.name === "libeliza_node.so")) {
+    return yield* new StageRefused({
+      problems: [`headless core APK missing libeliza_node.so for ${abi}`],
+      message: `Refusing suite stage: headless core APK carries libeliza_node.so but not for ${abi}`,
+    });
+  }
+  const nativeOverlay = forAbi.length === 0 ? undefined : {
+    abi,
+    rule: "soong" as const,
+    libraries: forAbi.map((entry) => ({ name: entry.library.name, sha256: entry.sha256 })),
+  };
+  const rendered = renderOverlay(valid, nativeOverlay);
+  yield* attempt(() => {
+    mkdirSync(options.output);
+    copyFileSync(options.apk, join(options.output, "Launcher.apk"));
+    for (const [relativePath, content] of Object.entries(rendered)) {
+      const targetPath = join(options.output, relativePath);
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, content, { flag: "wx" });
+    }
+    for (const entry of forAbi) {
+      const targetPath = join(options.output, `native-${arch}`, entry.library.name);
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, entry.data, { flag: "wx" });
+    }
+  });
+  return {
+    autofillService,
+    evidence: {
+      mode: "HeadlessCoreSuite" as const,
+      packageName: valid.packageName,
+      moduleName: valid.moduleName,
+      apkSha256: valid.apkSha256,
+      certificateSha256: valid.certificateSha256,
+      nativeLibraries: forAbi.map((entry) => entry.library.name),
+    },
+  };
+});
+
+/** Stages Alpha's launcher into a suite as `pnpm aosp stage` does, with the same descriptor, provisioning and policy, or a headless core that keeps every access but Home when Launcher3 holds it, and refuses it unless it holds everything it asks for. */
 const stageSuiteLauncher = (options: {
   readonly output: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly apksigner: string;
-  readonly target: Target; readonly moduleName: string; readonly packageName: string;
+  readonly target: Target; readonly moduleName: string; readonly packageName: string; readonly withLauncher3: boolean;
 }) => Effect.gen(function* () {
+  const sourceTree = yield* aaptManifestTree(options.apk, { aapt: options.aapt });
+  const core = coreShapeOf(sourceTree);
+  if (!coreAdmitted(core, options.withLauncher3)) {
+    return yield* new StageRefused({
+      problems: ["headless core APK requires --with-launcher3"],
+      message: "Refusing suite stage: a headless core APK declares no CATEGORY_HOME activity and requires --with-launcher3",
+    });
+  }
   const descriptor = { ...(yield* createDevelopmentLauncherDescriptor({ identity: { brand: "alpha", moduleName: options.moduleName, packageName: options.packageName }, apk: options.apk, apksigner: options.apksigner, development: true })), ...alphaPermissions };
   const scratch = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-suite-launcher-")));
   return yield* Effect.ensuring(Effect.gen(function* () {
-    const descriptorFile = join(scratch, "launcher.json");
-    yield* attempt(() => writeFileSync(descriptorFile, `${JSON.stringify(descriptor, null, 2)}\n`, { flag: "wx", mode: 0o600 }));
     const launcherDir = join(options.output, SUITE_LAUNCHER_DIR);
-    const staged = yield* stageLauncher({
-      descriptor: descriptorFile, apk: options.apk, output: launcherDir, aapt: options.aapt, apksigner: options.apksigner, development: true,
-      nativeAbi: NATIVE_ABI[options.target], nativeInstall: "soong", provisioning: launcherProvisioning(false),
-    });
     const policyDir = join(options.output, SUITE_LAUNCHER_POLICY_DIR);
-    yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
-    yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }));
-    const report = yield* refuseUnheldLauncher(options.output, options.apk, options.aospSource, options.aapt, options.packageName);
-    return { evidence: staged.evidence, apkSha256: descriptor.apkSha256, ...report };
+    const writePolicy = Effect.gen(function* () {
+      yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
+      yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }));
+    });
+    const evidence = core === "HeadlessCore"
+      ? yield* Effect.gen(function* () {
+        const staged = yield* stageHeadlessCore({ output: launcherDir, apk: options.apk, target: options.target, descriptor, tree: sourceTree });
+        yield* writePolicy;
+        yield* attempt(() => writeHeadlessCoreProvisioning(policyDir, options.packageName, staged.autofillService));
+        return staged.evidence;
+      })
+      : yield* Effect.gen(function* () {
+        const descriptorFile = join(scratch, "launcher.json");
+        yield* attempt(() => writeFileSync(descriptorFile, `${JSON.stringify(descriptor, null, 2)}\n`, { flag: "wx", mode: 0o600 }));
+        const staged = yield* stageLauncher({
+          descriptor: descriptorFile, apk: options.apk, output: launcherDir, aapt: options.aapt, apksigner: options.apksigner, development: true,
+          nativeAbi: NATIVE_ABI[options.target], nativeInstall: "soong", provisioning: launcherProvisioning(false),
+        });
+        yield* writePolicy;
+        return staged.evidence;
+      });
+    const report = yield* refuseUnheldLauncher(options.output, options.apk, options.aospSource, options.aapt, options.packageName, core);
+    return { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
@@ -1551,7 +1701,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         const missing: string[] = [];
         const rows = checked.registry.apps.map((entry) => {
           const apkFile = resolveStagedApkSource(apksDir, entry.id);
-          if (apkFile === undefined) missing.push(entry.id === "core" ? `missing Alpha's launcher APK (launcher-debug.apk) in ${apksDir}` : `missing APK for ${entry.id} in ${apksDir}`);
+          if (apkFile === undefined) missing.push(entry.id === "core" ? `missing Alpha's launcher or core APK (launcher-debug.apk / core-debug.apk) in ${apksDir}` : `missing APK for ${entry.id} in ${apksDir}`);
           return {
             entry,
             apkFile,
@@ -1655,8 +1805,11 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
         return { roles, permissionFiles, overlayConfigFile, productFiles };
       });
-      const launcher = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage });
+      const launcher = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled });
       stagedDirs.push(SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
+      const effectiveStagedApps = launcher.headlessCore
+        ? stagedApps.map((app) => (app.id === "core" ? { ...app, defaultRoles: app.defaultRoles.filter((role) => role !== "ROLE_HOME") } : app))
+        : stagedApps;
       const manifest = {
         schemaVersion: 1,
         target,
@@ -1671,7 +1824,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         roleOverrides: stageOutputs.roles.roles,
         launcher,
         nativeLibraries: stagedNativeLibraries,
-        apps: stagedApps,
+        apps: effectiveStagedApps,
         claims: "suite staging only: not an image build, a boot, an update or acceptance",
       };
       yield* attempt(() => {
@@ -1700,7 +1853,17 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const commands = { stage, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
+const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["candidate", "prior"] }));
+  const candidate = found.values.candidate;
+  if (!candidate) return yield* new UsageError({ message: "publication-check needs --candidate FILE" });
+  const channelFile = place(CHANNEL);
+  if (found.values.prior) yield* loadUpdate(channelFile, found.values.prior, candidate);
+  else yield* loadCandidate(channelFile, candidate);
+  return { compatible: true };
+});
+
+const commands = { stage, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

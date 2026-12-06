@@ -5,6 +5,8 @@ import { cloudPlace, cloudRoute, gallery, harbour } from "../../fakes/maps.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
+import { hidden } from "./camera.ts";
+import { asLauncher } from "./shell.ts";
 
 const start = { latitude: 43.73, longitude: 7.42 };
 
@@ -127,15 +129,6 @@ async function tilt(page: Page, pixels: number) {
   for (let step = 1; step <= 10; step += 1) await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(pixels * step / 10) });
   await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await touch.detach();
-  await page.waitForTimeout(1500);
-}
-
-/** The page is hidden or shown again, as Android's WebView tells it when the phone locks or another app covers Alpha, and back. */
-async function hidden(page: Page, now: boolean) {
-  await page.evaluate((away) => {
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (away ? "hidden" : "visible") });
-    document.dispatchEvent(new Event("visibilitychange"));
-  }, now);
   await page.waitForTimeout(1500);
 }
 
@@ -281,6 +274,55 @@ function onGoogle(world: Capture["world"]) {
     ...world.maps.coverage, providerId: "google",
     tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Map data © Google" },
   };
+}
+
+function promptLocation(world: PhoneWorld) {
+  const page = globalThis as unknown as { mapsAnswer?: () => void };
+  world.maps.allowed = "prompt";
+  world.maps.answer = new Promise((resolve) => { page.mapsAnswer = resolve; });
+}
+
+async function startGuidance(page: Page, settle = 0, waitEnabled = false) {
+  if (waitEnabled) await button(page, "Start").and(page.locator(":enabled")).waitFor();
+  await button(page, "Start").click();
+  await button(page, "End navigation").waitFor();
+  if (settle > 0) await page.waitForTimeout(settle);
+}
+
+async function openGuided(capture: Capture) {
+  await openMaps(capture);
+  await directions(capture.page);
+  await startGuidance(capture.page);
+}
+
+async function killedInBackground({ press, page, onPhone, open }: Capture) {
+  await press("home");
+  await page.waitForTimeout(1500);
+  await onPhone((world) => { world.maps.guidance.stop?.("task-removed"); });
+  await open("Maps");
+}
+
+async function openMapsWithoutCapabilities(capture: Capture) {
+  await capture.page.route("**/api/v1/maps/capabilities", (route) => route.fulfill(unavailable));
+  await openMaps(capture);
+  await capture.page.waitForTimeout(1500);
+}
+
+async function openMapsBrokenTiles(capture: Capture) {
+  const { page } = capture;
+  const sheet = "https://tiles.openfreemap.org/styles/**";
+  let broken = true;
+  await page.route(sheet, (route) => broken ? route.abort("failed") : route.continue());
+  await openMaps(capture);
+  await button(page, "Retry map").waitFor();
+  return () => { broken = false; };
+}
+
+async function cafeAskedToRead(capture: Capture) {
+  await openMaps(capture);
+  await cafe(capture.page);
+  await capture.page.waitForTimeout(1500);
+  await askedToRead(capture.page);
 }
 
 export const maps: AreaFlows = {
@@ -753,11 +795,7 @@ export const maps: AreaFlows = {
       id: "directions-refused",
       title: "Android's prompt refused when asked from the directions",
       stories: ['spec/app/maps/index.md, "Story: Get directions"', 'spec/app/maps/index.md, "Story: Use my location"'],
-      phone: (world) => {
-        const page = globalThis as unknown as { mapsAnswer?: () => void };
-        world.maps.allowed = "prompt";
-        world.maps.answer = new Promise((resolve) => { page.mapsAnswer = resolve; });
-      },
+      phone: promptLocation,
       world: oneRoute,
       async run(capture) {
         const { page, shot, onPhone } = capture;
@@ -892,10 +930,7 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         await shot("guidance started: head north");
         const [first, second] = [1 / 3, 2 / 3].map((share) => [start.latitude + (harbour.coordinate.latitude - start.latitude) * share, start.longitude + (harbour.coordinate.longitude - start.longitude) * share]);
         await onPhone(moved, [...(first ?? []), 8, 0]);
@@ -934,10 +969,7 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         let answered = () => {};
         const answer = new Promise<void>((resolve) => { answered = resolve; });
         await page.route("**/api/v1/maps/routes", async (route) => {
@@ -965,10 +997,7 @@ export const maps: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone, world } = capture;
         const astray = [43.73138, 7.42, 8, 0];
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         world.maps.routes = [];
         await onPhone(moved, astray);
         await page.waitForTimeout(3000);
@@ -1006,10 +1035,7 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot, press, open, onPhone } = capture;
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         await press("home");
         await page.waitForTimeout(1000);
         await shot("Home while Maps guides");
@@ -1026,10 +1052,7 @@ export const maps: AreaFlows = {
         await shot("stopped from the notification");
         await button(page, "Start").click();
         await button(page, "End navigation").waitFor();
-        await press("home");
-        await page.waitForTimeout(1500);
-        await onPhone((world) => { world.maps.guidance.stop?.("task-removed"); });
-        await open("Maps");
+        await killedInBackground(capture);
         await page.waitForTimeout(1000);
         await shot("paused while in the background: the notice runs under the sheet");
         await button(page, "Resize directions sheet").click();
@@ -1060,11 +1083,7 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot, press, open, onPhone } = capture;
-        const guided = async () => {
-          await button(page, "Start").click();
-          await button(page, "End navigation").waitFor();
-          await page.waitForTimeout(1000);
-        };
+        const guided = () => startGuidance(page, 1000);
         const share = (part: number): Json => [start.latitude + (harbour.coordinate.latitude - start.latitude) * part, start.longitude + (harbour.coordinate.longitude - start.longitude) * part, 8, 0];
         await openMaps(capture);
         await directions(page);
@@ -1142,12 +1161,7 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot, press, open, onPhone } = capture;
-        const guided = async () => {
-          await button(page, "Start").and(page.locator(":enabled")).waitFor();
-          await button(page, "Start").click();
-          await button(page, "End navigation").waitFor();
-          await page.waitForTimeout(1000);
-        };
+        const guided = () => startGuidance(page, 1000, true);
         const stopped = async () => {
           await guided();
           await onPhone((world) => { world.maps.guidance.stop?.("notification"); });
@@ -1195,11 +1209,9 @@ export const maps: AreaFlows = {
       title: "Guidance and its notices where Alpha is the launcher",
       stories: ['spec/app/maps/index.md, "Story: Keep guiding away from Maps"', 'spec/app/maps/index.md, "Story: Get directions"'],
       world: oneRoute,
-      phone: (world) => {
-        world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
-      },
+      phone: asLauncher,
       async run(capture) {
-        const { page, shot, press, open, onPhone } = capture;
+        const { page, shot } = capture;
         await openMaps(capture);
         await directions(page);
         await shot("directions on the launcher");
@@ -1207,10 +1219,7 @@ export const maps: AreaFlows = {
         await button(page, "End navigation").waitFor();
         await page.waitForTimeout(1500);
         await shot("guidance on the launcher");
-        await press("home");
-        await page.waitForTimeout(1500);
-        await onPhone((world) => { world.maps.guidance.stop?.("task-removed"); });
-        await open("Maps");
+        await killedInBackground(capture);
         await page.waitForTimeout(4000);
         await shot("paused, on the launcher");
       },
@@ -1231,10 +1240,7 @@ export const maps: AreaFlows = {
         const { page, shot, press, home, onPhone } = capture;
         page.setDefaultTimeout(90_000);
         await home();
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         await press("home");
         await page.waitForTimeout(1500);
         await shot("Home while Maps guides, before Alpha's process ends");
@@ -1308,11 +1314,7 @@ export const maps: AreaFlows = {
       id: "left-prompt",
       title: "Leaving Maps with its location disclosure or Android's prompt open",
       stories: ['spec/app/maps/index.md, "Story: Keep guiding away from Maps"', 'spec/app/maps/connection.md, "Story: Use my location"'],
-      phone: (world) => {
-        const page = globalThis as unknown as { mapsAnswer?: () => void };
-        world.maps.allowed = "prompt";
-        world.maps.answer = new Promise((resolve) => { page.mapsAnswer = resolve; });
-      },
+      phone: promptLocation,
       async run(capture) {
         const { page, shot, press, open, onPhone } = capture;
         await openMaps(capture);
@@ -1500,9 +1502,7 @@ export const maps: AreaFlows = {
       stories: ['spec/app/maps/index.md, "Story: Connect through my cloud account"'],
       async run(capture) {
         const { page, shot } = capture;
-        await page.route("**/api/v1/maps/capabilities", (route) => route.fulfill(unavailable));
-        await openMaps(capture);
-        await page.waitForTimeout(1500);
+        await openMapsWithoutCapabilities(capture);
         await shot("coverage read failed");
         await page.unroute("**/api/v1/maps/capabilities");
         const retry = page.getByRole("button", { name: "Retry", exact: true });
@@ -1519,9 +1519,7 @@ export const maps: AreaFlows = {
       stories: ['spec/app/maps/index.md, "Story: Get directions"', 'spec/app/maps/index.md, "Story: Connect through my cloud account"'],
       async run(capture) {
         const { page, shot } = capture;
-        await page.route("**/api/v1/maps/capabilities", (route) => route.fulfill(unavailable));
-        await openMaps(capture);
-        await page.waitForTimeout(1500);
+        await openMapsWithoutCapabilities(capture);
         await pinned(page);
         await shot("coverage not read: a pin's card, no Directions");
       },
@@ -1623,18 +1621,14 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot } = capture;
-        const sheet = "https://tiles.openfreemap.org/styles/**";
-        let broken = true;
-        await page.route(sheet, (route) => broken ? route.abort("failed") : route.continue());
-        await openMaps(capture);
-        await button(page, "Retry map").waitFor();
+        const restore = await openMapsBrokenTiles(capture);
         await directions(page);
         await shot("directions over a broken map");
         await button(page, "Start").click();
         await button(page, "End navigation").waitFor();
         await page.waitForTimeout(1500);
         await shot("guiding over a broken map");
-        broken = false;
+        restore();
         await button(page, "Retry map").click();
         await page.waitForTimeout(8000);
         await shot("Retry drew the map under guidance");
@@ -1646,11 +1640,7 @@ export const maps: AreaFlows = {
       stories: ['spec/app/maps/connection.md, "Story: See the map"', 'spec/app/maps/index.md, "Story: Connect through my cloud account"'],
       async run(capture) {
         const { page, shot } = capture;
-        const sheet = "https://tiles.openfreemap.org/styles/**";
-        let broken = true;
-        await page.route(sheet, (route) => broken ? route.abort("failed") : route.continue());
-        await openMaps(capture);
-        await button(page, "Retry map").waitFor();
+        const restore = await openMapsBrokenTiles(capture);
         await field(page).click();
         await page.waitForTimeout(1000);
         await shot("the search open over a broken map: the notice and Retry");
@@ -1662,7 +1652,7 @@ export const maps: AreaFlows = {
         await button(page, "Directions").waitFor();
         await page.waitForTimeout(800);
         await shot("a place's card over a broken map: the notice and Retry");
-        broken = false;
+        restore();
         await button(page, "Retry map").click();
         await mapSettled(page);
         await page.waitForTimeout(6000);
@@ -1894,10 +1884,7 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot } = capture;
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         await page.context().setOffline(true);
         await page.waitForTimeout(2000);
         await shot("guiding with no network");
@@ -1913,10 +1900,7 @@ export const maps: AreaFlows = {
       world: oneRoute,
       async run(capture) {
         const { page, shot, press, open } = capture;
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         await shot("guiding while signed in");
         capture.world.signedIn = false;
         await press("home");
@@ -1935,10 +1919,7 @@ export const maps: AreaFlows = {
         const { page, shot, press, open } = capture;
         let read = 0;
         page.on("request", (request) => { if (request.url().endsWith("/api/v1/maps/capabilities")) read += 1; });
-        await openMaps(capture);
-        await directions(page);
-        await button(page, "Start").click();
-        await button(page, "End navigation").waitFor();
+        await openGuided(capture);
         await press("home");
         await page.waitForTimeout(1500);
         const before = read;
@@ -2066,10 +2047,7 @@ export const maps: AreaFlows = {
       world: readAsked,
       async run(capture) {
         const { page, shot } = capture;
-        await openMaps(capture);
-        await cafe(page);
-        await page.waitForTimeout(1500);
-        await askedToRead(page);
+        await cafeAskedToRead(capture);
         await shot("the agent asked to read the place on the card: no question to approve or refuse");
         await button(page, "Minimize chat").click();
         await page.waitForTimeout(1000);
@@ -2083,10 +2061,7 @@ export const maps: AreaFlows = {
       world: readAsked,
       async run(capture) {
         const { page, shot, world, press, open } = capture;
-        await openMaps(capture);
-        await cafe(page);
-        await page.waitForTimeout(1500);
-        await askedToRead(page);
+        await cafeAskedToRead(capture);
         await button(page, "Minimize chat").click();
         await press("home");
         await open("Settings");
@@ -2108,10 +2083,7 @@ export const maps: AreaFlows = {
       world: readAsked,
       async run(capture) {
         const { page, shot } = capture;
-        await openMaps(capture);
-        await cafe(page);
-        await page.waitForTimeout(1500);
-        await askedToRead(page);
+        await cafeAskedToRead(capture);
         await button(page, "Minimize chat").click();
         await button(page, "Close place").click();
         await listed(page, "Harbour Gallery").click();

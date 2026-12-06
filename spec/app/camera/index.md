@@ -496,7 +496,10 @@ Each setting has a control of its own, named "Flash off", "Flash auto" and
 no auto; the one in use is marked chosen. One press reaches any setting, so
 when the owner asks Alpha to turn the flash on, Alpha presses "Flash on" and
 the flash is on, never left on auto on the way there, and a name is never
-read as both the state and the act.
+read as both the state and the act. A lens without a flash, as the front
+lens is, says so where these controls would be ("Front camera has no
+flash"), so a request to light it is answered with that and the lens switch
+beside it, never with a press.
 
 ```quint
 pure def flashOf(s: Camera): FlashSetting = if (s.flashAuto) FlashAuto else if (s.flash) FlashOn else FlashOff

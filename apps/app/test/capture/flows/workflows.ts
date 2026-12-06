@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { workflowSha } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import type { Page } from "playwright";
-import { workflowNoteOffer, workflowPhoneOffer } from "../../fakes/workflows.ts";
+import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "../../fakes/workflows.ts";
 import type { AreaFlows, Capture, Flow, Json, PhoneWorld } from "../flow.ts";
+import { behind } from "./shell.ts";
 
 const statement = "monthly-statement";
 const listed = (page: Page) => page.getByRole("list", { name: "Workflows" });
@@ -211,7 +212,7 @@ async function samSignsIn({ world, onPhone }: Capture) {
 }
 
 /** The phone's storage refusing to write what Alpha keeps under names starting `prefix`, as a full phone does, until the answer is called. */
-async function storageFull(page: Page, prefix: string) {
+export async function storageFull(page: Page, prefix: string) {
   await page.evaluate((starts) => {
     const flags = globalThis as { alphaStorageFull?: boolean };
     const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")?.value as (this: Storage, key: string, value: string) => void;
@@ -224,11 +225,145 @@ async function storageFull(page: Page, prefix: string) {
   return () => page.evaluate(() => { (globalThis as { alphaStorageFull?: boolean }).alphaStorageFull = false; });
 }
 
-/** Android puts Alpha behind another app, or brings it back: the WebView's page turns hidden or visible, which a headless browser's never does. */
-const behind = (page: Page, hidden: boolean) => page.evaluate((now) => {
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (now ? "hidden" : "visible") });
-  document.dispatchEvent(new Event("visibilitychange"));
-}, hidden);
+export const deviceNoticesPhone = (world: PhoneWorld) => {
+  world.workflows.nativeNotices = { posted: [], results: [], consumed: [], withdrawn: [], tap() {}, tapResult() {} };
+};
+
+export function deviceNoteWorld(world: Capture["world"]) {
+  world.workflows.stage = "Device";
+  world.workflows.nativeNotices = nativeApprovalNotices();
+  offersDevice(world);
+}
+
+function deviceStageWorld(world: Capture["world"]) {
+  world.workflows.stage = "Device";
+  offersDevice(world);
+}
+
+const devicePhoneWorld = (kind: Parameters<typeof workflowPhoneOffer>[2]) => (world: Capture["world"]) => {
+  world.workflows.stage = "Device";
+  void workflowPhoneOffer(world.workflows, world.notes.owner, kind).then((offer) => {
+    world.telephony.textReview = offer;
+  });
+};
+
+function waitingWorld(world: Capture["world"]) {
+  world.workflows.run = true;
+  world.workflows.stage = "Waiting";
+}
+
+function waitingWithSecondWorld(world: Capture["world"]) {
+  waitingWorld(world);
+  world.workflows.created.push({ ...second });
+}
+
+function holdPlayback(world: PhoneWorld) {
+  world.voice.holdPagePlayback = true;
+  world.voice.playbackHold = () => new Promise(() => undefined);
+}
+
+const togglesStatement = (page: Page, world: Capture["world"]) =>
+  agent(page, "POST", /^\/api\/workflow\/workflows\/monthly-statement\/(activate|deactivate)$/, (_body, path) => {
+    world.workflows.statement = { ...world.workflows.statement, active: path.endsWith("/activate") };
+    return { json: world.workflows.statement };
+  });
+
+async function runNow(page: Page) {
+  await page.getByRole("button", { name: "Run now" }).click();
+  await page.getByRole("button", { name: "Confirm run" }).click();
+}
+
+async function startStatementRun(capture: Capture) {
+  await workflowsList(capture);
+  await openRow(capture, "Monthly statement");
+  await runNow(capture.page);
+}
+
+export async function startStatementDeviceReview(capture: Capture, openWorkflows: () => Promise<void> = () => workflowsList(capture)) {
+  const { page } = capture;
+  await openWorkflows();
+  await row(page, "Monthly statement").click();
+  await page.getByRole("heading", { name: "Monthly statement", exact: true }).first().waitFor();
+  await runNow(page);
+  await page.getByRole("region", { name: "Run history" }).getByRole("button").first().click();
+  await page.getByRole("region", { name: "Review device action" }).waitFor({ timeout: 60_000 });
+}
+
+async function serveCancelled(page: Page, cancelled: Record<string, unknown>, isStopped: () => boolean) {
+  await agent(page, "GET", /\/executions\/monthly-statement-r1$/, () => (isStopped() ? { json: { execution: cancelled } } : undefined));
+  await agent(page, "GET", /\/workflows\/monthly-statement\/executions$/, () => (isStopped() ? { json: { executions: [cancelled] } } : undefined));
+}
+
+async function holdAndReset(page: Page, path: string, method?: string) {
+  const held = gate();
+  let asked = 0;
+  await page.route((url) => url.pathname.endsWith(path), async (route) => {
+    if (method !== undefined && route.request().method() !== method) return route.fallback();
+    asked += 1;
+    await held.held;
+    return route.abort("connectionreset");
+  });
+  return { open: held.open, asked: () => asked };
+}
+
+async function openWaitingApproval(capture: Capture) {
+  const { page } = capture;
+  await openRow(capture, "Monthly statement");
+  await page.getByRole("button", { name: "Waiting for approval execution" }).click();
+  await page.getByRole("region", { name: "Workflow approval" }).waitFor();
+}
+
+async function startWaitingApproval(capture: Capture, lasts?: number) {
+  const deadlines = await unexpired(capture.page, lasts);
+  await workflowsList(capture);
+  await openWaitingApproval(capture);
+  return deadlines;
+}
+
+async function approveDeviceReadAloud(capture: Capture) {
+  await deviceOffer(capture, "the words to read aloud");
+  await capture.page.getByRole("button", { name: "Approve device action" }).click();
+  await capture.page.getByRole("button", { name: "Stop reading" }).waitFor({ timeout: 30_000 });
+}
+
+async function pauseDeskCheckUnconfirmed(capture: Capture) {
+  const { page } = capture;
+  await page.route((url) => url.pathname.endsWith("/api/triggers/desk-check"), (route) => (route.request().method() === "PUT" ? route.abort("connectionreset") : route.fallback()));
+  await workflowsList(capture);
+  await openRow(capture, "Desk check");
+  await page.getByRole("switch", { name: "Turn Desk check on or off" }).click();
+  await page.getByRole("button", { name: "Confirm Pause" }).click();
+  await page.getByText("The agent didn’t confirm the change.").waitFor();
+}
+
+async function openClockAlarms(capture: Capture) {
+  const { page } = capture;
+  await workflowsList(capture);
+  await page.getByRole("button", { name: "Add to Workflows" }).click();
+  await page.getByRole("button", { name: "Clock alarms" }).click();
+  return page.getByRole("dialog", { name: "Clock alarms" });
+}
+
+async function startBuilderDraft(capture: Capture, name: string, text: string) {
+  await workflowsList(capture);
+  await builder(capture.page);
+  await capture.page.getByLabel("Name", { exact: true }).fill(name);
+  await step(capture.page, "Supplied text", text);
+}
+
+async function removeStatementUnconfirmed(capture: Capture) {
+  const { page } = capture;
+  await workflowsList(capture);
+  await openRow(capture, "Monthly statement");
+  await page.getByRole("button", { name: "Run now" }).waitFor();
+  await removing(page);
+  await page.getByText("Your agent didn’t confirm the change.").waitFor();
+}
+
+async function saveBuilderDraft(page: Page) {
+  await page.getByRole("button", { name: "Review workflow" }).click();
+  await page.getByRole("button", { name: "Save workflow" }).click();
+}
 
 /** Goes Back until Workflows shows its list. */
 async function backToList({ page, press }: Capture) {
@@ -320,7 +455,7 @@ const littleOffer = (() => {
 })();
 
 /** Opens Add to Workflows and the typed builder under More options. */
-async function builder(page: Page) {
+export async function builder(page: Page) {
   await page.getByRole("button", { name: "Add to Workflows" }).click();
   await page.getByRole("button", { name: /^(More|Fewer) options$/ }).waitFor();
   const more = page.getByRole("button", { name: "More options" });
@@ -499,10 +634,7 @@ export const workflows: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot, world } = capture;
-        await agent(page, "POST", /^\/api\/workflow\/workflows\/monthly-statement\/(activate|deactivate)$/, (_body, path) => {
-          world.workflows.statement = { ...world.workflows.statement, active: path.endsWith("/activate") };
-          return { json: world.workflows.statement };
-        });
+        await togglesStatement(page, world);
         await agent(page, "POST", /^\/api\/workflow\/workflows\/monthly-statement\/metadata$/, (body) => {
           const { mutationId, expectedVersionId, name, description } = body as Record<string, string>;
           const versionId = `${statement}-v9`;
@@ -539,14 +671,11 @@ export const workflows: AreaFlows = {
         await workflowsList(capture);
         await openRow(capture, "Monthly statement");
         await page.getByRole("button", { name: "Run now" }).waitFor();
-        await actions(page).click();
-        await page.getByRole("button", { name: "Remove workflow" }).click();
+        await removing(page, false);
         await shot("remove reviewed: keeps history, stops future runs");
         await review(page).getByRole("button", { name: "Cancel" }).click();
         await shot("review cancelled, nothing changed");
-        await actions(page).click();
-        await page.getByRole("button", { name: "Remove workflow" }).click();
-        await review(page).getByRole("button", { name: "Remove" }).click();
+        await removing(page);
         await page.getByRole("button", { name: "Run now" }).waitFor({ state: "detached" });
         await shot("removed: no Run now, history kept");
         await capture.press("back");
@@ -572,13 +701,7 @@ export const workflows: AreaFlows = {
         const { page, shot } = capture;
         await page.route((url) => url.pathname.endsWith(`/workflows/${statement}/lifecycle`), (route) => route.abort("connectionreset"));
         await unavailable(page, "GET", /\/lifecycle-mutations\//);
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).waitFor();
-        await actions(page).click();
-        await page.getByRole("button", { name: "Remove workflow" }).click();
-        await review(page).getByRole("button", { name: "Remove" }).click();
-        await page.getByText("Your agent didn’t confirm the change.").waitFor();
+        await removeStatementUnconfirmed(capture);
         await shot("the agent didn't confirm the change");
         await page.getByRole("button", { name: "Check change" }).click();
         await page.getByRole("button", { name: "Allow a different change" }).waitFor();
@@ -632,8 +755,7 @@ export const workflows: AreaFlows = {
           stopped = true;
           return { json: { execution: cancelled } };
         });
-        await agent(page, "GET", /\/executions\/monthly-statement-r1$/, () => (stopped ? { json: { execution: cancelled } } : undefined));
-        await agent(page, "GET", /\/workflows\/monthly-statement\/executions$/, () => (stopped ? { json: { executions: [cancelled] } } : undefined));
+        await serveCancelled(page, cancelled, () => stopped);
         await workflowsList(capture);
         await openRow(capture, "Monthly statement");
         await page.getByRole("button", { name: "Run now" }).click();
@@ -663,10 +785,7 @@ export const workflows: AreaFlows = {
         let lost = true;
         await page.route((url) => url.pathname.endsWith(`/workflows/${statement}/run`), (route) => (lost ? route.abort("connectionreset") : route.fallback()));
         await unavailable(page, "GET", /\/workflows\/monthly-statement\/submissions\//);
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).click();
-        await page.getByRole("button", { name: "Confirm run" }).click();
+        await startStatementRun(capture);
         await page.getByText("Your agent didn’t confirm whether it started the run.").waitFor();
         await shot("the agent didn't confirm the run");
         await page.getByRole("button", { name: "Check run" }).click();
@@ -751,10 +870,7 @@ export const workflows: AreaFlows = {
       world(world) {
         world.workflows.run = true;
       },
-      phone(world) {
-        world.voice.holdPagePlayback = true;
-        world.voice.playbackHold = () => new Promise(() => undefined);
-      },
+      phone: holdPlayback,
       async run(capture) {
         const { page, shot } = capture;
         await workflowsList(capture);
@@ -788,18 +904,11 @@ export const workflows: AreaFlows = {
         'spec/app/workflows/approvals.md, "Story: Keep approvals to their owner and through a restart"',
         'spec/app/workflows/list.md, "Story: Find a workflow"',
       ],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot, world } = capture;
-        await unexpired(page);
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Waiting for approval execution" }).click();
-        await page.getByRole("region", { name: "Workflow approval" }).waitFor();
+        await startWaitingApproval(capture);
         await shot("the approval the run waits for");
         await page.getByRole("region", { name: "Workflow approval" }).locator("summary").click();
         await shot("its details");
@@ -832,18 +941,11 @@ export const workflows: AreaFlows = {
       id: "deny",
       title: "Deny a run's approval",
       stories: ['spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
-        await unexpired(page);
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Waiting for approval execution" }).click();
-        await page.getByRole("region", { name: "Workflow approval" }).waitFor();
+        await startWaitingApproval(capture);
         await page.getByRole("button", { name: "Deny", exact: true }).click();
         await page.getByText(/Denied|Finished/).first().waitFor();
         await shot("denied");
@@ -853,10 +955,7 @@ export const workflows: AreaFlows = {
       id: "approval-notice",
       title: "Open the run an approval notice names: posted by Alpha once it reads the approval, for the agent's own list of notices is refused on the phone (RouteGate.java:192, apps/agent/host/routes.jsonl:33)",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot, world } = capture;
@@ -878,12 +977,7 @@ export const workflows: AreaFlows = {
       id: "step-notice",
       title: "Open the running run the message a workflow posted names",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        void workflowPhoneOffer(world.workflows, world.notes.owner, "post_notification").then((offer) => {
-          world.telephony.textReview = offer;
-        });
-      },
+      world: devicePhoneWorld("post_notification"),
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -909,21 +1003,11 @@ export const workflows: AreaFlows = {
       id: "device-action",
       title: "Confirm exactly what a workflow does on this phone",
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        void workflowNoteOffer(world.workflows, world.notes.owner).then((offer) => {
-          world.telephony.textReview = offer;
-        });
-      },
+      world: deviceStageWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).click();
-        await page.getByRole("button", { name: "Confirm run" }).click();
-        await page.getByRole("region", { name: "Run history" }).getByRole("button").first().click();
-        await page.getByRole("region", { name: "Review device action" }).waitFor({ timeout: 60_000 });
+        await startStatementDeviceReview(capture);
         await shot("the phone's own step to review");
         await page.getByRole("region", { name: "Review device action" }).locator("summary").click();
         await shot("exactly what it saves");
@@ -1056,12 +1140,7 @@ export const workflows: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        await page.route((url) => url.pathname.endsWith("/api/triggers/desk-check"), (route) => (route.request().method() === "PUT" ? route.abort("connectionreset") : route.fallback()));
-        await workflowsList(capture);
-        await openRow(capture, "Desk check");
-        await page.getByRole("switch", { name: "Turn Desk check on or off" }).click();
-        await page.getByRole("button", { name: "Confirm Pause" }).click();
-        await page.getByText("The agent didn’t confirm the change.").waitFor();
+        await pauseDeskCheckUnconfirmed(capture);
         await shot("the agent didn't confirm the change");
         await page.getByRole("button", { name: "Check change" }).click();
         await page.waitForTimeout(1500);
@@ -1247,12 +1326,8 @@ export const workflows: AreaFlows = {
         const { page, shot } = capture;
         await page.route((url) => url.pathname.endsWith("/api/workflow/phone/workflows"), (route) => (route.request().method() === "POST" ? route.abort("connectionreset") : route.fallback()));
         await unavailable(page, "GET", /^\/api\/workflow\/phone\/mutations\//);
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Evening wind-down");
-        await step(page, "Supplied text", "Dim the lights.");
-        await page.getByRole("button", { name: "Review workflow" }).click();
-        await page.getByRole("button", { name: "Save workflow" }).click();
+        await startBuilderDraft(capture, "Evening wind-down", "Dim the lights.");
+        await saveBuilderDraft(page);
         await page.getByText("The agent didn’t confirm the save.").waitFor();
         await shot("the agent didn't confirm the save");
         await page.getByRole("button", { name: "Check save" }).click();
@@ -1273,12 +1348,8 @@ export const workflows: AreaFlows = {
           await route.fetch();
           return route.abort("connectionreset");
         });
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Evening wind-down");
-        await step(page, "Supplied text", "Dim the lights.");
-        await page.getByRole("button", { name: "Review workflow" }).click();
-        await page.getByRole("button", { name: "Save workflow" }).click();
+        await startBuilderDraft(capture, "Evening wind-down", "Dim the lights.");
+        await saveBuilderDraft(page);
         await page.getByText("The agent didn’t confirm the save.").waitFor();
         await shot("the agent took the save, its answer lost");
         await page.getByRole("button", { name: "Check save" }).click();
@@ -1347,10 +1418,7 @@ export const workflows: AreaFlows = {
         let failing = true;
         await offering(page);
         await agent(page, "POST", /^\/api\/workflow\/phone\/generate$/, () => (failing ? { status: 502, json: { error: "The agent could not generate a valid draft" } } : generated()));
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Daily digest");
-        await step(page, "Supplied text", "Today.");
+        await startBuilderDraft(capture, "Daily digest", "Today.");
         await page.getByRole("button", { name: "Describe to Alpha" }).click();
         await shot("the prompt to describe a workflow");
         await page.getByRole("dialog").getByRole("textbox").fill("Summarise my calendar and open reminders each day and keep it as a note.");
@@ -1381,10 +1449,7 @@ export const workflows: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        await workflowsList(capture);
-        await page.getByRole("button", { name: "Add to Workflows" }).click();
-        await page.getByRole("button", { name: "Clock alarms" }).click();
-        const alarms = page.getByRole("dialog", { name: "Clock alarms" });
+        const alarms = await openClockAlarms(capture);
         await alarms.getByLabel("Alarm time").waitFor();
         await shot("Alarms: set an alarm");
         await alarms.getByLabel("Alarm time").fill("06:45");
@@ -1547,10 +1612,7 @@ export const workflows: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, world } = capture;
-        await agent(page, "POST", /^\/api\/workflow\/workflows\/monthly-statement\/(activate|deactivate)$/, (_body, path) => {
-          world.workflows.statement = { ...world.workflows.statement, active: path.endsWith("/activate") };
-          return { json: world.workflows.statement };
-        });
+        await togglesStatement(page, world);
         await serveRuns(page, [run(1, { status: "running", finished: false, output: "", reconciliation: { state: "outcome-unknown", message: "The worker stopped." } }), run(2)]);
         await workflowsList(capture);
         await openRow(capture, "Monthly statement");
@@ -1603,17 +1665,11 @@ export const workflows: AreaFlows = {
         await page.route((url) => url.pathname === `/agent/api/workflow/workflows/${statement}/run`, (route) =>
           mode === "refuse" ? route.fulfill({ status: 409, json: {} }) : mode === "lose" ? route.abort("connectionreset") : route.fallback());
         await agent(page, "GET", /\/workflows\/monthly-statement\/submissions\/[^/]+$/, (_body, path) => ({ json: { submissionId: lastSegment(path), execution: null } }));
-        const runNow = async () => {
-          await page.getByRole("button", { name: "Run now" }).click();
-          await page.getByRole("button", { name: "Confirm run" }).click();
-        };
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await runNow();
+        await startStatementRun(capture);
         await page.getByRole("button", { name: "Run now" }).waitFor();
         await shot("refused by the agent: no run, Run now offered again");
         mode = "lose";
-        await runNow();
+        await runNow(page);
         await page.getByRole("button", { name: "Check run" }).click();
         await page.getByRole("button", { name: "Review the same request" }).waitFor();
         await shot("not found: the same request offered again");
@@ -1636,10 +1692,7 @@ export const workflows: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await agent(page, "POST", /\/executions\/monthly-statement-r1\/cancel$/, () => ({ status: 409, json: {} }));
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).click();
-        await page.getByRole("button", { name: "Confirm run" }).click();
+        await startStatementRun(capture);
         await page.getByRole("button", { name: "Stop run" }).click();
         await page.waitForTimeout(1500);
         await page.getByRole("button", { name: "Stop run" }).waitFor();
@@ -1694,18 +1747,11 @@ export const workflows: AreaFlows = {
       id: "approval-expired",
       title: "An approval past its deadline, and one whose run ended",
       stories: ['spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot, world } = capture;
-        const deadlines = await unexpired(page);
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Waiting for approval execution" }).click();
-        await page.getByRole("region", { name: "Workflow approval" }).waitFor();
+        const deadlines = await startWaitingApproval(capture);
         await shot("the approval, waiting");
         deadlines.expire();
         await away(page);
@@ -1721,12 +1767,7 @@ export const workflows: AreaFlows = {
       id: "device-notify",
       title: "Confirm a notification a workflow posts on this phone",
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        void workflowPhoneOffer(world.workflows, world.notes.owner, "post_notification").then((offer) => {
-          world.telephony.textReview = offer;
-        });
-      },
+      world: devicePhoneWorld("post_notification"),
       phone: alphaPhone,
       async run(capture) {
         await deviceOffer(capture, "the notification to review");
@@ -1739,22 +1780,12 @@ export const workflows: AreaFlows = {
       id: "device-speak",
       title: "Confirm words a workflow reads aloud on this phone",
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        void workflowPhoneOffer(world.workflows, world.notes.owner, "speak_text").then((offer) => {
-          world.telephony.textReview = offer;
-        });
-      },
+      world: devicePhoneWorld("speak_text"),
       phone: alphaPhone,
       async run(capture) {
         const { page, shot, onPhone } = capture;
-        await onPhone((world) => {
-          world.voice.holdPagePlayback = true;
-          world.voice.playbackHold = () => new Promise(() => undefined);
-        });
-        await deviceOffer(capture, "the words to read aloud");
-        await page.getByRole("button", { name: "Approve device action" }).click();
-        await page.getByRole("button", { name: "Stop reading" }).waitFor({ timeout: 30_000 });
+        await onPhone(holdPlayback);
+        await approveDeviceReadAloud(capture);
         await shot("reading aloud: Stop reading offered");
         await page.getByRole("button", { name: "Stop reading" }).click();
         await page.getByRole("button", { name: "Stop reading" }).waitFor({ state: "detached" });
@@ -1765,12 +1796,7 @@ export const workflows: AreaFlows = {
       id: "device-speak-ended",
       title: "Words a workflow reads aloud, read to their end",
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        void workflowPhoneOffer(world.workflows, world.notes.owner, "speak_text").then((offer) => {
-          world.telephony.textReview = offer;
-        });
-      },
+      world: devicePhoneWorld("speak_text"),
       phone: alphaPhone,
       async run(capture) {
         const { page, shot, onPhone } = capture;
@@ -1778,9 +1804,7 @@ export const workflows: AreaFlows = {
           world.voice.holdPagePlayback = false;
           world.voice.playbackHold = () => new Promise<void>((resolve) => { (globalThis as { alphaReadToEnd?: () => void }).alphaReadToEnd = resolve; });
         });
-        await deviceOffer(capture, "the words to read aloud");
-        await page.getByRole("button", { name: "Approve device action" }).click();
-        await page.getByRole("button", { name: "Stop reading" }).waitFor({ timeout: 30_000 });
+        await approveDeviceReadAloud(capture);
         await page.waitForFunction(() => (globalThis as { alphaReadToEnd?: () => void }).alphaReadToEnd !== undefined, undefined, { timeout: 30_000 });
         await shot("reading aloud");
         await onPhone(() => { (globalThis as { alphaReadToEnd?: () => void }).alphaReadToEnd?.(); });
@@ -1793,10 +1817,7 @@ export const workflows: AreaFlows = {
       id: "device-left",
       title: "A run left with its device review open, and opened again",
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        offersDevice(world);
-      },
+      world: deviceStageWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -1924,11 +1945,7 @@ export const workflows: AreaFlows = {
         'spec/app/workflows/builder.md, "Story: Write a workflow step by step"',
         'spec/app/workflows/steps.md, "Story: Describe a step"',
       ],
-      world(world) {
-        void workflowNoteOffer(world.workflows, world.notes.owner).then((offer) => {
-          world.telephony.textReview = offer;
-        });
-      },
+      world: offersDevice,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -2002,19 +2019,12 @@ export const workflows: AreaFlows = {
         let mode: "refuse" | "lose" | "pass" = "refuse";
         await page.route((url) => url.pathname === "/agent/api/workflow/phone/workflows", (route) =>
           route.request().method() !== "POST" || mode === "pass" ? route.fallback() : mode === "refuse" ? route.fulfill({ status: 409, json: {} }) : route.abort("connectionreset"));
-        const save = async () => {
-          await page.getByRole("button", { name: "Review workflow" }).click();
-          await page.getByRole("button", { name: "Save workflow" }).click();
-        };
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Evening wind-down");
-        await step(page, "Supplied text", "Dim the lights.");
-        await save();
+        await startBuilderDraft(capture, "Evening wind-down", "Dim the lights.");
+        await saveBuilderDraft(page);
         await page.getByText("Your agent didn’t save this workflow.").waitFor();
         await shot("the save refused");
         mode = "lose";
-        await save();
+        await saveBuilderDraft(page);
         await page.getByRole("button", { name: "Check save" }).click();
         await page.getByRole("button", { name: "Review the same save" }).waitFor();
         await shot("not found: the same save offered again");
@@ -2029,7 +2039,7 @@ export const workflows: AreaFlows = {
         await page.getByRole("button", { name: /^Steps/ }).click();
         await page.getByLabel("Name", { exact: true }).fill("Morning stretch");
         await step(page, "Supplied text", "Stretch for five minutes.");
-        await save();
+        await saveBuilderDraft(page);
         await page.getByText("The agent didn’t confirm the save.").waitFor();
         await restarted(capture);
         await builder(page).catch(() => undefined);
@@ -2154,13 +2164,7 @@ export const workflows: AreaFlows = {
       stories: ['spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"'],
       async run(capture) {
         const { page, shot, world } = capture;
-        const lost = gate();
-        let asked = 0;
-        await page.route((url) => url.pathname === `/agent/api/workflow/workflows/${statement}/lifecycle`, async (route) => {
-          asked += 1;
-          await lost.held;
-          return route.abort("connectionreset");
-        });
+        const lost = await holdAndReset(page, `/agent/api/workflow/workflows/${statement}/lifecycle`);
         await workflowsList(capture);
         await openRow(capture, "Monthly statement");
         await page.getByRole("button", { name: "Run now" }).waitFor();
@@ -2180,10 +2184,10 @@ export const workflows: AreaFlows = {
         await actions(page).click();
         await shot("its actions: every change offered as if none were on its way");
         await page.getByRole("button", { name: "Remove workflow" }).click();
-        const before = asked;
+        const before = lost.asked();
         await review(page).getByRole("button", { name: "Remove" }).click();
         await page.getByText("Your agent didn’t confirm the change.").waitFor();
-        await shot(asked === before ? "confirmed again: didn't confirm, though nothing was sent" : "confirmed again: the agent asked twice");
+        await shot(lost.asked() === before ? "confirmed again: didn't confirm, though nothing was sent" : "confirmed again: the agent asked twice");
         lost.open();
         world.workflows.stage = "Done";
       },
@@ -2198,11 +2202,7 @@ export const workflows: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await page.route((url) => url.pathname === `/agent/api/workflow/workflows/${statement}/lifecycle`, (route) => route.abort("connectionreset"));
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).waitFor();
-        await removing(page);
-        await page.getByText("Your agent didn’t confirm the change.").waitFor();
+        await removeStatementUnconfirmed(capture);
         await shot("my workflow, with a change the agent did not confirm");
         const back = await samSignsIn(capture);
         await glance(capture);
@@ -2386,13 +2386,9 @@ export const workflows: AreaFlows = {
           }
           return route.fulfill({ json: { execution: { ...cancelled, status: "running", finished: false, stoppedAt: undefined } } });
         });
-        await agent(page, "GET", /\/executions\/monthly-statement-r1$/, () => (stopped ? { json: { execution: cancelled } } : undefined));
+        await serveCancelled(page, cancelled, () => stopped);
         await agent(page, "GET", /\/executions\/monthly-statement-r1\/approvals$/, () => (stopped ? { json: { ...approvalsOf(`${statement}-r1`), cancellationRequested: true } } : undefined));
-        await agent(page, "GET", /\/workflows\/monthly-statement\/executions$/, () => (stopped ? { json: { executions: [cancelled] } } : undefined));
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).click();
-        await page.getByRole("button", { name: "Confirm run" }).click();
+        await startStatementRun(capture);
         await page.getByRole("button", { name: "Stop run" }).waitFor();
         await page.getByRole("button", { name: "Waiting for approval execution" }).click();
         await page.getByRole("region", { name: "Workflow approval" }).waitFor();
@@ -2428,30 +2424,18 @@ export const workflows: AreaFlows = {
       stories: ['spec/app/workflows/runs.md, "Story: Keep runs to their owner and through a restart"'],
       async run(capture) {
         const { page, shot } = capture;
-        const lost = gate();
-        let asked = 0;
-        await page.route((url) => url.pathname === `/agent/api/workflow/workflows/${statement}/run`, async (route) => {
-          asked += 1;
-          await lost.held;
-          return route.abort("connectionreset");
-        });
-        const runNow = async () => {
-          await page.getByRole("button", { name: "Run now" }).click();
-          await page.getByRole("button", { name: "Confirm run" }).click();
-        };
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await runNow();
+        const lost = await holdAndReset(page, `/agent/api/workflow/workflows/${statement}/run`);
+        await startStatementRun(capture);
         await page.getByText("Waiting for the agent to start the run…").waitFor();
         await shot("a Run now on its way");
         await restarted(capture);
         await openRow(capture, "Monthly statement");
         await page.waitForTimeout(2500);
         await shot("restarted with it on its way: no Run now kept, Run now offered afresh");
-        const before = asked;
-        await runNow();
+        const before = lost.asked();
+        await runNow(page);
         await page.getByText("Your agent didn’t confirm whether it started the run.").waitFor();
-        await shot(asked === before ? "Run now again: didn't confirm, though nothing was sent" : "Run now again: the agent asked twice");
+        await shot(lost.asked() === before ? "Run now again: didn't confirm, though nothing was sent" : "Run now again: the agent asked twice");
         lost.open();
       },
     },
@@ -2464,17 +2448,8 @@ export const workflows: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        const lost = gate();
-        let asked = 0;
-        await page.route((url) => url.pathname.endsWith(`/executions/${statement}-r1/cancel`), async (route) => {
-          asked += 1;
-          await lost.held;
-          return route.abort("connectionreset");
-        });
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).click();
-        await page.getByRole("button", { name: "Confirm run" }).click();
+        const lost = await holdAndReset(page, `/executions/${statement}-r1/cancel`);
+        await startStatementRun(capture);
         await page.getByRole("button", { name: "Stop run" }).click();
         await page.getByRole("button", { name: "Stop run" }).waitFor({ state: "detached" });
         await page.waitForTimeout(800);
@@ -2483,7 +2458,7 @@ export const workflows: AreaFlows = {
         await openRow(capture, "Monthly statement");
         await page.getByRole("button", { name: "Stop run" }).waitFor();
         await page.waitForTimeout(1500);
-        await shot(`restarted with the stop unanswered: unknown, asked ${String(asked)} time, Stop offered again`);
+        await shot(`restarted with the stop unanswered: unknown, asked ${String(lost.asked())} time, Stop offered again`);
         await page.getByRole("button", { name: "Running execution" }).click();
         await page.getByRole("region", { name: "Run details" }).waitFor();
         await shot("the run's sheet says nothing of the stop");
@@ -2507,10 +2482,7 @@ export const workflows: AreaFlows = {
           stops += 1;
           return route.fallback();
         });
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Run now" }).click();
-        await page.getByRole("button", { name: "Confirm run" }).click();
+        await startStatementRun(capture);
         await page.getByRole("button", { name: "Running execution" }).click();
         await page.getByRole("region", { name: "Run details" }).waitFor();
         await shot("my running run's sheet");
@@ -2532,10 +2504,7 @@ export const workflows: AreaFlows = {
       id: "owner-sheet",
       title: "Another owner signs in while a run of mine is open",
       stories: ['spec/app/workflows/sheet.md, "Story: Keep the sheet to its owner"'],
-      phone(world) {
-        world.voice.holdPagePlayback = true;
-        world.voice.playbackHold = () => new Promise(() => undefined);
-      },
+      phone: holdPlayback,
       async run(capture) {
         const { page, shot } = capture;
         await serveRuns(page, history);
@@ -2839,12 +2808,8 @@ export const workflows: AreaFlows = {
           if (route.request().method() === "POST") await held.held;
           return route.fallback();
         });
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Evening wind-down");
-        await step(page, "Supplied text", "Dim the lights.");
-        await page.getByRole("button", { name: "Review workflow" }).click();
-        await page.getByRole("button", { name: "Save workflow" }).click();
+        await startBuilderDraft(capture, "Evening wind-down", "Dim the lights.");
+        await saveBuilderDraft(page);
         await page.getByLabel("Saving workflow").waitFor();
         await shot("the save on its way: the draft locked");
         held.open();
@@ -2876,12 +2841,8 @@ export const workflows: AreaFlows = {
           triggers: [{ kind: "manual", available: true }, { kind: "time", available: true }], palette: [
             { kind: "Read", operations: [{ id: "supplied_text", available: true }] }, { kind: "If", operations: [{ id: "contains", available: true }] },
             { kind: "Write", operations: [{ id: "compose_draft", available: true }, { id: "model_draft", available: true }] }] } } : undefined));
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Evening wind-down");
-        await step(page, "Supplied text", "Dim the lights.");
-        await page.getByRole("button", { name: "Review workflow" }).click();
-        await page.getByRole("button", { name: "Save workflow" }).click();
+        await startBuilderDraft(capture, "Evening wind-down", "Dim the lights.");
+        await saveBuilderDraft(page);
         await page.getByText("The agent didn’t confirm the save.").waitFor();
         updated = true;
         await page.getByRole("button", { name: "Check save" }).click();
@@ -2905,23 +2866,9 @@ export const workflows: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        const lost = gate();
-        let asked = 0;
-        await page.route((url) => url.pathname === "/agent/api/workflow/phone/workflows", async (route) => {
-          if (route.request().method() !== "POST") return route.fallback();
-          asked += 1;
-          await lost.held;
-          return route.abort("connectionreset");
-        });
-        const save = async () => {
-          await page.getByRole("button", { name: "Review workflow" }).click();
-          await page.getByRole("button", { name: "Save workflow" }).click();
-        };
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Morning stretch");
-        await step(page, "Supplied text", "Stretch for five minutes.");
-        await save();
+        const lost = await holdAndReset(page, "/agent/api/workflow/phone/workflows", "POST");
+        await startBuilderDraft(capture, "Morning stretch", "Stretch for five minutes.");
+        await saveBuilderDraft(page);
         await page.getByLabel("Saving workflow").waitFor();
         await shot("a save on its way");
         await restarted(capture);
@@ -2931,10 +2878,10 @@ export const workflows: AreaFlows = {
         await shot("restarted with it on its way: the draft back and unlocked, the save not kept");
         await page.getByLabel("Name", { exact: true }).fill("Morning stretch, longer");
         await page.waitForTimeout(800);
-        const before = asked;
-        await save();
+        const before = lost.asked();
+        await saveBuilderDraft(page);
         await page.getByText("The agent didn’t confirm the save.").waitFor();
-        await shot(asked === before ? "saved again: didn't confirm, though nothing was sent" : "saved again: the agent asked twice");
+        await shot(lost.asked() === before ? "saved again: didn't confirm, though nothing was sent" : "saved again: the agent asked twice");
         lost.open();
       },
     },
@@ -2945,12 +2892,8 @@ export const workflows: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await page.route((url) => url.pathname === "/agent/api/workflow/phone/workflows", (route) => (route.request().method() === "POST" ? route.abort("connectionreset") : route.fallback()));
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("My Sunday reset");
-        await step(page, "Supplied text", "Plan the week ahead.");
-        await page.getByRole("button", { name: "Review workflow" }).click();
-        await page.getByRole("button", { name: "Save workflow" }).click();
+        await startBuilderDraft(capture, "My Sunday reset", "Plan the week ahead.");
+        await saveBuilderDraft(page);
         await page.getByText("The agent didn’t confirm the save.").waitFor();
         await shot("my draft, its save not confirmed");
         const back = await samSignsIn(capture);
@@ -2995,10 +2938,7 @@ export const workflows: AreaFlows = {
         const { page, shot } = capture;
         await offering(page);
         await agent(page, "POST", /^\/api\/workflow\/phone\/generate$/, () => generated());
-        await workflowsList(capture);
-        await builder(page);
-        await page.getByLabel("Name", { exact: true }).fill("Daily digest");
-        await step(page, "Supplied text", "Today.");
+        await startBuilderDraft(capture, "Daily digest", "Today.");
         await page.getByRole("button", { name: "Describe to Alpha" }).click();
         await page.getByRole("dialog").getByRole("textbox").fill("Summarise my calendar each day.");
         await page.getByRole("button", { name: "Draft workflow" }).click();
@@ -3244,12 +3184,7 @@ export const workflows: AreaFlows = {
       stories: ['spec/app/workflows/automations.md, "Story: Keep automations through a restart and to their owner"'],
       async run(capture) {
         const { page, shot } = capture;
-        await page.route((url) => url.pathname === "/agent/api/triggers/desk-check", (route) => (route.request().method() === "PUT" ? route.abort("connectionreset") : route.fallback()));
-        await workflowsList(capture);
-        await openRow(capture, "Desk check");
-        await page.getByRole("switch", { name: "Turn Desk check on or off" }).click();
-        await page.getByRole("button", { name: "Confirm Pause" }).click();
-        await page.getByText("The agent didn’t confirm the change.").waitFor();
+        await pauseDeskCheckUnconfirmed(capture);
         await shot("my change, not confirmed");
         const back = await samSignsIn(capture);
         await glance(capture);
@@ -3310,10 +3245,7 @@ export const workflows: AreaFlows = {
         'spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone"',
         'spec/app/workflows/approvals.md, "Story: Open the run a notice names"',
       ],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3362,10 +3294,7 @@ export const workflows: AreaFlows = {
       id: "approval-denial-lost",
       title: "A denial lost, then settled by reading the approval again",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3396,10 +3325,7 @@ export const workflows: AreaFlows = {
       id: "approval-unread",
       title: "A lost decision checked, and the agent's record of it not readable",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3425,10 +3351,7 @@ export const workflows: AreaFlows = {
       id: "approval-lapses",
       title: "An approval whose deadline passes while it is on screen",
       stories: ['spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot, world } = capture;
@@ -3453,10 +3376,7 @@ export const workflows: AreaFlows = {
       id: "notice-unopened",
       title: "A notice whose approval could not be checked",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3474,11 +3394,7 @@ export const workflows: AreaFlows = {
       id: "notice-lapsed",
       title: "A notice tapped in time, and read only after its deadline, Alpha having been closed in between",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-        world.workflows.created.push({ ...second });
-      },
+      world: waitingWithSecondWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3500,11 +3416,7 @@ export const workflows: AreaFlows = {
       id: "notice-restart",
       title: "A notice tapped after a restart, or while another workflow is open",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-        world.workflows.created.push({ ...second });
-      },
+      world: waitingWithSecondWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3544,10 +3456,7 @@ export const workflows: AreaFlows = {
       id: "notice-cold",
       title: "A notice tapped while Alpha is closed starts Alpha, which reads its approval again",
       stories: ['spec/app/workflows/approvals.md, "Story: Open the run a notice names"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3563,10 +3472,7 @@ export const workflows: AreaFlows = {
       id: "approval-restart",
       title: "A decision on its way through a restart",
       stories: ['spec/app/workflows/approvals.md, "Story: Keep approvals to their owner and through a restart"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3576,19 +3482,14 @@ export const workflows: AreaFlows = {
           await held.held;
           return route.abort("connectionreset");
         });
-        const open = async () => {
-          await openRow(capture, "Monthly statement");
-          await page.getByRole("button", { name: "Waiting for approval execution" }).click();
-          await page.getByRole("region", { name: "Workflow approval" }).waitFor();
-        };
         await workflowsList(capture);
-        await open();
+        await openWaitingApproval(capture);
         await page.getByRole("button", { name: "Approve", exact: true }).click();
         await page.getByText("Waiting for your agent…").waitFor();
         await shot("my decision on its way");
         await restarted(capture);
         await shot("restarted: the sheet closed, the list does not say it waits for me");
-        await open();
+        await openWaitingApproval(capture);
         await page.waitForTimeout(1500);
         await shot("the approval after the restart: never decided, but not unsettled either");
         held.open();
@@ -3598,18 +3499,11 @@ export const workflows: AreaFlows = {
       id: "owner-approval",
       title: "Another owner signs in while an approval waits for me",
       stories: ['spec/app/workflows/approvals.md, "Story: Keep approvals to their owner and through a restart"'],
-      world(world) {
-        world.workflows.run = true;
-        world.workflows.stage = "Waiting";
-      },
+      world: waitingWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
-        await unexpired(page);
-        await workflowsList(capture);
-        await openRow(capture, "Monthly statement");
-        await page.getByRole("button", { name: "Waiting for approval execution" }).click();
-        await page.getByRole("region", { name: "Workflow approval" }).waitFor();
+        await startWaitingApproval(capture);
         await shot("my approval waiting, with its notice");
         const back = await samSignsIn(capture);
         await glance(capture);
@@ -3631,10 +3525,7 @@ export const workflows: AreaFlows = {
       id: "owner-device",
       title: "Another owner signs in while a device offer of mine is open",
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        offersDevice(world);
-      },
+      world: deviceStageWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3653,10 +3544,7 @@ export const workflows: AreaFlows = {
       id: `device-${kind}`,
       title: `Confirm the ${kind === "notes" ? "notes" : "calendar range"} a workflow reads on this phone`,
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        offersDevice(world);
-      },
+      world: deviceStageWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
@@ -3672,10 +3560,7 @@ export const workflows: AreaFlows = {
       id: "device-changed",
       title: "A device offer that changes, expires, or whose outcome is not confirmed",
       stories: ['spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"'],
-      world(world) {
-        world.workflows.stage = "Device";
-        offersDevice(world);
-      },
+      world: deviceStageWorld,
       phone: alphaPhone,
       async run(capture) {
         const { page, shot, world } = capture;
@@ -3721,11 +3606,8 @@ export const workflows: AreaFlows = {
       stories: ['spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"', 'spec/app/workflows/clock.md, "Story: Know what happened"'],
       async run(capture) {
         const { page, shot } = capture;
-        const alarms = page.getByRole("dialog", { name: "Clock alarms" });
         await page.evaluate(() => { localStorage.setItem("alpha/workflows/clock", "{"); });
-        await workflowsList(capture);
-        await page.getByRole("button", { name: "Add to Workflows" }).click();
-        await page.getByRole("button", { name: "Clock alarms" }).click();
+        const alarms = await openClockAlarms(capture);
         await alarms.getByRole("button", { name: "Retry Clock history" }).waitFor();
         await shot("the last handoff could not be read: Retry, and no repeat days");
         await alarms.getByRole("button", { name: "Review Clock request" }).scrollIntoViewIfNeeded();
@@ -3808,10 +3690,7 @@ export const workflows: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        const alarms = page.getByRole("dialog", { name: "Clock alarms" });
-        await workflowsList(capture);
-        await page.getByRole("button", { name: "Add to Workflows" }).click();
-        await page.getByRole("button", { name: "Clock alarms" }).click();
+        const alarms = await openClockAlarms(capture);
         await alarms.getByLabel("Alarm label").fill("Early train");
         await capture.onPhone(() => {
           const native = (globalThis as unknown as { Capacitor: { nativePromise: (plugin: string, method: string, options: unknown) => Promise<unknown> } }).Capacitor;
@@ -3839,12 +3718,9 @@ export const workflows: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        const alarms = page.getByRole("dialog", { name: "Clock alarms" });
+        const alarms = await openClockAlarms(capture);
         const reviewIt = () => alarms.getByRole("button", { name: "Review Clock request" }).click();
         const confirm = () => alarms.getByRole("button", { name: "Confirm Clock request" }).click();
-        await workflowsList(capture);
-        await page.getByRole("button", { name: "Add to Workflows" }).click();
-        await page.getByRole("button", { name: "Clock alarms" }).click();
         await alarms.getByLabel("Alarm label").fill("Early train");
         await reviewIt();
         await shot("an alarm under review");
@@ -3935,9 +3811,7 @@ async function earlierDraft({ onPhone, world }: Capture, pending: Json = null) {
 async function waitingPosted(capture: Capture) {
   const { page, press } = capture;
   await workflowsList(capture);
-  await openRow(capture, "Monthly statement");
-  await page.getByRole("button", { name: "Waiting for approval execution" }).click();
-  await page.getByRole("region", { name: "Workflow approval" }).waitFor();
+  await openWaitingApproval(capture);
   await posted(page, "posted");
   await press("back");
   await press("back");
@@ -3996,15 +3870,7 @@ function calendarsListed(_phone: PhoneWorld, names: Json) {
   native.nativePromise = (plugin, method, options) => plugin === "ElizaCalendar" && method === "workflowCalendars" ? Promise.resolve({ status: "ready", calendars }) : ask(plugin, method, options);
 }
 
-/** Turns the agent's device offer into a read of `kind`, with the saved specification it belongs to. */
-async function reads({ page, world }: Capture, kind: "notes" | "calendar") {
-  const today = new Date().toISOString().slice(0, 10);
-  const after = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
-  const enclave = world.notes.notes.find((one) => one.title === "Enclave launch");
-  const notes = [{ id: enclave?.id ?? "", revision: await Effect.runPromise(workflowSha([enclave?.title ?? "", enclave?.body ?? ""])) }];
-  const range = { calendarIds: ["1"], start: `${today}T00:00:00.000Z`, end: `${after}T00:00:00.000Z`, timeZone: "UTC", maximumEvents: 100 };
-  const [operation, read] = kind === "notes" ? [{ type: "read_selected_notes", notes }, { id: "preview", kind: "Read", operation: "selected_notes", notes }]
-    : [{ type: "read_calendar_range", ...range }, { id: "preview", kind: "Read", operation: "calendar_range", range }];
+export async function servePhoneRead({ page, world }: Capture, operation: Record<string, unknown>, read: Record<string, unknown>) {
   await page.route((url) => url.pathname === "/agent/api/client-devices/proposals" || url.pathname.endsWith("/phone-review"), async (route) => {
     const review1 = world.workflows.phoneReview;
     if (review1 === undefined || route.request().method() !== "GET") return route.fallback();
@@ -4017,15 +3883,22 @@ async function reads({ page, world }: Capture, kind: "notes" | "calendar") {
   });
 }
 
+/** Turns the agent's device offer into a read of `kind`, with the saved specification it belongs to. */
+async function reads(capture: Capture, kind: "notes" | "calendar") {
+  const { world } = capture;
+  const today = new Date().toISOString().slice(0, 10);
+  const after = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+  const enclave = world.notes.notes.find((one) => one.title === "Enclave launch");
+  const notes = [{ id: enclave?.id ?? "", revision: await Effect.runPromise(workflowSha([enclave?.title ?? "", enclave?.body ?? ""])) }];
+  const range = { calendarIds: ["1"], start: `${today}T00:00:00.000Z`, end: `${after}T00:00:00.000Z`, timeZone: "UTC", maximumEvents: 100 };
+  const [operation, read] = kind === "notes" ? [{ type: "read_selected_notes", notes }, { id: "preview", kind: "Read", operation: "selected_notes", notes }]
+    : [{ type: "read_calendar_range", ...range }, { id: "preview", kind: "Read", operation: "calendar_range", range }];
+  await servePhoneRead(capture, operation, read);
+}
+
 /** Starts Monthly statement where the agent offers the phone's own step, and opens that step's review. */
 async function deviceOffer(capture: Capture, label: string) {
-  const { page, shot } = capture;
-  await workflowsList(capture);
-  await openRow(capture, "Monthly statement");
-  await page.getByRole("button", { name: "Run now" }).click();
-  await page.getByRole("button", { name: "Confirm run" }).click();
-  await page.getByRole("region", { name: "Run history" }).getByRole("button").first().click();
-  await page.getByRole("region", { name: "Review device action" }).waitFor({ timeout: 60_000 });
-  await page.getByRole("region", { name: "Review device action" }).locator("summary").click();
-  await shot(label);
+  await startStatementDeviceReview(capture);
+  await capture.page.getByRole("region", { name: "Review device action" }).locator("summary").click();
+  await capture.shot(label);
 }

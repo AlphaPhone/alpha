@@ -38,6 +38,13 @@ import org.json.JSONObject;
 public final class AlphaAgentBrokerService extends Service {
     private static final String TAG = "AlphaAgentBroker";
     private static final String ARCHIVE_RECOVERY_PREFIX = "archiveRecovery:";
+    private static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
+
+    static boolean isLocalLlmEvictAllowed(AlphaSuitePolicy suitePolicy, String callingPkg) {
+        return suitePolicy != null
+            && callingPkg != null
+            && (suitePolicy.isLifecycleCommandAllowed(callingPkg) || OS_SETTINGS_PACKAGE.equals(callingPkg));
+    }
 
     private record ActiveHandle(
         String owner,
@@ -73,6 +80,21 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public String lifecycleCommand(String command) {
             String callingPkg = requireAuthorizedPackage();
+            if ("evictLocalLlm".equals(command)) {
+                if (!isLocalLlmEvictAllowed(policy, callingPkg)) {
+                    throw new SecurityException("Local LLM eviction not permitted for " + callingPkg);
+                }
+                boolean evicted = AlphaAgentService.evictLocalMemory(AlphaAgentBrokerService.this, "avf_terminal_launch");
+                try {
+                    return new JSONObject()
+                        .put("ok", true)
+                        .put("evicted", evicted)
+                        .put("reason", "avf_terminal_launch")
+                        .toString();
+                } catch (JSONException impossible) {
+                    return "{\"ok\":true,\"evicted\":" + evicted + "}";
+                }
+            }
             if (!policy.isLifecycleCommandAllowed(callingPkg)) {
                 throw new SecurityException("Lifecycle command not permitted for " + callingPkg);
             }
@@ -121,7 +143,7 @@ public final class AlphaAgentBrokerService extends Service {
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_UNAUTHORIZED, "Caller signature rejected");
                 return;
             }
-            if (!policy.isAgentRouteAllowed(callingPkg, path)) {
+            if (!policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)) {
                 closeQuietly(bodyFd);
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Route not permitted for " + callingPkg);
                 return;
@@ -243,6 +265,10 @@ public final class AlphaAgentBrokerService extends Service {
         super.onCreate();
         policy = AlphaSuitePolicyLoader.load(this);
         ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService.ensureResidentAgentStarted(this);
+        if (ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS) {
+            ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController.shared(this);
+            ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService.start(this);
+        }
     }
 
     @Override public IBinder onBind(Intent intent) {

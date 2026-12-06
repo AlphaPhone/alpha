@@ -2,6 +2,7 @@
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Bell, Pencil } from "lucide-react";
+import { screen, userEvent } from "storybook/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mapState = vi.hoisted(() => ({
@@ -279,7 +280,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/photos/index.md, "Story: Browse the library"
-  it("omits the calendar source row when source is absent and dismisses CalendarEventMenu and PhotosMenu on outside click or Escape", () => {
+  it("omits the calendar source row when source is absent and dismisses CalendarEventMenu and PhotosMenu on outside click or Escape", async () => {
     const page = render(
       <CalendarEventPage title="Dentist" onBack={() => undefined} when="10:00" day="Tue 17 Nov" />,
     );
@@ -290,18 +291,16 @@ describe("UI component contracts", () => {
       <CalendarEventMenu items={[{ label: "Edit", onSelect: () => undefined }]} />,
     );
     const trigger = menuHost.querySelector<HTMLButtonElement>('button[aria-label="Event actions"]')!;
-    act(() => { trigger.click(); });
-    expect(menuHost.querySelector('[role="menu"]')).not.toBeNull();
-    act(() => {
-      menuHost.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(menuHost.querySelector('[role="menu"]')).toBeNull();
+    const eventMenu = () => screen.queryByRole("menu", { name: "Event actions" });
+    await act(async () => { await userEvent.click(trigger); });
+    expect(eventMenu()).not.toBeNull();
+    await act(async () => { await userEvent.keyboard("{Escape}"); });
+    expect(eventMenu()).toBeNull();
 
-    act(() => { trigger.click(); });
-    const backdrop = menuHost.querySelector<HTMLButtonElement>('button[aria-label="Close menu"]');
-    expect(backdrop).not.toBeNull();
-    act(() => { backdrop!.click(); });
-    expect(menuHost.querySelector('[role="menu"]')).toBeNull();
+    await act(async () => { await userEvent.click(trigger); });
+    expect(eventMenu()).not.toBeNull();
+    await act(async () => { await userEvent.click(document.documentElement); });
+    expect(eventMenu()).toBeNull();
 
     const photosHost = render(
       <PhotosMenu label="Album actions" actions={[{ label: "Rename", icon: Pencil, onSelect: () => undefined }]} />,
@@ -641,6 +640,33 @@ describe("UI component contracts", () => {
       links[0]?.click();
     });
     expect(opened).toEqual(["https://en.wikipedia.org/wiki/Alpha_(phone)"]);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("renders richBody, afterBody, and belowBubble slots in MessageItem without triggering message actions on interactive children", () => {
+    const onReply = vi.fn();
+    const onInlineAction = vi.fn();
+    const host = render(
+      <MessageItem
+        layout="bubble"
+        sender="Alpha Bot"
+        time="14:30"
+        body="Plain fallback"
+        richBody={<strong>Rich body content</strong>}
+        afterBody={<a href="https://docs.alpha.test" target="_blank" rel="noopener noreferrer">Preview Card</a>}
+        belowBubble={<button type="button" onClick={onInlineAction}>Inline Button</button>}
+        onReply={onReply}
+      />,
+    );
+
+    expect(host.querySelector("strong")?.textContent).toBe("Rich body content");
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("https://docs.alpha.test");
+    const inlineBtn = [...host.querySelectorAll("button")].find((one) => one.textContent === "Inline Button")!;
+    act(() => {
+      inlineBtn.click();
+    });
+    expect(onInlineAction).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[role="menu"]')).toBeNull();
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"

@@ -102,9 +102,9 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
         <span role="status" aria-label="Workflow run status" className="min-w-0 flex-1 text-caption leading-chat text-muted-foreground">{status}</span>
         {run}
         {(rename || model.can(remove) || model.can(restore)) && <WorkflowActions label="Workflow actions" align="end">
-          {rename && <WorkflowAction icon={<Pencil aria-hidden />} onClick={() => setName(title)}>Change</WorkflowAction>}
-          {model.can(remove) && <WorkflowAction icon={<Trash2 aria-hidden />} onClick={() => send(remove)}>Remove workflow</WorkflowAction>}
-          {model.can(restore) && <WorkflowAction icon={<Trash2 aria-hidden />} onClick={() => send(restore)}>Restore workflow</WorkflowAction>}
+          {rename && <WorkflowAction icon={<Pencil aria-hidden />} onSelect={() => setName(title)}>Change</WorkflowAction>}
+          {model.can(remove) && <WorkflowAction icon={<Trash2 aria-hidden />} onSelect={() => send(remove)}>Remove workflow</WorkflowAction>}
+          {model.can(restore) && <WorkflowAction icon={<Trash2 aria-hidden />} onSelect={() => send(restore)}>Restore workflow</WorkflowAction>}
         </WorkflowActions>}
       </div>
       {name !== undefined && (

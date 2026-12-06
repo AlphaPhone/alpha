@@ -2984,7 +2984,7 @@ function LocalModelsSection({
         })}
       </ListGroup>
 
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={deleteTarget !== undefined}
         title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete model?"}
         confirmLabel="Delete model"

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.phone
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -106,22 +107,64 @@ fun PhoneScreen(
     onEndCall: () -> Unit,
     onRequestPermissions: () -> Unit = {},
 ) {
+    var callOverlayMinimized by remember(uiState.activeCall?.phoneNumber) { mutableStateOf(false) }
+
+    BackHandler(enabled = uiState.activeCall != null && !callOverlayMinimized) {
+        callOverlayMinimized = true
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            if (uiState.selectedTab != PhoneTab.KEYPAD) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    MaterialPillSearchBar(
-                        query = uiState.searchQuery,
-                        onQueryChange = onSearchChange,
-                        placeholder = "Search contacts & places",
-                    )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding(),
+            ) {
+                val activeCall = uiState.activeCall
+                if (activeCall != null && callOverlayMinimized) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { callOverlayMinimized = false },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Active call - ${activeCall.displayName}",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Return",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                if (uiState.selectedTab != PhoneTab.KEYPAD) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        MaterialPillSearchBar(
+                            query = uiState.searchQuery,
+                            onQueryChange = onSearchChange,
+                            placeholder = "Search contacts & places",
+                        )
+                    }
                 }
             }
         },
@@ -185,6 +228,8 @@ fun PhoneScreen(
                 recents = uiState.recents,
                 contacts = uiState.contacts,
                 searchQuery = uiState.searchQuery,
+                hasCallLogPermission = uiState.permissions.readCallLog,
+                onRequestPermissions = onRequestPermissions,
                 expandedRecentId = uiState.expandedRecentId,
                 onToggleExpand = { id ->
                     onToggleExpandRecent(id)
@@ -241,12 +286,14 @@ fun PhoneScreen(
     }
 
     uiState.activeCall?.let { callState ->
-        ActiveCallOverlay(
-            callState = callState,
-            onToggleMute = onToggleMute,
-            onToggleSpeaker = onToggleSpeaker,
-            onEndCall = onEndCall,
-        )
+        if (!callOverlayMinimized) {
+            ActiveCallOverlay(
+                callState = callState,
+                onToggleMute = onToggleMute,
+                onToggleSpeaker = onToggleSpeaker,
+                onEndCall = onEndCall,
+            )
+        }
     }
 }
 
@@ -255,6 +302,8 @@ private fun RecentsTab(
     recents: List<CallLogEntry>,
     contacts: List<ContactEntry>,
     searchQuery: String,
+    hasCallLogPermission: Boolean,
+    onRequestPermissions: () -> Unit,
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
     onCall: (String, String?) -> Unit,
@@ -280,6 +329,50 @@ private fun RecentsTab(
         modifier = modifier,
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
+        if (!hasCallLogPermission && searchQuery.isBlank()) {
+            item(key = "recents-perm-row") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Allow Call Log access to show recent calls",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRequestPermissions) {
+                            Text("Allow")
+                        }
+                    }
+                }
+            }
+        }
+        if (grouped.isEmpty()) {
+            item(key = "recents-empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (searchQuery.isBlank()) "No recent calls" else "No matching calls",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         grouped.forEach { (group, entries) ->
             item(key = "header-$group") {
                 AlphaSectionLabel(text = group)
@@ -506,6 +599,23 @@ private fun ContactsTab(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                 )
+            }
+        }
+
+        if (grouped.isEmpty()) {
+            item(key = "contacts-empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (searchQuery.isBlank()) "No contacts yet" else "No matching contacts",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 

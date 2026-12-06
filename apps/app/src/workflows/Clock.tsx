@@ -138,7 +138,7 @@ export function ClockPage({ runtime, container, restoreFocus }: ClockProps) {
         <Button className={cn("mt-3 h-auto gap-1.5 rounded-panel p-4", state.review.showing && "disabled:opacity-100")} aria-label="Review Clock request"
           disabled={!machine.can({ type: "prepare" })}
           onClick={() => void runtime.runPromiseExit(reviewAlarm())}>Review<Share2 aria-hidden className="size-4.5" /></Button>
-        {state.review.showing && <section aria-label="Clock review" className="mt-4.5 rounded-xl bg-secondary p-4.5">
+        {state.review.showing && <section data-alpha-review="" aria-label="Clock review" className="mt-4.5 rounded-xl bg-secondary p-4.5">
           <p className="mb-4 inline-block rounded-md bg-accent px-3 py-1.5 text-sm leading-snug font-semibold">{reviewText(state.kind, time, label, state.snooze, repeating)}</p>
           <Button ref={focus} variant="secondary" className="inline-block h-auto rounded-xl bg-foreground px-4.5 py-3.5 leading-normal text-background hover:bg-foreground/90" aria-label="Confirm Clock request"
             disabled={!machine.can({ type: "confirm" })}

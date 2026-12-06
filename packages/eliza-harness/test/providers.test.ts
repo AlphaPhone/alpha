@@ -86,6 +86,36 @@ async function postJson<T>(url: string, body?: unknown, headers: Record<string, 
   return { status: response.status, headers: response.headers, json: (await response.json()) as T };
 }
 
+it("matches the owner's scripted prompt across standalone agent-host notes", async () => {
+  const key = "scripted-provider-key";
+  const provider = await startProvider(key, undefined, undefined, undefined);
+  try {
+    const system = "You are Alpha.";
+    const prompt = "Who sent me a message today?";
+    const answer = "[answer] Maya sent you a message.";
+    const headers = { authorization: `Bearer ${key}` };
+    const user = (content: unknown) => ({ role: "user", content });
+    const progressNote = user("Note from the agent host, not the person: I’ll check Slack was already sent to the person as progress.");
+    const repairNote = user("Note from the agent host: Give one answer.");
+    const chat = (...messages: ReturnType<typeof user>[]) => postJson(`${provider.origin}/v1/chat/completions`, {
+      messages: [{ role: "system", content: system }, ...messages],
+    }, headers);
+
+    const fallback = { status: 200, json: { choices: [{ message: { content: "[answer] You said: " } }] } };
+    await postJson(`${provider.origin}/operator/model`, { system, prompt, reply: { kind: "text", parts: [answer] } });
+    expect(await chat(progressNote, repairNote)).toMatchObject(fallback);
+    expect(await chat(user(prompt), user("Note from the agent host, not the person:\nThe owner spoke without text."), repairNote)).toMatchObject(fallback);
+    expect(await chat(user(prompt), user([
+      { type: "text", text: "Note from the agent host, not the person:\nAn image is attached." },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+    ]), repairNote)).toMatchObject(fallback);
+    expect(await chat(user("An earlier question"), user([{ type: "text", text: prompt }]), progressNote, repairNote))
+      .toMatchObject({ status: 200, json: { choices: [{ message: { content: answer } }] } });
+  } finally {
+    await provider.stop();
+  }
+});
+
 describe("Slack user-account HTTP+SSE provider", () => {
   let slack: RunningProvider;
 
@@ -694,6 +724,9 @@ describe("Google Maps QA fake", () => {
     expect(ok?.status).toBe(200);
     const parsed = JSON.parse(Buffer.from(ok!.body).toString("utf8")) as { places: { id: string }[] };
     expect(parsed.places[0]?.id).toBe("qa-starbucks-16th-k");
+    const unranked = fake("POST", url, { "x-goog-api-key": "qa-maps-key" }, JSON.stringify({ textQuery: "starbucks", locationBias: { circle: { center: qaHere, radius: 2000 } } }));
+    const unrankedIds = (JSON.parse(Buffer.from(unranked!.body).toString("utf8")) as { places: { id: string }[] }).places.map((one) => one.id);
+    expect(unrankedIds).toEqual(["qa-starbucks-metro-center", "qa-starbucks-dupont", "qa-starbucks-16th-k"]);
 
     const partial = fake("POST", url, { "x-goog-api-key": "qa-maps-key" }, JSON.stringify({ textQuery: "Farragut" }));
     expect(partial?.status).toBe(200);
@@ -707,6 +740,9 @@ describe("Google Maps QA fake", () => {
     expect(pngBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
     expect(pngBytes.readUInt32BE(16)).toBe(256);
     expect(pngBytes.readUInt32BE(20)).toBe(256);
+
+    const street = fake("POST", url, { "x-goog-api-key": "qa-maps-key" }, JSON.stringify({ textQuery: "1 Market Street, San Francisco" }));
+    expect((JSON.parse(Buffer.from(street!.body).toString("utf8")) as { places: { id: string }[] }).places.map((one) => one.id)).toEqual(["qa-1-market-st-sf"]);
   });
 });
 
@@ -762,9 +798,12 @@ describe("Google OAuth + Gmail QA fake", () => {
     const info = fake("GET", new URL("https://local.test/oauth2/v2/userinfo"), auth, "");
     expect(JSON.parse(Buffer.from(info!.body).toString("utf8"))).toMatchObject({ id: "qa-google-owner", email: "gmail@alpha.test", verified_email: true });
 
-    const todayList = fake("GET", new URL("https://local.test/gmail/v1/users/me/messages?q=in:inbox+newer_than:1d"), auth, "");
-    const todayIds = (JSON.parse(Buffer.from(todayList!.body).toString("utf8")) as { messages: { id: string }[] }).messages.map((m) => m.id);
-    expect(todayIds).toEqual(["qa-msg-contract", "qa-msg-invoice", "qa-msg-tacos"]);
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const listed = (query: string) => (JSON.parse(Buffer.from(fake("GET", new URL(`https://local.test/gmail/v1/users/me/messages?q=${query}`), auth, "")!.body).toString("utf8")) as { messages: { id: string }[] }).messages.map((m) => m.id);
+    expect({ today: listed(`in:inbox+after:${Math.floor(midnight.getTime() / 1000) - 1}`), lastDay: listed("in:inbox+newer_than:1d") }).toEqual({
+      today: ["qa-msg-contract", "qa-msg-invoice", "qa-msg-tacos"], lastDay: ["qa-msg-contract", "qa-msg-invoice", "qa-msg-tacos", "qa-msg-dinner"],
+    });
 
     const importantList = fake("GET", new URL("https://local.test/gmail/v1/users/me/messages?q=in:inbox+is:important+is:unread"), auth, "");
     const importantIds = (JSON.parse(Buffer.from(importantList!.body).toString("utf8")) as { messages: { id: string }[] }).messages.map((m) => m.id);

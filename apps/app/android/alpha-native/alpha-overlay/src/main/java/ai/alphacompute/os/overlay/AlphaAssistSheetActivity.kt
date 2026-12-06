@@ -5,6 +5,7 @@ import android.app.assist.AssistContent
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -23,6 +24,7 @@ import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -41,6 +43,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private lateinit var receiptStore: OverlayReceiptStore
     private lateinit var agentClient: AlphaOverlayAgentClient
     private lateinit var voiceController: OverlayVoiceController
+    private var connectionObserverJob: Job? = null
+    private var activeChatJob: Job? = null
+    private var pendingInitialPrompt: String? = null
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -55,7 +60,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
@@ -112,14 +117,46 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (agentClient.bind()) {
-            lifecycleScope.launch {
-                agentClient.fetchNotificationsStatus()
+        val bindStarted = agentClient.bind()
+        connectionObserverJob?.cancel()
+        connectionObserverJob = lifecycleScope.launch {
+            agentClient.connected.collect { isConnected ->
+                sheetState = AssistSheetReducer.setBrokerConnected(sheetState, isConnected)
+                if (isConnected) {
+                    val queued = pendingInitialPrompt
+                    if (queued != null) {
+                        pendingInitialPrompt = null
+                        submitAndPersist(queued)
+                    }
+                }
+            }
+        }
+        if (!bindStarted) {
+            val queued = pendingInitialPrompt
+            if (queued != null) {
+                pendingInitialPrompt = null
+                submitAndPersist(queued)
             }
         }
     }
 
     override fun onStop() {
+        connectionObserverJob?.cancel()
+        connectionObserverJob = null
+        if (activeChatJob?.isActive == true) {
+            activeChatJob?.cancel()
+            val pendingTurn = sheetState.turns.lastOrNull { it.isPending }
+            if (pendingTurn != null) {
+                sheetState = AssistSheetReducer.failSubmission(
+                    sheetState,
+                    pendingTurn.id,
+                    "Request cancelled when Ask Alpha closed.",
+                )
+            } else if (sheetState.isSending) {
+                sheetState = sheetState.copy(isSending = false)
+            }
+        }
+        activeChatJob = null
         voiceController.stop()
         agentClient.unbind()
         super.onStop()
@@ -140,7 +177,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onProvideAssistContent(outContent: AssistContent) {
         super.onProvideAssistContent(outContent)
-        val activePkg = sheetState.activeContext.packageName
+        val activePkg = sheetState.activeContext?.packageName.orEmpty()
         if (activePkg.isNotBlank()) {
             outContent.webUri = Uri.parse("android-app://$activePkg")
         }
@@ -159,16 +196,49 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun submitAndPersist(prompt: String) {
-        val beforeCount = sheetState.turns.size
-        val next = AssistSheetReducer.submitPrompt(sheetState, prompt)
-        sheetState = next
-        if (next.turns.size > beforeCount) {
-            receiptStore.saveTurns(next.turns)
+        val attachments = sheetState.sharedAttachments
+        val activeContext = sheetState.activeContext
+        val started = AssistSheetReducer.beginSubmission(sheetState, prompt) ?: return
+        val (pendingState, turnId) = started
+        sheetState = pendingState
+        activeChatJob?.cancel()
+        activeChatJob = lifecycleScope.launch {
+            val outcome = agentClient.sendChat(
+                prompt = prompt.trim(),
+                activeContext = activeContext,
+                sharedAttachments = attachments,
+                nextSnapId = sheetState.nextSnapId,
+            )
+            val settled = when (outcome) {
+                is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success ->
+                    AssistSheetReducer.completeSubmission(sheetState, turnId, outcome.reply)
+                is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
+                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.reason)
+                is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
+                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message)
+            }
+            sheetState = settled
+            val persistable = settled.turns.filter { !it.isPending && !it.isError }
+            if (persistable.isNotEmpty()) {
+                receiptStore.saveTurns(persistable)
+            }
         }
     }
 
     private fun applyIncomingIntent(intent: Intent?) {
         if (intent == null) return
+
+        val sharedPayload = AlphaOverlayBrokerProtocol.extractSharedPrompt(
+            action = intent.action,
+            mimeType = intent.type,
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            streamUris = extractStreamUris(intent),
+        )
+        if (sharedPayload != null) {
+            sheetState = AssistSheetReducer.applySharedPayload(sheetState, sharedPayload)
+            return
+        }
 
         val webUri = intent.getStringExtra(EXTRA_ASSIST_WEB_URI)
             ?: intent.dataString?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
@@ -186,7 +256,34 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
         val initialQuery = intent.getStringExtra(EXTRA_INITIAL_PROMPT)?.trim()
         if (!initialQuery.isNullOrEmpty()) {
-            submitAndPersist(initialQuery)
+            if (agentClient.connected.value) {
+                submitAndPersist(initialQuery)
+            } else {
+                pendingInitialPrompt = initialQuery
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractStreamUris(intent: Intent): List<String> {
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                listOfNotNull(uri?.toString())
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                uris?.map { it.toString() }.orEmpty()
+            }
+            else -> emptyList()
         }
     }
 

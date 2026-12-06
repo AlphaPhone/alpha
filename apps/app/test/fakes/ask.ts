@@ -1,15 +1,20 @@
 // spec/app/ask/index.md, "Story: Talk to my agent"
-import type { TurnReply } from "@elizaos/agent";
+import type { ShownStep, TurnReply } from "@elizaos/agent";
 import type { DraftAddress } from "../../src/assistant/draft-device.vibe";
 import type { Faked } from "./phone.ts";
 import type { Route } from "./routes.ts";
+
+export const calendarThenReminders: readonly ShownStep[] = [
+  { name: "CALENDAR_LIST", label: "Using Calendar", status: "done" },
+  { name: "REMINDERS_LIST", label: "Using Reminders", status: "running" },
+];
 
 export interface AskScene {
   opened: number;
   readonly said: string[];
   down: boolean;
   stalled: boolean;
-  readonly turns: Map<string, () => void>;
+  readonly turns: Map<string, (steps?: readonly ShownStep[]) => void>;
   /** While set, the agent holds each answer to an abort of a turn until the test lets it go, as an agent slow to stop a turn does. */
   holdAborts?: boolean;
   readonly heldAborts: (() => void)[];
@@ -59,6 +64,8 @@ export interface AskScene {
   nextDropsWith?: { readonly text: string; readonly untold: readonly string[] };
   /** The reply the agent stored for a dropped stream, which it replays to the resend under the dropped message's key. */
   resend?: { readonly text: string; readonly clientMessageId?: string };
+  /** The next streamed message is kept, its stream drops before any frame, and the resend under its key fails at the network, so whether it was answered is unknown; set to the message's key once it drops. */
+  nextLost?: true | string;
   /** The actions the next reply says it ran, made from the turn's metadata and the device capabilities the turn declared, as eliza's agent lists them on its done frame. */
   nextActions?: (metadata: unknown, capabilities: readonly string[]) => readonly unknown[];
   /** When set, emits a `reply_ready` frame before `done` and awaits this promise before emitting `done`. */
@@ -69,6 +76,8 @@ export interface AskScene {
   holdReady?: Promise<void>;
   /** The next reply's tools ran while the stream was busy, so only the newest waiting tool frame is written, as eliza's reply stream writes progress. */
   nextNewestProgressOnly?: boolean;
+  /** The lists of its steps the next reply's agent tells after its tool frames, each the whole list so far, as eliza's reply stream writes them. */
+  nextSteps?: readonly (readonly ShownStep[])[];
   /** The agent is older than any direct-request mode: a turn that states one is refused whole, as eliza's agent refuses an invalid voice view context. */
   knowsNoActionMode?: boolean;
   /** The fake native store, which survives disposal of the WebView runtime. */
@@ -179,6 +188,8 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
   const readyCue = scene.acknowledgeWithReady;
   let cancelled = false;
   const newestOnly = scene.nextNewestProgressOnly === true;
+  const steps = scene.nextSteps ?? [];
+  scene.nextSteps = undefined;
   scene.nextNewestProgressOnly = undefined;
   scene.nextReplyChunks = undefined;
   scene.nextReplyProvisional = undefined;
@@ -217,6 +228,7 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
         for (const { action } of newestOnly ? ran.slice(-1) : ran) {
           if (typeof action === "string") controller.enqueue(frame({ type: "tool", name: action, label: "Working" }));
         }
+        for (const told of steps) controller.enqueue(frame({ type: "steps", steps: told }));
         if (custom !== undefined && custom.length > 0) {
           for (const piece of custom) controller.enqueue(frame({ type: "token", text: piece, ...(provisional ? { provisional } : {}) }));
           const full = settledAs ?? custom.join("");
@@ -250,7 +262,11 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
       if (scene.holdAfterTools) {
         scene.holdAfterTools = false;
         controller.enqueue(frame({ type: "status", activity: "Working" }));
-        scene.turns.set(room, () => {
+        scene.turns.set(room, (steps) => {
+          if (steps !== undefined) {
+            controller.enqueue(frame({ type: "steps", steps }));
+            return;
+          }
           scene.turns.delete(room);
           answer();
         });
@@ -354,6 +370,10 @@ export function askRoutes(scene: AskScene): Route[] {
         scene.spokenFiles?.push({ channel: body.channelType, images: body.images });
         if (body.text !== body.text.trim()) return Response.json({ error: "invalid_message" }, { status: 400 });
         if (scene.knowsNoActionMode === true && JSON.stringify(body.metadata ?? {}).includes('"agentActionMode"')) return Response.json({ error: "VOICE_UI_CONTEXT_INVALID" }, { status: 400 });
+        if (found[2] === undefined && body.clientMessageId !== undefined && scene.nextLost === body.clientMessageId) {
+          scene.nextLost = undefined;
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
         const resent = found[2] === undefined && body.clientMessageId !== undefined && scene.resend?.clientMessageId === body.clientMessageId
           ? scene.resend : undefined;
         if (resent !== undefined) {
@@ -364,6 +384,10 @@ export function askRoutes(scene: AskScene): Route[] {
         keep("user", body.text);
         Object.assign(kept.messages.at(-1) ?? {}, { clientMessageId: body.clientMessageId });
         if (scene.holdPosts === "unanswered") return new Promise<Response>(() => undefined);
+        if (found[2] !== undefined && scene.nextLost === true) {
+          scene.nextLost = body.clientMessageId ?? "";
+          return new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } }), { headers: { "content-type": "text/event-stream" } });
+        }
         if (found[2] !== undefined && scene.nextDropsWith !== undefined) {
           const dropped = scene.nextDropsWith;
           scene.nextDropsWith = undefined;

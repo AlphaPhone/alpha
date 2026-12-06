@@ -8,18 +8,20 @@ import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
-import { button, drawn, fill, hardware, only, openOver, press, until } from "./alpha.tsx";
-import { elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation, turnId } from "./eliza/conversation.ts";
+import { button, drawn, fill, only, openOver, press, until } from "./alpha.tsx";
+import { bareHome, elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation, turnId } from "./eliza/conversation.ts";
 import { forward } from "./eliza/forward.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
 const owner = elizaOwner("messages");
 
-it('Open Messages and address a conversation by name or number from Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown")', async () => {
+it('Open Messages and address a conversation by name or number from Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown"; spec/app/messages/composer.md, "The agent\'s draft goes into the open conversation\'s draft only while it is empty, and never sends")', async () => {
   const mine = owner();
   const { world } = enrolledPhone();
   world.telephony.people.push({ id: "20", displayName: "Shaw Walters", givenName: "Shaw", familyName: "Walters",
     phoneNumbers: [{ number: "+14155550177", type: "mobile" }], emailAddresses: [], revision: 1 });
+  world.telephony.people.push({ id: "21", displayName: "Sam Lee", givenName: "Sam", familyName: "Lee",
+    phoneNumbers: [{ number: "+14155550181", type: "mobile" }, { number: "+14155550182", type: "work" }], emailAddresses: [], revision: 1 });
   world.telephony.texts.push({ id: 20, thread: 20, address: "+14155550177", date: world.now - 60_000, box: "inbox", body: "See you at the library", read: true });
   const { alpha } = await openOver(fakeWorld(world, {
     agent: forward(mine.agent.origin, mine.agent.token),
@@ -36,9 +38,16 @@ it('Open Messages and address a conversation by name or number from Ask Alpha (s
     { prompt: "Send a new message to 4155550190", tool: "PROPOSE_DEVICE_ACTION",
       input: { operation: { type: "sms_compose", draft: true, target: { kind: "number", number: "4155550190" } } satisfies DeviceOperation },
       title: "(415) 555-0190" },
+    ...([["Jordan", []], ["Sam", ["(415) 555-0181", "(415) 555-0182"]]] as const).map(([name, choices]) => ({
+      prompt: `Open my messages with ${name}`, tool: "PROPOSE_DEVICE_ACTION",
+      input: { operation: { type: "sms_compose", draft: true, target: { kind: "contact", query: name } } satisfies DeviceOperation },
+      title: undefined, choices,
+    })),
   ];
   await until(alpha, alpha.runtime, Shell, (state) => state.image);
-  for (const { prompt, tool, input, title } of requests) {
+  for (const request of requests) {
+    const { prompt, tool, input, title } = request;
+    const choices = "choices" in request ? request.choices : undefined;
     await raiseConversation(alpha, runtime);
     await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free" && !state.unsettled);
     const before = await turnId(runtime);
@@ -48,14 +57,17 @@ it('Open Messages and address a conversation by name or number from Ask Alpha (s
     await onScreen(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Messages");
-    await until(alpha, alpha.runtime, Messages, (state) => title === undefined
-      ? state.pane === "Threads" && state.list.status === "Loaded"
+    await until(alpha, alpha.runtime, Messages, (state) => choices !== undefined ? state.pane === "New" && state.picker.status === "Loaded"
+      : title === undefined ? state.pane === "Threads" && state.list.status === "Loaded"
       : state.pane === "Conversation" && state.page.status === "Loaded");
+    if (choices !== undefined) await onScreen(() => {
+      const rows = [...document.querySelectorAll("[data-alpha-messages-contact-picker] button")].map((row) => row.getAttribute("aria-description"));
+      expect({ rows, none: document.body.textContent?.includes("No matching contacts") }).toEqual({ rows: [...choices], none: choices.length === 0 });
+    });
     if (title !== undefined) await onScreen(() => expect(document.querySelector("[data-alpha-messages-title]")?.textContent).toContain(title));
     await finishTurn(alpha, runtime, before);
     expect(world.telephony.sent).toEqual([]);
-    await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
+    await bareHome(alpha);
   }
 }, 300_000);
 

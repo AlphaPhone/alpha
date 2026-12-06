@@ -452,9 +452,12 @@ async function startMailBroker(local: string, owners: Map<string, DeviceKey>) {
 }
 
 /**
- * Start eliza's cloud over `state` with each of `emails` signed in, paired and given `credits`. The operator's
- * command needs the database to itself, so every owner of a run is made before the cloud serves that run: the cloud
- * serves once to sign them in, stops, is funded, and serves again at the same address.
+ * Start eliza's cloud over `state` with each of `emails` signed in, paired and given `credits`, except those of
+ * `freeEmails`, left on the free plan with no credits and given the operator's complimentary compute, so their agent
+ * still talks as the owner's phone does while each paid service draws on what their plan funds. Maps is funded as the
+ * rendered Alpha Cloud profile funds it (spec/cloud/rollout.md, "The rendered Alpha Cloud profile includes Maps with
+ * every valid plan"). The operator's command needs the database to itself, so every owner of a run is made before
+ * the cloud serves that run: the cloud serves once to sign them in, stops, is funded, and serves again at the same address.
  */
 export async function startCloud(
   state: string,
@@ -465,6 +468,7 @@ export async function startCloud(
   maps?: MapsSeed,
   gmail?: GmailSeed,
   gmailEmails?: readonly string[],
+  freeEmails: readonly string[] = [],
 ): Promise<Cloud> {
   const home = owned(path.join(state, "cloud"));
   const fixture = (name: string) => fs.readFileSync(path.join(prepared().cloud, "test/fixtures", name), "utf8");
@@ -551,8 +555,11 @@ export async function startCloud(
       await ended(first);
     }
     for (const [email, key] of owners) {
-      const funded = cloudCommand(secrets, ["credits", "add", "--organization", key.organizationId, "--amount", String(credits), "--request", `grant-${email}`, ...deployment], keys);
-      if (await funded.exited !== 0) throw new Error(`the operator could not fund ${email}: ${funded.output()}`);
+      const free = freeEmails.includes(email);
+      const funded = cloudCommand(secrets, free
+        ? ["grants", "complimentary-compute", "--user", key.accountId, ...deployment]
+        : ["credits", "add", "--organization", key.organizationId, "--amount", String(credits), "--request", `grant-${email}`, ...deployment], keys);
+      if (await funded.exited !== 0) throw new Error(`the operator could not ${free ? "grant compute to" : "fund"} ${email}: ${funded.output()}`);
     }
     running = await served(secrets, at, local, keys);
     const active = running;
@@ -594,9 +601,10 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
  * its cloud credential: its bundle, the plugins and modules its policy loads, the actions it allows, the workflow
  * worker it pins, the phone's host context revision, so an enrolled device is offered and shown its proposals as on
  * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
+ * `network` is a module Node imports first, which routes a provider's hosts to its local fake (`slackNetwork`).
  */
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
-  persist: boolean, browserNotesSpeech?: string, timeZone?: string,
+  persist: boolean, browserNotesSpeech?: string, timeZone?: string, network?: string,
 ): Promise<Agent> {
   const pack = await builtPack();
   const { home, launch, storageKey } = persist ? keptAgentState(state, key) : {
@@ -617,7 +625,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   }), { mode: 0o600 });
   const token = base64url(randomBytes(32));
   const port = await freePort();
-  const child = spawn(node, [pack.bundle, "serve", "--launch", launch, "--state", home, "--http", `127.0.0.1:${port}`], {
+  const child = spawn(node, [...(network === undefined ? [] : ["--import", network]), pack.bundle, "serve", "--launch", launch, "--state", home, "--http", `127.0.0.1:${port}`], {
     env: {
       PATH: process.env.PATH,
       HOME: home,

@@ -96,7 +96,7 @@ export effect function back(): void!!(Shell.Machine | Layers.Machine | Backs | D
   try contained(shell.send({ type: "goBack" }), "back")
 }
 
-// spec/app/shell/index.md, "Home leaves every app and closes every layer at once"; spec/app/shell/layers.md, "Home closes every layer, unless the phone is held"
+// spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"; spec/app/shell/layers.md, "Home closes every layer, unless the phone is held"
 /** Home, from the phone: nothing while the phone is held; otherwise every layer closes and the shell goes Home. */
 export effect function home(): void!!(Shell.Machine | Layers.Machine | Backs) {
   const layers = try Layers.Machine
@@ -107,9 +107,9 @@ export effect function home(): void!!(Shell.Machine | Layers.Machine | Backs) {
   try contained((try Shell.Machine).send({ type: "goHome" }), "home")
 }
 
-// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Opening an app shows it on top and lowers Ask Alpha to its bar"
+// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
 /** Open the newest tap for this app when the shell can show it. */
-export effect function followAgentNotices<App extends NoticeLink["app"]>(
+export effect function followAgentNotices<App extends Exclude<NoticeLink["app"], "Ask">>(
   app: App,
   open: (link: NoticeLinkFor<App>) => void!!,
 ): void!!(Shell.Machine | AgentNoticeTaps) {
@@ -125,8 +125,8 @@ export effect function followAgentNotices<App extends NoticeLink["app"]>(
     return shown.textAsk.tag === "NoTextAsk" && Shell.showing(shown, app)
   }
   try Stream.runForEach(Stream.merge(taps.changed, Stream.as(available, undefined)), effect () => {
-    const link = try taps.take(app, admit)
-    if (link !== undefined) try open(link)
+    const tap = try taps.pending(app)
+    if (tap !== undefined && (try tap.takeIf(admit))) try open(tap.link)
   })
 }
 

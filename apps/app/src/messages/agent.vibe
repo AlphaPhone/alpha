@@ -10,7 +10,7 @@ import { Device } from "../platform/index.vibe"
 import { type Telephony, telephony } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { currentPhoneContact, phoneContactChoices, pickPhoneContact, sameNumber, type ReviewedPhoneContact } from "../comms/index.vibe"
-import { Drafts, offerMessageDraft } from "./composer.vibe"
+import { Drafts, offerMessageDraft, startNewMessage } from "./composer.vibe"
 import { Conversations, Inbox } from "./messages.vibe"
 
 /** The exact thread and latest read the owner had open when the request started. */
@@ -120,10 +120,10 @@ function inProviderThread(row: MessageRow | undefined, provider: ThreadId, numbe
   return row !== undefined && !("incomplete" in row) && row.threadId === provider && soleNumber(row.addresses, number)
 }
 
-/** When the addressed draft navigates, the Ask Alpha sheet stays where it was. */
-effect function addressed(destination: DraftDestination): (number | undefined)!!(Shell | Messages | Conversations) {
+/** Messages in front with SMS access and nothing being deleted, as it then shows; the Ask Alpha sheet stays where it was. */
+effect function messagesInFront(why: string) {
   const shell = try Shell
-  if (!showing(try shell.get(), "Messages") && !(try contained(shell.send({ type: "agentOpenView", view: "Messages" }), "opening the addressed draft"))) return undefined
+  if (!showing(try shell.get(), "Messages") && !(try contained(shell.send({ type: "agentOpenView", view: "Messages" }), why))) return undefined
   const messages = try Messages
   const ready = try race(
     Stream.runHead(Stream.filter(messages.changes, (state) => state.front && state.sms.grant === "Granted")),
@@ -131,15 +131,34 @@ effect function addressed(destination: DraftDestination): (number | undefined)!!
   )
   if (Option.isNone(ready) || !showing(try shell.get(), "Messages")) return undefined
   const state = try messages.get()
-  if (!state.front || state.sms.grant !== "Granted" || state.confirming || removing(state)) return undefined
+  return !state.front || state.sms.grant !== "Granted" || state.confirming || removing(state) ? undefined : state
+}
+
+/** Messages back on its list of conversations, from whatever pane was open. */
+effect function onConversationList(): boolean!!Messages {
+  const messages = try Messages
+  for (let step = 0; step < 2 && (try messages.get()).pane !== "Threads"; step += 1) {
+    if (!(try contained(messages.send({ type: "back" }), "leaving the prior message pane"))) return false
+  }
+  return (try messages.get()).pane === "Threads"
+}
+
+/** The conversation of `destination` open in Messages, chosen through the message picker unless it already shows. */
+effect function addressed(destination: DraftDestination): (number | undefined)!!(Shell | Messages | Conversations) {
+  const state = try messagesInFront("opening the addressed draft")
+  if (state === undefined) return undefined
+  const messages = try Messages
   const thread = try (try Conversations).of({ id: destination.provider ?? "", addresses: [destination.number] })
   if (state.pane === "Conversation" && state.thread === thread) return thread
-  for (let step = 0; step < 2 && (try messages.get()).pane !== "Threads"; step += 1) {
-    if (!(try contained(messages.send({ type: "back" }), "leaving the prior message pane"))) return undefined
-  }
-  if ((try messages.get()).pane !== "Threads") return undefined
+  if (!(try onConversationList())) return undefined
   if (!(try contained(messages.send({ type: "newMessage" }), "opening the addressed message picker"))) return undefined
   return (try contained(messages.send({ type: "choose", thread, typed: true }), "selecting the exact draft recipient")) ? thread : undefined
+}
+
+// spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"
+/** Messages' New message with `name` in To, listing the contacts it matches for the owner to choose a number, or saying none does. */
+effect function lookingFor(name: string): boolean!!(Shell | Messages | Drafts | Conversations | Inbox | Composer | Telephony) {
+  return (try messagesInFront("opening New message for the name")) !== undefined && (try onConversationList()) && (try startNewMessage(undefined, name))
 }
 
 /** Stage only the reviewed draft, in the admitted conversation's empty slot. */
@@ -214,8 +233,8 @@ effect function namedNumber(query: string): (DraftDestination | { readonly statu
     : { number: picked.selected.number }
 }
 
-/** Open the conversation with the one number a written number or named contact has on this phone; nothing is written or sent. */
-effect function openConversation(operation: SmsCompose, current: () => Promise<boolean>): unknown!!(Device | Shell | Messages | Conversations | Telephony) {
+/** Open the conversation with the one number a written number or named contact has on this phone, or, for a name no contact or several numbers hold, New message with that name in To; nothing is written or sent. */
+effect function openConversation(operation: SmsCompose, current: () => Promise<boolean>): unknown!!(Device | Shell | Messages | Conversations | Telephony | Drafts | Inbox | Composer) {
   const device = try Device
   const live = effect { return (tryPromise(current) catch () => false) && (try device.showing()) }
   if (!(try device.capabilities()).image || !(try live)) return refused
@@ -223,7 +242,10 @@ effect function openConversation(operation: SmsCompose, current: () => Promise<b
   const written = recipient.kind === "number" ? normalizePhoneNumber(recipient.number) : null
   const found = recipient.kind === "contact" ? try namedNumber(recipient.query.trim())
     : written === null ? { status: "unavailable" } as const : { number: written }
-  if ("status" in found) return conversationAnswer(operation, found.status)
+  if ("status" in found) {
+    if (recipient.kind === "contact" && (found.status === "not-found" || found.status === "ambiguous") && (try live)) try lookingFor(recipient.query.trim())
+    return conversationAnswer(operation, found.status)
+  }
   if (!(try live)) return refused
   return (try addressed(found)) === undefined ? refused : conversationAnswer(operation, "opened")
 }

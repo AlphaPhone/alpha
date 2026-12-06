@@ -16,6 +16,24 @@ with none.
 > open, Ask Alpha to stay usable beside one that leaves it free, and Back to
 > close the one on top first.
 
+An ordinary action menu can keep Ask Alpha in its focus scope while its
+named actions are in front. Arrow keys move among the actions and Tab can
+reach the composer. Typing there chooses no menu action. Escape lowers
+Ask Alpha before closing the menu and returning focus to its button. A
+nonmodal menu lets a press outside reach the page. A withheld menu shares
+neither its actions nor its focus scope with Ask Alpha.
+
+An ordinary sheet can offer Ask Alpha at its foot, inside the same focus
+scope as its fields. The World Clock city picker keeps its search open
+while the owner asks Alpha to fill it. Filling the search filters the
+cities and leaves the choice to the owner. An ordinary dialog can do the
+same. In the Reminders list editor, filling Name changes the draft and
+saving it through Ask Alpha needs the owner’s review. The list deletion
+confirmation belongs to the owner and shares no controls with Ask Alpha.
+The alarm draft’s Snooze duration choices let the owner ask Alpha to
+choose an option by name. The choice returns to the alarm draft without
+saving it. Typing in Ask Alpha leaves the choice open.
+
 ### The layers are the sheets, menus and dialogs open now, from the bottom, the holds on the phone, and the screens with a step of their own
 
 A layer is named by its id, which its area chooses; a layer that covers
@@ -34,6 +52,7 @@ pure val initial: Layers = { open: List(), holds: Set(), steps: Set() }
 
 ```quint
 pure val idValues = Set("add", "menu", "call")
+pure val fromLayerValues = idValues.union(Set(""))
 pure val placeValues = Set("home", "view:Notes")
 ```
 
@@ -69,12 +88,22 @@ pure def stepBackClosesOnlyTheTop(before: Layers, via: str, after: Layers): bool
   via == "back" implies (after.open.length() == before.open.length() - 1 and after.holds.subseteq(before.holds) and before.holds.subseteq(after.holds))
 ```
 
-### A press on Ask Alpha closes a sheet on top that leaves Ask Alpha usable
+### Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable
+
+A press inside a layer names the layer whose assistant the owner pressed. Only
+the layer currently on top can receive that press. The separate dock sends an
+empty layer id. A layer that covers Ask Alpha accepts
+neither press.
 
 ```quint
-pure def canPressAssistant(l: Layers): bool = l.open.length() > 0 and not(top(l).covers)
+pure def canPressAssistant(l: Layers, fromLayer: str): bool =
+  l.open.length() > 0 and not(top(l).covers) and (fromLayer == "" or fromLayer == top(l).id)
 
-pure def pressAssistant(l: Layers): Layers = back(l)
+pure def pressAssistant(l: Layers, fromLayer: str): Layers =
+  if (fromLayer == "") back(l) else l
+
+pure def lawAnEmbeddedPressKeepsTheLayerItCameFrom(l: Layers, fromLayer: str): bool =
+  (canPressAssistant(l, fromLayer) and fromLayer != "") implies (top(l).id == fromLayer and pressAssistant(l, fromLayer).open == l.open)
 ```
 
 ### Home closes every layer, unless the phone is held

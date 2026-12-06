@@ -52,6 +52,16 @@ async function speaking(reply = STORY) {
 type TalkHandle = Awaited<ReturnType<typeof talking>>;
 type SpeakingHandle = Awaited<ReturnType<typeof speaking>>;
 
+function appendedReply(world: TalkHandle["world"], holds: (sentence: number) => boolean) {
+  world.voice.appendToLastPlayback = true;
+  const playing = Promise.withResolvers<void>();
+  world.voice.playbackHold = () => playing.promise;
+  const held = Promise.withResolvers<void>();
+  let synthesized = 0;
+  world.voice.synthesisGate = () => (holds(++synthesized) ? held.promise : Promise.resolve());
+  return { playing, held, synthesized: () => synthesized };
+}
+
 async function expectNextTurn(
   { world, alpha, area, hear }: Pick<TalkHandle, "world" | "alpha" | "area" | "hear">,
   spoken: string,
@@ -151,16 +161,11 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
   it("silences the whole reply when the owner interrupts it, though its newest sentence still waits to be spoken", async () => {
     const talk = await talking();
     const { world, alpha, area, hear } = talk;
-    world.voice.appendToLastPlayback = true;
-    const playing = Promise.withResolvers<void>();
-    world.voice.playbackHold = () => playing.promise;
-    const queued = Promise.withResolvers<void>();
-    let synthesized = 0;
-    world.voice.synthesisGate = () => (++synthesized > 3 ? queued.promise : Promise.resolve());
+    const { playing, held: queued, synthesized } = appendedReply(world, (sentence) => sentence > 3);
     world.ask.nextReplyChunks = [MAREN];
     hear.final("Tell me a story");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
-    await drawn(() => vi.waitFor(() => expect(synthesized).toBeGreaterThan(3)));
+    await drawn(() => vi.waitFor(() => expect(synthesized()).toBeGreaterThan(3)));
     expect(world.voice.sounding.size).toBe(1);
 
     hear.soFar("wait what", { turnId: "owner" });
@@ -203,16 +208,11 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
   it("keeps a reply's later sentences as Alpha's own after its first has played thirty seconds", async () => {
     const talk = await talking();
     const { world, alpha, area, hear } = talk;
-    world.voice.appendToLastPlayback = true;
-    const playing = Promise.withResolvers<void>();
-    world.voice.playbackHold = () => playing.promise;
-    const late = Promise.withResolvers<void>();
-    let synthesized = 0;
-    world.voice.synthesisGate = () => (++synthesized === 3 ? late.promise : Promise.resolve());
+    const { playing, held: late, synthesized } = appendedReply(world, (sentence) => sentence === 3);
     world.ask.nextReplyChunks = ["Here is your summary. The first email is from Dana. The second email is from your landlord about the lease renewal."];
     hear.final("Tell me a story");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
-    await drawn(() => vi.waitFor(() => expect(synthesized).toBe(3)));
+    await drawn(() => vi.waitFor(() => expect(synthesized()).toBe(3)));
     await later(alpha, 31_000);
     late.resolve();
     await drawn(() => Promise.resolve());

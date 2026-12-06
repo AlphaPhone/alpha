@@ -1,8 +1,8 @@
 name: ci
 
 # Parallel CI pipeline for Alpha:
-# - Precomputes root Quint simulations across 2 LPT-balanced shards at t=0.
-# - Probes the trimmed pinned Eliza checkout cache (`eliza-checkout-v3`); warms
+# - Precomputes root Quint simulations across 4 LPT-balanced shards at t=0.
+# - Probes the trimmed pinned Eliza checkout cache (`eliza-checkout-v4`); warms
 #   and saves it once on branch pushes (`prepare-eliza`), skipping on warm PRs.
 # - Fans out build/typecheck/lint/analyze/non-app unit tests, 3x sharded
 #   @repo/app unit tests, and 2x sharded @repo/app browser tests (<=8 runners/PR).
@@ -50,23 +50,19 @@ jobs:
         env:
           HASH: ${{ hashFiles('.nvmrc', 'eliza.lock.json', 'packages/eliza-harness/src/checkout.ts') }}
         run: |
-          echo "key=eliza-checkout-v3-${RUNNER_OS}-${RUNNER_ARCH}-${HASH}" >> "$GITHUB_OUTPUT"
-          echo "legacy=eliza-checkout-v2-${RUNNER_OS}-${RUNNER_ARCH}-${HASH}" >> "$GITHUB_OUTPUT"
+          echo "key=eliza-checkout-v4-${RUNNER_OS}-${RUNNER_ARCH}-${HASH}" >> "$GITHUB_OUTPUT"
       - id: lookup-eliza
         continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/alpha/eliza-vibestack
           key: ${{ steps.eliza-key.outputs.key }}
-          restore-keys: |
-            ${{ steps.eliza-key.outputs.legacy }}
           lookup-only: true
       - id: eliza-probe
         env:
           HIT: ${{ steps.lookup-eliza.outputs.cache-hit }}
-          MATCHED: ${{ steps.lookup-eliza.outputs.cache-matched-key }}
         run: |
-          if [[ $HIT == true || ($GITHUB_EVENT_NAME == pull_request && -n $MATCHED) ]]; then
+          if [[ $HIT == true ]]; then
             echo "cached=true" >> "$GITHUB_OUTPUT"
           else
             echo "cached=false" >> "$GITHUB_OUTPUT"
@@ -100,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -339,22 +335,27 @@ jobs:
       - name: Trim pinned Eliza checkout before caching
         if: steps.setup.outputs.eliza-cache-hit != 'true'
         run: |
-          commit12=$(node -p 'require("./eliza.lock.json").commit.slice(0, 12)')
+          commit=$(jq -er .commit eliza.lock.json)
+          branch=$(jq -er .branch eliza.lock.json)
+          commit12=${commit:0:12}
           base="$HOME/.cache/alpha/eliza-vibestack"
-          if [[ -d "$base/$commit12" ]]; then
-            for entry in "$base"/*; do
-              [[ "$(basename "$entry")" == "$commit12" ]] || rm -rf -- "$entry"
-            done
-            root="$base/$commit12"
-            rm -rf -- \
-              "$root/.git/objects"/* "$root/.git/logs" \
-              "$root/.turbo" "$root/.spec-cache" "$root/.cache" "$root/gen/traces" \
-              "$root/docs" "$root/apps" "$root/site" "$root/vibestack" \
-              "$root"/packages/*/test "$root"/packages/*/spec "$root"/packages/*/gen/traces \
-              "$root/node_modules/.cache" "$root"/packages/*/node_modules/.cache
-            du -sh "$base" || true
+          root="$base/$commit12"
+          test -d "$root/.git"
+          for entry in "$base"/*; do
+            [[ "$(basename "$entry")" == "$commit12" ]] || rm -rf -- "$entry"
+          done
+          rm -rf -- \
+            "$root/.turbo" "$root/.spec-cache" "$root/.cache" "$root/gen/traces" \
+            "$root"/packages/*/gen/traces \
+            "$root/node_modules/.cache" "$root"/packages/*/node_modules/.cache
+          test "$(git -C "$root" rev-parse --verify 'HEAD^{commit}')" = "$commit"
+          ref="refs/remotes/origin/$branch"
+          if ! git -C "$root" merge-base --is-ancestor "$commit" "$ref"; then
+            git -C "$root" fetch --quiet --refetch --filter=blob:none --no-tags origin "+refs/heads/$branch:$ref"
+            git -C "$root" merge-base --is-ancestor "$commit" "$ref"
           fi
-          pnpm eliza
+          git -C "$root" diff --quiet --exit-code "$commit" --
+          du -sh "$base" || true
       - name: Save trimmed pinned Eliza checkout cache
         if: steps.setup.outputs.eliza-cache-hit != 'true' && steps.setup.outputs.eliza-cache-key != ''
         continue-on-error: true
@@ -378,7 +379,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           job: build-and-unit
-          verification: "false"
+          verification: ${{ needs.changes.outputs.vibestack != 'false' && 'true' || 'false' }}
+          test-receipts: "true"
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
@@ -430,6 +432,7 @@ jobs:
         with:
           job: app-test-${{ matrix.shard }}
           verification: "false"
+          test-receipts: "true"
           eliza: "true"
           playwright: "true"
           chromium-mode: shell

@@ -76,8 +76,14 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children" | "onC
   time: string;
   /** Message body: text, or structured mentions and formatted spans. */
   body: string | readonly MessageBodyPart[];
+  /** Optional rich formatted body rendered in place of `body` (while `body` still supplies plain text excerpts). */
+  richBody?: ReactNode;
   /** Optional media or attachment content shown above the message body. */
   media?: ReactNode;
+  /** Optional rich attachment or link preview shown inside the message below the body. */
+  afterBody?: ReactNode;
+  /** Optional interactive controls (such as inline bot buttons) shown directly beneath the bubble. */
+  belowBubble?: ReactNode;
   /** Bleeds inline photo media edge-to-edge inside the bubble or channel card frame. */
   mediaBleed?: boolean;
   /** Optional quoted reply reference shown above the body. */
@@ -321,7 +327,7 @@ function ReplyQuote({ replyTo, inverted }: { replyTo: MessageReplyQuote; inverte
         )}
       />
       <span className={cn("truncate text-xs leading-tight font-semibold", inverted ? "text-primary-foreground" : "text-primary")}>{replyTo.sender}</span>
-      <span className={cn("line-clamp-1 text-xs leading-snug", inverted ? "text-primary-foreground/85" : "text-muted-foreground")}>{replyTo.excerpt}</span>
+      <span className={cn("line-clamp-1 text-xs leading-snug", inverted ? "text-primary-foreground/85" : "text-foreground/70")}>{replyTo.excerpt}</span>
     </>
   );
   const base = cn(
@@ -684,23 +690,33 @@ function bubbleRadius(own: boolean, grouped: boolean, groupedAfter: boolean): st
 
 function InlineBodyWithMeta({
   body,
+  richBody,
   inverted,
   onOpenLink,
   meta,
   spacerClass,
 }: {
   body: string | readonly MessageBodyPart[];
+  richBody?: ReactNode;
   inverted: boolean;
   onOpenLink?: (href: string) => void;
   meta: ReactNode;
   spacerClass: string;
 }) {
+  const spacer = <span aria-hidden className={cn("inline-block align-bottom select-none", spacerClass)} />;
   return (
     <div className="relative">
-      <p className="min-w-0 text-base leading-detail wrap-anywhere whitespace-pre-line">
-        <MessageBody body={body} inverted={inverted} onOpenLink={onOpenLink} />
-        <span aria-hidden className={cn("inline-block align-bottom select-none", spacerClass)} />
-      </p>
+      {richBody !== undefined ? (
+        <div className="min-w-0 text-base leading-detail wrap-anywhere whitespace-pre-line">
+          {richBody}
+          {spacer}
+        </div>
+      ) : (
+        <p className="min-w-0 text-base leading-detail wrap-anywhere whitespace-pre-line">
+          <MessageBody body={body} inverted={inverted} onOpenLink={onOpenLink} />
+          {spacer}
+        </p>
+      )}
       <span className="pointer-events-none absolute right-0 bottom-0 leading-none">{meta}</span>
     </div>
   );
@@ -716,6 +732,8 @@ function CardSurfaceContent({
   mediaBleed,
   hasBody,
   body,
+  richBody,
+  afterBody,
   onOpenLink,
   meta,
   overlayMeta,
@@ -731,6 +749,8 @@ function CardSurfaceContent({
   mediaBleed: boolean;
   hasBody: boolean;
   body: string | readonly MessageBodyPart[];
+  richBody?: ReactNode;
+  afterBody?: ReactNode;
   onOpenLink?: (href: string) => void;
   meta: ReactNode;
   overlayMeta: ReactNode;
@@ -752,6 +772,7 @@ function CardSurfaceContent({
   ) : null;
 
   if (mediaBleed && media !== undefined) {
+    const hasLower = hasBody || afterBody !== undefined;
     return (
       <>
         {senderHeader || replyTo ? (
@@ -762,15 +783,27 @@ function CardSurfaceContent({
         ) : null}
         <div className="relative w-full">
           {media}
-          {!hasBody ? (
+          {!hasLower ? (
             <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center rounded-full bg-camera-panel/80 px-2 py-0.5 leading-none backdrop-blur-xs">
               {overlayMeta}
             </span>
           ) : null}
         </div>
-        {hasBody ? (
-          <div className={bodyPadding}>
-            <InlineBodyWithMeta body={body} inverted={inverted} onOpenLink={onOpenLink} meta={meta} spacerClass={spacerClass} />
+        {hasLower ? (
+          <div className={cn("flex flex-col gap-1.5", bodyPadding)}>
+            {afterBody !== undefined ? (
+              <>
+                {hasBody ? (
+                  <div className="min-w-0 text-base leading-detail wrap-anywhere whitespace-pre-line">
+                    {richBody ?? <MessageBody body={body} inverted={inverted} onOpenLink={onOpenLink} />}
+                  </div>
+                ) : null}
+                {afterBody}
+                <div className="flex items-center justify-end pt-0.5">{meta}</div>
+              </>
+            ) : (
+              <InlineBodyWithMeta body={body} richBody={richBody} inverted={inverted} onOpenLink={onOpenLink} meta={meta} spacerClass={spacerClass} />
+            )}
           </div>
         ) : null}
       </>
@@ -782,8 +815,18 @@ function CardSurfaceContent({
       {senderHeader}
       {replyTo ? <ReplyQuote replyTo={replyTo} inverted={inverted} /> : null}
       {media}
-      {hasBody || media === undefined ? (
-        <InlineBodyWithMeta body={body} inverted={inverted} onOpenLink={onOpenLink} meta={meta} spacerClass={spacerClass} />
+      {afterBody !== undefined ? (
+        <>
+          {hasBody ? (
+            <div className="min-w-0 text-base leading-detail wrap-anywhere whitespace-pre-line">
+              {richBody ?? <MessageBody body={body} inverted={inverted} onOpenLink={onOpenLink} />}
+            </div>
+          ) : null}
+          {afterBody}
+          <div className="flex items-center justify-end pt-0.5">{meta}</div>
+        </>
+      ) : hasBody || media === undefined ? (
+        <InlineBodyWithMeta body={body} richBody={richBody} inverted={inverted} onOpenLink={onOpenLink} meta={meta} spacerClass={spacerClass} />
       ) : (
         <div className="flex items-center justify-end pt-0.5">{meta}</div>
       )}
@@ -820,7 +863,10 @@ function CompactMessageView({
   onOpenSender,
   time,
   body,
+  richBody,
   media,
+  afterBody,
+  belowBubble,
   replyTo,
   edited,
   failed,
@@ -845,7 +891,10 @@ function CompactMessageView({
   onOpenSender?: () => void;
   time: string;
   body: string | readonly MessageBodyPart[];
+  richBody?: ReactNode;
   media?: ReactNode;
+  afterBody?: ReactNode;
+  belowBubble?: ReactNode;
   replyTo?: MessageReplyQuote;
   edited: boolean;
   failed: boolean;
@@ -913,10 +962,18 @@ function CompactMessageView({
         {replyTo ? <ReplyQuote replyTo={replyTo} inverted={false} /> : null}
         {media}
         {hasBody || media === undefined ? (
-          <p className={cn("min-w-0 text-base leading-snug wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
-            <MessageBody body={body} onOpenLink={onOpenLink} />
-          </p>
+          richBody !== undefined ? (
+            <div className={cn("min-w-0 text-base leading-snug wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
+              {richBody}
+            </div>
+          ) : (
+            <p className={cn("min-w-0 text-base leading-snug wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
+              <MessageBody body={body} onOpenLink={onOpenLink} />
+            </p>
+          )
         ) : null}
+        {afterBody}
+        {belowBubble}
         {grouped && edited ? <div className="flex items-center gap-1">{meta}</div> : null}
         {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
         {reactions ? <div className="pt-1">{reactions}</div> : null}
@@ -944,7 +1001,10 @@ export function MessageItem({
   onOpenSender,
   time,
   body,
+  richBody,
   media,
+  afterBody,
+  belowBubble,
   mediaBleed = false,
   replyTo,
   edited = false,
@@ -981,7 +1041,7 @@ export function MessageItem({
   };
   const hasActions = Boolean(onReact || onReply || onCopy || onForward || onPin || onEdit || onDelete);
   const failed = status === "failed";
-  const hasBody = typeof body === "string" ? body !== "" : body.length > 0;
+  const hasBody = richBody !== undefined || (typeof body === "string" ? body !== "" : body.length > 0);
   const inverted = layout === "bubble" && own;
   const sheetTitle = own ? "Your message" : sender;
   const sheetExcerpt = actionExcerpt ?? plainBodyText(body);
@@ -1035,7 +1095,10 @@ export function MessageItem({
         onOpenSender={onOpenSender}
         time={time}
         body={body}
+        richBody={richBody}
         media={media}
+        afterBody={afterBody}
+        belowBubble={belowBubble}
         replyTo={replyTo}
         edited={edited}
         failed={failed}
@@ -1057,6 +1120,21 @@ export function MessageItem({
     );
   }
 
+  const sharedSurface = {
+    sender,
+    replyTo,
+    media,
+    mediaBleed,
+    hasBody,
+    body,
+    richBody,
+    afterBody,
+    onOpenLink,
+    meta,
+    overlayMeta,
+    spacerClass,
+  };
+
   if (layout === "channel") {
     return (
       <article
@@ -1075,23 +1153,10 @@ export function MessageItem({
             highlighted && "ring-2 ring-primary/60",
           )}
         >
-          <CardSurfaceContent
-            showSender={false}
-            sender={sender}
-            replyTo={replyTo}
-            inverted={false}
-            media={media}
-            mediaBleed={mediaBleed}
-            hasBody={hasBody}
-            body={body}
-            onOpenLink={onOpenLink}
-            meta={meta}
-            overlayMeta={overlayMeta}
-            spacerClass={spacerClass}
-            bodyPadding="px-3.5 pt-2 pb-2.5"
-          />
+          <CardSurfaceContent {...sharedSurface} showSender={false} inverted={false} bodyPadding="px-3.5 pt-2 pb-2.5" />
           {renderActions("end", "absolute top-2 right-2 opacity-0 group-hover/msg:opacity-100", actionPresentation === "sheet")}
         </div>
+        {belowBubble ? <div className="w-full">{belowBubble}</div> : null}
         {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
         {reactions ? <div className="pl-0.5">{reactions}</div> : null}
         {thread ? <ThreadFooter thread={thread} /> : null}
@@ -1102,7 +1167,7 @@ export function MessageItem({
   const showBubbleAvatar = !own && showAvatar;
   const renderAvatarHere = showBubbleAvatar && !groupedAfter;
   const showBubbleSender = !own && showSender && !grouped;
-  const photoOnly = mediaBleed && !hasBody;
+  const photoOnly = mediaBleed && !hasBody && afterBody === undefined;
 
   return (
     <article
@@ -1152,22 +1217,7 @@ export function MessageItem({
             highlighted && "ring-2 ring-primary/60",
           )}
         >
-          <CardSurfaceContent
-            showSender={showBubbleSender}
-            sender={sender}
-            onOpenSender={onOpenSender}
-            replyTo={replyTo}
-            inverted={own}
-            media={media}
-            mediaBleed={mediaBleed}
-            hasBody={hasBody}
-            body={body}
-            onOpenLink={onOpenLink}
-            meta={meta}
-            overlayMeta={overlayMeta}
-            spacerClass={spacerClass}
-            bodyPadding="px-3 pt-1.5 pb-2"
-          />
+          <CardSurfaceContent {...sharedSurface} showSender={showBubbleSender} onOpenSender={onOpenSender} inverted={own} bodyPadding="px-3 pt-1.5 pb-2" />
           {renderActions(
             own ? "end" : "start",
             cn("absolute -top-2 opacity-0 group-hover/msg:opacity-100", own ? "-left-2" : "-right-2"),
@@ -1175,6 +1225,7 @@ export function MessageItem({
           )}
         </div>
       </div>
+      {belowBubble ? <div className={cn("min-w-0", showBubbleAvatar ? "max-w-[94%] pl-9.5" : "max-w-[85%]")}>{belowBubble}</div> : null}
       {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
       {reactions ? <div className={cn(showBubbleAvatar && "pl-9.5")}>{reactions}</div> : null}
       {thread ? <ThreadFooter thread={thread} /> : null}

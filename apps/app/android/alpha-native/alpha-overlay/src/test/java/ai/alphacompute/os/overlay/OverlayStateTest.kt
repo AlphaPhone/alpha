@@ -1,7 +1,11 @@
 package ai.alphacompute.os.overlay
 
 import android.content.Intent
+import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
+import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
+import ai.alphacompute.os.overlay.ipc.OverlayHudTransport
+import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
@@ -11,6 +15,7 @@ import ai.alphacompute.os.overlay.model.ControlLadderTier
 import ai.alphacompute.os.overlay.model.DigestBundle
 import ai.alphacompute.os.overlay.model.ExecutionSurface
 import ai.alphacompute.os.overlay.model.HudLifecycleState
+import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
@@ -22,6 +27,9 @@ import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,29 +40,216 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests for Alpha OS native overlay state machines, Phase 3 system hooks, and anti-slop invariants:
- * - Phone Use HUD lifecycle: running -> readback verified -> takeover pause -> reconcile -> instant stop
- * - Dual-mode VirtualDisplay <-> Foreground transitions
- * - Gist b0ecc04e invariant #2: UI step completion requires observed post-action readback
- * - Anti-slop invariants: zero suggestion chips, zero canned acks, privacy redaction preserved
- * - Phase 3: Quick Settings TileService intent contract, IAlphaAgentBroker Binder framing,
- *   durable receipt persistence, foreground AssistContent extraction, and voice state machine
+ * Unit tests for Alpha OS native overlay state machines, live Binder protocol framing,
+ * notification privacy filtering, and anti-slop invariants.
  */
 class OverlayStateTest {
 
+    private fun runningVirtualDisplayFixture(
+        targetAppName: String = "Browser",
+        targetPackage: String = "org.example.browser",
+        maxOps: Int = 6,
+        initialSnapId: Int = 10,
+        virtualDisplayId: Int = PhoneUseHudState.DEFAULT_VIRTUAL_DISPLAY_ID,
+    ): PhoneUseHudState = PhoneUseHudState.idleState(brokerConnected = true).copy(
+        sessionId = 1,
+        targetAppName = targetAppName,
+        targetPackage = targetPackage,
+        surface = ExecutionSurface.VIRTUAL_DISPLAY,
+        displayId = virtualDisplayId,
+        activeTier = ControlLadderTier.CONTROL_BRIDGE_V2,
+        lifecycle = HudLifecycleState.RUNNING,
+        usedOps = 0,
+        maxOps = maxOps,
+        latestSnapId = initialSnapId,
+    )
+
+    @Test
+    fun phoneUseHud_idleDefaultHasNoFakeSessionOrSampleDigestAndNeverSimulatesTakeover() {
+        val idle = PhoneUseHudState.idleState()
+        assertEquals(HudLifecycleState.IDLE, idle.lifecycle)
+        assertFalse(idle.brokerConnected)
+        assertFalse(idle.canStop)
+        assertFalse(idle.digestLoaded)
+        assertEquals("", idle.targetAppName)
+        assertEquals("", idle.targetPackage)
+        assertTrue(idle.steps.isEmpty())
+        assertTrue(idle.digestEntries.isEmpty())
+        assertEquals("Phone Use - Disconnected", idle.statusPillTitle)
+        assertEquals("Alpha Core is not connected", idle.statusPillSubtitle)
+
+        val connectedIdle = PhoneUseHudReducer.setBrokerConnected(idle, true)
+        assertEquals("Phone Use - Idle", connectedIdle.statusPillTitle)
+        assertEquals("No active Phone Use lease", connectedIdle.statusPillSubtitle)
+
+        val toggleOnIdle = PhoneUseHudReducer.toggleTakeoverCard(connectedIdle)
+        assertEquals(HudLifecycleState.IDLE, toggleOnIdle.lifecycle)
+        assertFalse(toggleOnIdle.takeoverCardExpanded)
+
+        val running = runningVirtualDisplayFixture()
+        val toggleOnRunning = PhoneUseHudReducer.toggleTakeoverCard(running)
+        assertEquals(HudLifecycleState.RUNNING, toggleOnRunning.lifecycle)
+        assertEquals(TakeoverTrigger.NONE, toggleOnRunning.takeoverTrigger)
+        assertFalse(toggleOnRunning.takeoverCardExpanded)
+
+        val digestTab = PhoneUseHudReducer.selectTab(connectedIdle, HudSheetTab.NOTIFICATION_DIGEST)
+        assertEquals(HudSheetTab.NOTIFICATION_DIGEST, digestTab.activeTab)
+        assertTrue(digestTab.digestEntries.isEmpty())
+    }
+
+    @Test
+    fun phoneUseHud_executesLiveStopResumeAndDigestOverHudTransportWithoutFakeLocalResume() = runBlocking {
+        var current = PhoneUseHudReducer.ownerTakeOver(
+            PhoneUseHudReducer.triggerTakeover(runningVirtualDisplayFixture(initialSnapId = 10), TakeoverTrigger.SIGN_IN),
+        )
+        val offlineTransport = object : OverlayHudTransport {
+            override suspend fun fetchControlState(timeoutMs: Long): AlphaOverlayBrokerProtocol.BrokerControlSnapshot? = null
+            override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("Alpha Core is not connected.")
+            override suspend fun sendControlResume(timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("Alpha Core is not connected. Cannot resume session.")
+            override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable("Alpha Core is not connected.")
+        }
+
+        PhoneUseHudReducer.executeControlResume(offlineTransport) { reduce -> current = reduce(current) }
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, current.lifecycle)
+        assertTrue(current.ownerInControl)
+        assertEquals("Alpha Core is not connected. Cannot resume session.", current.actionError)
+
+        val resumedSnapshot = AlphaOverlayBrokerProtocol.BrokerControlSnapshot(
+            leaseActive = true,
+            leaseId = 7,
+            packageName = "org.example.browser",
+            usedOps = 2,
+            maxOps = 6,
+            latestSnapId = 15,
+            surface = ExecutionSurface.VIRTUAL_DISPLAY,
+            displayId = 2,
+            tier = ControlLadderTier.CONTROL_BRIDGE_V2,
+            takeoverPaused = false,
+            takeoverTrigger = TakeoverTrigger.NONE,
+            needsReconcile = false,
+        )
+        val stoppedSnapshot = resumedSnapshot.copy(
+            leaseActive = false,
+            leaseRevoked = true,
+            killed = true,
+            surface = ExecutionSurface.FOREGROUND,
+            displayId = 0,
+        )
+        val liveEntry = NotificationDigestEntry.redactedOtp("otp-live", "Messages", "Verification alert", "Just now")
+        val liveTransport = object : OverlayHudTransport {
+            override suspend fun fetchControlState(timeoutMs: Long) = resumedSnapshot
+            override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(stoppedSnapshot)
+            override suspend fun sendControlResume(timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(resumedSnapshot)
+            override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(listOf(liveEntry))
+        }
+
+        PhoneUseHudReducer.executeControlResume(liveTransport, { "Browser" }) { reduce -> current = reduce(current) }
+        assertEquals(HudLifecycleState.RUNNING, current.lifecycle)
+        assertFalse(current.ownerInControl)
+        assertNull(current.actionError)
+        assertEquals(ExecutionSurface.VIRTUAL_DISPLAY, current.surface)
+
+        PhoneUseHudReducer.refreshNotificationsDigest(liveTransport) { reduce -> current = reduce(current) }
+        assertTrue(current.digestLoaded)
+        assertNull(current.digestError)
+        assertEquals(1, current.digestEntries.size)
+        assertTrue(current.digestEntries.single().isPrivacyRedacted)
+
+        PhoneUseHudReducer.executeControlStop(liveTransport, resolveAppLabel = { "Browser" }) { reduce -> current = reduce(current) }
+        assertEquals(HudLifecycleState.STOPPED, current.lifecycle)
+        assertFalse(current.canStop)
+        assertNull(current.actionError)
+
+        var rejectedState = PhoneUseHudReducer.ownerTakeOver(
+            PhoneUseHudReducer.triggerTakeover(runningVirtualDisplayFixture(initialSnapId = 10), TakeoverTrigger.SIGN_IN),
+        )
+        val rejectedTransport = object : OverlayHudTransport {
+            override suspend fun fetchControlState(timeoutMs: Long) = resumedSnapshot.copy(
+                takeoverPaused = true,
+                takeoverTrigger = TakeoverTrigger.SIGN_IN,
+                surface = ExecutionSurface.FOREGROUND,
+                displayId = 0,
+            )
+            override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(500, "Stop rejected")
+            override suspend fun sendControlResume(timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(409, "Reconcile required")
+            override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(503, "Inbox starting")
+        }
+        PhoneUseHudReducer.executeControlResume(rejectedTransport, { "Browser" }) { reduce -> rejectedState = reduce(rejectedState) }
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, rejectedState.lifecycle)
+        assertEquals("Reconcile required", rejectedState.actionError)
+
+        var concurrentState = PhoneUseHudReducer.triggerTakeover(
+            runningVirtualDisplayFixture(initialSnapId = 10),
+            TakeoverTrigger.SIGN_IN,
+        )
+        val controlGate = CompletableDeferred<AlphaOverlayBrokerProtocol.BrokerControlSnapshot?>()
+        val digestGate = CompletableDeferred<AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome>()
+        val suspendedTransport = object : OverlayHudTransport {
+            override suspend fun fetchControlState(timeoutMs: Long) = controlGate.await()
+            override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("unused")
+            override suspend fun sendControlResume(timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("unused")
+            override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) = digestGate.await()
+        }
+
+        val controlPoll = async {
+            PhoneUseHudReducer.refreshControlState(suspendedTransport, { "Browser" }) { reduce ->
+                concurrentState = reduce(concurrentState)
+            }
+        }
+        val digestPoll = async {
+            PhoneUseHudReducer.refreshNotificationsDigest(suspendedTransport) { reduce ->
+                concurrentState = reduce(concurrentState)
+            }
+        }
+
+        concurrentState = PhoneUseHudReducer.selectTab(concurrentState, HudSheetTab.NOTIFICATION_DIGEST)
+        concurrentState = PhoneUseHudReducer.ownerTakeOver(concurrentState)
+        concurrentState = PhoneUseHudReducer.toggleSheetExpanded(concurrentState)
+
+        controlGate.complete(
+            resumedSnapshot.copy(
+                takeoverPaused = true,
+                takeoverTrigger = TakeoverTrigger.SIGN_IN,
+                surface = ExecutionSurface.FOREGROUND,
+                displayId = 0,
+                usedOps = 4,
+            ),
+        )
+        digestGate.complete(AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(listOf(liveEntry)))
+        controlPoll.await()
+        digestPoll.await()
+
+        assertEquals(HudSheetTab.NOTIFICATION_DIGEST, concurrentState.activeTab)
+        assertTrue(concurrentState.ownerInControl)
+        assertFalse(concurrentState.sheetExpanded)
+        assertEquals(4, concurrentState.usedOps)
+        assertEquals(1, concurrentState.digestEntries.size)
+        assertTrue(concurrentState.digestLoaded)
+    }
+
     @Test
     fun phoneUseHud_runningToReadbackVerified_enforcesStrictlyNewerReadbackSnapshot() {
-        val initial = PhoneUseHudState.runningVirtualDisplay(initialSnapId = 10, maxOps = 6)
+        val initial = runningVirtualDisplayFixture(initialSnapId = 10, maxOps = 6)
         assertEquals(HudLifecycleState.RUNNING, initial.lifecycle)
         assertEquals(ExecutionSurface.VIRTUAL_DISPLAY, initial.surface)
-        assertEquals("Phone Use · VirtualDisplay", initial.statusPillTitle)
+        assertEquals("Phone Use - VirtualDisplay", initial.statusPillTitle)
         assertEquals(PhoneUseHudState.DEFAULT_VIRTUAL_DISPLAY_ID, initial.displayId)
 
-        // Start a UI actuation step bound to snap #10
         val pending = PhoneUseHudReducer.startStep(
             state = initial,
             tier = ControlLadderTier.CONTROL_BRIDGE_V2,
-            summary = "Tap Check-in button in Firefox",
+            summary = "Tap Check-in button",
             requiresSnapshot = true,
         )
         assertEquals(1, pending.steps.size)
@@ -63,7 +258,6 @@ class OverlayStateTest {
         assertEquals(StepReadbackStatus.PENDING, step1.status)
         assertFalse(step1.isReadbackVerified)
 
-        // Stale readback (<= boundSnapId) MUST be rejected per invariant #2
         val staleAttempt = PhoneUseHudReducer.verifyStepReadback(
             state = pending,
             stepId = step1.id,
@@ -73,7 +267,6 @@ class OverlayStateTest {
         assertFalse(staleAttempt.steps.single().isReadbackVerified)
         assertEquals(0, staleAttempt.usedOps)
 
-        // Strictly newer observed readback (> boundSnapId) marks step verified and advances lease
         val verified = PhoneUseHudReducer.verifyStepReadback(
             state = pending,
             stepId = step1.id,
@@ -89,14 +282,13 @@ class OverlayStateTest {
 
     @Test
     fun phoneUseHud_takeoverPauseSurfacesVirtualDisplayAndRequiresReconciliation() {
-        val running = PhoneUseHudState.runningVirtualDisplay(initialSnapId = 20)
+        val running = runningVirtualDisplayFixture(initialSnapId = 20)
         val withPendingStep = PhoneUseHudReducer.startStep(
             state = running,
             tier = ControlLadderTier.ACCESSIBILITY,
             summary = "Tap Sign in with Passkey",
         )
 
-        // Trigger mandatory human takeover (Sign-in)
         val paused = PhoneUseHudReducer.triggerTakeover(withPendingStep, TakeoverTrigger.SIGN_IN)
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, paused.lifecycle)
         assertEquals(ExecutionSurface.FOREGROUND, paused.surface)
@@ -106,19 +298,16 @@ class OverlayStateTest {
         assertEquals(TakeoverTrigger.SIGN_IN, paused.takeoverTrigger)
         assertEquals(StepReadbackStatus.PAUSED_FOR_TAKEOVER, paused.steps.single().status)
 
-        // Cannot sneak back onto VirtualDisplay or run steps while paused for takeover
         val blockedSwitch = PhoneUseHudReducer.switchSurface(paused, ExecutionSurface.VIRTUAL_DISPLAY)
         assertEquals(ExecutionSurface.FOREGROUND, blockedSwitch.surface)
         val blockedStep = PhoneUseHudReducer.startStep(paused, ControlLadderTier.APP_FUNCTIONS, "Retry tap")
         assertEquals(paused.steps.size, blockedStep.steps.size)
 
-        // Owner takes foreground control
         val ownerControlled = PhoneUseHudReducer.ownerTakeOver(paused)
         assertTrue(ownerControlled.ownerInControl)
         assertTrue(ownerControlled.reconciliationRequired)
         assertEquals(ExecutionSurface.FOREGROUND, ownerControlled.surface)
 
-        // Stale snapshot cannot clear reconciliation
         val failedResume = PhoneUseHudReducer.reconcileAndResume(
             state = ownerControlled,
             freshSnapId = 20,
@@ -127,7 +316,6 @@ class OverlayStateTest {
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, failedResume.lifecycle)
         assertTrue(failedResume.reconciliationRequired)
 
-        // Fresh post-takeover snapshot reconciles and cleanly resumes VirtualDisplay
         val resumed = PhoneUseHudReducer.reconcileAndResume(
             state = ownerControlled,
             freshSnapId = 21,
@@ -145,19 +333,17 @@ class OverlayStateTest {
 
     @Test
     fun phoneUseHud_virtualDisplayAndForegroundTransitionAndInstantStop() {
-        val virtualRunning = PhoneUseHudState.runningVirtualDisplay(initialSnapId = 5)
-        assertEquals("Phone Use · VirtualDisplay", virtualRunning.statusPillTitle)
+        val virtualRunning = runningVirtualDisplayFixture(initialSnapId = 5)
+        assertEquals("Phone Use - VirtualDisplay", virtualRunning.statusPillTitle)
 
-        // Transition VirtualDisplay -> Foreground while running
         val foregroundRunning = PhoneUseHudReducer.switchSurface(
             state = virtualRunning,
             targetSurface = ExecutionSurface.FOREGROUND,
         )
         assertEquals(ExecutionSurface.FOREGROUND, foregroundRunning.surface)
         assertEquals(PhoneUseHudState.FOREGROUND_DISPLAY_ID, foregroundRunning.displayId)
-        assertEquals("Phone Use · Foreground", foregroundRunning.statusPillTitle)
+        assertEquals("Phone Use - Foreground", foregroundRunning.statusPillTitle)
 
-        // Transition Foreground -> VirtualDisplay while running
         val backToVirtual = PhoneUseHudReducer.switchSurface(
             state = foregroundRunning,
             targetSurface = ExecutionSurface.VIRTUAL_DISPLAY,
@@ -165,18 +351,16 @@ class OverlayStateTest {
         )
         assertEquals(ExecutionSurface.VIRTUAL_DISPLAY, backToVirtual.surface)
         assertEquals(4, backToVirtual.displayId)
-        assertEquals("Phone Use · VirtualDisplay", backToVirtual.statusPillTitle)
+        assertEquals("Phone Use - VirtualDisplay", backToVirtual.statusPillTitle)
 
-        // Instant red Stop kill-switch halts immediately and releases VirtualDisplay
         val stopped = PhoneUseHudReducer.instantStop(backToVirtual)
         assertEquals(HudLifecycleState.STOPPED, stopped.lifecycle)
         assertEquals(ExecutionSurface.FOREGROUND, stopped.surface)
         assertEquals(PhoneUseHudState.FOREGROUND_DISPLAY_ID, stopped.displayId)
         assertFalse(stopped.canStop)
         assertFalse(stopped.takeoverCardExpanded)
-        assertEquals("Phone Use · Stopped", stopped.statusPillTitle)
+        assertEquals("Phone Use - Stopped", stopped.statusPillTitle)
 
-        // Further steps are strictly refused once stopped
         val afterStopAttempt = PhoneUseHudReducer.startStep(
             state = stopped,
             tier = ControlLadderTier.CONTROL_BRIDGE_V2,
@@ -187,12 +371,11 @@ class OverlayStateTest {
 
     @Test
     fun phoneUseHud_boundedLeaseStopsAcceptingOpsAtLimit() {
-        var state = PhoneUseHudState.runningVirtualDisplay(maxOps = 1, initialSnapId = 1)
+        var state = runningVirtualDisplayFixture(maxOps = 1, initialSnapId = 1)
         state = PhoneUseHudReducer.startStep(state, ControlLadderTier.APP_FUNCTIONS, "Open alarm")
         state = PhoneUseHudReducer.verifyStepReadback(state, stepId = 1, observedReadbackSnapId = 2)
         assertEquals(1, state.usedOps)
 
-        // Lease exhausted: next step must be refused
         val exhausted = PhoneUseHudReducer.startStep(state, ControlLadderTier.APP_FUNCTIONS, "Extra step")
         assertEquals(1, exhausted.steps.size)
     }
@@ -202,46 +385,182 @@ class OverlayStateTest {
         assertFalse(AntiSlopPolicy.SUGGESTION_CHIPS_ALLOWED)
         assertFalse(AntiSlopPolicy.COMPOSER_STATUS_CLUTTER_ALLOWED)
 
-        // Canned ack detector catches prohibited filler phrases
         assertTrue(AntiSlopPolicy.containsCannedAck("On it."))
         assertTrue(AntiSlopPolicy.containsCannedAck("One sec. Checking your Wi-Fi now."))
         assertTrue(AntiSlopPolicy.containsCannedAck("Working on it!"))
         assertFalse(AntiSlopPolicy.containsCannedAck("Wi-Fi disabled and verified."))
 
-        // Prefix sanitizer strips canned filler cleanly
         assertEquals(
             "Brightness set to 22%.",
             AntiSlopPolicy.stripCannedAckPrefix("On it. One sec \u2014 Brightness set to 22%."),
         )
 
-        // Default Ask Alpha turns & every routed interactive prompt produce zero canned acks
-        var assist = AssistSheetState.defaultState()
-        assist.turns.forEach { turn ->
-            assertFalse("Default turn contained canned ack: ${turn.answer}", AntiSlopPolicy.containsCannedAck(turn.answer))
-            assertTrue(turn.receipts.isNotEmpty())
-        }
-
-        val samplePrompts = listOf(
-            "Toggle Wi-Fi off",
-            "Draft a reply message to Maya",
-            "Show notification summary digest",
-            "Inspect active settings page",
-        )
-        for (prompt in samplePrompts) {
-            assist = AssistSheetReducer.submitPrompt(assist, prompt)
-            val latest = assist.turns.last()
-            assertFalse("Prompt '$prompt' produced canned ack: ${latest.answer}", AntiSlopPolicy.containsCannedAck(latest.answer))
-            assertTrue(latest.receipts.all { it.verified && it.readbackSnapId > 0 })
-            assertEquals("", assist.composerText)
-        }
+        val assist = AssistSheetState.defaultState()
+        assertTrue(assist.turns.isEmpty())
+        assertTrue(assist.contexts.isEmpty())
+        assertNull(assist.activeContext)
+        assertFalse(assist.brokerConnected)
+        assertFalse(assist.isSending)
     }
 
     @Test
-    fun notificationDigest_preservesPrivacyRedactionMarkerAndNeverExposesOtpToCloud() {
+    fun assistSheet_executesRealBrokerChatAndSurfacesHonestDisconnectedOrErrorState() = runBlocking {
+        val sentPrompts = mutableListOf<String>()
+        val sentAttachments = mutableListOf<List<String>>()
+        val liveTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
+                sentPrompts += prompt
+                sentAttachments += sharedAttachments
+                return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(
+                    AlphaOverlayBrokerProtocol.BrokerChatReply(
+                        text = "On it. Display brightness is now 22%.",
+                        receipts = listOf(
+                            AssistToolReceipt(
+                                id = "r-$nextSnapId",
+                                tier = ControlLadderTier.DIRECT_OS,
+                                toolLabel = "Direct OS - Display",
+                                detail = "Brightness set to 22%",
+                                readbackSnapId = nextSnapId,
+                                verified = true,
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+
+        val sharedPayload = AlphaOverlayBrokerProtocol.extractSharedPrompt(
+            action = "android.intent.action.SEND_MULTIPLE",
+            mimeType = "image/*",
+            subject = "Receipt photos",
+            text = "Summarize these",
+            streamUris = listOf("content://media/1/photo-a.jpg", "content://media/1/photo-b.jpg"),
+        )
+        assertNotNull(sharedPayload)
+        assertEquals(2, sharedPayload!!.attachments.size)
+        assertEquals("Shared 2 images", sharedPayload.context.pillLabel)
+
+        val prepared = AssistSheetReducer.applySharedPayload(
+            AssistSheetReducer.setBrokerConnected(AssistSheetState.defaultState(), true),
+            sharedPayload,
+        )
+        assertTrue(prepared.composerText.contains("Summarize these"))
+        assertEquals(2, prepared.sharedAttachments.size)
+
+        val settled = AssistSheetReducer.executeChatTurn(prepared, liveTransport)
+        assertEquals(1, settled.turns.size)
+        val turn = settled.turns.single()
+        assertFalse(turn.isPending)
+        assertFalse(turn.isError)
+        assertEquals("Display brightness is now 22%.", turn.answer)
+        assertFalse(AntiSlopPolicy.containsCannedAck(turn.answer))
+        assertEquals(1, turn.receipts.size)
+        assertEquals(1, sentPrompts.size)
+        assertEquals(listOf("content://media/1/photo-a.jpg", "content://media/1/photo-b.jpg"), sentAttachments.single())
+        assertTrue(settled.sharedAttachments.isEmpty())
+
+        val offlineTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ): AlphaOverlayBrokerProtocol.BrokerChatOutcome =
+                AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
+                    "Alpha Core is not connected. Open Alpha Phone to chat.",
+                )
+        }
+        val offlineResult = AssistSheetReducer.executeChatTurn(
+            AssistSheetState.defaultState(),
+            offlineTransport,
+            "Toggle Wi-Fi off",
+        )
+        val offlineTurn = offlineResult.turns.single()
+        assertTrue(offlineTurn.isError)
+        assertFalse(offlineTurn.isPending)
+        assertTrue(offlineTurn.receipts.isEmpty())
+        assertEquals("Alpha Core is not connected. Open Alpha Phone to chat.", offlineTurn.answer)
+        assertFalse(offlineResult.isSending)
+
+        val failingTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ): AlphaOverlayBrokerProtocol.BrokerChatOutcome =
+                AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(503, "Alpha Core returned HTTP 503.")
+        }
+        val failedResult = AssistSheetReducer.executeChatTurn(
+            AssistSheetState.defaultState(),
+            failingTransport,
+            "Check calendar",
+        )
+        val failedTurn = failedResult.turns.single()
+        assertTrue(failedTurn.isError)
+        assertTrue(failedTurn.receipts.isEmpty())
+        assertEquals("Alpha Core returned HTTP 503.", failedTurn.answer)
+    }
+
+    @Test
+    fun binderProtocol_chatFramingAndSharedIntentParsing() {
+        val ctx = ActiveAppContext(
+            appName = "Firefox",
+            packageName = "org.mozilla.firefox",
+            pillLabel = "Reading page - example.com",
+            availableAppFunctions = 0,
+            usesAppFunctions = false,
+        )
+        val chatFrame = AlphaOverlayBrokerProtocol.buildChatRequest(
+            callId = "call-chat-1",
+            prompt = "Summarize this page",
+            activeContext = ctx,
+            sharedAttachments = listOf("content://docs/report.pdf"),
+        )
+        assertEquals("POST", chatFrame.method)
+        assertEquals("/api/chat", chatFrame.path)
+        val body = JSONObject(chatFrame.bodyUtf8)
+        assertEquals("Summarize this page", body.getString("message"))
+        assertEquals("os-overlay", body.getString("source"))
+        assertEquals("org.mozilla.firefox", body.getString("contextPackage"))
+        assertEquals(1, body.getJSONArray("attachments").length())
+
+        val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(
+            """{"reply":"One sec - Ready.","toolTitle":"Direct OS - Audio","toolSummary":"Muted media","executionTier":"Direct OS","readbackSnapId":9}""",
+            nextSnapId = 3,
+        )
+        assertNotNull(parsed)
+        assertEquals("Ready.", parsed!!.text)
+        assertEquals(1, parsed.receipts.size)
+        assertEquals(9, parsed.receipts.single().readbackSnapId)
+        assertNull(AlphaOverlayBrokerProtocol.parseChatResponse("""{"reply":""}"""))
+
+        val singleShare = AlphaOverlayBrokerProtocol.extractSharedPrompt(
+            action = "android.intent.action.SEND",
+            mimeType = "text/plain",
+            subject = "Article",
+            text = "https://example.com/post",
+            streamUris = emptyList(),
+        )
+        assertNotNull(singleShare)
+        assertEquals("Article\nhttps://example.com/post", singleShare!!.draftPrompt)
+        assertEquals("Shared text", singleShare.context.pillLabel)
+    }
+
+    @Test
+    fun notificationDigest_preservesPrivacyRedactionMarkerAndScreensLiveFeedThroughPrivacyFilter() {
         val redacted = NotificationDigestEntry.redactedOtp(
             id = "otp-test",
             appName = "Messages",
-            senderTitle = "Bank Login Code",
+            senderTitle = "Verification alert",
             timestampLabel = "Now",
         )
         assertTrue(redacted.isPrivacyRedacted)
@@ -251,18 +570,287 @@ class OverlayStateTest {
         assertEquals(AntiSlopPolicy.REDACTED_OTP_BADGE, redacted.privacyState.badgeLabel)
         assertFalse(AntiSlopPolicy.containsPotentialOtpCode(redacted.summaryText))
 
-        // Default sample digest preserves at least one privacy-redacted 2FA entry and zero cloud leaks
-        val sampleDigest = NotificationDigestEntry.defaultSampleDigest()
-        val otpEntries = sampleDigest.filter { it.privacyState == NotificationPrivacyState.REDACTED_OTP_LOCAL_ONLY }
-        assertTrue(otpEntries.isNotEmpty())
-        sampleDigest.forEach { entry ->
-            assertFalse("Digest entry must stay local-only: ${entry.id}", entry.sentToCloud)
-            assertNotEquals("", entry.summaryText.trim())
-            if (entry.isPrivacyRedacted) {
-                assertEquals(AntiSlopPolicy.REDACTED_OTP_BADGE, entry.privacyState.badgeLabel)
-                assertFalse(AntiSlopPolicy.containsPotentialOtpCode(entry.summaryText))
+        val nowMs = 1_765_000_000_000L
+        val feedJson = """
+            {
+              "serviceStatus": "ready",
+              "nativeEpoch": "550e8400-e29b-41d4-a716-446655440000",
+              "throughSequence": 9,
+              "nextSequence": 9,
+              "complete": true,
+              "notifications": [
+                {
+                  "id": "n-otp-1",
+                  "title": "Code 482910",
+                  "body": "Your\u200bverification\u200bcode\u200bis\u200b482910. Do not share this code.",
+                  "category": "message",
+                  "priority": "high",
+                  "packageName": "com.example.sms",
+                  "appName": "Messages",
+                  "createdAt": ${nowMs - 30_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "n-cred-1",
+                  "title": "Vault unlock",
+                  "body": "Autofill ready",
+                  "category": "general",
+                  "priority": "normal",
+                  "packageName": "com.onepassword.android",
+                  "appName": "1Password",
+                  "createdAt": ${nowMs - 60_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "n-cred-appname",
+                  "title": "Action required",
+                  "body": "Tap to continue",
+                  "category": "general",
+                  "priority": "normal",
+                  "appName": "Pass\u200bword reset",
+                  "createdAt": ${nowMs - 90_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "n-fin-1",
+                  "title": "Card alert",
+                  "body": "Suspicious charge of ${'$'}149.00 on credit card ending in 4242",
+                  "category": "general",
+                  "priority": "high",
+                  "packageName": "com.chase.sig.android",
+                  "appName": "Chase",
+                  "createdAt": ${nowMs - 120_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "n-chat-1",
+                  "title": "Standup",
+                  "body": "Moving standup to 10:30 AM.",
+                  "category": "message",
+                  "priority": "normal",
+                  "groupKey": "team-standup",
+                  "appName": "Slack",
+                  "createdAt": ${nowMs - 300_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "n-chat-2",
+                  "title": "Standup",
+                  "body": "On it. Agenda doc is posted.",
+                  "category": "message",
+                  "priority": "normal",
+                  "groupKey": "team-standup",
+                  "appName": "Slack",
+                  "createdAt": ${nowMs - 240_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "n-read",
+                  "title": "Already read",
+                  "body": "Should be skipped",
+                  "category": "reminder",
+                  "priority": "normal",
+                  "createdAt": ${nowMs - 180_000L},
+                  "readAt": ${nowMs - 10_000L}
+                },
+                {
+                  "id": "n-expired",
+                  "title": "Expired alert",
+                  "body": "Should be skipped",
+                  "category": "reminder",
+                  "priority": "normal",
+                  "createdAt": ${nowMs - 600_000L},
+                  "expiresAt": ${nowMs - 1_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "n-opted-out",
+                  "title": "Muted app",
+                  "body": "Should be skipped",
+                  "category": "message",
+                  "priority": "normal",
+                  "packageName": "com.example.muted",
+                  "appName": "Muted",
+                  "createdAt": ${nowMs - 150_000L},
+                  "readAt": null
+                }
+              ]
             }
+        """.trimIndent()
+
+        val entries = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = feedJson,
+            nowMs = nowMs,
+            deviceLocked = false,
+            userUnlocked = true,
+            optedOutPackages = setOf("com.example.muted"),
+        )
+        assertNotNull(entries)
+        assertEquals(5, entries!!.size)
+
+        val otpEntry = entries.first { it.id == "n-otp-1" }
+        assertTrue(otpEntry.isPrivacyRedacted)
+        assertEquals(NotificationPrivacyState.REDACTED_OTP_LOCAL_ONLY, otpEntry.privacyState)
+        assertEquals(DigestBundle.SECURITY_REDACTED, otpEntry.bundle)
+        assertFalse(AntiSlopPolicy.containsPotentialOtpCode(otpEntry.threadTitle))
+        assertFalse(AntiSlopPolicy.containsPotentialOtpCode(otpEntry.summaryText))
+        assertFalse(otpEntry.sentToCloud)
+
+        val credPkgEntry = entries.first { it.id == "n-cred-1" }
+        assertEquals(NotificationPrivacyState.REDACTED_CREDENTIAL_LOCAL_ONLY, credPkgEntry.privacyState)
+        assertEquals(NotificationDigestEntry.REDACTED_CREDENTIAL_SUMMARY, credPkgEntry.summaryText)
+
+        val credAppNameEntry = entries.first { it.id == "n-cred-appname" }
+        assertEquals(NotificationPrivacyState.REDACTED_CREDENTIAL_LOCAL_ONLY, credAppNameEntry.privacyState)
+        assertEquals("Protected app", credAppNameEntry.appName)
+
+        val finEntry = entries.first { it.id == "n-fin-1" }
+        assertEquals(NotificationPrivacyState.REDACTED_FINANCIAL_LOCAL_ONLY, finEntry.privacyState)
+        assertEquals(NotificationDigestEntry.REDACTED_FINANCIAL_SUMMARY, finEntry.summaryText)
+        assertFalse(finEntry.summaryText.contains("4242"))
+
+        val groupedChat = entries.first { it.appName == "Slack" }
+        assertFalse(groupedChat.isPrivacyRedacted)
+        assertEquals(DigestBundle.CONVERSATIONS, groupedChat.bundle)
+        assertEquals(2, groupedChat.messageCount)
+        assertEquals("Agenda doc is posted.", groupedChat.summaryText)
+        assertEquals("4m", groupedChat.timestampLabel)
+        assertFalse(groupedChat.sentToCloud)
+
+        entries.forEach { entry ->
+            assertFalse(entry.sentToCloud)
+            assertNotEquals("", entry.summaryText.trim())
         }
+
+        val lockedJson = """
+            {
+              "serviceStatus": "ready",
+              "notifications": [
+                {
+                  "id": "n-priv-1",
+                  "title": "Private sender",
+                  "body": "Meet me at the front door",
+                  "category": "message",
+                  "visibility": ${NotificationPrivacyFilter.VISIBILITY_PRIVATE},
+                  "appName": "Messages",
+                  "createdAt": ${nowMs - 10_000L},
+                  "readAt": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val lockedEntries = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = lockedJson,
+            nowMs = nowMs,
+            deviceLocked = true,
+            userUnlocked = true,
+        )
+        assertNotNull(lockedEntries)
+        assertEquals(1, lockedEntries!!.size)
+        assertEquals(NotificationPrivacyState.REDACTED_LOCKSCREEN_PRIVATE, lockedEntries.single().privacyState)
+        assertFalse(lockedEntries.single().threadTitle.contains("Private sender"))
+        assertFalse(lockedEntries.single().summaryText.contains("front door"))
+
+        val omittedVisibilityJson = """
+            {
+              "serviceStatus": "ready",
+              "notifications": [
+                {
+                  "id": "n-default-vis",
+                  "title": "Team sync",
+                  "body": "Notes posted in channel",
+                  "category": "message",
+                  "appName": "Messages",
+                  "createdAt": ${nowMs - 10_000L},
+                  "readAt": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val omittedLocked = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = omittedVisibilityJson,
+            nowMs = nowMs,
+            deviceLocked = true,
+            userUnlocked = true,
+        )
+        assertNotNull(omittedLocked)
+        assertEquals(1, omittedLocked!!.size)
+        assertEquals(NotificationPrivacyState.REDACTED_LOCKSCREEN_PRIVATE, omittedLocked.single().privacyState)
+        assertFalse(omittedLocked.single().threadTitle.contains("Team sync"))
+        assertFalse(omittedLocked.single().summaryText.contains("channel"))
+
+        val omittedUnlocked = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = omittedVisibilityJson,
+            nowMs = nowMs,
+            deviceLocked = false,
+            userUnlocked = true,
+        )
+        assertNotNull(omittedUnlocked)
+        assertEquals(1, omittedUnlocked!!.size)
+        assertEquals(NotificationPrivacyState.ON_DEVICE_SUMMARY, omittedUnlocked.single().privacyState)
+        assertEquals("Team sync", omittedUnlocked.single().threadTitle)
+        assertEquals("Notes posted in channel", omittedUnlocked.single().summaryText)
+
+        val publicLockedJson = """
+            {
+              "serviceStatus": "ready",
+              "notifications": [
+                {
+                  "id": "n-public-vis",
+                  "title": "Weather",
+                  "body": "Clear skies tonight",
+                  "category": "general",
+                  "visibility": ${NotificationPrivacyFilter.VISIBILITY_PUBLIC},
+                  "appName": "Weather",
+                  "createdAt": ${nowMs - 10_000L},
+                  "readAt": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val publicLocked = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = publicLockedJson,
+            nowMs = nowMs,
+            deviceLocked = true,
+            userUnlocked = true,
+        )
+        assertNotNull(publicLocked)
+        assertEquals(1, publicLocked!!.size)
+        assertEquals(NotificationPrivacyState.ON_DEVICE_SUMMARY, publicLocked.single().privacyState)
+        assertEquals("Clear skies tonight", publicLocked.single().summaryText)
+
+        assertNull(
+            AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+                """{"serviceStatus":"starting","notifications":[]}""",
+                nowMs = nowMs,
+            ),
+        )
+        val emptyReady = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            """{"serviceStatus":"ready","notifications":[]}""",
+            nowMs = nowMs,
+        )
+        assertNotNull(emptyReady)
+        assertTrue(emptyReady!!.isEmpty())
+
+        val loadedHud = PhoneUseHudReducer.applyNotificationsFeedOutcome(
+            PhoneUseHudState.idleState(brokerConnected = true),
+            AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(entries),
+        )
+        assertTrue(loadedHud.digestLoaded)
+        assertNull(loadedHud.digestError)
+        assertEquals(5, loadedHud.digestEntries.size)
+
+        val failedHud = PhoneUseHudReducer.applyNotificationsFeedOutcome(
+            loadedHud,
+            AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(503, "Notification inbox is starting up."),
+        )
+        assertFalse(failedHud.digestLoaded)
+        assertEquals("Notification inbox is starting up.", failedHud.digestError)
+
+        val disconnectedHud = PhoneUseHudReducer.setBrokerConnected(loadedHud, false)
+        assertFalse(disconnectedHud.brokerConnected)
+        assertFalse(disconnectedHud.digestLoaded)
+        assertTrue(disconnectedHud.digestEntries.isEmpty())
     }
 
     @Test
@@ -281,7 +869,7 @@ class OverlayStateTest {
     }
 
     @Test
-    fun binderProtocol_controlStopInterruptAndStatePayloadFraming() {
+    fun binderProtocol_controlStateResumeStopAndNotificationsFeedFraming() {
         assertEquals("ai.alphacompute.ipc.ACTION_AGENT_BROKER", AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER)
         assertEquals("ai.alphacompute.ipc.IAlphaAgentBroker", AlphaOverlayBrokerProtocol.BROKER_DESCRIPTOR)
         assertEquals("ai.alphacompute.ipc.IAlphaRequestCallback", AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
@@ -298,20 +886,56 @@ class OverlayStateTest {
         val stopJson = JSONObject(stopFrame.bodyUtf8)
         assertEquals("kill_switch", stopJson.getString("reason"))
 
-        val interruptFrame = AlphaOverlayBrokerProtocol.buildControlInterruptRequest("call-int-1", "owner_stop")
-        assertEquals("POST", interruptFrame.method)
-        assertEquals("/api/alpha-control/interrupt", interruptFrame.path)
-        assertEquals("owner_stop", JSONObject(interruptFrame.bodyUtf8).getString("reason"))
+        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1")
+        assertEquals("POST", resumeFrame.method)
+        assertEquals("/api/alpha/control/lease", resumeFrame.path)
+        assertEquals("{\"resumeTakeover\":true}", resumeFrame.bodyUtf8)
 
-        val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsStatusRequest("call-notif-1")
+        val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsFeedRequest("call-notif-1")
         assertEquals("GET", notifFrame.method)
-        assertEquals("/api/alpha/notifications/status", notifFrame.path)
+        assertEquals(
+            "/api/notifications?nativeTransport=true&afterSequence=0&limit=32",
+            notifFrame.path,
+        )
+        assertNull(notifFrame.inlineBody)
 
-        // Parse live control state JSON & apply cleanly onto HUD state
+        val inactivePayload = """
+            {
+              "tier": "TierNone",
+              "killed": false,
+              "needsReconcile": false,
+              "takeover": "TakeoverNone",
+              "lastReadbackSnapId": 0,
+              "lease": {
+                "leaseId": 0,
+                "status": "LeaseInactive",
+                "packageName": "",
+                "usedOps": 0,
+                "maxOps": 0,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "pending": null,
+              "recentReceipts": []
+            }
+        """.trimIndent()
+        val inactiveSnapshot = AlphaOverlayBrokerProtocol.parseControlStateResponse(inactivePayload)
+        assertNotNull(inactiveSnapshot)
+        val idleHud = AlphaOverlayBrokerProtocol.applyControlSnapshot(
+            current = PhoneUseHudState.idleState(),
+            snapshot = inactiveSnapshot!!,
+        )
+        assertEquals(HudLifecycleState.IDLE, idleHud.lifecycle)
+        assertTrue(idleHud.brokerConnected)
+        assertEquals("", idleHud.targetAppName)
+        assertTrue(idleHud.steps.isEmpty())
+
         val controlPayload = """
             {
               "tier": "TierPrivileged",
+              "lastReadbackSnapId": 14,
               "lease": {
+                "leaseId": 7,
                 "status": "LeaseActive",
                 "packageName": "org.mozilla.firefox",
                 "usedOps": 3,
@@ -322,6 +946,22 @@ class OverlayStateTest {
               "takeover": {
                 "paused": true,
                 "reason": "TakeoverPayment"
+              },
+              "recentReceipts": [
+                {
+                  "opId": 1,
+                  "leaseId": 7,
+                  "snapshotId": 12,
+                  "postSnapshotId": 14,
+                  "outcome": "done",
+                  "result": {"summary": "Opened checkout summary"}
+                }
+              ],
+              "pending": {
+                "opId": 2,
+                "leaseId": 7,
+                "boundSnapId": 14,
+                "op": {"type": "ui_click"}
               }
             }
         """.trimIndent()
@@ -332,14 +972,18 @@ class OverlayStateTest {
         assertEquals(3, parsed.usedOps)
         assertEquals(6, parsed.maxOps)
         assertEquals(ControlLadderTier.CONTROL_BRIDGE_V2, parsed.tier)
-        // Takeover automatically surfaces to Foreground display 0
         assertTrue(parsed.takeoverPaused)
         assertEquals(TakeoverTrigger.PAYMENT, parsed.takeoverTrigger)
         assertEquals(ExecutionSurface.FOREGROUND, parsed.surface)
         assertEquals(0, parsed.displayId)
+        assertEquals(2, parsed.steps.size)
+        assertTrue(parsed.steps[0].isReadbackVerified)
+        assertEquals(StepReadbackStatus.PAUSED_FOR_TAKEOVER, parsed.steps[1].status)
 
         val updatedHud = AlphaOverlayBrokerProtocol.applyControlSnapshot(
-            current = PhoneUseHudState.runningVirtualDisplay(),
+            current = PhoneUseHudReducer.ownerTakeOver(
+                PhoneUseHudReducer.triggerTakeover(runningVirtualDisplayFixture(), TakeoverTrigger.SIGN_IN),
+            ),
             snapshot = parsed,
             resolvedAppLabel = "Firefox",
         )
@@ -347,16 +991,86 @@ class OverlayStateTest {
         assertEquals(TakeoverTrigger.PAYMENT, updatedHud.takeoverTrigger)
         assertEquals("Firefox", updatedHud.targetAppName)
         assertEquals(3, updatedHud.usedOps)
+        assertEquals(14, updatedHud.latestSnapId)
+        assertTrue(updatedHud.ownerInControl)
 
-        // Parse live notification intelligence status
-        val notifPayload = """
-            {"llmMode":"local","localReady":true,"freeRamMb":4800,"digestCount":4,"redactedCount":2}
+        val resumedPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": false,
+              "takeover": "TakeoverNone",
+              "lastReadbackSnapId": 15,
+              "lease": {
+                "leaseId": 7,
+                "status": "LeaseActive",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 3,
+                "maxOps": 6,
+                "mode": "ModeVirtualDisplay",
+                "displayId": 5
+              }
+            }
         """.trimIndent()
-        val notifStatus = AlphaOverlayBrokerProtocol.parseNotificationsStatusResponse(notifPayload)
-        assertNotNull(notifStatus)
-        assertTrue(notifStatus!!.localReady)
-        assertEquals(4, notifStatus.digestCount)
-        assertEquals(2, notifStatus.redactedCount)
+        val resumedSnapshot = AlphaOverlayBrokerProtocol.parseControlStateResponse(resumedPayload)
+        assertNotNull(resumedSnapshot)
+        val resumedHud = AlphaOverlayBrokerProtocol.applyControlSnapshot(
+            current = updatedHud,
+            snapshot = resumedSnapshot!!,
+            resolvedAppLabel = "Firefox",
+        )
+        assertEquals(HudLifecycleState.RUNNING, resumedHud.lifecycle)
+        assertFalse(resumedHud.ownerInControl)
+        assertFalse(resumedHud.takeoverCardExpanded)
+        assertEquals(ExecutionSurface.VIRTUAL_DISPLAY, resumedHud.surface)
+        assertEquals(5, resumedHud.displayId)
+
+        val stringTakeoverPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": true,
+              "lease": {
+                "status": "LeaseRevoked",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 2,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "takeover": "TakeoverAuth"
+            }
+        """.trimIndent()
+        val parsedStringTakeover = AlphaOverlayBrokerProtocol.parseControlStateResponse(stringTakeoverPayload)
+        assertNotNull(parsedStringTakeover)
+        assertTrue(parsedStringTakeover!!.takeoverPaused)
+        assertTrue(parsedStringTakeover.needsReconcile)
+        assertEquals(TakeoverTrigger.SIGN_IN, parsedStringTakeover.takeoverTrigger)
+        assertEquals(ExecutionSurface.FOREGROUND, parsedStringTakeover.surface)
+
+        val killedPayload = """
+            {
+              "tier": "TierPrivileged",
+              "killed": true,
+              "needsReconcile": false,
+              "takeover": "TakeoverNone",
+              "lease": {
+                "status": "LeaseRevoked",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 3,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              }
+            }
+        """.trimIndent()
+        val killedSnapshot = AlphaOverlayBrokerProtocol.parseControlStateResponse(killedPayload)
+        assertNotNull(killedSnapshot)
+        val stoppedHud = AlphaOverlayBrokerProtocol.applyControlSnapshot(
+            current = resumedHud,
+            snapshot = killedSnapshot!!,
+            resolvedAppLabel = "Firefox",
+        )
+        assertEquals(HudLifecycleState.STOPPED, stoppedHud.lifecycle)
+        assertFalse(stoppedHud.canStop)
     }
 
     @Test
@@ -373,7 +1087,7 @@ class OverlayStateTest {
                     AssistToolReceipt(
                         id = "r-10",
                         tier = ControlLadderTier.DIRECT_OS,
-                        toolLabel = "Direct OS · Bluetooth",
+                        toolLabel = "Direct OS - Bluetooth",
                         detail = "Bluetooth radio disabled",
                         readbackSnapId = 20,
                         verified = true,
@@ -388,7 +1102,7 @@ class OverlayStateTest {
                     AssistToolReceipt(
                         id = "r-11",
                         tier = ControlLadderTier.DIRECT_OS,
-                        toolLabel = "Direct OS · Notification Digest",
+                        toolLabel = "Direct OS - Notification Digest",
                         detail = "Grouped 3 threads locally",
                         readbackSnapId = 21,
                         verified = true,
@@ -403,7 +1117,7 @@ class OverlayStateTest {
                     AssistToolReceipt(
                         id = "r-12",
                         tier = ControlLadderTier.APP_FUNCTIONS,
-                        toolLabel = "AppFunction · Calendar",
+                        toolLabel = "AppFunction - Calendar",
                         detail = "Opened itinerary entry",
                         readbackSnapId = 22,
                         verified = true,
@@ -416,17 +1130,14 @@ class OverlayStateTest {
         store.saveTurns(turns)
         val reloaded = store.loadTurns()
         assertNotNull(reloaded)
-        // Bounded retention kept the 2 most recent turns
         assertEquals(2, reloaded!!.size)
         assertEquals(2, reloaded[0].id)
         assertEquals(3, reloaded[1].id)
-        // Canned ack prefixes stripped durably
         assertFalse(AntiSlopPolicy.containsCannedAck(reloaded[0].answer))
         assertEquals("3 threads grouped locally; 1 OTP redacted.", reloaded[0].answer)
         assertEquals(ControlLadderTier.APP_FUNCTIONS, reloaded[1].receipts.single().tier)
         assertEquals(22, reloaded[1].receipts.single().readbackSnapId)
 
-        // Hydrating into AssistSheetState advances nextSnapId strictly past persisted max
         val hydrated = AssistSheetReducer.withLoadedTurns(AssistSheetState.defaultState(), reloaded)
         assertEquals(2, hydrated.turns.size)
         assertEquals(23, hydrated.nextSnapId)
@@ -438,7 +1149,6 @@ class OverlayStateTest {
         assertEquals(VoiceCapturePhase.IDLE, idle.phase)
         assertFalse(idle.isActive)
 
-        // 1. SpeechRecognizer available + RECORD_AUDIO granted -> real system listening
         val listening = VoiceCaptureReducer.onMicToggle(
             state = idle,
             speechAvailable = true,
@@ -448,23 +1158,19 @@ class OverlayStateTest {
         assertTrue(listening.isActive)
         assertTrue(listening.usesSystemRecognizer)
 
-        // 2. Partial transcript streams cleanly into state
         val partial = VoiceCaptureReducer.onPartialTranscript(listening, "  dim display to ")
         assertEquals("dim display to", partial.partialTranscript)
 
-        // 3. End of speech -> processing
         val processing = VoiceCaptureReducer.onEndOfSpeech(partial)
         assertEquals(VoiceCapturePhase.PROCESSING, processing.phase)
         assertTrue(processing.isActive)
 
-        // 4. Final transcript settles to IDLE and strips any canned ack filler
         val completed = VoiceCaptureReducer.onFinalTranscript(processing, "On it. Dim display to 20%")
         assertEquals(VoiceCapturePhase.IDLE, completed.phase)
         assertFalse(completed.isActive)
         assertEquals("Dim display to 20%", completed.lastCompletedTranscript)
         assertFalse(AntiSlopPolicy.containsCannedAck(completed.lastCompletedTranscript))
 
-        // 5. Fallback when recognizer absent or permission ungranted: smooth orb without error clutter
         val fallback = VoiceCaptureReducer.onMicToggle(
             state = idle,
             speechAvailable = false,
@@ -474,7 +1180,6 @@ class OverlayStateTest {
         assertTrue(fallback.isActive)
         assertFalse(fallback.usesSystemRecognizer)
 
-        // 6. Stop or error settles quietly back to IDLE
         val settled = VoiceCaptureReducer.onStopOrError(fallback)
         assertEquals(VoiceCapturePhase.IDLE, settled.phase)
         assertFalse(settled.isActive)
@@ -488,7 +1193,7 @@ class OverlayStateTest {
             packageName = "org.mozilla.firefox",
         )
         assertNotNull(webContext)
-        assertEquals("Reading page · developer.android.com", webContext!!.pillLabel)
+        assertEquals("Reading page - developer.android.com", webContext!!.pillLabel)
 
         val appContext = AlphaOverlayBrokerProtocol.extractAssistContext(
             webUri = null,
@@ -497,21 +1202,22 @@ class OverlayStateTest {
             availableAppFunctions = 4,
         )
         assertNotNull(appContext)
-        assertEquals("AppFunctions · Settings (4)", appContext!!.pillLabel)
+        assertEquals("AppFunctions - Settings (4)", appContext!!.pillLabel)
         assertTrue(appContext.usesAppFunctions)
 
-        // Self-package is ignored so overlay never claims to read itself
-        assertNull(
-            AlphaOverlayBrokerProtocol.extractAssistContext(
-                webUri = null,
-                packageName = "ai.alphacompute.os.overlay",
-            ),
-        )
+        for (ignoredPkg in listOf("ai.alphacompute.os.overlay", "com.android.shell", "com.android.systemui", "android")) {
+            assertNull(
+                "Expected ignored package $ignoredPkg to return null context",
+                AlphaOverlayBrokerProtocol.extractAssistContext(
+                    webUri = null,
+                    packageName = ignoredPkg,
+                ),
+            )
+        }
 
         val base = AssistSheetState.defaultState()
         val withContext = AssistSheetReducer.withForegroundContext(base, webContext)
-        assertEquals(webContext.pillLabel, withContext.activeContext.pillLabel)
-        // Re-inserting identical context does not duplicate entries
+        assertEquals(webContext.pillLabel, withContext.activeContext!!.pillLabel)
         val deduplicated = AssistSheetReducer.withForegroundContext(withContext, webContext)
         assertEquals(withContext.contexts.size, deduplicated.contexts.size)
     }

@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -43,9 +45,81 @@ class MessagesLogicTest {
         }
     }
 
+    private fun fixtureThreads(): List<MessageThread> = listOf(
+        MessageThread(
+            id = "msg-maya",
+            senderName = "Maya Lin",
+            phoneNumber = "(415) 555-0142",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_708_840L,
+            timeLabel = "2:14 PM",
+            unreadCount = 2,
+            isPinned = true,
+            notificationDigestHint = "confirmed 4:30 PM sync",
+            messages = listOf(
+                MessageBubble("m-1", false, "4:30 works for me.", "2:14 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-sam",
+            senderName = "Sam Patel",
+            phoneNumber = "(415) 555-0188",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_707_100L,
+            timeLabel = "1:45 PM",
+            unreadCount = 1,
+            notificationDigestHint = "shared gate access",
+            messages = listOf(
+                MessageBubble("s-1", false, "Lobby door is unlocked until 6.", "1:45 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-elena",
+            senderName = "Elena Rostova",
+            phoneNumber = "(650) 555-0131",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_701_200L,
+            timeLabel = "12:06 PM",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("e-1", false, "Battery stayed under 1.2%/hr idle.", "12:06 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-david",
+            senderName = "David Chen",
+            phoneNumber = "(415) 555-0167",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_640_000L,
+            timeLabel = "Yesterday",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("d-1", false, "Are we still doing ramen on Saturday?", "Yesterday"),
+            ),
+        ),
+    )
+
+    @Test
+    fun startsEmptyWithoutFakeThreadsOnFreshDevice() {
+        val ungranted = MessagesStore()
+        ungranted.refreshFromSystemTelephony()
+        assertTrue(ungranted.uiState.value.threads.isEmpty())
+        assertEquals(MessagesDataSource.PERMISSION_REQUIRED, ungranted.uiState.value.dataSource)
+
+        val grantedEmpty = MessagesStore(
+            smsProvider = FakeSmsSystemProvider(
+                perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+                systemThreads = emptyList(),
+            ),
+        )
+        grantedEmpty.refreshFromSystemTelephony()
+        assertTrue(grantedEmpty.uiState.value.threads.isEmpty())
+        assertEquals(MessagesDataSource.SYSTEM_TELEPHONY, grantedEmpty.uiState.value.dataSource)
+    }
+
     @Test
     fun sortsPinnedThenNewestTimestampAndComputesTotalUnread() {
-        val threads = defaultMessageThreads().reversed()
+        val threads = fixtureThreads().reversed()
         val sorted = MessagesOrganizer.sortThreads(threads)
 
         assertEquals("msg-maya", sorted.first().id)
@@ -115,7 +189,7 @@ class MessagesLogicTest {
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
         )
-        val store = MessagesStore(smsProvider = provider)
+        val store = MessagesStore(smsProvider = provider, initialThreads = fixtureThreads())
         store.openThread("msg-maya")
 
         // Programmatic non-user-initiated send MUST be blocked and never hit SmsManager
@@ -136,7 +210,7 @@ class MessagesLogicTest {
 
     @Test
     fun openingThreadClearsUnreadAndSendingPromotesThreadToTopOfUnpinned() {
-        val store = MessagesStore()
+        val store = MessagesStore(initialThreads = fixtureThreads())
         store.openThread("msg-elena")
         assertEquals("msg-elena", store.uiState.value.activeThreadId)
 
@@ -175,7 +249,7 @@ class MessagesLogicTest {
             ),
         )
         val summary = MessagesOrganizer.buildGroupedNotificationSummary(
-            defaultMessageThreads() + unreadOtp,
+            fixtureThreads() + unreadOtp,
         )
         assertNotNull(summary)
         assertTrue(summary!!.startsWith("4 unread"))
@@ -185,12 +259,78 @@ class MessagesLogicTest {
 
     @Test
     fun searchFiltersBySenderAndBodyAndDigestDisappearsWhenAllRead() {
-        val store = MessagesStore()
+        val store = MessagesStore(initialThreads = fixtureThreads())
         val ramenMatches = MessagesOrganizer.filterThreads(store.uiState.value.threads, "ramen")
         assertEquals("msg-david", ramenMatches.single().id)
 
         store.openThread("msg-maya")
         store.openThread("msg-sam")
         assertNull(MessagesOrganizer.buildGroupedNotificationSummary(store.uiState.value.threads))
+    }
+
+    @Test
+    fun contextBuilderRedactsOtpThreadsAndAgentOpenNeverAutoSends() {
+        val otpThread = MessageThread(
+            id = "msg-otp",
+            senderName = "Bank Alert",
+            phoneNumber = "33221",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_999L,
+            timeLabel = "Now",
+            unreadCount = 1,
+            isVerificationOtp = true,
+            messages = listOf(
+                MessageBubble("otp-1", false, "Your 2FA verification code is 847291.", "Now"),
+            ),
+        )
+        val unsavedThread = MessageThread(
+            id = "msg-unsaved",
+            senderName = "+1 (415) 555-7788",
+            phoneNumber = "+14155557788",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_998L,
+            timeLabel = "Now",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("u-1", false, "See you outside", "Now"),
+            ),
+        )
+        val store = MessagesStore(initialThreads = fixtureThreads() + otpThread + unsavedThread)
+        store.openThread("msg-otp")
+        val otpSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val otpWire = otpSnapshot.toBoundedSnapshotJson()
+        assertEquals("messages", otpSnapshot.view)
+        assertEquals("/messages/thread/redacted", otpSnapshot.route)
+        assertTrue(otpSnapshot.sensitive)
+        assertNull(otpSnapshot.focusedEntityId)
+        assertEquals("Verification thread (redacted)", otpSnapshot.summary)
+        assertFalse(otpWire.contains("847291"))
+
+        store.openThread("msg-unsaved")
+        val unsavedSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val unsavedWire = unsavedSnapshot.toBoundedSnapshotJson()
+        assertEquals("Conversation", unsavedSnapshot.summary)
+        assertFalse(unsavedWire.contains("7788"))
+
+        store.openThread("msg-maya")
+        val clearSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val clearWire = clearSnapshot.toBoundedSnapshotJson()
+        assertFalse(clearSnapshot.sensitive)
+        assertEquals("msg-maya", clearSnapshot.focusedEntityId)
+        assertFalse(clearWire.contains(store.uiState.value.activeThread!!.latestBody))
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val composeOpen = VerifiedAgentOpen(
+            uri = "alpha://messages/compose?to=4155550199&name=Alex&body=On+my+way",
+            claimId = "m-1",
+            ticket = 1,
+            nonce = "nm-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(MessagesAgentOpenHandler.apply(store, composeOpen))
+        assertEquals("On my way", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.activeThread!!.messages.isEmpty())
+        assertEquals(true to null, replies.last())
     }
 }

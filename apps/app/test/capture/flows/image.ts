@@ -1,26 +1,11 @@
-import type { Locator, Page } from "playwright";
+import type { Page } from "playwright";
 import type { AreaFlows, Capture } from "../flow.ts";
-import { lines } from "./phone.ts";
+import { launch, lines } from "./phone.ts";
+import { reveal } from "./settings.ts";
 
 const telephony = 'spec/app/image/index.md, "Story: Keep the phone and messages on Alpha\'s phone"' as const;
 const handedOver = 'spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"' as const;
 const licences = 'spec/app/image/licences.md, "Story: Ship what Alpha is built from, with its licences"' as const;
-
-/** Wheel the page under the pointer until `target` is fully on screen, as a person scrolls to it. */
-async function reveal(page: Page, target: Locator) {
-  await target.waitFor();
-  await page.mouse.move(195, 500);
-  for (let turn = 0; turn < 16; turn += 1) {
-    const box = await target.boundingBox();
-    if (box !== null && box.y >= 60 && box.y + box.height <= 780) return;
-    await page.mouse.wheel(0, box === null || box.y > 400 ? 250 : -250);
-    await page.waitForTimeout(150);
-  }
-}
-
-/** The app named on Home opened from its tile, whose name may carry its badge after the app's own. */
-const launch = (page: Page, app: string) =>
-  page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: new RegExp(`^${app}\\b`) }).first().click();
 
 /** Settings → General → Phone, where the image's line and the apps that handle calls and texts are read. */
 async function phoneDetails(page: Page) {

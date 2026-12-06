@@ -127,7 +127,8 @@ const dayMs = 86_400_000;
 /**
  * The seeded mailbox and primary calendar a QA run's connected Google account holds: today's mail from Lena Ruiz
  * (one unread important contract message and one plain-text Friday tacos message) and Acme Billing (one formatted
- * HTML December invoice), older read mail from Sam Lee and a newsletter, plus default primary calendar events.
+ * HTML December invoice), read mail from Noah Park late yesterday, less than a day old but before midnight, older read
+ * mail from Sam Lee and a newsletter, plus default primary calendar events.
  */
 export function qaGmail(now = Date.now(), email = "gmail@alpha.test"): GmailSeed {
   const startOfDay = new Date(now);
@@ -138,6 +139,7 @@ export function qaGmail(now = Date.now(), email = "gmail@alpha.test"): GmailSeed
   const standupEnd = new Date(now + 2 * hourMs + 30 * minuteMs).toISOString();
   const reviewStart = new Date(now + dayMs).toISOString();
   const reviewEnd = new Date(now + dayMs + hourMs).toISOString();
+  const lateYesterday = Math.max(startOfDay.getTime() - 2 * hourMs, Math.floor((startOfDay.getTime() + now - dayMs) / 2));
   return {
     email,
     subject: "qa-google-owner",
@@ -174,6 +176,17 @@ export function qaGmail(now = Date.now(), email = "gmail@alpha.test"): GmailSeed
         bodyText: "Tacos are at 7 pm Friday at Casa Verde. Can you bring limes?",
         labels: ["INBOX"],
         receivedAt: today(30),
+      },
+      {
+        id: "qa-msg-dinner",
+        threadId: "qa-thread-dinner",
+        from: "Noah Park <noah@park.example>",
+        to: [email],
+        subject: "Thanks for dinner",
+        snippet: "Thanks for having us over tonight.",
+        bodyText: "Thanks for having us over tonight.",
+        labels: ["INBOX"],
+        receivedAt: lateYesterday,
       },
       {
         id: "qa-msg-sam",
