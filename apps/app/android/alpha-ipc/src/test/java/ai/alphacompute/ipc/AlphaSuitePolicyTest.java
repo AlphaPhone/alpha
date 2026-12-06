@@ -1010,6 +1010,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, offered.replace("files-preview-options", "files-preview-details")));
         assertNull(ThinNotesObservation.offer(files, details.replace("Close details", "Share")));
 
+        String trashItem = details.replace("files-preview-details", "files-trash-item").replace("Close details", "Cancel");
+        var binned = ThinNotesObservation.offer(files, trashItem);
+        assertNotNull(binned);
+        assertEquals("Trash item", binned.publicTitle());
+        assertEquals(handle, binned.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, trashItem.replace("Cancel", "Restore")));
+        assertNull(ThinNotesObservation.offer(files, trashItem.replace("Cancel", "Delete now")));
+        assertNull(ThinNotesObservation.offer(files, trashItem.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, trashItem.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(files, trashItem.replace("}]",
+            "},{\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]")));
+        assertNull(ThinNotesObservation.offer(notes, trashItem.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), trashItem));
+
         String filter = actions.replace("files-preview-options", "files-filter")
             .replace("\"button\",\"label\":\"Details\"", "\"field\",\"label\":\"Filter\"");
         var form = ThinNotesObservation.offer(files, filter);

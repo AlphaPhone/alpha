@@ -346,6 +346,12 @@ location, size for a file and time remaining, as the phone last read them.
 Back closes the erase confirmation first, then these details, then the
 Trash. A job or loss of the item closes its details.
 
+A card opened from the ordinary Trash list has the public title Trash
+item and offers its Cancel button to Ask Alpha in Launcher and standalone
+Files. Cancel confirms when that card closes and the same Trash listing
+returns without another storage operation. File details and the Restore
+and Delete now controls remain in the owner's view.
+
 ```quint
 pure def canOpenItemDetails(s: Trash, entry: Entry, by: Actor): bool =
   by == Owner and seen(s) and fresh(s) and entry.mark > 0 and s.entries.includes(entry) and not(s.erasing.showing)

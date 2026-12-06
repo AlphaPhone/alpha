@@ -1,10 +1,10 @@
 // spec/app/files/trash.md, "Story: See what is in the Trash"; spec/app/files/trash.md, "Story: Bring something back"; spec/app/files/trash.md, "Story: Erase for good"; spec/app/files/trash.md, "The owner restores everything listed that is still kept, together, from a list read since the last job"; spec/app/files/trash.md, "The owner marks listed entries, one by one or every one, and a mark lasts while its entry is listed and no job has started"; spec/app/files/trash.md, "The phone keeps an item thirty days from when it went in; its days left count down from thirty and never go below zero"
 import { Alert, AppHeader, Button, cn, dockClearance, EmptyState, FilesCard, filesCardCancel, filesCardConfirm, FilesRow, FilesSelectionBar, Spinner, Toast } from "@repo/ui";
-import { useState, useSyncExternalStore, type MouseEvent, type RefCallback } from "react";
-import { Effect, type ManagedRuntime } from "effect";
+import { useRef, useState, useSyncExternalStore, type MouseEvent, type RefCallback } from "react";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { AudioLines, Check, ChevronLeft, FileText, Folder, Image, RefreshCw, Trash2, Undo2, Video, X } from "lucide-react";
-import type { Machine } from "../../gen/app__files__trash.effect.vibe";
-import { daysLeft, ordinaryList, view } from "../../gen/app__files__trash.ts";
+import { Machine } from "../../gen/app__files__trash.effect.vibe";
+import { closeItemDetails, daysLeft, ordinaryList, view, type Trash as TrashState } from "../../gen/app__files__trash.ts";
 import { useMachine } from "../../gen/app__files__trash.react.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed, Time } from "../runtime/index.vibe";
@@ -12,6 +12,11 @@ import { TrashFacts } from "./trashFacts.vibe";
 import { sized } from "./entries.vibe";
 import { launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+
+const closeDetailsEvent = { type: "closeItemDetails" } as const;
+const itemLayer = "files-trash-item";
 
 export interface TrashProps {
   /** Provides the Trash machine, of files.vibe, and Alpha's time, at which `can` is asked. */
@@ -32,6 +37,9 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
   const facts = useSyncExternalStore(factsShelf.subscribe, factsShelf.snapshot, factsShelf.snapshot);
   const [choosing, setChoosing] = useState(false);
   const [asked, setAsked] = useState<"empty" | "chosen">("chosen");
+  const trashRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
   if (!state) return null;
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
@@ -44,15 +52,51 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
   const erase = detail === undefined ? undefined : { type: "askToErase", entry: detail } as const;
   const selecting = choosing || state.marked.length > 0;
   const offersBack = !selecting && onBack !== undefined && bindBack !== undefined && ordinaryList(state);
+  const offersCancel = detail !== undefined && !selecting && onBack !== undefined && bindBack !== undefined
+    && !state.erasing.showing && ordinaryList(closeItemDetails(state, "Owner"));
   const allMarked = state.entries.length > 0 && state.marked.length === state.entries.length;
-  const closeDetails = () => { if (owner({ type: "closeItemDetails" })) tell({ type: "closeItemDetails" }); };
+  const captureCancel = (button: HTMLButtonElement) => {
+    const dialog = detailsRef.current;
+    const trash = trashRef.current;
+    const list = listRef.current;
+    if (!offersCancel || !dialog?.contains(button) || !trash || !list || !trash.contains(list)) return undefined;
+    const rows = Array.from(list.children);
+    const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
+    const sameListing = (current: TrashState) => trashRef.current === trash && listRef.current === list && trash.contains(list)
+      && list.children.length === rows.length && rows.every((row, index) => list.children[index] === row)
+      && current.listing === state.listing && current.entries === state.entries && factsShelf.get() === facts;
+    const current = (before: TrashState) => detailsRef.current === dialog && dialog.contains(button) && before.details === state.details
+      && seeScreen(button.ownerDocument)?.root === dialog && ordinaryList(closeItemDetails(before, "Owner")) && sameListing(before);
+    if (!current(read())) return undefined;
+    const arrived = (anchor: Element) => {
+      const after = read();
+      return anchor === trash && !dialog.isConnected && ordinaryList(after) && sameListing(after);
+    };
+    return { trash, current, arrived };
+  };
+  const bindCancel = (button: HTMLButtonElement | null) => {
+    if (!button || !detail || !offersCancel) return;
+    return thinScreenDestination(button, () => captureCancel(button)?.arrived, detail);
+  };
+  const closeDetails = (button?: HTMLButtonElement) => {
+    if (!owner(closeDetailsEvent)) return;
+    const press = button && offersCancel ? captureCancel(button) : undefined;
+    if (button && offersCancel && press === undefined) {
+      reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    const answer = runtime.runPromiseExit(Machine.use((machine) => machine.send(closeDetailsEvent, From.owner, press?.current)));
+    if (button && press) reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit)
+      ? () => seeScreen(button.ownerDocument)?.root?.contains(press.trash) === true && press.arrived(press.trash)
+      : false));
+  };
   const stopChoosing = () => {
     setChoosing(false);
     if (owner({ type: "unmark" })) tell({ type: "unmark" });
   };
   const restoreMarked = { type: "restoreMarked", now: untimed } as const;
   return (
-    <section aria-label="Trash" data-alpha-thin-layer={offersBack ? "files-trash" : undefined}
+    <section ref={trashRef} aria-label="Trash" data-alpha-thin-layer={offersBack ? "files-trash" : undefined}
       data-alpha-files-trash-read={offersBack ? state.listing.ticket : undefined} className={cn("relative flex min-h-0 flex-1 flex-col", launcherTop)}>
       {selecting ? (
         <AppHeader title={`${state.marked.length} selected`} detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 [&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light in-data-[alpha-title-row]:[&>h1]:ms-0" leading={<Button variant="ghost" size="icon" aria-label="Cancel selection" onClick={stopChoosing}><X /></Button>}>
@@ -74,7 +118,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
       {shown === "Unreadable" && <Alert variant="destructive">Couldn't load Trash</Alert>}
       {shown === "Empty" && <EmptyState icon={<Trash2 className="size-11" />} title="Trash is empty" className="gap-3 px-4 pt-24 pb-4" />}
       {state.entries.length > 0 && (
-        <div role="group" aria-label="In the Trash">
+        <div ref={listRef} role="group" aria-label="In the Trash">
           {state.entries.map((entry) => {
             const open = { type: "openItemDetails", entry } as const;
             const mark = { type: "mark", entry } as const;
@@ -107,11 +151,15 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
           { label: "Delete forever", icon: <Trash2 />, onPress: owner({ type: "askToEraseMarked" }) ? () => { setAsked("chosen"); tell({ type: "askToEraseMarked" }); } : undefined },
         ]} />
       )}
-      <FilesCard open={detail !== undefined && !state.erasing.showing} onOpenChange={(open) => { if (!open) closeDetails(); }} title={detail?.name ?? ""} message={details?.location}>
+      <FilesCard open={detail !== undefined && !state.erasing.showing} onOpenChange={(open) => { if (!open) closeDetails(); }}
+        screen={offersCancel ? undefined : "withheld"} thinReadOnlyLayer={offersCancel ? itemLayer : undefined}
+        readOnlyScreen={offersCancel ? { label: "Trash item", ref: detailsRef } : undefined} title={detail?.name ?? ""} message={details?.location}>
         <div className="mt-2 flex flex-wrap gap-2.5">
-          {restore !== undefined && owner(restore) && <button type="button" className={filesCardConfirm} onClick={() => tell(restore)}>Restore</button>}
-          {erase !== undefined && owner(erase) && <button type="button" className={cn(filesCardConfirm, "bg-secondary text-foreground")} onClick={() => { setAsked("chosen"); tell(erase); }}>Delete now</button>}
-          <button type="button" className={filesCardCancel} onClick={closeDetails}>Cancel</button>
+          {restore !== undefined && owner(restore) && <button type="button" data-screen-withheld="" className={filesCardConfirm} onClick={() => tell(restore)}>Restore</button>}
+          {erase !== undefined && owner(erase) && <button type="button" data-screen-withheld="" className={cn(filesCardConfirm, "bg-secondary text-foreground")}
+            onClick={() => { setAsked("chosen"); tell(erase); }}>Delete now</button>}
+          <button ref={bindCancel} type="button" className={filesCardCancel} data-alpha-thin-control={offersCancel ? "files-trash" : undefined}
+            data-screen-press-receipt={offersCancel ? "" : undefined} onClick={(event) => closeDetails(event.currentTarget)}>Cancel</button>
         </div>
       </FilesCard>
       <FilesCard

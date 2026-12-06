@@ -683,6 +683,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-preview-details", "File details"],
     ["files-filter", "Filter files"],
     ["files-trash", "Trash"],
+    ["files-trash-item", "Trash item"],
     ["files-selection", "File selection"],
     ["files-selection-empty", "File selection"],
     ["files-selection-single", "File selection"],

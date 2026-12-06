@@ -278,6 +278,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Close details" },
       },
       {
+        text: "Press Cancel", view: "files", layer: "files-trash-item",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
         text: "Press Clear filter", view: "photos", layer: "photos-sections",
         controls: [{ role: "button", label: "Clear filter" }],
         operation: { type: "screen_press", label: "Clear filter" },
@@ -823,6 +828,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "File details is open in Files. I can see Close details." },
         { view: "files", layer: "files-selection-details", title: "Private file name", button: "Close details",
           reply: "In Files, I can see Close details." },
+        { view: "files", layer: "files-trash-item", title: "Trash item", button: "Cancel",
+          reply: "Trash item is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-trash-item", title: "Private discarded document", button: "Cancel",
+          reply: "In Files, I can see Cancel." },
         { view: "files", layer: "files-copy-to", title: "Copy to", button: "Cancel",
           reply: "Copy to is open in Files. I can see Cancel." },
         { view: "files", layer: "files-copy-to", title: "Private destination", button: "Cancel",

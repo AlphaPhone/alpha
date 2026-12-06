@@ -274,6 +274,7 @@ public final class ThinNotesObservation {
             boolean fileOptions = "files-options".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean fileTrash = "files-trash".equals(layer);
+            boolean fileTrashItem = "files-trash-item".equals(layer);
             boolean singleFileSelection = "files-selection-single".equals(layer);
             boolean fileSelection = singleFileSelection || "files-selection".equals(layer) || "files-selection-empty".equals(layer);
             int filesControlLimit = singleFileSelection ? 4 : fileSelection ? 2 : 1;
@@ -371,6 +372,7 @@ public final class ThinNotesObservation {
             if (fileOptions && (!files || !APP_ACTION.equals(profile.carrier()))) return null;
             if ((fileTrash || fileSelection || fileSelectedDetails || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
+            if (fileTrashItem && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
@@ -440,6 +442,7 @@ public final class ThinNotesObservation {
                 case "files-selection-details" -> "File details";
                 case "files-filter" -> "Filter files";
                 case "files-trash" -> "Trash";
+                case "files-trash-item" -> "Trash item";
                 case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
                 case "browser-address", "browser-loaded-address" -> "Edit address";
@@ -640,6 +643,7 @@ public final class ThinNotesObservation {
                         && (!ACTION.equals(profile.carrier()) || !"notes-list".equals(layer) || !"button".equals(role)
                             || id == null || disabled || consequence != null))
                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
+                    || (fileTrashItem && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
