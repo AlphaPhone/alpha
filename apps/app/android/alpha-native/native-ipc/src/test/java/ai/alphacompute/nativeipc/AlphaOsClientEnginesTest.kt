@@ -1103,4 +1103,64 @@ class AlphaOsClientEnginesTest {
             malformed.close()
         }
     }
+
+    @Test
+    fun notificationPolicyEngineScreensBigTextCopiesOptOutSetDefensivelyAndRejectsBlankPackages() {
+        val persistedSets = mutableListOf<Set<String>>()
+        val trackingPrefs = object : SettingsPreferenceStore {
+            private val backing = InMemorySettingsPreferenceStore()
+            override fun getString(key: String, defaultValue: String): String = backing.getString(key, defaultValue)
+            override fun putString(key: String, value: String) = backing.putString(key, value)
+            override fun getBoolean(key: String, defaultValue: Boolean): Boolean = backing.getBoolean(key, defaultValue)
+            override fun putBoolean(key: String, value: Boolean) = backing.putBoolean(key, value)
+            override fun getStringSet(key: String, defaultValue: Set<String>): Set<String> =
+                backing.getStringSet(key, defaultValue)
+            override fun putStringSet(key: String, values: Set<String>) {
+                persistedSets.add(values)
+                backing.putStringSet(key, values)
+            }
+        }
+
+        val engine = NotificationPolicyEngine(
+            deviceRamGb = 8.0,
+            prefs = trackingPrefs,
+            initialApps = listOf(
+                InstalledAppDescriptor("com.example.chat", "Chat", "Messaging"),
+                InstalledAppDescriptor("com.example.news", "News", "Updates"),
+            ),
+        )
+
+        engine.setAppSummarizeEnabled("   ", false)
+        assertTrue(persistedSets.isEmpty())
+
+        engine.setAppSummarizeEnabled(" com.example.chat ", false)
+        assertEquals(1, persistedSets.size)
+        val firstSnapshot = persistedSets[0]
+        assertTrue(firstSnapshot.contains("com.example.chat"))
+
+        engine.setAppSummarizeEnabled("com.example.news", false)
+        assertEquals(2, persistedSets.size)
+        assertEquals(setOf("com.example.chat"), firstSnapshot)
+        assertEquals(setOf("com.example.chat", "com.example.news"), persistedSets[1])
+
+        val updated = engine.updateInstalledApps(
+            listOf(
+                InstalledAppDescriptor("   ", "Blank", "Invalid"),
+                InstalledAppDescriptor(" com.example.chat ", "Chat", "Messaging"),
+            ),
+        )
+        assertEquals(1, updated.installedUserAppsCount)
+        assertEquals("com.example.chat", updated.appPolicies.single().packageName)
+        assertFalse(updated.appPolicies.single().summarizeEnabled)
+
+        val bigTextOtp = engine.evaluateNotification(
+            packageName = "ai.alphacompute.native.messages",
+            title = "Messages",
+            text = "New message",
+            bigText = "Your Apple ID code is: 482910",
+            category = "msg",
+        )
+        assertFalse(bigTextOtp.allowed)
+        assertEquals(NotificationPrivacyFilter.Sensitivity.OTP_CODE, bigTextOtp.sensitivity)
+    }
 }
