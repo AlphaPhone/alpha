@@ -1071,6 +1071,351 @@ public final class AlphaLocalLlmTest {
         assertTrue(manager.statusJson(true, "/tmp/local-llm.sock").getBoolean("constrainedRamDevice"));
     }
 
+    @Test public void catalogRpcUsesLiveMetricsAndMemoryAdmissionGuardsColdLoads() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-llm-mem-");
+        Path modelsDir = tempDir.resolve("models");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        java.util.concurrent.atomic.AtomicLong totalRam = new java.util.concurrent.atomic.AtomicLong(6_000L);
+        java.util.concurrent.atomic.AtomicLong freeDisk = new java.util.concurrent.atomic.AtomicLong(2_000L);
+        java.util.concurrent.atomic.AtomicLong availRam = new java.util.concurrent.atomic.AtomicLong(1_024L);
+        AtomicBoolean lowMem = new AtomicBoolean(false);
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            modelsDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return totalRam.get(); }
+                @Override public long freeDiskMb() { return freeDisk.get(); }
+                @Override public long availableRamMb() { return availRam.get(); }
+                @Override public boolean isLowMemory() { return lowMem.get(); }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        Path gemmaFile = manager.modelFile(gemma).toPath();
+        Files.createDirectories(gemmaFile.getParent());
+        createSparseFile(gemmaFile, gemma.sizeBytes());
+
+        AtomicInteger openContexts = new AtomicInteger(0);
+        AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private long nextHandle = 500L;
+            @Override public boolean isAvailable() { return true; }
+            @Override public boolean isEmbedAvailable() { return true; }
+            @Override public long openContext(String bundleDir) {
+                openContexts.incrementAndGet();
+                return ++nextHandle;
+            }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                return 601L;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {}
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"Warm ok<end_of_turn>\",\"done\":true,\"nout\":2}";
+            }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {}
+            @Override public float[] embed(long contextHandle, byte[] textUtf8, int pooling) {
+                return new float[] { 0.1f, 0.2f, 0.3f };
+            }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(
+            socketPath,
+            manager,
+            fakeEngine,
+            hostUnixSocketServerFactory(),
+            0L
+        );
+        host.start();
+        try (SocketChannel client = openHostUnixClient(socketPath)) {
+            BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+            BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+
+            out.write(new JSONObject().put("id", "cat-1").put("op", "catalog").toString());
+            out.write('\n');
+            out.flush();
+            JSONObject catLow = new JSONObject(in.readLine());
+            assertTrue(catLow.getBoolean("ok"));
+            assertEquals(6_000L, catLow.getLong("deviceRamMb"));
+            assertEquals(2_000L, catLow.getLong("freeDiskMb"));
+            assertEquals("constrained", catLow.getString("ramTier"));
+            JSONObject gemmaLowFit = findCatalogModel(catLow.getJSONArray("models"), gemma.id()).getJSONObject("fit");
+            JSONObject bgeLowFit = findCatalogModel(catLow.getJSONArray("models"), AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID).getJSONObject("fit");
+            assertFalse(gemmaLowFit.getBoolean("fitsDisk"));
+            assertFalse(gemmaLowFit.getBoolean("fits"));
+            assertTrue(bgeLowFit.getBoolean("fitsDisk"));
+            assertTrue(bgeLowFit.getBoolean("fits"));
+
+            totalRam.set(8_192L);
+            freeDisk.set(50_000L);
+            out.write(new JSONObject().put("id", "cat-2").put("op", "catalog").toString());
+            out.write('\n');
+            out.flush();
+            JSONObject catOk = new JSONObject(in.readLine());
+            assertTrue(catOk.getBoolean("ok"));
+            assertEquals(8_192L, catOk.getLong("deviceRamMb"));
+            assertEquals(50_000L, catOk.getLong("freeDiskMb"));
+            JSONObject gemmaOkFit = findCatalogModel(catOk.getJSONArray("models"), gemma.id()).getJSONObject("fit");
+            assertTrue(gemmaOkFit.getBoolean("fitsDisk"));
+            assertTrue(gemmaOkFit.getBoolean("fits"));
+
+            out.write(new JSONObject().put("id", "load-low").put("op", "load").put("modelId", gemma.id()).toString());
+            out.write('\n');
+            out.flush();
+            JSONObject loadLow = new JSONObject(in.readLine());
+            assertFalse(loadLow.getBoolean("ok"));
+            assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, loadLow.getString("code"));
+            assertEquals(0, openContexts.get());
+
+            out.write(new JSONObject()
+                .put("id", "gen-low")
+                .put("op", "generate")
+                .put("modelId", gemma.id())
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Hi")))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject genLow = new JSONObject(in.readLine());
+            assertFalse(genLow.getBoolean("ok"));
+            assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, genLow.getString("code"));
+            assertEquals(0, openContexts.get());
+
+            out.write(new JSONObject()
+                .put("id", "stream-low")
+                .put("op", "generate_stream")
+                .put("modelId", gemma.id())
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Hi")))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject streamLow = new JSONObject(in.readLine());
+            assertFalse(streamLow.getBoolean("ok"));
+            assertEquals("error", streamLow.getString("event"));
+            assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, streamLow.getString("code"));
+            assertEquals(0, openContexts.get());
+
+            availRam.set(4_096L);
+            lowMem.set(true);
+            out.write(new JSONObject().put("id", "load-flag").put("op", "load").put("modelId", gemma.id()).toString());
+            out.write('\n');
+            out.flush();
+            JSONObject loadFlag = new JSONObject(in.readLine());
+            assertFalse(loadFlag.getBoolean("ok"));
+            assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, loadFlag.getString("code"));
+            assertEquals(0, openContexts.get());
+
+            lowMem.set(false);
+            availRam.set(3_072L);
+            out.write(new JSONObject().put("id", "load-ok").put("op", "load").put("modelId", gemma.id()).toString());
+            out.write('\n');
+            out.flush();
+            JSONObject loadOk = new JSONObject(in.readLine());
+            assertTrue(loadOk.getBoolean("ok"));
+            assertTrue(loadOk.getBoolean("loaded"));
+            assertEquals(1, openContexts.get());
+
+            availRam.set(512L);
+            out.write(new JSONObject().put("id", "load-warm").put("op", "load").put("modelId", gemma.id()).toString());
+            out.write('\n');
+            out.flush();
+            JSONObject loadWarm = new JSONObject(in.readLine());
+            assertTrue(loadWarm.getBoolean("ok"));
+            assertEquals(1, openContexts.get());
+
+            out.write(new JSONObject()
+                .put("id", "gen-warm")
+                .put("op", "generate")
+                .put("modelId", gemma.id())
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Warm")))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject genWarm = new JSONObject(in.readLine());
+            assertTrue(genWarm.getBoolean("ok"));
+            assertEquals("Warm ok", genWarm.getString("text"));
+            assertEquals(1, openContexts.get());
+
+            availRam.set(128L);
+            out.write(new JSONObject()
+                .put("id", "emb-low")
+                .put("op", "embed")
+                .put("modelId", AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID)
+                .put("text", "Alpha")
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject embLow = new JSONObject(in.readLine());
+            assertFalse(embLow.getBoolean("ok"));
+            assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, embLow.getString("code"));
+
+            availRam.set(512L);
+            out.write(new JSONObject()
+                .put("id", "emb-ok")
+                .put("op", "embed")
+                .put("modelId", AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID)
+                .put("text", "Alpha")
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject embOk = new JSONObject(in.readLine());
+            assertTrue(embOk.getBoolean("ok"));
+            assertEquals(3, embOk.getInt("dimensions"));
+
+            host.unload();
+            availRam.set(-1L);
+            out.write(new JSONObject().put("id", "load-unknown").put("op", "load").put("modelId", gemma.id()).toString());
+            out.write('\n');
+            out.flush();
+            JSONObject loadUnknown = new JSONObject(in.readLine());
+            assertTrue(loadUnknown.getBoolean("ok"));
+        } finally {
+            host.stop();
+        }
+    }
+
+    @Test public void idleUnloadReleasesWeightsAfterInactivityWithoutInterruptingActiveTurn() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-llm-idle-");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8_192L; }
+                @Override public long freeDiskMb() { return 50_000L; }
+                @Override public long availableRamMb() { return 4_096L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        AtomicInteger openContexts = new AtomicInteger(0);
+        AtomicInteger closedContexts = new AtomicInteger(0);
+        AtomicInteger closedStreams = new AtomicInteger(0);
+        AtomicBoolean slowNextTurn = new AtomicBoolean(false);
+        CountDownLatch slowEntered = new CountDownLatch(1);
+        CountDownLatch releaseSlow = new CountDownLatch(1);
+
+        AlphaLocalInferenceHost.NativeLlmEngine engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private long nextHandle = 800L;
+            @Override public boolean isAvailable() { return true; }
+            @Override public boolean isEmbedAvailable() { return true; }
+            @Override public long openContext(String bundleDir) {
+                openContexts.incrementAndGet();
+                return ++nextHandle;
+            }
+            @Override public void closeContext(long contextHandle) {
+                closedContexts.incrementAndGet();
+            }
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                return 901L;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {}
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                if (slowNextTurn.compareAndSet(true, false)) {
+                    slowEntered.countDown();
+                    try {
+                        assertTrue(releaseSlow.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return "{\"text\":\"Active ok<end_of_turn>\",\"done\":true,\"nout\":2}";
+                }
+                return "{\"text\":\"Idle ok<end_of_turn>\",\"done\":true,\"nout\":2}";
+            }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {
+                closedStreams.incrementAndGet();
+            }
+            @Override public float[] embed(long contextHandle, byte[] textUtf8, int pooling) {
+                return new float[] { 0.5f, 0.5f };
+            }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(
+            socketPath,
+            manager,
+            engine,
+            hostUnixSocketServerFactory(),
+            120L
+        );
+        host.start();
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        try {
+            assertEquals(120L, host.idleUnloadMs());
+            String modelId = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
+            List<AlphaLocalChatTemplate.ChatMessage> msg = List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Ping"));
+
+            AlphaLocalChatTemplate.ParsedCompletion first = host.generate(modelId, msg, List.of(), 16, 0.0f, null);
+            assertEquals("Idle ok", first.text());
+            float[] vec = host.embed(AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID, "Remember", AlphaLocalInferenceHost.POOLING_CLS);
+            assertEquals(2, vec.length);
+            assertEquals(2, openContexts.get());
+            assertEquals(0, closedContexts.get());
+
+            awaitAtomicCountAtLeast(closedContexts, 2);
+            assertEquals(1, closedStreams.get());
+
+            try (SocketChannel client = openHostUnixClient(socketPath)) {
+                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+                BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+                out.write(new JSONObject().put("id", "st-idle").put("op", "status").toString());
+                out.write('\n');
+                out.flush();
+                JSONObject statusAfterIdle = new JSONObject(in.readLine());
+                assertTrue(statusAfterIdle.getBoolean("ok"));
+                assertTrue(statusAfterIdle.isNull("loadedModelId"));
+                assertTrue(statusAfterIdle.isNull("loadedEmbeddingModelId"));
+            }
+
+            slowNextTurn.set(true);
+            Future<AlphaLocalChatTemplate.ParsedCompletion> slowFuture = exec.submit(() ->
+                host.generate(modelId, msg, List.of(), 16, 0.0f, null)
+            );
+            assertTrue(slowEntered.await(5, TimeUnit.SECONDS));
+            assertEquals(3, openContexts.get());
+
+            Thread.sleep(300L);
+            assertEquals(2, closedContexts.get());
+            assertTrue(host.isGenerating());
+
+            releaseSlow.countDown();
+            AlphaLocalChatTemplate.ParsedCompletion activeResult = slowFuture.get(5, TimeUnit.SECONDS);
+            assertEquals("Active ok", activeResult.text());
+            assertFalse(host.isGenerating());
+
+            awaitAtomicCountAtLeast(closedContexts, 3);
+        } finally {
+            releaseSlow.countDown();
+            exec.shutdownNow();
+            host.stop();
+        }
+    }
+
+    private static JSONObject findCatalogModel(JSONArray models, String modelId) throws Exception {
+        for (int i = 0; i < models.length(); i++) {
+            JSONObject item = models.getJSONObject(i);
+            if (modelId.equals(item.getString("id"))) {
+                return item;
+            }
+        }
+        fail("Model missing from catalog: " + modelId);
+        return null;
+    }
+
+    private static void awaitAtomicCountAtLeast(AtomicInteger counter, int target) throws InterruptedException {
+        long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadlineNs) {
+            if (counter.get() >= target) {
+                return;
+            }
+            Thread.sleep(10L);
+        }
+        fail("Timed out waiting for counter to reach " + target + " (actual=" + counter.get() + ")");
+    }
+
     private static void awaitThreadWaiting(AtomicReference<Thread> ref) throws InterruptedException {
         long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadlineNs) {
