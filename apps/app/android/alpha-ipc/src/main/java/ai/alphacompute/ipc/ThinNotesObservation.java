@@ -113,6 +113,11 @@ public final class ThinNotesObservation {
             && "messages-search".equals(layer) && "button".equals(role) && "Clear search".equals(label);
     }
 
+    public static boolean retriesMessagesThreads(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
+    }
+
     private static boolean photosAlbumNameLayer(String layer) {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }
@@ -380,9 +385,9 @@ public final class ThinNotesObservation {
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
                         || "field".equals(role) && "To".equals(label))))
                     || (messagesList && (disabled || consequence != null || id == null || !"button".equals(role)
-                        || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label))))
+                        || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label) || "Retry".equals(label))))
                     || (messagesSearch && (disabled || consequence != null || id == null
-                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label))
+                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label) || "Retry".equals(label))
                             || "field".equals(role) && "Search conversations".equals(label))))
                     || ("Older conversations".equals(label) && !loadsOlderConversations(profile, layer, role, label))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))

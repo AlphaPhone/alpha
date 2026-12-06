@@ -2357,6 +2357,68 @@ describe("Browser hit-test", () => {
     }
   }, 30_000);
 
+  it('Retries thin Messages reads (spec/app/messages/index.md, "Story: See my conversations")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    const unavailable = () => Promise.reject(new Error("Synthetic conversation read unavailable"));
+    messages.telephony.beforeThreadPage = unavailable;
+    const unchangedMessages = JSON.stringify(messages.telephony.texts);
+    const { alpha, close } = await openOver(fakeWorld(messages), only("view:Messages", "notice"), {
+      world: messages, surface: { mode: "app", view: "Messages" },
+    });
+    try {
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      const retryId = () => thinOffer()?.controls.find(({ label }) => label === "Retry")?.id ?? "";
+      const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+      const failure = page.getByText("Couldn’t load conversations", { exact: true });
+      const readAgain = async () => {
+        await expect.element(retry).toBeEnabled();
+        await expect.poll(retryId).not.toBe("");
+        const handle = retryId();
+        const reading = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        messages.telephony.beforeThreadPage = () => { reading.resolve(); return finish.promise; };
+        try {
+          expect(thinBridge()?.perform(handle)).toBe("pending");
+          await reading.promise;
+          expect(thinBridge()?.status(handle)).toBe("pending");
+        } finally {
+          delete messages.telephony.beforeThreadPage;
+          finish.resolve();
+        }
+        await expect.poll(() => thinBridge()?.status(handle)).toBe("applied");
+        expect(thinBridge()?.perform(handle)).toBe("refused");
+        await expect.element(failure).not.toBeInTheDocument();
+      };
+      await expect.element(failure).toBeVisible();
+      await readAgain();
+      await expect.element(maya).toBeVisible();
+      await actThin("Search messages");
+      const query = page.getByRole("searchbox", { name: "Search conversations", exact: true });
+      messages.telephony.beforeThreadPage = unavailable;
+      await query.fill("prior private query");
+      await later(alpha, typingPause);
+      await expect.element(failure).toBeVisible();
+      const stale = retryId();
+      expect(stale).not.toBe("");
+      await query.fill("five");
+      await later(alpha, typingPause);
+      await expect.element(failure).toBeVisible();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const field = query.element();
+      const search = thinOffer();
+      expect(search?.layer).toBe("messages-search");
+      expect(JSON.stringify(search)).not.toMatch(/five|Maya|prior private query/u);
+      await readAgain();
+      expect(query.element()).toBe(field);
+      await expect.element(query).toHaveValue("five");
+      await expect.element(maya).toBeVisible();
+      expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([unchangedMessages, []]);
+    } finally {
+      delete messages.telephony.beforeThreadPage;
+      await close();
+    }
+  }, 30_000);
+
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
   // spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
   it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {

@@ -170,6 +170,28 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.clearsMessagesSearch(messages, search.layer(), "field", "Clear search"));
     }
 
+    @Test public void retriesOnlyTheSignedMessagesListOrSearchRead() {
+        var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
+        var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"%s","revision":8,"controls":[
+              {"role":"button","label":"Retry","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        for (String layer : List.of("messages-list", "messages-search")) {
+            String retry = offered.formatted(layer);
+            assertNotNull(ThinNotesObservation.offer(messages, retry));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, retry));
+            assertNull(ThinNotesObservation.offer(messages, retry.replace("\"button\"", "\"field\"")));
+            assertNull(ThinNotesObservation.offer(messages, retry.replace("\"label\":\"Retry\"", "\"label\":\"Retry\",\"value\":\"private query\"")));
+            assertTrue(ThinNotesObservation.retriesMessagesThreads(messages, layer, "button", "Retry"));
+            assertFalse(ThinNotesObservation.needsActionFocus(messages, layer, "button", "Retry"));
+            assertFalse(ThinNotesObservation.retriesMessagesThreads(wrongCarrier, layer, "button", "Retry"));
+        }
+        assertNull(ThinNotesObservation.offer(messages, offered.formatted("messages-new")));
+        assertFalse(ThinNotesObservation.retriesMessagesThreads(messages, "messages-new", "button", "Retry"));
+    }
+
     @Test public void admitsOnlyTheFixedTelegramChatSearchControls() {
         var policy = AlphaSuitePolicy.defaults();
         var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);

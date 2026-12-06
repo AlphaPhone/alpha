@@ -175,6 +175,11 @@ settled query. The same search box stays open and empty while the newest
 list for that cleared search comes back. Older reads still cannot replace
 it. The query and its results stay private to Messages.
 
+Ask Alpha can press the visible Retry button after a standalone conversation
+list or search read fails with SMS access held. Retry keeps the current
+search, and its outcome is confirmed when the next read is loaded in the
+same view. A changed search or departed view retires the earlier offer.
+
 ```quint
 pure def narrowed(s: Messages): bool = s.sought or s.chip != AllThreads
 

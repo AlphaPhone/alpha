@@ -22,7 +22,7 @@ type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
 type Destination = {
   readonly capture: DestinationReadback;
   readonly source?: string | object;
-  readonly settlement?: "local-draft";
+  readonly settlement?: "local-draft" | "thread-read";
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
@@ -355,7 +355,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       flushSync(() => pressElement(live.element));
       return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true)
         && (arrived?.(latest.anchor) ?? true),
-        action.kind === "navigation" && (action.witness !== null || action.destination?.settlement === "local-draft") ? 4_000 : undefined);
+        action.kind === "navigation" && (action.witness !== null || action.destination?.settlement !== undefined) ? 4_000 : undefined);
     },
     status,
     prepare(id) {

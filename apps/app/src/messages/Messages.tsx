@@ -124,6 +124,7 @@ const toField = "input[aria-label='To'][data-alpha-thin-control]";
 const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
 const ordinaryThreads = (state: MessagesState) => readyThreads(state) && state.chip === "AllThreads" && !state.sought;
 const readySearch = (state: MessagesState) => state.front && state.pane === "Threads" && state.searching && !smsNeeded(state) && state.list.status === "Loaded";
+const retryableThreads = (state: MessagesState) => threadsFailed(state) && (state.searching || (state.chip === "AllThreads" && !state.sought));
 const messagesListVisit = (state: MessagesState) => readyThreads(state) || (
   state.front && state.pane === "Threads" && !state.searching && smsNeeded(state) && state.list.status === "Failed")
   ? `${state.newDraft.visit}:${state.list.ticket}:${state.sms.grant}:${state.sms.asked}`
@@ -184,9 +185,11 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   const { state } = messages;
   if (!state) return null;
   const listAnchor = standalone && ordinaryThreads(state) ? messagesListVisit(state) : undefined;
+  const layerAtRoot = listAnchor !== undefined || (standalone && retryableThreads(state));
+  const threadLayer = state.searching ? messagesSearchLayer : messagesListLayer;
   return (
     <section ref={setView} data-alpha-messages data-sheet={dock.open ? "open" : "closed"} aria-label="Messages"
-      data-alpha-thin-layer={listAnchor === undefined ? undefined : messagesListLayer}
+      data-alpha-thin-layer={layerAtRoot ? threadLayer : undefined}
       data-alpha-thin-ready={listAnchor === undefined ? undefined : loadedThreads} data-alpha-messages-list-visit={listAnchor}
       onPointerDownCapture={touch} onKeyDownCapture={touch} onFocusCapture={touch}
       onClickCapture={touch} onInputCapture={touch} onWheelCapture={touch}
@@ -271,10 +274,12 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const all = { type: "pickChip", chip: "AllThreads" } as const;
   const newMessage = { type: "newMessage" } as const;
   const olderThreads = { type: "olderThreads" } as const;
+  const retryThreads = { type: "retryThreads" } as const;
   const handoffOpening = handoff?.phase === "Opening";
   const handoffFailed = handoff?.phase === "OpenFailed";
   const listVisit = standalone ? messagesListVisit(state) : undefined;
   const listAtRoot = standalone && ordinaryThreads(state);
+  const failedAtRoot = standalone && retryableThreads(state);
   const thinNew = listVisit !== undefined && handoff === undefined && draftOpening !== "Opening";
   const thinOlder = listAtRoot && can(olderThreads) && threads.length > 0 && handoff === undefined && draftOpening === undefined;
   const bindNew: RefCallback<HTMLButtonElement> = (button) => {
@@ -341,6 +346,30 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       };
     }, searchRevision);
   };
+  const bindRetry: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !failedAtRoot) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const header = root?.querySelector("[data-alpha-messages-search-header],[data-alpha-messages-header]");
+      const input = header?.querySelector<HTMLInputElement>("input[type=search]") ?? null;
+      const viewport = button.closest("[data-alpha-messages-threads]");
+      const before = currentMessages(runtime);
+      const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+      const soughtText = readInbox().sought;
+      if (!root || !header || !viewport || !retryableThreads(before) || before.searching !== searching || before.list.ticket !== state.list.ticket
+        || searchGenRef.current !== searchGeneration || (searching && input?.value !== soughtText)) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        const shown = readInbox();
+        return (anchor === root || anchor === header) && root.contains(header) && root.contains(viewport)
+          && (input === null || (header.contains(input) && input.value === soughtText)) && shown.sought === soughtText
+          && (searching ? readySearch(after) : ordinaryThreads(after)) && after.sought === before.sought && after.chip === before.chip
+          && after.list.ticket === before.list.ticket + 1 && after.sms.grant === before.sms.grant && searchGenRef.current === searchGeneration
+          && viewport.getAttribute("data-alpha-messages-list-read") === String(after.list.ticket)
+          && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
+      };
+    }, searchRevision, "thread-read");
+  };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
     if (handoff?.phase === "OpenFailed") {
@@ -355,7 +384,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
     <>
       {searching ? (
         <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header
-          data-alpha-thin-layer={thinSearch ? messagesSearchLayer : undefined}
+          data-alpha-thin-layer={thinSearch && !failedAtRoot ? messagesSearchLayer : undefined}
           data-alpha-thin-ready={standalone && readySearch(state) && !state.sought && query === "" ? clearedSearch : undefined}>
           {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-thin-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
@@ -367,7 +396,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
         </header>
       ) : (
         <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header=""
-          data-alpha-thin-layer={!listAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
+          data-alpha-thin-layer={!listAtRoot && !failedAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
           data-alpha-messages-list-visit={listAtRoot ? undefined : listVisit}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
           {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control={messagesSearchLayer} onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
@@ -389,9 +418,12 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
             {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
             {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
           </div>
-          <div data-alpha-messages-threads className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
+          <div data-alpha-messages-threads data-alpha-messages-list-read={state.list.status === "Loaded" ? state.list.ticket : undefined}
+            className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
             {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
-            {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can({ type: "retryThreads" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "retryThreads" })}>Retry</Button>}>Couldn’t load conversations</Banner>}
+            {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can(retryThreads) && <Button size="sm" variant="outline"
+              ref={failedAtRoot ? bindRetry : undefined} data-alpha-thin-control={failedAtRoot ? searching ? messagesSearchLayer : messagesListLayer : undefined}
+              onClick={() => void send(retryThreads)}>Retry</Button>}>Couldn’t load conversations</Banner>}
             {(noThreads(state) || noMatches(state)) && <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />}
             {state.threads > 0 && (
               <ul aria-label="Conversations" data-screen-withheld={standalone ? "" : undefined}>
