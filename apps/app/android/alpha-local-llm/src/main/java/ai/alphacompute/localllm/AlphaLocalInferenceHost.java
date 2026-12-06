@@ -22,10 +22,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -146,14 +151,25 @@ public final class AlphaLocalInferenceHost {
     private static final Object SINGLETON_LOCK = new Object();
     private static AlphaLocalInferenceHost sharedInstance;
 
+    private static final class TextTurn {
+        final boolean cancellable;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+
+        TextTurn(boolean cancellable) {
+            this.cancellable = cancellable;
+        }
+    }
+
     private final Path socketPath;
     private final AlphaLocalModelManager modelManager;
     private final NativeLlmEngine engine;
     private final SocketServerFactory socketFactory;
-    private final Object textLock = new Object();
-    private final Object embeddingLock = new Object();
+    private final ReentrantLock queueLock = new ReentrantLock();
+    private final Condition textTurnChanged = queueLock.newCondition();
+    private final Deque<TextTurn> textQueue = new ArrayDeque<>();
+    private final ReentrantLock embeddingLock = new ReentrantLock();
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+    private final AtomicInteger activeGenerations = new AtomicInteger(0);
     private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
         Thread thread = new Thread(task, "AlphaLocalLlmConn");
         thread.setDaemon(true);
@@ -161,9 +177,9 @@ public final class AlphaLocalInferenceHost {
     });
 
     private volatile SocketServer serverSocket;
-    private long textContextHandle;
-    private String loadedBundleDir;
-    private String loadedModelId;
+    private volatile long textContextHandle;
+    private volatile String loadedBundleDir;
+    private volatile String loadedModelId;
     private long activeStreamHandle;
     private String activeStreamBundleDir;
     private String activeStreamDrafterPath;
@@ -171,9 +187,9 @@ public final class AlphaLocalInferenceHost {
     private float activeStreamTemperature;
     private volatile boolean activeStreamMtp;
     private volatile GenerationMetrics lastGenerationMetrics;
-    private long embeddingContextHandle;
-    private String loadedEmbeddingBundleDir;
-    private String loadedEmbeddingModelId;
+    private volatile long embeddingContextHandle;
+    private volatile String loadedEmbeddingBundleDir;
+    private volatile String loadedEmbeddingModelId;
 
     /** Returns the process-wide shared inference host bound to {@code files/ipc/local-llm.sock}. */
     public static AlphaLocalInferenceHost shared(Context context) {
@@ -257,19 +273,41 @@ public final class AlphaLocalInferenceHost {
         unload();
     }
 
-    /** Signals cancellation to any in-flight generation loop. */
+    /** Reports whether a local text generation turn is currently active. */
+    public boolean isGenerating() {
+        return activeGenerations.get() > 0;
+    }
+
+    /** Signals cancellation to any in-flight or queued generation turn. */
     public void cancel() {
-        cancelRequested.set(true);
+        queueLock.lock();
+        try {
+            for (TextTurn turn : textQueue) {
+                if (turn.cancellable) {
+                    turn.cancelled.set(true);
+                }
+            }
+            textTurnChanged.signalAll();
+        } finally {
+            queueLock.unlock();
+        }
     }
 
     /** Cancels in-flight generation and releases both native text and embedding model contexts. */
     public void unload() {
-        cancelRequested.set(true);
-        synchronized (textLock) {
+        cancel();
+        TextTurn unloadTurn = new TextTurn(false);
+        acquireTextTurn(unloadTurn);
+        try {
             closeContextLocked();
+        } finally {
+            releaseTextTurn(unloadTurn);
         }
-        synchronized (embeddingLock) {
+        embeddingLock.lock();
+        try {
             closeEmbeddingContextLocked();
+        } finally {
+            embeddingLock.unlock();
         }
     }
 
@@ -301,20 +339,23 @@ public final class AlphaLocalInferenceHost {
         if (mmprojPath.isEmpty()) {
             throw new IOException("Vision mmproj projector is not installed for " + modelId);
         }
-        synchronized (textLock) {
+        TextTurn visionTurn = new TextTurn(false);
+        acquireTextTurn(visionTurn);
+        try {
             if (!engine.isVisionAvailable()) {
                 throw new IOException("Native libelizainference vision support is unavailable");
             }
             if (textContextHandle == 0L || (entry != null && !entry.id().equals(loadedModelId))) {
                 File bundleDir = modelManager.modelBundleDir(modelId);
+                String bundlePath = bundleDir.getAbsolutePath();
                 closeContextLocked();
-                long opened = engine.openContext(bundleDir.getAbsolutePath());
+                long opened = engine.openContext(bundlePath);
                 if (opened == 0L) {
                     throw new IOException("Could not open local model context for " + modelId);
                 }
-                textContextHandle = opened;
-                loadedBundleDir = bundleDir.getAbsolutePath();
+                loadedBundleDir = bundlePath;
                 loadedModelId = modelId;
+                textContextHandle = opened;
             }
             String result = engine.describeImage(
                 textContextHandle,
@@ -326,6 +367,8 @@ public final class AlphaLocalInferenceHost {
                 throw new IOException("Native describeImage returned null");
             }
             return result;
+        } finally {
+            releaseTextTurn(visionTurn);
         }
     }
 
@@ -338,7 +381,8 @@ public final class AlphaLocalInferenceHost {
             ? AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID
             : requestedModelId.trim();
         int resolvedPooling = pooling > 0 ? pooling : POOLING_CLS;
-        synchronized (embeddingLock) {
+        embeddingLock.lock();
+        try {
             if (!engine.isEmbedAvailable()) {
                 throw new IOException("Native libelizainference embedding support is unavailable");
             }
@@ -350,15 +394,17 @@ public final class AlphaLocalInferenceHost {
                 if (opened == 0L) {
                     throw new IOException("Could not open local embedding context for " + modelId);
                 }
-                embeddingContextHandle = opened;
                 loadedEmbeddingBundleDir = bundlePath;
                 loadedEmbeddingModelId = modelId;
+                embeddingContextHandle = opened;
             }
             float[] vector = engine.embed(embeddingContextHandle, text.getBytes(StandardCharsets.UTF_8), resolvedPooling);
             if (vector == null || vector.length == 0) {
                 throw new IOException("Native embed returned empty vector");
             }
             return vector;
+        } finally {
+            embeddingLock.unlock();
         }
     }
 
@@ -378,8 +424,14 @@ public final class AlphaLocalInferenceHost {
             modelManager.fetchSelectedWhenLocal();
             return errorJson("MODEL_NOT_INSTALLED", "Model not on the device yet: " + entry.id());
         }
-        synchronized (textLock) {
-            String bundlePath = bundleDir.getAbsolutePath();
+        String bundlePath = bundleDir.getAbsolutePath();
+        long currentHandle = textContextHandle;
+        if (currentHandle != 0L && bundlePath.equals(loadedBundleDir) && textContextHandle == currentHandle) {
+            return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
+        }
+        TextTurn loadTurn = new TextTurn(false);
+        acquireTextTurn(loadTurn);
+        try {
             if (textContextHandle != 0L && bundlePath.equals(loadedBundleDir)) {
                 return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
             }
@@ -391,10 +443,12 @@ public final class AlphaLocalInferenceHost {
             if (ctx == 0L) {
                 return errorJson("LOAD_FAILED", "Native context creation failed for " + entry.id());
             }
-            textContextHandle = ctx;
             loadedBundleDir = bundlePath;
             loadedModelId = entry.id();
+            textContextHandle = ctx;
             return new JSONObject().put("ok", true).put("modelId", entry.id()).put("loaded", true);
+        } finally {
+            releaseTextTurn(loadTurn);
         }
     }
 
@@ -416,8 +470,15 @@ public final class AlphaLocalInferenceHost {
         List<String> stops = AlphaLocalChatTemplate.stopSequences(family);
         int tokenCap = maxTokens > 0 ? Math.min(maxTokens, MAX_EXPLICIT_TOKENS) : DEFAULT_MAX_TOKENS;
 
-        cancelRequested.set(false);
-        synchronized (textLock) {
+        TextTurn turn = new TextTurn(true);
+        if (!acquireTextTurn(turn)) {
+            return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
+        }
+        activeGenerations.incrementAndGet();
+        try {
+            if (turn.cancelled.get()) {
+                return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
+            }
             if (!engine.isAvailable()) {
                 throw new IOException("Native libelizainference text stream is unavailable");
             }
@@ -433,9 +494,9 @@ public final class AlphaLocalInferenceHost {
                     modelManager.fetchSelectedWhenLocal();
                     throw new IOException("Could not open local model context for " + modelId);
                 }
-                textContextHandle = opened;
                 loadedBundleDir = bundlePath;
                 loadedModelId = modelId;
+                textContextHandle = opened;
                 coldLoad = true;
             }
             byte[] promptUtf8 = prompt.getBytes(StandardCharsets.UTF_8);
@@ -461,7 +522,7 @@ public final class AlphaLocalInferenceHost {
                 int emittedOffset = 0;
                 int produced = 0;
                 int maxStopLen = maxLength(stops);
-                while (produced < tokenCap && !cancelRequested.get() && !Thread.currentThread().isInterrupted()) {
+                while (produced < tokenCap && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
                     int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), tokenCap - produced);
                     String stepJson = engine.nextStep(stream, stepCap);
                     if (stepJson == null || stepJson.isEmpty()) break;
@@ -490,7 +551,7 @@ public final class AlphaLocalInferenceHost {
                     }
                     if (done || nout <= 0) break;
                 }
-                if (deltaConsumer != null && accumulated.length() > emittedOffset && !cancelRequested.get() && !Thread.currentThread().isInterrupted()) {
+                if (deltaConsumer != null && accumulated.length() > emittedOffset && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
                     deltaConsumer.onDelta(accumulated.substring(emittedOffset));
                 }
                 long generateEndNs = System.nanoTime();
@@ -515,6 +576,58 @@ public final class AlphaLocalInferenceHost {
                 closeStreamLocked();
                 throw failed;
             }
+        } finally {
+            activeGenerations.decrementAndGet();
+            releaseTextTurn(turn);
+        }
+    }
+
+    private boolean acquireTextTurn(TextTurn turn) {
+        queueLock.lock();
+        try {
+            textQueue.addLast(turn);
+            while (textQueue.peekFirst() != turn) {
+                if (turn.cancellable && (turn.cancelled.get() || Thread.currentThread().isInterrupted())) {
+                    textQueue.remove(turn);
+                    textTurnChanged.signalAll();
+                    return false;
+                }
+                if (turn.cancellable) {
+                    try {
+                        textTurnChanged.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        turn.cancelled.set(true);
+                        textQueue.remove(turn);
+                        textTurnChanged.signalAll();
+                        return false;
+                    }
+                } else {
+                    textTurnChanged.awaitUninterruptibly();
+                }
+            }
+            if (turn.cancellable && turn.cancelled.get()) {
+                textQueue.removeFirst();
+                textTurnChanged.signalAll();
+                return false;
+            }
+            return true;
+        } finally {
+            queueLock.unlock();
+        }
+    }
+
+    private void releaseTextTurn(TextTurn turn) {
+        queueLock.lock();
+        try {
+            if (textQueue.peekFirst() == turn) {
+                textQueue.removeFirst();
+            } else {
+                textQueue.remove(turn);
+            }
+            textTurnChanged.signalAll();
+        } finally {
+            queueLock.unlock();
         }
     }
 
@@ -597,15 +710,20 @@ public final class AlphaLocalInferenceHost {
             id = req.optString("id", "");
             String op = req.optString("op", "");
             switch (op) {
-                case "status" -> writeLine(writer, modelManager.statusJson(engine.isAvailable(), socketPath.toString())
-                    .put("id", id)
-                    .put("ok", true)
-                    .put("llmMode", modelManager.mode())
-                    .put("visionAvailable", engine.isVisionAvailable())
-                    .put("embedAvailable", engine.isEmbedAvailable())
-                    .put("mtpActive", activeStreamMtp)
-                    .put("loadedModelId", loadedModelId == null ? JSONObject.NULL : loadedModelId)
-                    .put("loadedEmbeddingModelId", loadedEmbeddingModelId == null ? JSONObject.NULL : loadedEmbeddingModelId));
+                case "status" -> {
+                    String currentLoadedModelId = loadedModelId;
+                    String currentLoadedEmbeddingModelId = loadedEmbeddingModelId;
+                    writeLine(writer, modelManager.statusJson(engine.isAvailable(), socketPath.toString())
+                        .put("id", id)
+                        .put("ok", true)
+                        .put("llmMode", modelManager.mode())
+                        .put("visionAvailable", engine.isVisionAvailable())
+                        .put("embedAvailable", engine.isEmbedAvailable())
+                        .put("mtpActive", activeStreamMtp)
+                        .put("generating", isGenerating())
+                        .put("loadedModelId", currentLoadedModelId == null ? JSONObject.NULL : currentLoadedModelId)
+                        .put("loadedEmbeddingModelId", currentLoadedEmbeddingModelId == null ? JSONObject.NULL : currentLoadedEmbeddingModelId));
+                }
                 case "catalog" -> writeLine(writer, AlphaLocalLlmCatalog.catalogJson(8192L, 0L)
                     .put("id", id)
                     .put("ok", true));
@@ -737,21 +855,23 @@ public final class AlphaLocalInferenceHost {
 
     private void closeContextLocked() {
         closeStreamLocked();
-        if (textContextHandle != 0L) {
-            engine.closeContext(textContextHandle);
-            textContextHandle = 0L;
-        }
+        long handle = textContextHandle;
+        textContextHandle = 0L;
         loadedBundleDir = null;
         loadedModelId = null;
+        if (handle != 0L) {
+            engine.closeContext(handle);
+        }
     }
 
     private void closeEmbeddingContextLocked() {
-        if (embeddingContextHandle != 0L) {
-            engine.closeContext(embeddingContextHandle);
-            embeddingContextHandle = 0L;
-        }
+        long handle = embeddingContextHandle;
+        embeddingContextHandle = 0L;
         loadedEmbeddingBundleDir = null;
         loadedEmbeddingModelId = null;
+        if (handle != 0L) {
+            engine.closeContext(handle);
+        }
     }
 
     private String resolveDrafterPath(AlphaLocalLlmCatalog.ModelEntry entry) {
