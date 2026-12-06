@@ -8,6 +8,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mapState = vi.hoisted(() => ({
   markers: [] as { element: HTMLElement; removed: boolean }[],
   fitBounds: [] as unknown[],
+  maps: [] as { style: unknown; center?: unknown; zoom?: unknown; bearing?: unknown; pitch?: unknown }[],
+  paint: [] as { layer: string; prop: string; value: unknown }[],
+  center: { lng: 0, lat: 20 },
+  zoom: 14,
+  bearing: 0,
+  pitch: 0,
   containerHeight: 0,
 }));
 
@@ -26,19 +32,39 @@ vi.mock("maplibre-gl", () => {
   }
   class Map {
     private handlers = new globalThis.Map<string, (() => void)[]>();
+    private layers = new Set<string>();
+    constructor(options?: { style?: unknown; center?: unknown; zoom?: unknown; bearing?: unknown; pitch?: unknown }) {
+      mapState.maps.push({
+        style: options?.style,
+        center: options?.center,
+        zoom: options?.zoom,
+        bearing: options?.bearing,
+        pitch: options?.pitch,
+      });
+      if (typeof options?.style === "object" && options.style !== null && "layers" in options.style) {
+        const layers = (options.style as { layers?: { id?: string }[] }).layers ?? [];
+        for (const layer of layers) if (layer.id) this.layers.add(layer.id);
+      }
+    }
     once(event: string, fn: () => void) { this.on(event, fn); }
     on(event: string, fn: () => void) {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
       if (event === "style.load" || event === "load") fn();
     }
     addSource() {}
-    addLayer() {}
+    addLayer(layer?: { id?: string }) { if (layer?.id) this.layers.add(layer.id); }
+    getLayer(id: string) { return this.layers.has(id) ? { id } : undefined; }
+    setPaintProperty(layer: string, prop: string, value: unknown) { mapState.paint.push({ layer, prop, value }); }
     getSource() { return { setData() {} }; }
     easeTo() {}
     fitBounds(_bounds: unknown, options?: unknown) { mapState.fitBounds.push(options); }
-    getZoom() { return 14; }
-    getBearing() { return 0; }
-    getPitch() { return 0; }
+    getCenter() {
+      const point = { lng: mapState.center.lng, lat: mapState.center.lat, wrap() { return point; } };
+      return point;
+    }
+    getZoom() { return mapState.zoom; }
+    getBearing() { return mapState.bearing; }
+    getPitch() { return mapState.pitch; }
     getBounds() { return { getNorth: () => 1, getSouth: () => 0, getEast: () => 1, getWest: () => 0 }; }
     getCanvas() { return { focus() {} }; }
     getContainer() { return { clientHeight: mapState.containerHeight }; }
@@ -116,7 +142,16 @@ afterEach(() => {
   host = undefined;
   mapState.markers.length = 0;
   mapState.fitBounds.length = 0;
+  mapState.maps.length = 0;
+  mapState.paint.length = 0;
+  mapState.center = { lng: 0, lat: 20 };
+  mapState.zoom = 14;
+  mapState.bearing = 0;
+  mapState.pitch = 0;
   mapState.containerHeight = 0;
+  document.documentElement.classList.remove("dark", "light");
+  delete document.documentElement.dataset.alphaTheme;
+  document.documentElement.style.removeProperty("color-scheme");
 });
 
 function pointer(type: string, init: PointerEventInit & { timeStamp?: number }) {
@@ -544,6 +579,75 @@ describe("UI component contracts", () => {
       />,
     );
     expect(mapState.fitBounds.at(-1)).toMatchObject({ padding: { top: 48, left: 48, right: 48, bottom: 232 }, maxZoom: 15 });
+  });
+
+  // spec/app/maps/credits.md, "Story: See the map for what I am looking at"
+  it("switches vector map styles between light and dark themes while carrying camera state and keeps raster surfaces mounted across theme pack updates", () => {
+    const bright = "https://tiles.openfreemap.org/styles/bright";
+    const dark = "https://tiles.openfreemap.org/styles/dark";
+    const baseProps = {
+      label: "Map",
+      surface: 1,
+      pins: [{ key: "1", at: { lat: 43.73, lng: 7.42 }, label: "Harbour Cafe", chosen: true }],
+      here: { lat: 43.731, lng: 7.421 },
+      camera: { kind: "keep" as const },
+      compass: () => false,
+      onReady: noop,
+      onTrouble: noop,
+      onPin: noop,
+      onPress: noop,
+      onPressMove: noop,
+      onPressEnd: noop,
+      onSettled: noop,
+    };
+    render(<MapView {...baseProps} style={{ kind: "vector", url: bright, darkUrl: dark }} />);
+    expect(mapState.maps.at(-1)?.style).toBe(bright);
+
+    mapState.center = { lng: 7.4211, lat: 43.7312 };
+    mapState.zoom = 15;
+    mapState.bearing = 24;
+    mapState.pitch = 10;
+    act(() => {
+      document.documentElement.classList.add("dark");
+      document.documentElement.dataset.alphaTheme = "tokyo-night";
+      window.dispatchEvent(new CustomEvent("alpha-theme-change", { detail: { themeId: "tokyo-night", isDark: true } }));
+    });
+    expect(mapState.maps.at(-1)).toMatchObject({ style: dark, center: [7.4211, 43.7312], zoom: 15, bearing: 24, pitch: 10 });
+    expect(mapState.markers.filter((marker) => !marker.removed).map((marker) => marker.element.getAttribute("aria-label"))).toEqual([
+      "Harbour Cafe",
+      "Your location",
+    ]);
+
+    act(() => {
+      document.documentElement.classList.remove("dark");
+      document.documentElement.classList.add("light");
+      delete document.documentElement.dataset.alphaTheme;
+      window.dispatchEvent(new CustomEvent("alpha-theme-change", { detail: { themeId: null, isDark: false } }));
+    });
+    expect(mapState.maps.at(-1)?.style).toBe(bright);
+
+    const beforeRaster = mapState.maps.length;
+    const rasterStyle = {
+      kind: "raster" as const,
+      tileSize: 256 as const,
+      minZoom: 0,
+      maxZoom: 20,
+      coarseMaxZoom: 19,
+      coarsestMaxZoom: 18,
+      tile: () => Promise.resolve(new Uint8Array()),
+    };
+    render(<MapView {...baseProps} surface={2} style={rasterStyle} />);
+    expect(mapState.maps.length).toBe(beforeRaster + 1);
+    const paintBefore = mapState.paint.length;
+    act(() => {
+      document.documentElement.classList.remove("light");
+      document.documentElement.classList.add("dark");
+      document.documentElement.dataset.alphaTheme = "gruvbox";
+      window.dispatchEvent(new CustomEvent("alpha-theme-change", { detail: { themeId: "gruvbox", isDark: true } }));
+    });
+    expect(mapState.maps.length).toBe(beforeRaster + 1);
+    expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("land");
+    expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("route-line");
   });
 
   // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
