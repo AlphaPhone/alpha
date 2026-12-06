@@ -9,8 +9,8 @@ import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
-import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 async function openWorkflowControl(id: string, operation: Parameters<typeof textReview>[2]) {
@@ -128,10 +128,7 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
     await dock.getByRole("button", { name: "Send", exact: true }).click();
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   };
-  const propose = (id: string, name: string) => () => {
-    alsoPending(review, id, { type: "screen_press", label: name }, lastOwnerTurn(world).messageId);
-    return [directProposal(id)];
-  };
+  const propose = (id: string, name: string) => proposeDirect(world, review, id, { type: "screen_press", label: name });
   await ask(`Fill Alarm label with ${label}`, () => bindDirect(world, review));
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-clock-handoff-label" }) as unknown]);
   await expect.element(field).toHaveValue(label);

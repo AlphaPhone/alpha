@@ -7,8 +7,8 @@ import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
-import { alsoPending, textReview } from "./fakes/text-review.ts";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, reviewProposal, setAskFirst } from "./review-support.tsx";
+import { textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, directProposal, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
@@ -122,16 +122,12 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   const send = async (prompt: string, next: () => readonly unknown[]) => {
     const openConversation = dock.getByRole("button", { name: "Open conversation", exact: true });
     if (openConversation.query() !== null) await openConversation.click();
+    Object.assign(world.ask, { nextReplyChunks: ["Working on the open reminder."], nextActions: next });
     await composer.fill(prompt);
-    world.ask.nextReplyChunks = ["Working on the open reminder."];
-    world.ask.nextActions = next;
     await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    await until(alpha, asking, Conversation, ({ turn }) => turn.reply === "Complete");
   };
-  const propose = (id: string, operation: Parameters<typeof alsoPending>[2]) => () => {
-    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
-    return [directProposal(id)];
-  };
+  const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
 
   await send(`Fill Title with ${title}`, () => bindDirect(world, review));
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "fill-reminder-title", outcome: "applied" }) as unknown]);

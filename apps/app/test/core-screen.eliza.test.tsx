@@ -1,11 +1,9 @@
 // @vitest-environment happy-dom
-import { ConversationRecord } from "@elizaos/agent";
-import { Schema } from "effect";
 import { expect, it } from "vitest";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
-import { elizaOwner, enrolledPhone, onScreen } from "./eliza/conversation.ts";
-import { type Exchange, forward } from "./eliza/forward.ts";
+import { createResidentConversation, elizaOwner, onScreen } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 
@@ -13,13 +11,7 @@ const resident = elizaOwner("core-screen");
 
 it('Sends Core screen proposals to current Android controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = resident();
-  const { world, enrollment } = enrolledPhone();
-  const exchanges: Exchange[] = [];
-  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
-  const created = await agent(new Request("http://agent.phone/api/conversations", {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  }));
-  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  const { world, enrollment, exchanges, agent, conversation } = await createResidentConversation(mine);
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let approve: ((value: { approved: boolean }) => void) | undefined;
   let lease = "";

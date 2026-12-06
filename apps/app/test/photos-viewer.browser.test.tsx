@@ -12,9 +12,9 @@ import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
 import { button, closeAll, coverLifted, only, open, openOver, press, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
-import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -505,16 +505,27 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await renameDraft.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
-// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it('Ask Alpha inside Photo info (spec/app/photos/viewer.md, "The info sheet opens over the item showing")', async () => {
-  const world = { ...scene(), phone: true, image: true };
-  const review = textReview(world.notes.owner, "close-photo-info", { type: "screen_press", label: "Close photo info" });
+async function openPhotoAssistant(
+  world: ReturnType<typeof scene>,
+  id: string,
+  operation: Parameters<typeof textReview>[2],
+  item = "Camera.jpg",
+  clip?: string,
+) {
+  const review = textReview(world.notes.owner, id, operation);
   world.telephony.textReview = review;
   world.ask.metadata = [];
-  const { alpha } = await viewing("Camera.jpg", true, world);
+  const { alpha, runtime } = await viewing(item, true, world, clip);
   const asking = assistant.runtime(alpha);
   await setAskFirst(alpha, false);
   await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Photos");
+  return { alpha, runtime, asking, review };
+}
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha inside Photo info (spec/app/photos/viewer.md, "The info sheet opens over the item showing")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const { alpha, review } = await openPhotoAssistant(world, "close-photo-info", { type: "screen_press", label: "Close photo info" });
 
   const info = page.getByRole("button", { name: "Photo info", exact: true });
   await info.click();
@@ -529,7 +540,7 @@ it('Ask Alpha inside Photo info (spec/app/photos/viewer.md, "The info sheet open
   await sheet.getByRole("button", { name: "Send", exact: true }).click();
 
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "close-photo-info", outcome: "applied" }) as unknown]);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Photo info", text: expect.stringContaining("Camera.jpg") as unknown, controls: [
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Photo info", text: expect.stringContaining("Camera.jpg") as unknown, controls: [
     expect.objectContaining({ label: "Close photo info", role: "button" }) as unknown,
   ] } });
   await expect.element(sheet).not.toBeInTheDocument();
@@ -541,13 +552,7 @@ it('Ask Alpha to name an album from the viewer (spec/app/photos/index.md, "Story
   const world = { ...scene(), phone: true, image: true };
   world.photos.albums.push({ id: "album-outdoors", name: "Outdoor walks", revision: "1", count: 0, memberIds: [] });
   const albumName = "Weekend photos";
-  const review = textReview(world.notes.owner, "open-album-name", { type: "screen_press", label: "New album" });
-  world.telephony.textReview = review;
-  world.ask.metadata = [];
-  const { alpha } = await viewing("Camera.jpg", true, world);
-  const asking = assistant.runtime(alpha);
-  await setAskFirst(alpha, false);
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Photos");
+  const { alpha, asking, review } = await openPhotoAssistant(world, "open-album-name", { type: "screen_press", label: "New album" });
 
   await page.getByRole("button", { name: "Photo actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Add to album", exact: true }).click();
@@ -563,14 +568,11 @@ it('Ask Alpha to name an album from the viewer (spec/app/photos/index.md, "Story
     world.ask.nextActions = action;
     await layer.getByRole("button", { name: "Send", exact: true }).click();
   };
-  const propose = (id: string, operation: Parameters<typeof alsoPending>[2]) => () => {
-    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
-    return [directProposal(id)];
-  };
+  const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
   await expect.element(chooser.getByRole("button", { name: "Outdoor walks", exact: true })).toBeVisible();
   await send("Add to album", "Press New album", () => bindDirect(world, review));
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-album-name" }) as unknown]);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Add to album", controls: expect.arrayContaining([
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", layer: "Add to album", controls: expect.arrayContaining([
     expect.objectContaining({ label: "Outdoor walks", role: "button", consequence: "outward" }) as unknown,
     expect.objectContaining({ label: "New album", role: "button" }) as unknown,
   ]) as unknown } });
@@ -583,11 +585,11 @@ it('Ask Alpha to name an album from the viewer (spec/app/photos/index.md, "Story
     expect.objectContaining({ outcome: "applied", operationId: "fill-album-name" }) as unknown,
   ]);
   await expect.element(name).toHaveValue(albumName);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", layer: "New album", controls: expect.arrayContaining([
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", layer: "New album", controls: expect.arrayContaining([
     expect.objectContaining({ label: "Album name", role: "field" }) as unknown,
     expect.objectContaining({ label: "Save", role: "button", consequence: "outward" }) as unknown,
   ]) as unknown } });
-  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Outdoor walks" }) as unknown]) as unknown);
+  expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Outdoor walks" }) as unknown]) as unknown);
 
   await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   await send("New album", "Press Save", propose("review-new-album", { type: "screen_press", label: "Save" }));
@@ -606,14 +608,8 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   world.photos.beginVideoEdit = () => Promise.resolve({ sessionId: "clip-editor", operationId: "clip-editor", duration: 5, width: 480, height: 320 });
   let saved = 0;
   world.photos.saveVideoEdit = () => { saved += 1; return Promise.reject(new Error("The clip should wait for approval")); };
-  const review = textReview(world.notes.owner, "rotate-visible-clip", { type: "screen_press", label: "Rotate video" });
-  world.telephony.textReview = review;
-  world.ask.metadata = [];
   const clip = new URL("./fakes/img/clip.webm", import.meta.url).href;
-  const { alpha, runtime } = await viewing("Clip.mp4", true, world, clip);
-  const asking = assistant.runtime(alpha);
-  await setAskFirst(alpha, false);
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Photos");
+  const { alpha, runtime, asking, review } = await openPhotoAssistant(world, "rotate-visible-clip", { type: "screen_press", label: "Rotate video" }, "Clip.mp4", clip);
   await page.getByRole("button", { name: "Edit video", exact: true }).click();
   await expect.element(page.getByRole("button", { name: "Rotate video", exact: true })).toBeEnabled();
   const start = page.getByRole("slider", { name: "Start seconds", exact: true });
@@ -625,16 +621,13 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
   await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
   const send = async (prompt: string, action: () => readonly unknown[]) => {
-    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
     world.ask.nextReplyChunks = ["I can work on the open clip."];
     world.ask.nextActions = action;
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   };
-  const propose = (id: string, operation: Parameters<typeof alsoPending>[2]) => () => {
-    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
-    return [directProposal(id)];
-  };
+  const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
   const fills = async (label: string, value: string, id: string, applied: boolean) => {
     await send(`Fill ${label} with ${value}`, propose(id, { type: "screen_fill", label, value }));
     await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({
@@ -645,12 +638,12 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   await send("Press Rotate video", () => bindDirect(world, review));
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "rotate-visible-clip", outcome: "applied" }) as unknown]);
   await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "photos", text: expect.stringContaining("Edit video") as unknown, controls: expect.arrayContaining([
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", text: expect.stringContaining("Edit video") as unknown, controls: expect.arrayContaining([
     expect.objectContaining({ label: "Start seconds", role: "field" }) as unknown,
     expect.objectContaining({ label: "End seconds", role: "field" }) as unknown,
     expect.objectContaining({ label: "Rotate video", role: "button" }) as unknown,
   ]) as unknown } });
-  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Photo actions" }) as unknown]) as unknown);
+  expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Photo actions" }) as unknown]) as unknown);
 
   await fills("Start seconds", "1.2", "trim-clip-start", true);
   await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");

@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
-import { ConversationRecord, type DeviceOperation } from "@elizaos/agent";
-import { Effect, Schema } from "effect";
+import type { DeviceOperation } from "@elizaos/agent";
+import { Effect } from "effect";
 import { expect, it } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
 import { button, press } from "./alpha.tsx";
-import { askOnPhone, bareHome, elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
-import { type Exchange, forward } from "./eliza/forward.ts";
+import { askOnPhone, bareHome, createResidentConversation, elizaOwner, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 
@@ -15,13 +15,7 @@ const owner = elizaOwner("phone");
 
 it('Fills the current native contact draft through Core (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = owner();
-  const { world } = enrolledPhone();
-  const exchanges: Exchange[] = [];
-  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
-  const created = await agent(new Request("http://agent.phone/api/conversations", {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  }));
-  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  const { world, exchanges, agent, conversation } = await createResidentConversation(mine);
   const lease = crypto.randomUUID();
   const label = "Label (optional)";
   const previousLabel = "Existing contact label kept on the phone";
@@ -39,9 +33,9 @@ it('Fills the current native contact draft through Core (spec/app/assistant/cont
       sendEvent = emit;
       return {
         ready: () => Promise.resolve(undefined),
-        current: (asked: { lease: string }) => Promise.resolve({ current: asked.lease === lease }),
+        current: ({ lease: asked }: { lease: string }) => Promise.resolve({ current: asked === lease }),
         review: () => Promise.resolve({ approved: false }),
-        reply: (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); return Promise.resolve(); },
+        reply: (entry: { id: string; kind: string; text?: string }) => Promise.resolve(void replies.push(entry)),
       };
     },
     AlphaOverlayHost: () => ({

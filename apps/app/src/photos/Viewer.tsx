@@ -234,7 +234,14 @@ function StillEditTools({ state, allows, rotate, crop, cropActive, offersStillRo
   );
 }
 
-function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer }: {
+type ViewerControlHandlers = {
+  readonly allows: (event: Event) => boolean;
+  readonly action: (event: Event) => void;
+  readonly editAction: (event: Event) => void;
+  readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
+};
+
+function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer }: ViewerControlHandlers & {
   readonly runtime: Props["runtime"];
   readonly state: ViewerState;
   readonly showing: boolean;
@@ -245,10 +252,6 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
   readonly before: number | undefined;
   readonly after: number | undefined;
   readonly inTrash: boolean;
-  readonly allows: (event: Event) => boolean;
-  readonly action: (event: Event) => void;
-  readonly editAction: (event: Event) => void;
-  readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
   readonly offersClipOpening: boolean;
   readonly offersStillOpening: boolean;
   readonly thinClip: string | undefined;
@@ -288,7 +291,7 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
   );
 }
 
-function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, backLabel, thinEditReady, stillCancel, stillOriginal, close, day, expiry, date, photosMenu, preview, canEditClip, allows, action, editAction, control }: {
+function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, backLabel, thinEditReady, stillCancel, stillOriginal, close, day, expiry, date, photosMenu, preview, canEditClip, allows, action, editAction, control }: ViewerControlHandlers & {
   readonly state: ViewerState;
   readonly clipEditor: boolean;
   readonly showing: boolean;
@@ -305,10 +308,6 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, backLabe
   readonly photosMenu: readonly { readonly label: string; readonly icon: React.ReactNode; readonly select: () => void }[];
   readonly preview: EditView | undefined;
   readonly canEditClip: boolean;
-  readonly allows: (event: Event) => boolean;
-  readonly action: (event: Event) => void;
-  readonly editAction: (event: Event) => void;
-  readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
 }) {
   return (
     <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>

@@ -233,17 +233,23 @@ function useBrowserThinBindings({
         && anchor.querySelector<HTMLInputElement>("input[data-alpha-thin-control]")?.value === "";
     }, JSON.stringify([tab, tabs.restore.ticket, state.load, draft.revision]));
   };
-  const bindMenuClose = (button: HTMLButtonElement | null) => {
+  const bindMenuTransition = (
+    button: HTMLButtonElement | null,
+    prepare: (root: HTMLDivElement, control: HTMLButtonElement, page: BrowserPageBinding) => ((anchor: Element) => boolean) | undefined,
+  ) => {
     if (button === null || loadedPage === undefined) return;
+    const captured = loadedPage;
     return thinScreenDestination(button, () => {
       const root = browserRootRef.current;
-      if (root === null || currentLoadedVisit(root, loadedPage, "Menu") === undefined) return undefined;
-      const box = button.getBoundingClientRect();
-      const exposed = button.ownerDocument.elementFromPoint(box.left + Math.min(8, box.width / 2), box.top + box.height / 2);
-      if (exposed !== button) return undefined;
-      return (anchor) => anchor === root && currentLoadedVisit(root, loadedPage, "Uncovered") !== undefined;
+      return root === null || currentLoadedVisit(root, captured, "Menu") === undefined ? undefined : prepare(root, button, captured);
     });
   };
+  const bindMenuClose = (button: HTMLButtonElement | null) => bindMenuTransition(button, (root, control, captured) => {
+    const box = control.getBoundingClientRect();
+    const exposed = control.ownerDocument.elementFromPoint(box.left + Math.min(8, box.width / 2), box.top + box.height / 2);
+    if (exposed !== control) return undefined;
+    return (anchor) => anchor === root && currentLoadedVisit(root, captured, "Uncovered") !== undefined;
+  });
   const bindAddressDestination = (element: HTMLButtonElement | null, captured: BrowserPageBinding, from: "Uncovered" | "Address") => {
     if (element === null) return;
     return thinScreenDestination(element, () => {
@@ -305,15 +311,9 @@ function useBrowserThinBindings({
       };
     });
   };
-  const bindFindOpen = (button: HTMLButtonElement | null) => {
-    if (button === null || loadedPage === undefined) return;
-    return thinScreenDestination(button, () => {
-      const root = browserRootRef.current;
-      if (root === null || currentLoadedVisit(root, loadedPage, "Menu") === undefined) return undefined;
-      return (anchor) => anchor === root && currentLoadedVisit(root, loadedPage, "Uncovered", true) !== undefined
-        && anchor.querySelector('input[type="search"][data-alpha-thin-control]') !== null;
-    });
-  };
+  const bindFindOpen = (button: HTMLButtonElement | null) => bindMenuTransition(button, (root, _control, captured) => (anchor) =>
+    anchor === root && currentLoadedVisit(root, captured, "Uncovered", true) !== undefined
+      && anchor.querySelector('input[type="search"][data-alpha-thin-control]') !== null);
   const bindFindField = (input: HTMLInputElement | null) => {
     if (input === null || findPage === undefined) return;
     return bindScreenFill(input, (text) => {

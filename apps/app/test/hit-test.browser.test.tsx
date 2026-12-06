@@ -2975,11 +2975,16 @@ describe("Browser hit-test", () => {
     expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
   }, 30_000);
 
-  it('Fills a new event in the packaged Calendar view (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+  async function setupCalendarScene() {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     const activity = calendarProviderActivity(world);
     world.calendar.granted = true;
+    return { world, activity };
+  }
+
+  it('Fills a new event in the packaged Calendar view (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+    const { world, activity } = await setupCalendarScene();
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
     const opener = page.getByRole("button", { name: "New event", exact: true });
     await expect.element(opener).toBeEnabled();
@@ -3074,10 +3079,7 @@ describe("Browser hit-test", () => {
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/calendar/editor.md, "Story: Write an event"
   it('Works an existing Calendar event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
-    await page.viewport(390, 844);
-    const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
-    const activity = calendarProviderActivity(world);
-    world.calendar.granted = true;
+    const { world, activity } = await setupCalendarScene();
     const title = "Private existing event";
     const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
     const event = { id: "1", calendarId: "local", title, body: "Private event notes", location: "Private event room",

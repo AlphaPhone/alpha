@@ -1,5 +1,6 @@
 import { owned, type Reply } from "@repo/eliza-harness";
-import { Effect } from "effect";
+import { ConversationRecord } from "@elizaos/agent";
+import { Effect, Schema } from "effect";
 import { afterEach, beforeAll, expect, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
@@ -12,7 +13,7 @@ import type { Alpha } from "../../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, only, openOver, press, underAct, until } from "../alpha.tsx";
 import { scene } from "../fakes/scene.ts";
 import { fakeWorld } from "../fakes/world.vibe";
-import { forward } from "./forward.ts";
+import { type Exchange, forward } from "./forward.ts";
 
 /** Register the journey's React act/cleanup hooks and open its isolated eliza owner in `beforeAll`. */
 export function elizaOwner(name: string) {
@@ -117,4 +118,16 @@ export async function askOnPhone(mine: Awaited<ReturnType<typeof owned>>) {
   await until(alpha, alpha.runtime, Shell, (state) => state.image && state.contacts);
   await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "NoCall");
   return { alpha, runtime, world, journal: enrollment.journal, send };
+}
+
+/** Open a resident conversation against `mine`'s real agent server on an enrolled phone fixture. */
+export async function createResidentConversation(mine: Awaited<ReturnType<typeof owned>>) {
+  const { world, enrollment } = enrolledPhone();
+  const exchanges: Exchange[] = [];
+  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const created = await agent(new Request("http://agent.phone/api/conversations", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  }));
+  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  return { world, enrollment, exchanges, agent, conversation };
 }
