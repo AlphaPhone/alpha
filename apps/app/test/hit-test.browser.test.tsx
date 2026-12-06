@@ -407,7 +407,7 @@ describe("Browser hit-test", () => {
     expect(turns.at(-1)).toMatchObject({ screen: { view: "home", layer: "Add to Home", controls: expect.arrayContaining([
       expect.objectContaining({ role: "button", label: "Files" }),
     ]) } });
-    expect(turns.at(-1)?.screen?.controls.some(({ label }) => label === "Done")).toBe(false);
+    expect(turns.at(-1)).toHaveProperty("screen.controls", expect.not.arrayContaining([expect.objectContaining({ label: "Done" })]));
     await expect.element(sheet).not.toBeInTheDocument();
     await expect.poll(() => localStorage.getItem(savedKey)).toBe(written([...kept, { tag: "Own", view: "Files" }]));
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
