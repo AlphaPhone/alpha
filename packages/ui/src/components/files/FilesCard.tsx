@@ -8,7 +8,7 @@ export type FilesCardProps = {
   /** Withholds the card from screen descriptions, or admits its draft fields while requiring review of its confirm action. */
   screen?: "withheld" | "draft";
   /** Offers Ask Alpha inside a card of facts with a fixed public label in place of its owner's title. */
-  readOnlyScreen?: { readonly label: string; readonly ref: Ref<HTMLDivElement> };
+  readOnlyScreen?: { readonly label: string; readonly ref?: Ref<HTMLDivElement> };
   /** The standalone draft's scope and the scope that Cancel returns to. */
   thinDraft?: { readonly layer: string; readonly back: string; readonly confirmRef?: Ref<HTMLButtonElement> };
   /** The standalone scope of a card that shows facts. */

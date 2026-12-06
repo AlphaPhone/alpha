@@ -515,7 +515,6 @@ export function Files({ runtime, alpha }: FilesProps) {
   const [filtering, setFiltering] = useState(false);
   const libraryRef = useRef<HTMLDivElement>(null);
   const selectedDetailsRef = useRef<HTMLDivElement>(null);
-  const destinationRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLButtonElement>(null);
   const hold = useCallback((held: () => void) => {
     const fiber = runtime.runFork(fileRowHeld(held));
@@ -739,13 +738,14 @@ export function Files({ runtime, alpha }: FilesProps) {
     }, state.picked);
   };
   const captureCancelDestination = (button: HTMLButtonElement) => {
-    const dialog = destinationRef.current;
+    const selector = `[role='dialog'][data-alpha-thin-layer='${destinationLayer}']`;
+    const dialog = button.closest(selector);
     const library = libraryRef.current;
     if (returnVisit === undefined || !dialog?.contains(button) || !library || !dialog.querySelector('[role="group"][aria-label="Folders"]')) return undefined;
     const rows = heldSelectionRows(library, state);
     if (!rows) return undefined;
     const keepsSelection = (current: FilesState) => libraryRef.current === library && current.picked === state.picked && rows(current, "keep");
-    const current = (before: FilesState) => destinationRef.current === dialog && dialog.contains(button) && dialog.dataset.alphaThinLayer === destinationLayer
+    const current = (before: FilesState) => button.closest(selector) === dialog
       && seeScreen(button.ownerDocument)?.root === dialog && before.sheet === state.sheet && destinationReturnVisit(before) === returnVisit && keepsSelection(before);
     if (!current(readFiles())) return undefined;
     const arrived = (anchor: Element) => {
@@ -776,7 +776,7 @@ export function Files({ runtime, alpha }: FilesProps) {
     return thinScreenDestination(button, () => captureCancelDestination(button)?.arrived, state.sheet);
   };
   const destinationCancel = returnVisit === undefined ? undefined : {
-    layer: destinationLayer, destination: markedLayer, dialog: destinationRef, ref: bindCancelDestination, press: closeDestination,
+    layer: destinationLayer, destination: markedLayer, ref: bindCancelDestination, press: closeDestination,
   };
   const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
     ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection}
@@ -1040,7 +1040,6 @@ type FileLayersProps = {
   readonly destination: "move" | "copy";
   readonly destinationCancel?: NonNullable<ComponentProps<typeof FilesCard>["thinReadOnlyCancel"]> & {
     readonly layer: typeof destinationLayers[keyof typeof destinationLayers];
-    readonly dialog: RefObject<HTMLDivElement | null>;
   };
   readonly closeDestination: () => void;
   /** Called when the destination card closes, so the next one moves unless Copy opens it. */
@@ -1164,7 +1163,7 @@ function FileLayers({ runtime, state, destination, destinationCancel, closeDesti
         open={state.sheet.open}
         onOpenChange={(open) => { if (!open) closeDestination(); }}
         title={destinationTitle}
-        readOnlyScreen={destinationCancel === undefined ? undefined : { label: destinationTitle, ref: destinationCancel.dialog }}
+        readOnlyScreen={destinationCancel === undefined ? undefined : { label: destinationTitle }}
         thinReadOnlyLayer={destinationCancel?.layer}
         thinReadOnlyCancel={destinationCancel}
         cancelLabel="Cancel"
