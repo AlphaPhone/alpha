@@ -1937,6 +1937,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const admittedRequest = pixelSigningRequest(write(directory, "request.json", request));
     expect(admittedRequest).toEqual({ ...request, apksigner: "/usr/local/bin/apksigner" });
     expect(() => pixelSigningRequest(write(directory, "override.json", { ...request, apksigner: join(directory, "apksigner") }))).toThrow(/executable or policy overrides/);
+    expect(() => pixelSigningRequest(write(directory, "source-override.json", { ...request, apkSourceCertificateSha256: {} }))).toThrow(/executable or policy overrides/);
     await Effect.runPromise(admitPixelTargetFiles(admittedRequest.targetFiles));
     expect((await osBuildOf(enrolled, plan, pin, target)).build).toMatchObject({ abUpdate: true, hooks: false });
     for (const [name, entries] of [

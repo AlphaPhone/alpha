@@ -491,11 +491,14 @@ const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const signer = yield* attempt(() => json(RELEASE_SIGNER));
   if (!signerRecordAdmitted({ rotation: typeof signer === "object" && signer !== null && Object.hasOwn(signer, "apkSigningRotation") }))
     return yield* new UsageError({ message: `${RELEASE_SIGNER} still has apkSigningRotation; Alpha signs with one key. Delete the apkSigningRotation object.` });
-  const apkSourceCertificateSha256 = Object.fromEntries(keyManifest.keys.flatMap((key) =>
-    (key.apkSources ?? []).map((input) => [input.source, input.certificateSha256])));
+  const sources = keyManifest.keys.flatMap((key) => (key.apkSources ?? []).map((source) => ({ ...source, role: key.name })));
+  const apkSourceCertificateSha256 = Object.fromEntries(sources.map((entry) => [entry.source, entry.certificateSha256]));
   const alpha = { descriptor: place(RELEASE), product: place(PRODUCTS.Pixel10a), channel: place(CHANNEL), keyManifest: place(KEY_MANIFEST), apkSourceCertificateSha256 };
   const { request, switches } = yield* attempt(() => requestOf(argv, ["dry-run"], Object.keys(alpha)));
-  return yield* signRelease(yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run")));
+  const options = yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run"));
+  const remapped = sources.find(({ source, role }) => Object.hasOwn(options.keyMap, source) && options.keyMap[source] !== role);
+  if (remapped) return yield* new UsageError({ message: `Pixel APK source ${remapped.source} must use its enrolled ${remapped.role} identity` });
+  return yield* signRelease(options);
 });
 
 const record = (argv: readonly string[]) => Effect.gen(function* () {

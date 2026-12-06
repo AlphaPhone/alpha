@@ -120,9 +120,9 @@ export function pixelReleaseMapping(targetFiles: string): PixelReleaseMapping {
   }
   if (apexKeys.size > 0) {
     for (const [name, row] of apk) {
-      if (row.partition !== "system" && row.partition !== "system_ext" && row.partition !== "product" && row.partition !== "vendor") continue;
+      const devicePartition = ["system", "system_ext", "product", "vendor"].includes(row.partition ?? "");
       const source = row.certificate?.replace(/\.x509\.pem$/, "");
-      if (!moduleSources.has(name) && (source === undefined || !pinnedSources.has(source))) continue;
+      if (!moduleSources.has(name) && (!devicePartition || source === undefined || !pinnedSources.has(source))) continue;
       const found = apkKey(name, row);
       if (found !== undefined) keyMap.set(found.source, found.key);
     }

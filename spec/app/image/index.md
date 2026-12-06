@@ -357,9 +357,9 @@ pure def lawAFallbackReadsOnlyTheJournal(command: OtaCommand): bool =
 
 ## Story: Sign Alpha's releases with one key
 
-> As Alpha's release owner, I want every Alpha APK and image signed by the
-> one key I enrolled, with no rotation, so that a phone takes an update only
-> from Alpha and a key never silently changes.
+> As Alpha's release owner, I want the launcher on the download page and
+> inside the Pixel image signed by the same enrolled application key, so the
+> phone can update Alpha across releases without rotating that key.
 
 ### Alpha signs with one release key and never rotates it: a signer record that still carries a rotation is refused
 

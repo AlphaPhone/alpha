@@ -311,8 +311,8 @@ The Pixel dispatch forwards all eight names to the compute workflow and the pinn
 signer reads them in the release environment. A normal release needs no key setup.
 
 For module-key recovery only, the release administrator uses the generation-pinned,
-GCP KMS-wrapped backup in the [signing handoff](https://github.com/AlphaPhone/alpha/issues/661)
-and its [recovery check](https://github.com/AlphaPhone/alpha/issues/672).
+GCP KMS-wrapped backup and read-only verification procedure in the
+[module key handoff](https://github.com/AlphaPhone/alpha/issues/661#issuecomment-7458547170).
 `ALPHA_OS_MODULE_KEYS_PART1_B64` and `ALPHA_OS_MODULE_KEYS_PART2_B64` hold
 separately base64-encoded byte chunks of one gzip-compressed tar archive. It contains
 exactly one encrypted PKCS#8 DER file named `<role>.pk8.enc` for each of the 14

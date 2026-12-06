@@ -817,7 +817,7 @@ sys.exit(2)
       expect(() => verifyPixelLauncher(archive("signed", inputs.apk, inputs.apex), enrolled, directory)).toThrow("Packaged launcher differs");
       expect(() => pixelReleaseMapping(archive("unknown-apk", inputs.apk.replaceAll(platform, "vendor/other/platform"), inputs.apex)))
         .toThrow(/unreviewed source certificate/);
-      expect(() => pixelReleaseMapping(archive("remapped-inner", inputs.apk.replaceAll(moduleSource, platform), inputs.apex)))
+      expect(() => pixelReleaseMapping(archive("remapped-inner", inputs.apk.replaceAll(moduleSource, platform).replace('partition="system"', 'partition="data"'), inputs.apex)))
         .toThrow(/differs from its enrolled module source/);
       expect(() => pixelReleaseMapping(archive("partial-apex", inputs.apk, inputs.apex.replace("apex/foo.pk8", "PRESIGNED"))))
         .toThrow(/partly presigned/);
