@@ -184,6 +184,10 @@ permission control. With the same Core and Files from `0ceb4843df`, **Oldest
 first** reordered the same two synthetic entries in Downloads and closed
 the sort menu. Core reported that it could not confirm the result. The
 owner restored **Newest first**, and the renderer showed the original order.
+With the receipt recovery in Files from `775f27aa4a` and the same Core,
+Ask Alpha applied **Smallest first** and then **Newest first**. Core
+confirmed both, and the renderer showed the same two files in each chosen
+order before returning to the original order.
 With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
 image and **Cancel crop** returned to the same original preview. Core
 confirmed both actions. With the same Core and Clock from `1faa737179`,
