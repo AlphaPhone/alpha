@@ -304,7 +304,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
         boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id())
             || ThinNotesObservation.opensLocalMessageDraft(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.loadsOlderConversations(offered.profile(), offered.offer().layer(), target.role(), target.label());
+            || ThinNotesObservation.loadsOlderConversations(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.clearsMessagesSearch(offered.profile(), offered.offer().layer(), target.role(), target.label());
         long expires = SystemClock.uptimeMillis() + (longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS);
         if (needsFocus) {
             long request = thinScreenRequest;

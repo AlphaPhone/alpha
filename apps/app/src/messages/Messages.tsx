@@ -104,6 +104,8 @@ const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 const messagesDraftLayer = "messages-new";
 const messagesListLayer = "messages-list";
 const loadedThreads = "loaded-threads";
+const messagesSearchLayer = "messages-search";
+const clearedSearch = "cleared-search";
 const messagesConversationLayer = "messages-conversation";
 const replyField = "[data-alpha-messages-composer] textarea";
 const codeDigits = /\b\d{4,8}\b/u;
@@ -121,6 +123,7 @@ const conversationIsReady = (page: MessagesState, thread: number, ticket: number
 const toField = "input[aria-label='To'][data-alpha-thin-control]";
 const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
 const ordinaryThreads = (state: MessagesState) => readyThreads(state) && state.chip === "AllThreads" && !state.sought;
+const readySearch = (state: MessagesState) => state.front && state.pane === "Threads" && state.searching && !smsNeeded(state) && state.list.status === "Loaded";
 const messagesListVisit = (state: MessagesState) => readyThreads(state) || (
   state.front && state.pane === "Threads" && !state.searching && smsNeeded(state) && state.list.status === "Failed")
   ? `${state.newDraft.visit}:${state.list.ticket}:${state.sms.grant}:${state.sms.asked}`
@@ -253,6 +256,9 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   if (!state) return null;
   const { searching } = state;
   const thinSearch = !smsNeeded(state);
+  const thinClearSearch = standalone && readySearch(state) && state.sought && query !== "";
+  const searchGeneration = searchGenRef.current;
+  const searchRevision = `${state.list.ticket}:${searchGeneration}`;
   const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = () => {
@@ -314,6 +320,27 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       };
     }, listVisit);
   };
+  const bindClearSearch: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinClearSearch) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const header = button.closest("[data-alpha-messages-search-header]");
+      const input = header?.querySelector<HTMLInputElement>("input[type=search]");
+      const viewport = root?.querySelector("[data-alpha-messages-threads]");
+      const before = currentMessages(runtime);
+      const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+      if (!root || !header || !input || !viewport || !readySearch(before) || !before.sought || before.list.ticket !== state.list.ticket
+        || searchGenRef.current !== searchGeneration || input.value !== query || readInbox().sought !== query) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        const shown = readInbox();
+        return anchor === header && header.contains(input) && root.contains(viewport) && input.value === ""
+          && readySearch(after) && !after.sought && after.chip === before.chip && after.sms.grant === before.sms.grant
+          && after.list.ticket === before.list.ticket + 1 && searchGenRef.current === searchGeneration + 1 && shown.sought === ""
+          && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
+      };
+    }, searchRevision);
+  };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
     if (handoff?.phase === "OpenFailed") {
@@ -327,10 +354,15 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   return (
     <>
       {searching ? (
-        <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header data-alpha-thin-layer={thinSearch ? "messages-search" : undefined}>
+        <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header
+          data-alpha-thin-layer={thinSearch ? messagesSearchLayer : undefined}
+          data-alpha-thin-ready={standalone && readySearch(state) && !state.sought && query === "" ? clearedSearch : undefined}>
           {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-thin-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
-            <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-thin-control="" placeholder="Search conversations" value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none" />
+            <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-thin-control="" placeholder="Search conversations"
+              value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none"
+              clearButtonProps={thinClearSearch ? { ref: bindClearSearch, "data-alpha-thin-control": messagesSearchLayer,
+                "data-alpha-thin-ready": clearedSearch, "data-consequence": "none" } : undefined} />
           </div>
         </header>
       ) : (
@@ -338,7 +370,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           data-alpha-thin-layer={!listAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
           data-alpha-messages-list-visit={listAtRoot ? undefined : listVisit}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
-          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control="messages-search" onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
+          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control={messagesSearchLayer} onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
           {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new
             ref={thinNew ? bindNew : undefined} data-alpha-thin-control={thinNew ? messagesDraftLayer : undefined}
             disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}

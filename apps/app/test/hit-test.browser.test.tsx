@@ -2260,7 +2260,6 @@ describe("Browser hit-test", () => {
       .toEqual([["11"], [], [], []]);
   });
 
-  // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
   it('Pages thin Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
     const messages = { ...scene(), phone: true, image: true };
     messages.telephony.threadPageLimit = 1;
@@ -2323,7 +2322,8 @@ describe("Browser hit-test", () => {
     }
   }, 30_000);
 
-  // spec/app/messages/composer.md, "Story: Keep my draft"
+  // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+  // spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
   it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true };
@@ -2418,6 +2418,55 @@ describe("Browser hit-test", () => {
     await later(alpha, typingPause);
     await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain("unmatched private query");
+    const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
+    await expect.element(clearSearch).toBeVisible();
+    const clearId = () => thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    await expect.poll(clearId).not.toBe("");
+    const oldClear = clearId();
+    const latePage = Promise.withResolvers<void>();
+    const lateRequested = Promise.withResolvers<void>();
+    const clearPage = Promise.withResolvers<void>();
+    const clearRequested = Promise.withResolvers<void>();
+    let holdingTypedPage = false;
+    const unchangedMessages = JSON.stringify(messages.telephony.texts);
+    messages.telephony.beforeThreadPage = () => {
+      if (holdingTypedPage) return undefined;
+      holdingTypedPage = true;
+      lateRequested.resolve();
+      return latePage.promise;
+    };
+    try {
+      await query.fill("previous private query");
+      expect(thinBridge()?.perform(oldClear)).toBe("refused");
+      await later(alpha, typingPause);
+      await lateRequested.promise;
+      await query.fill("current private query");
+      await later(alpha, typingPause);
+      await expect.poll(clearId).not.toBe("");
+      const field = query.element();
+      const clearing = thinOffer();
+      expect(JSON.stringify(clearing)).not.toContain("current private query");
+      const freshClear = clearing?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+      messages.telephony.beforeThreadPage = () => { clearRequested.resolve(); return clearPage.promise; };
+      expect(thinBridge()?.perform(freshClear)).toBe("pending");
+      await clearRequested.promise;
+      await expect.element(query).toHaveValue("");
+      expect(query.element()).toBe(field);
+      expect(thinBridge()?.status(freshClear)).toBe("pending");
+      delete messages.telephony.beforeThreadPage;
+      clearPage.resolve();
+      await expect.poll(() => thinBridge()?.status(freshClear)).toBe("applied");
+      latePage.resolve();
+      await later(alpha, typingPause);
+      await expect.element(page.getByRole("button", { name: "Maya Chen", exact: true })).toBeVisible();
+      await expect.element(query).toHaveValue("");
+      expect(clearId()).toBe("");
+      expect(JSON.stringify(messages.telephony.texts)).toBe(unchangedMessages);
+    } finally {
+      delete messages.telephony.beforeThreadPage;
+      clearPage.resolve();
+      latePage.resolve();
+    }
     await actThin("Back to messages");
     await expect.element(query).not.toBeInTheDocument();
     const opening = page.getByRole("button", { name: "New message", exact: true });

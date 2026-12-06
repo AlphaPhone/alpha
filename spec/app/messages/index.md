@@ -170,6 +170,11 @@ afresh, so an answer to what was typed before is refused, but the phone is
 read only once [typing pauses](../../kit/read.md), and the rows shown stay
 until it answers. A cleared search lists the conversations at once.
 
+In the standalone search, Ask Alpha can use Clear search on the current
+settled query. The same search box stays open and empty while the newest
+list for that cleared search comes back. Older reads still cannot replace
+it. The query and its results stay private to Messages.
+
 ```quint
 pure def narrowed(s: Messages): bool = s.sought or s.chip != AllThreads
 

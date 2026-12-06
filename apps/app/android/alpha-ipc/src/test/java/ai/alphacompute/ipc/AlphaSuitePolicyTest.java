@@ -146,6 +146,30 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.loadsOlderConversations(messages, list.layer(), "field", "Older conversations"));
     }
 
+    @Test public void admitsPublicSearchControlsWithoutTheCurrentMessagesQuery() {
+        var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
+        var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-search","revision":8,"controls":[
+              {"role":"button","label":"Back to messages","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+              {"role":"field","label":"Search conversations","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"button","label":"Clear search","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var search = ThinNotesObservation.offer(messages, offered);
+        assertNotNull(search);
+        assertEquals("Search conversations", search.publicTitle());
+        assertEquals(List.of("Back to messages", "Search conversations", "Clear search"), search.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("messages-search", "messages-list")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("\"label\":\"Search conversations\"", "\"label\":\"Search conversations\",\"value\":\"private query\"")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("Clear search", "Private result")));
+        assertTrue(ThinNotesObservation.clearsMessagesSearch(messages, search.layer(), "button", "Clear search"));
+        assertFalse(ThinNotesObservation.needsActionFocus(messages, search.layer(), "button", "Clear search"));
+        assertFalse(ThinNotesObservation.clearsMessagesSearch(wrongCarrier, search.layer(), "button", "Clear search"));
+        assertFalse(ThinNotesObservation.clearsMessagesSearch(messages, search.layer(), "field", "Clear search"));
+    }
+
     @Test public void admitsOnlyTheFixedTelegramChatSearchControls() {
         var policy = AlphaSuitePolicy.defaults();
         var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
