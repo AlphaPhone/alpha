@@ -1056,7 +1056,14 @@ describe("Browser hit-test", () => {
     const beforeCompose = [...workflowRequests];
     await actThin("Step", "Compose text");
     await expect.element(step).toHaveTextContent("Compose text");
-    await expect.element(page.getByRole("combobox", { name: "Input from", exact: true })).toHaveTextContent("Step 1");
+    const inputFrom = page.getByRole("combobox", { name: "Input from", exact: true });
+    const sourcePicker = page.getByRole("listbox", { name: "Input from", exact: true });
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
+    await inputFrom.click();
+    await expect.element(sourcePicker.getByRole("option", { name: "Step 1", exact: true })).toBeVisible();
+    await actThin("Step 1");
+    await expect.element(sourcePicker).not.toBeInTheDocument();
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
     const prefix = page.getByRole("textbox", { name: "Prefix", exact: true });
     const suffix = page.getByRole("textbox", { name: "Suffix", exact: true });
     const beforeTyping = thinOffer()?.controls.find(({ label }) => label === "Step")?.id ?? "";
@@ -1082,7 +1089,6 @@ describe("Browser hit-test", () => {
     await expect.element(steps.getByRole("listitem").nth(1)).toHaveTextContent("Compose text");
     await expect.element(prefix).toHaveValue("");
     await expect.element(suffix).toHaveValue("");
-    const inputFrom = page.getByRole("combobox", { name: "Input from", exact: true });
     await expect.element(inputFrom).toHaveTextContent("Step 2");
     inputFrom.element().scrollIntoView({ block: "center" });
     await expect.element(inputFrom).toBeEnabled();
@@ -1094,12 +1100,39 @@ describe("Browser hit-test", () => {
     await expect.element(inputFrom).toHaveTextContent("Step 1");
     const oldSource = getSource()?.id ?? "";
     expect(oldSource).not.toBe("");
+    const pickerPrefix = "Private picker draft";
+    await prefix.fill(pickerPrefix);
+    inputFrom.element().scrollIntoView({ block: "center" });
     await inputFrom.click();
-    await page.getByRole("option", { name: "Step 2", exact: true }).click();
+    const secondSource = sourcePicker.getByRole("option", { name: "Step 2", exact: true });
+    await expect.element(secondSource).toBeVisible();
+    await expect.element(sourcePicker.getByRole("option", { name: "Step 1", exact: true })).toBeVisible();
+    expect(thinOffer()).toMatchObject({ layer: "workflows-step-input-options", controls: [
+      { role: "option", label: "Step 1", id: expect.any(String) }, { role: "option", label: "Step 2", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(thinBridge()?.read())).not.toContain(pickerPrefix);
+    const oldOption = thinOffer()?.controls.find(({ label }) => label === "Step 2")?.id ?? "";
+    expect(oldOption).not.toBe("");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(sourcePicker).not.toBeInTheDocument();
+    await inputFrom.click();
+    await expect.element(secondSource).toBeVisible();
+    expect(thinBridge()?.perform(oldOption)).toBe("refused");
+    await expect.element(sourcePicker).toBeVisible();
+    expect(secondSource.element().getAttribute("data-state")).toBe("unchecked");
+    await actThin("Step 2");
+    await expect.element(sourcePicker).not.toBeInTheDocument();
+    await expect.element(inputFrom).toHaveTextContent("Step 2");
+    await expect.element(prefix).toHaveValue(pickerPrefix);
+    await inputFrom.click();
+    await expect.element(secondSource).toBeVisible();
+    await actThin("Step 2");
+    await expect.element(sourcePicker).not.toBeInTheDocument();
     await expect.element(inputFrom).toHaveTextContent("Step 2");
     expect(thinBridge()?.perform(oldSource, "Step 1")).toBe("refused");
     await actThin("Input from", "Step 1");
     await expect.element(inputFrom).toHaveTextContent("Step 1");
+    await expect.element(steps.getByRole("listitem").nth(2)).not.toBeInTheDocument();
     expect(workflowRequests).toEqual(beforeCompose);
 
     name.element().scrollIntoView({ block: "center" });

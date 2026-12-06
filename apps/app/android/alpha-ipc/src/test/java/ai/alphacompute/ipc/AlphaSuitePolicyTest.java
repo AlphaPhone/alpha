@@ -424,6 +424,30 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"id\"", "\"value\"")));
     }
 
+    @Test public void admitsOnlyTheVisibleSignedWorkflowStepOrdinals() {
+        var policy = AlphaSuitePolicy.defaults();
+        var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-step-input-options","revision":12,"controls":[
+            {"role":"option","label":"Step 2","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+            {"role":"option","label":"Step 32","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var offer = ThinNotesObservation.offer(workflows, offered);
+        assertNotNull(offer);
+        assertEquals("Input from", offer.publicTitle());
+        assertEquals(List.of("Step 2", "Step 32"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"workflows\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("workflows-step-input-options", "workflows-step-draft")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Step 32", "Step 33")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Step 32", "Step 02")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Step 32", "Private title")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"option\"", "\"role\":\"button\"")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"id\"", "\"value\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxAttachmentClose() {
         var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);

@@ -249,6 +249,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_fill", label: "Input from", value: "Step 1" },
       },
       {
+        text: "Press Step 2", view: "workflows", layer: "workflows-step-input-options",
+        controls: [{ role: "option", label: "Step 1" }, { role: "option", label: "Step 2" }],
+        operation: { type: "screen_press", label: "Step 2" },
+      },
+      {
         text: "Press Alternative 1", view: "maps", layer: "maps-directions",
         controls: [{ role: "toggle", label: "Alternative 1" }, { role: "toggle", label: "Alternative 2" }],
         operation: { type: "screen_press", label: "Alternative 1" },
@@ -1060,6 +1065,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Telegram, I can see Close file." },
         { view: "workflows", layer: "workflows-clock-alarms", title: "Clock alarms", button: "Close Clock",
           reply: "Clock alarms is open in Workflows. I can see Close Clock." },
+        { view: "workflows", layer: "workflows-step-input-options", title: "Input from",
+          options: [{ role: "option" as const, label: "Step 1" }, { role: "option" as const, label: "Step 2" }],
+          reply: "Input from is open in Workflows. I can see Step 1 and Step 2." },
         { view: "workflows", layer: "workflows-clock-alarms", title: "Private Clock label", button: "Close Clock",
           reply: "In Workflows, I can see Close Clock." },
         { view: "inbox", layer: "inbox-attachment", title: "Attachment", button: "Close",

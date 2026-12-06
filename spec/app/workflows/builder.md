@@ -31,6 +31,9 @@ With at least two earlier steps, it can fill Input from with the displayed
 step number. The existing editor shows the selection before confirming it.
 An owner edit ends an earlier offer. Choosing an input keeps it in the
 editor and does not add, save or run a step.
+When the owner opens Input from, Ask Alpha can describe the picker and
+press a visible Step option. The real picker closes and the same editor
+shows the selected step. Closing or reopening the picker ends an offer.
 Back keeps both steps in the local draft. The offer carries control names
 only. The review, its Save, and generation remain with the owner.
 
