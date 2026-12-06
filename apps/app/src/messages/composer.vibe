@@ -340,7 +340,7 @@ const drafts = Layer.effect(Drafts, effect {
       const plain = keptNewDraft(raw)
       if (found.record === null || found.record.revision <= 2) {
         const legacy = readLegacySmsDraft(newSource) catch () => undefined
-        if (!(try current) || (legacy === undefined && found.record === null)) return false
+        if (!(try current) || legacy === "present" || (legacy === undefined && found.record === null)) return false
         if (legacy !== null && legacy !== undefined) {
           const recovered = Effect.provideService(recoverLegacySmsDraft(found, legacy, current), Vault, vault) catch () => undefined
           if (recovered?.kind === "ready") found = recovered.draft

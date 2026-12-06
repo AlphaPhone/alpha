@@ -2152,7 +2152,18 @@ describe("Browser hit-test", () => {
     await phoneView.close();
 
     const messages = { ...scene(), phone: true, image: true };
-    const { alpha, close } = await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    let legacyDraftStatus: "absent" | "present" | "unavailable" | "refused" | "malformed" = "absent";
+    const legacyDraftProbes: unknown[] = [];
+    const { alpha, close } = await openOver(fakeWorld(messages, { nativePlugins: {
+      AlphaLegacyMessagesDraft: () => ({
+        presence(options: unknown) {
+          legacyDraftProbes.push(options);
+          if (legacyDraftStatus === "refused") return Promise.reject(new Error("Core did not establish legacy draft absence"));
+          if (legacyDraftStatus === "malformed") return Promise.resolve({ status: "absent", value: "Unexpected legacy contents" });
+          return Promise.resolve({ status: legacyDraftStatus });
+        },
+      }),
+    } }), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
     await expect.element(page.getByRole("button", { name: "Search messages", exact: true })).toBeEnabled();
     expect(JSON.stringify(thinOffer())).not.toContain("See you at five");
     await actThin("Search messages");
@@ -2170,8 +2181,26 @@ describe("Browser hit-test", () => {
     const threads = () => [...document.querySelectorAll("[data-alpha-messages-threads] ul button")].map((row) => row.getAttribute("aria-label"));
     await expect.poll(() => threads().length).toBeGreaterThan(0);
     const original = threads();
-    await actThin("New message");
     const to = page.getByRole("textbox", { name: "To", exact: true });
+    await opening.click();
+    await expect.element(to).toHaveValue("");
+    expect(legacyDraftProbes).toEqual([{ threadId: null }]);
+    await actThin("Back");
+    await expect.element(to).not.toBeInTheDocument();
+    const failedDraft = page.getByText("Couldn’t open draft", { exact: true });
+    const newSlot = "sms-draft:v2:new";
+    const knownDraftAbsence = messages.secrets.get(newSlot);
+    for (const state of ["present", "unavailable", "refused", "malformed"] as const) {
+      const probes = legacyDraftProbes.length;
+      legacyDraftStatus = state;
+      await opening.click();
+      await expect.poll(() => legacyDraftProbes.length).toBe(probes + 1);
+      await expect.element(failedDraft).toBeVisible();
+      await expect.element(to).not.toBeInTheDocument();
+      expect(messages.secrets.get(newSlot)).toBe(knownDraftAbsence);
+    }
+    legacyDraftStatus = "absent";
+    await actThin("New message");
     await expect.element(to).toHaveValue("");
     const rejected = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
     expect(rejected).not.toBe("");
@@ -2201,9 +2230,12 @@ describe("Browser hit-test", () => {
     await actThin("Back");
 
     const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    const sourceText = messages.telephony.texts.find(({ address }) => address === "+14155550100");
+    if (!sourceText) throw new Error("Expected the Messages fixture's conversation");
     await maya.click();
     const reply = page.getByRole("textbox", { name: "Text Maya", exact: true });
     await expect.element(reply).toHaveValue("");
+    expect(legacyDraftProbes.at(-1)).toEqual({ threadId: `thread:${sourceText.thread}` });
     await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
     expect(thinOffer()?.layer).toBe("messages-conversation");
     const fromEmpty = thinOffer()?.controls[0]?.id ?? "";
@@ -2221,8 +2253,6 @@ describe("Browser hit-test", () => {
     expect(threads()).toEqual(original);
 
     const verification = "Your verification code is 481920";
-    const sourceText = messages.telephony.texts.find(({ address }) => address === "+14155550100");
-    if (!sourceText) throw new Error("Expected the Messages fixture's conversation");
     messages.telephony.texts.push({ ...sourceText, id: 8310, date: messages.now, body: verification, box: "inbox" });
     messages.telephony.changed();
     await maya.click();

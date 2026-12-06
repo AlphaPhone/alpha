@@ -1443,6 +1443,18 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isSecureStoreSlotAllowed("ai.alphacompute.browser", "sms-draft:v2:new"));
     }
 
+    @Test public void limitsTheInstalledDraftPresenceRequestToTheStandaloneMessagesPackage() {
+        var policy = AlphaSuitePolicy.defaults();
+        String messages = "ai.alphacompute.messages";
+        assertTrue(policy.isLegacyMessagesDraftPresenceAllowed(messages, "presence"));
+        for (String caller : List.of(AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.phone", "ai.alphacompute.native.messages", "com.example.messages")) {
+            assertFalse(policy.isLegacyMessagesDraftPresenceAllowed(caller, "presence"));
+        }
+        assertFalse(policy.isLegacyMessagesDraftPresenceAllowed(null, "presence"));
+        assertFalse(policy.isLegacyMessagesDraftPresenceAllowed(messages, "read"));
+        assertFalse(policy.isLegacyMessagesDraftPresenceAllowed(messages, "retire"));
+    }
+
     @Test public void enforcesPrivilegeCapabilitiesAndPreferences() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         assertTrue(policy.isLifecycleCommandAllowed(AlphaIpcContract.CORE_PACKAGE));

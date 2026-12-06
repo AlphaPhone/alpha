@@ -839,6 +839,13 @@ New draft comes back with its text and pictures, and a kept recipient stays
 only alongside kept text or pictures: a draft that holds recipients alone
 opens with To empty.
 
+With an empty current draft slot, standalone Messages asks Core to confirm
+that the matching earlier encrypted slot is empty. Core answers only whether
+that slot is present, empty or unavailable. If the earlier draft is present
+or Core cannot confirm the read, Messages leaves the earlier draft and any
+pending send intact. The same check applies when opening an empty draft for
+an existing conversation.
+
 Message from a contact card or voicemail opens this same New draft. Where To
 is then empty it fills To with the selected number; where a recipient stayed
 with kept text or pictures, it leaves that recipient and the text in place

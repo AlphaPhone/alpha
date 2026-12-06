@@ -374,7 +374,8 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
     ) as NativeMethods,
   ]));
   const web = typeof window === "undefined" ? undefined : window as Window & { alphaLegacySmsDrafts?: ReturnType<typeof legacySmsDrafts> };
-  const legacy = made.ElizaTelephony === undefined ? undefined : legacySmsDrafts(made.AlphaConnection);
+  const legacy = made.ElizaTelephony === undefined || made.AlphaLegacyMessagesDraft !== undefined
+    ? undefined : legacySmsDrafts(made.AlphaConnection);
   if (web && legacy) web.alphaLegacySmsDrafts = legacy;
   let listeners = 0;
   page.androidBridge = {};

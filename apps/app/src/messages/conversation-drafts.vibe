@@ -108,7 +108,7 @@ export function makeConversationDrafts(): ConversationDrafts {
         ? readLegacySmsDraft(source) catch () => undefined
         : undefined
       if (active !== opening) return { kind: "stale" }
-      if (held.record === null && legacy === undefined) return failOpen(opening)
+      if (legacy === "present" || (held.record === null && legacy === undefined)) return failOpen(opening)
       if (legacy !== undefined && legacy !== null && legacy.pending !== null) {
         const recovered = recoverLegacySmsDraft(held, legacy, sync(() => active === opening)) catch (failure) => failure
         if (active !== opening) return { kind: "stale" }
