@@ -16,6 +16,34 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    @Test public void admitsOnlyAddAndCancelForTheSignedPhotosAlbumChooser() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String shape = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"%s","revision":6,
+             "controls":[{"role":"button","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        String selection = shape.formatted("photos-selected-items", "Add to album");
+        String chooser = shape.formatted("photos-add-to-album", "Cancel");
+        var source = ThinNotesObservation.offer(photos, selection);
+        var destination = ThinNotesObservation.offer(photos, chooser);
+        assertNotNull(source);
+        assertNotNull(destination);
+        assertEquals(List.of("Select items", "Add to album"), List.of(source.publicTitle(), destination.publicTitle()));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, source.layer(), "button", "Add to album"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, destination.layer(), "button", "Cancel"));
+        assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, destination.layer(), "button", "Cancel"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, chooser));
+        assertNull(ThinNotesObservation.offer(files, chooser.replace("\"photos\"", "\"files\"")));
+        assertNull(ThinNotesObservation.offer(photos, chooser.replace("Cancel", "Private album name")));
+        assertNull(ThinNotesObservation.offer(photos, chooser.replace("Cancel", "New album")));
+        assertNull(ThinNotesObservation.offer(photos, chooser.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(photos, selection.replace("Add to album", "Delete")));
+        assertNull(ThinNotesObservation.offer(photos, chooser.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"", "")));
+    }
+
     @Test public void admitsOnlyUncommittedToAndBackOnTheSignedNewMessageDraft() {
         var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
         var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);

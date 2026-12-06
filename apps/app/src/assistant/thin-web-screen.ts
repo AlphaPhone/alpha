@@ -19,7 +19,7 @@ type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<R
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
 type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
-type Destination = { readonly capture: DestinationReadback; readonly source?: string };
+type Destination = { readonly capture: DestinationReadback; readonly source?: string | object };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
@@ -46,7 +46,7 @@ const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
 
 /** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
-export function thinScreenDestination(element: HTMLElement, capture: DestinationReadback, source?: string): () => void {
+export function thinScreenDestination(element: HTMLElement, capture: DestinationReadback, source?: Destination["source"]): () => void {
   const binding = { capture, source };
   destinations.set(element, binding);
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };

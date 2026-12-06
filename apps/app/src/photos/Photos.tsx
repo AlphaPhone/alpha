@@ -9,7 +9,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { canCloseDialog, canEndSelect, canNewAlbum, canRenameAlbum, canStartSelect, chooserTakes, chooserTypes, closeAlbum, memoryShown, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
+import { canChooseAlbum, canCloseDialog, canEndSelect, canNewAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -50,10 +50,15 @@ interface Tool {
 }
 
 /** v121's selection bar: a line on top, each action an icon over its name, 24px higher than the Ask Alpha dock clearance alone, as v121 placed it. */
-function ToolBar({ tools }: { tools: readonly Tool[] }) {
+function ToolBar({ tools, albumChoice }: { tools: readonly Tool[]; albumChoice?: RefCallback<HTMLButtonElement> }) {
   return (
     <div role="toolbar" aria-label="Selection actions" className={cn("mb-6 flex shrink-0 flex-wrap items-start justify-around gap-x-1 gap-y-2 border-t border-border bg-background px-2 pt-2.5", dockClearance)}>
-      {tools.map(({ icon, label, run, disabled }) => <button key={label} type="button" disabled={disabled} className="flex min-h-12 min-w-0 flex-1 basis-16 flex-col items-center gap-0.75 text-center text-xs leading-tight text-foreground focus-visible:outline-focus focus-visible:outline-offset-focus disabled:opacity-35 [&_svg]:size-5.5" onClick={run}>{icon}{label}</button>)}
+      {tools.map(({ icon, label, run, disabled }) => {
+        const opensAlbum = albumChoice !== undefined && label === "Add to album";
+        return <button key={label} type="button" disabled={disabled} ref={opensAlbum ? albumChoice : undefined}
+          data-alpha-thin-control={opensAlbum ? "photos-add-to-album" : undefined}
+          className="flex min-h-12 min-w-0 flex-1 basis-16 flex-col items-center gap-0.75 text-center text-xs leading-tight text-foreground focus-visible:outline-focus focus-visible:outline-offset-focus disabled:opacity-35 [&_svg]:size-5.5" onClick={run}>{icon}{label}</button>;
+      })}
     </div>
   );
 }
@@ -313,13 +318,17 @@ function captureGridRows(grid: HTMLElement) {
   };
 }
 
-function sameSelectionStage(prior: PhotosState, current: PhotosState, stage: SelectionStage): boolean {
+function sameSelectionGrid(prior: PhotosState, current: PhotosState): boolean {
   return unlocked(current) && !current.locked && current.library.status === "Loaded"
     && current.library.ticket === prior.library.ticket && current.revision === prior.revision
     && current.tab === prior.tab && current.album === prior.album && current.filter === prior.filter && current.query === prior.query
     && current.rows === prior.rows && current.density === prior.density && current.memory === prior.memory
-    && !current.choosingImage && current.cameraAlbum === 0 && still(current) && current.job === prior.job
-    && current.shelf.write === prior.shelf.write && current.shelf.write.outcome !== "Sent"
+    && !current.choosingImage && current.cameraAlbum === 0 && current.job === prior.job
+    && current.shelf.write === prior.shelf.write && current.shelf.write.outcome !== "Sent";
+}
+
+function sameSelectionStage(prior: PhotosState, current: PhotosState, stage: SelectionStage): boolean {
+  return sameSelectionGrid(prior, current) && still(current)
     && (stage === "selection" ? current.selected.length === 0 && canEndSelect(current, "Owner") : canStartSelect(current, "Owner"));
 }
 
@@ -388,6 +397,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const toolsRef = useRef<HTMLButtonElement>(null);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
   const albumDraftRef = useRef<HTMLDivElement>(null);
+  const albumChooserRef = useRef<HTMLDivElement>(null);
   const catalogShelf = useMemo(() => runtime.runSync(Effect.flatMap(Catalog, (catalog) => catalog.view())), [runtime]);
   const content = useStore(catalogShelf);
   const state = library.state;
@@ -402,6 +412,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const selection = (inTrash ? bin.selecting : state?.selecting) === true;
   const selected = (inTrash ? bin.selected : state?.selected) ?? noPhotos;
   const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const chooserSource = useMemo(() => ({ selected, listed, read: state?.library.ticket, ticket: state?.cameraAlbumTicket,
+    revision: state?.revision, density: state?.density }), [selected, listed, state?.library.ticket, state?.cameraAlbumTicket, state?.revision, state?.density]);
   const secure = state?.secure === true;
   const { talk, binTalk, open, startSelect, startWith, more, resize } = useGridActions({ library, trash, viewer, inTrash, selection, ids, secure, secureItems: state?.only ?? noPhotos });
   const tab = state?.tab;
@@ -497,7 +509,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     }
   }
   const customAlbumRows = [...content.albums].flatMap(([number, card]) => card.owned && owner({ type: "addTo", album: number })
-    ? [<ListRow key={number} title={card.title} leading={<Folder />} data-consequence="outward" onClick={() => talk({ type: "addTo", album: number })} />] : []);
+    ? [<ListRow key={number} title={card.title} leading={<Folder />} data-consequence="outward" data-screen-withheld={standalone ? "" : undefined}
+        onClick={() => talk({ type: "addTo", album: number })} />] : []);
   const sections = !selection && !inTrash && !album && hasSections;
   const sectionsLayer = sections && !memoryOpen ? "photos-sections" : undefined;
   const plainLibrary = state.visible && state.library.status === "Loaded"
@@ -579,8 +592,37 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         && anchor.getAttribute("data-alpha-photo-album") === expected;
     });
   };
-  const selectionSurface = standalone && plainLibrary && opened === 0 && rows.length > 0
-    && (state.tab === "Library" ? state.album === 0 : album !== undefined) && still(state) && state.shelf.write.outcome !== "Sent";
+  const selectionGridSurface = standalone && plainLibrary && opened === 0 && rows.length > 0
+    && (state.tab === "Library" ? state.album === 0 : album !== undefined) && state.shelf.write.outcome !== "Sent";
+  const selectionSurface = selectionGridSurface && still(state);
+  const chooserSurface = selectionGridSurface && selection && selected.length > 0;
+  const offersAlbumChoice = chooserSurface && still(state) && owner({ type: "chooseAlbum" });
+  const offersChooserCancel = chooserSurface && dialog === "ChooseAlbum" && owner({ type: "closeDialog" });
+  const bindAlbumChooser = (button: HTMLButtonElement | null, close: boolean) => {
+    if (button === null) return undefined;
+    return thinScreenDestination(button, () => {
+      const grid = gridRef.current;
+      const source = close ? albumChooserRef.current : grid;
+      const before = currentPhotoState();
+      if (!grid || !source?.contains(button) || !sameSelectionGrid(state, before) || !before.selecting
+        || before.selected !== state.selected || before.cameraAlbumTicket !== state.cameraAlbumTicket) return undefined;
+      if (close ? before.shelf.dialog !== "ChooseAlbum" || !canCloseDialog(before, "Owner")
+        : !still(before) || !canChooseAlbum(before, "Owner")) return undefined;
+      const retained = captureGridRows(grid);
+      if (!retained.hasRows) return undefined;
+      const ticket = close ? before.cameraAlbumTicket : chooseAlbum(before, "Owner").state.cameraAlbumTicket;
+      const destination = close ? "Add to album" : "Cancel";
+      return (anchor) => {
+        const after = currentPhotoState();
+        if (gridRef.current !== grid || !retained.unchanged() || !sameSelectionGrid(before, after) || !after.selecting
+          || after.selected !== before.selected || after.cameraAlbumTicket !== ticket) return false;
+        if (close ? anchor !== grid || (source.isConnected && source.dataset.state !== "closed") || after.shelf.dialog !== "NoDialog"
+          : anchor !== albumChooserRef.current || after.shelf.dialog !== "ChooseAlbum") return false;
+        return seeScreen(anchor.ownerDocument)?.controls.some(({ element, near, control }) =>
+          near && anchor.contains(element) && control.label === destination && element.hasAttribute("data-alpha-thin-control")) === true;
+      };
+    }, chooserSource);
+  };
   const offerSelect = selectionSurface && canStart;
   const offerCancelSelection = selectionSurface && selected.length === 0 && owner({ type: "endSelect" });
   const selectionStageLayer = (stage: SelectionStage) =>
@@ -660,7 +702,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
-        data-alpha-thin-layer={offerCancelSelection ? selectionLayers.selection : albumLayer ?? gridLayer ?? sectionsLayer}
+        data-alpha-thin-layer={offerCancelSelection ? selectionLayers.selection : offersAlbumChoice ? "photos-selected-items" : albumLayer ?? gridLayer ?? sectionsLayer}
         data-alpha-thin-describe={albumLayer ? "" : undefined}
         data-alpha-photos-return={gridLayer} data-alpha-photo-album={albumVisit}>
         {header}
@@ -707,7 +749,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
         </EmptyState>}
         {secure && status === "Loaded" && <p className={cn("shrink-0 px-4 pt-2 text-center text-meta text-muted-foreground", dockClearance)}>Unlock to continue</p>}
-        {actions.length > 0 && <ToolBar tools={actions} />}
+        {actions.length > 0 && <ToolBar tools={actions} albumChoice={offersAlbumChoice ? (button) => bindAlbumChooser(button, false) : undefined} />}
         {!inTrash && owner({ type: "cancelRun" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => talk({ type: "cancelRun" })}>Stop</Button></div>}
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
         </>}
@@ -736,8 +778,13 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           ? <AlbumNameSheet key={dialog === "RenameAlbum" ? `rename-${state.album}` : "new"} title={dialog === "NewAlbum" ? "New album" : "Rename album"}
               start={dialog === "RenameAlbum" ? album?.title ?? "" : ""} outcome={albumOutcome} can={owner} save={talk}
               cancel={() => talk({ type: "closeDialog" })} thin={thinAlbumName} />
-          : <SheetContent withAskAlpha title="Add to album"
-              actions={owner({ type: "newAlbum" }) && <Button variant="secondary" onClick={() => talk({ type: "newAlbum" })}><Plus />New album</Button>}>
+          : <SheetContent withAskAlpha title="Add to album" ref={offersChooserCancel ? albumChooserRef : undefined}
+              data-alpha-thin-layer={offersChooserCancel ? "photos-add-to-album" : undefined}
+              actions={<><Button variant="secondary" ref={offersChooserCancel ? (button) => bindAlbumChooser(button, true) : undefined}
+                data-alpha-thin-control={offersChooserCancel ? "photos-selected-items" : undefined}
+                disabled={!owner({ type: "closeDialog" })} onClick={() => talk({ type: "closeDialog" })}>Cancel</Button>
+                {owner({ type: "newAlbum" }) && <Button variant="secondary" data-screen-withheld={standalone ? "" : undefined}
+                  onClick={() => talk({ type: "newAlbum" })}><Plus />New album</Button>}</>}>
               {albumOutcome && <Alert className="mb-3">{albumOutcome}</Alert>}
               {customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}
             </SheetContent>}

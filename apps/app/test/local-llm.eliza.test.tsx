@@ -218,6 +218,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const email = "ada@example.com";
     const exactScreenRequests = [
       {
+        text: "Press Add to album", view: "photos", layer: "photos-selected-items",
+        controls: [{ role: "button", label: "Add to album" }],
+        operation: { type: "screen_press", label: "Add to album" },
+      },
+      {
+        text: "Press Cancel", view: "photos", layer: "photos-add-to-album",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
         text: "Press Chat options", view: "telegram", layer: "telegram-chat",
         controls: [{ role: "button", label: "Chat options" }],
         operation: { type: "screen_press", label: "Chat options" },
@@ -656,6 +666,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Select items is open in Photos. I can see Cancel selection." },
         { view: "photos", layer: "photos-selection", title: "Fixture private photo", button: "Cancel selection",
           reply: "In Photos, I can see Cancel selection." },
+        { view: "photos", layer: "photos-add-to-album", title: "Add to album", button: "Cancel",
+          reply: "Add to album is open in Photos. I can see Cancel." },
+        { view: "photos", layer: "photos-add-to-album", title: "Fixture private album name", button: "Cancel",
+          reply: "In Photos, I can see Cancel." },
         { view: "photos", layer: "photos-new-album", title: "New album", button: "Cancel",
           reply: "New album is open in Photos. I can see Cancel." },
         { view: "photos", layer: "photos-album-tools", title: "Photos tools", button: "Rename album",

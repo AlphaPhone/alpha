@@ -905,6 +905,12 @@ remains an owner action.
 
 ### A new album opens over the Albums tab or from "Add to album"; Rename and Delete open over the album showing; "Add to album" opens over a selection
 
+In standalone Photos, Ask Alpha can press Add to album over the owner's
+nonempty grid selection, then press the chooser's Cancel to return to that
+same grid and selection. Opening only reads the available albums. The
+screen offer gives the fixed action labels and keeps the photos, album
+names and album choices with the owner.
+
 ```quint
 pure def canNewAlbum(s: Photos, by: Actor): bool =
   by == Owner and unlocked(s) and fresh(s) and AL::canOpenDialog(s.shelf, AL::NewAlbum, 0)
