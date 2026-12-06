@@ -102,6 +102,9 @@ public final class ThinNotesObservation {
             boolean photoAlbum = "photos-album-grid".equals(layer);
             boolean photoAlbumTools = "photos-albums-tools".equals(layer);
             boolean photoNewAlbum = "photos-new-album".equals(layer);
+            boolean photoLibrary = "photos-sections".equals(layer) || "photos-library-grid".equals(layer);
+            boolean photoSelectionTools = "photos-selection-tools".equals(layer);
+            boolean photoSelection = "photos-selection".equals(layer);
             boolean photoCrop = "photos-crop".equals(layer);
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
@@ -126,8 +129,8 @@ public final class ThinNotesObservation {
             if (fileTrash && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
-            if (photoAlbum && (!photos || controls.length() > 1)) return null;
-            if (photoAlbumTools && (!photos || controls.length() != 1)) return null;
+            if (photoAlbum && (!photos || controls.length() > 2)) return null;
+            if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection) && (!photos || controls.length() != 1)) return null;
             if (photoNewAlbum && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
@@ -164,7 +167,8 @@ public final class ThinNotesObservation {
                 case "maps-place-name" -> "Rename place";
                 case "maps-directions" -> "Directions";
                 case "photos-album-grid" -> "Photo album";
-                case "photos-albums-tools" -> "Photos tools";
+                case "photos-albums-tools", "photos-selection-tools" -> "Photos tools";
+                case "photos-selection" -> "Select items";
                 case "photos-new-album" -> "New album";
                 case "photos-crop" -> "Crop photo";
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
@@ -201,7 +205,10 @@ public final class ThinNotesObservation {
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
-                    || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (photoAlbum && (id == null || !"button".equals(role) || !("Back to albums".equals(label) || "Photos tools".equals(label))))
+                    || (photoLibrary && (id == null || !"button".equals(role) || !"Photos tools".equals(label)))
+                    || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
+                    || (photoSelection && (id == null || !"button".equals(role) || !"Cancel selection".equals(label)))
                     || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))
                     || (photoNewAlbum && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
@@ -291,7 +298,9 @@ public final class ThinNotesObservation {
         if (profile == null || !"photos".equals(profile.app().id())) return false;
         if ("photos-crop".equals(layer)) return APP_ACTION.equals(profile.carrier()) && cropControl(role, label);
         if (APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (
-            ("photos-sections".equals(layer) && "Photos tools".equals(label))
+            (("photos-sections".equals(layer) || "photos-album-grid".equals(layer) || "photos-library-grid".equals(layer)) && "Photos tools".equals(label))
+                || ("photos-selection-tools".equals(layer) && "Select".equals(label))
+                || ("photos-selection".equals(layer) && "Cancel selection".equals(label))
                 || ("photos-albums-tools".equals(layer) && "New album".equals(label))
                 || ("photos-new-album".equals(layer) && "Cancel".equals(label)))) return true;
         return ("button".equals(role) && (

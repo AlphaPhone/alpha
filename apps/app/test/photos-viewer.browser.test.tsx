@@ -118,7 +118,7 @@ it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look 
 });
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"
-// spec/app/photos/index.md, "An album opens from the albums listed, and closes back to them"
+// spec/app/photos/index.md, "An album opens from the albums listed, and closes back to them"; spec/app/photos/index.md, "Story: Select photos"
 // spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {
   const world = { ...scene(), phone: true };
@@ -169,7 +169,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id ?? "";
   const pressOffered = async (label: string) => {
     const handle = id(label);
-    expect(handle).not.toBe("");
+    expect(handle, label).not.toBe("");
     const outcome = bridge?.perform(handle);
     await expect.poll(() => outcome === "pending" ? bridge?.status(handle) : outcome).toBe("applied");
   };
@@ -404,6 +404,55 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   };
   await goBack();
   await expect.element(page.getByRole("tab", { name: "Library", exact: true })).toHaveAttribute("aria-selected", "true");
+  const selectionRoundTrip = async (item: string) => {
+    const parent = grid();
+    const current = await runtime.runPromise(Library.use((machine) => machine.get()));
+    const reads = world.photos.readCount;
+    const itemButton = page.getByRole("button", { name: item, exact: true });
+    const select = page.getByRole("menuitem", { name: "Select", exact: true });
+    const cancel = page.getByRole("button", { name: "Cancel selection", exact: true });
+    const emptySelection = page.getByRole("heading", { name: "Select items", exact: true });
+
+    await expect.element(itemButton).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Photos tools", exact: true })).toBeEnabled();
+    await pressOffered("Photos tools");
+    await expect.element(select).toBeEnabled();
+    expect(offer()).toMatchObject({ view: "photos", layer: "photos-selection-tools",
+      controls: [{ role: "button", label: "Select", id: expect.any(String) }] });
+    await pressOffered("Select");
+    await expect.element(emptySelection).toBeVisible();
+    const selecting = bridge?.read();
+    expect(selecting?.offer).toMatchObject({ view: "photos", layer: "photos-selection",
+      controls: [{ role: "button", label: "Cancel selection", id: expect.any(String) }] });
+    expect(JSON.stringify(selecting)).not.toMatch(/Camera\.jpg|Clip\.mp4|Outdoor walks|Select all|Delete|Share/u);
+
+    const retiredCancel = id("Cancel selection");
+    await itemButton.click();
+    await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+    expect(bridge?.perform(retiredCancel)).toBe("refused");
+    expect(id("Cancel selection")).toBe("");
+    await cancel.click();
+    await expect.element(itemButton).toBeVisible();
+
+    await pressOffered("Photos tools");
+    await pressOffered("Select");
+    await expect.element(emptySelection).toBeVisible();
+    expect(bridge?.perform(retiredCancel)).toBe("refused");
+    const emptyCancel = id("Cancel selection");
+    await itemButton.click();
+    await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+    await itemButton.click();
+    await expect.element(emptySelection).toBeVisible();
+    expect(bridge?.perform(emptyCancel)).toBe("refused");
+    await pressOffered("Cancel selection");
+    await expect.element(emptySelection).not.toBeInTheDocument();
+    await expect.element(itemButton).toBeVisible();
+    const restored = await runtime.runPromise(Library.use((machine) => machine.get()));
+    expect(grid()).toBe(parent);
+    expect([restored.tab, restored.album, restored.library.ticket, restored.rows, world.photos.readCount, world.photos.saves, world.photos.rows])
+      .toEqual([current.tab, current.album, current.library.ticket, current.rows, reads, [], originals]);
+  };
+  await selectionRoundTrip("Camera.jpg");
   await page.getByRole("tab", { name: "Albums", exact: true }).click();
   const album = page.getByRole("button", { name: "Outdoor walks", exact: true });
   await expect.element(album).toBeVisible();
@@ -420,9 +469,12 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const albumRead = bridge?.read();
   const albumBack = { label: "Back to albums", role: "button", id: expect.any(String) };
   await expect.element(page.getByRole("button", { name: albumBack.label, exact: true })).toBeEnabled();
-  expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [albumBack] });
+  expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [
+    albumBack, { label: "Photos tools", role: "button", id: expect.any(String) },
+  ] });
   expect(JSON.stringify(albumRead)).not.toMatch(/Outdoor walks|Clip\.mp4|Camera\.jpg/u);
   expect(albumRead?.reviewOffer).toBeUndefined();
+  await selectionRoundTrip("Clip.mp4");
   const retired = id(albumBack.label);
   const loadingAlbums = Promise.withResolvers<void>();
   world.photos.albumList = async () => {

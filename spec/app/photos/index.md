@@ -700,6 +700,14 @@ pure def alwaysSelectionIsListed(s: Photos): bool =
 Select all takes every item listed in that grid. When all are already
 selected, Deselect all clears the selection and keeps selection mode open.
 
+In standalone Photos, Ask Alpha can press Photos tools and Select in
+the loaded, unlocked Library or an open album. It confirms the empty
+Select items view when the same grid and rows are showing. It can press
+Cancel selection on that empty view and confirm the return to the same
+grid. Changing the displayed read or selecting an item retires the
+earlier offer. Only the fixed controls and title leave these views
+through the screen interface. No item is changed by these presses.
+
 ```quint
 pure def canStartSelect(s: Photos, by: Actor): bool =
   by == Owner and unlocked(s) and showsItems(s) and s.rows.size() > 0 and not(s.selecting) and s.shelf.dialog == AL::NoDialog

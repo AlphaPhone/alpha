@@ -154,7 +154,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, shell.formatted(back).replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
-    @Test public void describesTheOpenPhotoAlbumWithOnlyItsPublicBackControl() {
+    @Test public void describesTheOpenPhotoAlbumWithOnlyItsPublicControls() {
         var photos = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
         String offered = """
@@ -180,6 +180,10 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, withBack.replace("Back to albums", "Private photo fixture")));
         assertNull(ThinNotesObservation.offer(photos, withBack.replace("\"button\"", "\"field\"")));
         assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[" + back + "," + back + "]")));
+        String tools = back.replace("Back to albums", "Photos tools").replace(handle, "644ec0a6-e56e-4ed4-aaf0-53b384d24285");
+        var full = ThinNotesObservation.offer(photos, offered.replace("[]", "[" + back + "," + tools + "]"));
+        assertNotNull(full);
+        assertEquals(List.of("Back to albums", "Photos tools"), full.controls().stream().map(ThinNotesObservation.Control::label).toList());
     }
 
     @Test public void photosNewAlbumOffersOnlyItsCurrentLocalDraft() {
@@ -216,6 +220,43 @@ public final class AlphaSuitePolicyTest {
         assertTrue(ThinNotesObservation.needsActionFocus(photos, menu.layer(), "button", "New album"));
         assertTrue(ThinNotesObservation.needsActionFocus(photos, editor.layer(), "button", "Cancel"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, editor.layer(), "button", "Save"));
+    }
+
+    @Test public void photosSelectionOffersOnlyItsTwoFixedSurfaceControls() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String menuOffer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-selection-tools","revision":8,
+              "controls":[{"role":"button","label":"Select","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var menu = ThinNotesObservation.offer(photos, menuOffer);
+        assertNotNull(menu);
+        assertEquals("Photos tools", menu.publicTitle());
+        assertEquals("Select", menu.controls().getFirst().label());
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-album-grid", "button", "Photos tools"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, menu.layer(), "button", "Select"));
+        for (var layer : List.of("photos-sections", "photos-library-grid")) {
+            String grid = menuOffer.replace("photos-selection-tools", layer).replace("Select", "Photos tools");
+            assertNotNull(ThinNotesObservation.offer(photos, grid));
+            assertNull(ThinNotesObservation.offer(photos, grid.replace("Photos tools", "Fixture private photo")));
+            assertTrue(ThinNotesObservation.needsActionFocus(photos, layer, "button", "Photos tools"));
+        }
+        assertNull(ThinNotesObservation.offer(photos, menuOffer.replace("Select", "New album")));
+
+        String selectionOffer = menuOffer.replace("photos-selection-tools", "photos-selection").replace("Select", "Cancel selection");
+        var selection = ThinNotesObservation.offer(photos, selectionOffer);
+        assertNotNull(selection);
+        assertEquals("Select items", selection.publicTitle());
+        assertEquals("Cancel selection", selection.controls().getFirst().label());
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, selection.layer(), "button", "Cancel selection"));
+        assertNull(ThinNotesObservation.offer(otherCarrier, selectionOffer));
+        assertNull(ThinNotesObservation.offer(files, selectionOffer.replace("\"photos\"", "\"files\"")));
+        assertNull(ThinNotesObservation.offer(photos, selectionOffer.replace("\"button\"", "\"field\"")));
+        for (var candidate : List.of("Select all", "Share", "Delete", "Fixture private photo")) {
+            assertNull(ThinNotesObservation.offer(photos, selectionOffer.replace("Cancel selection", candidate)));
+        }
     }
 
     @Test public void photosCropCarriesOnlyItsPublicTitleAndLocalControls() {
