@@ -367,6 +367,13 @@ Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
 the same unsent synthetic alarm label in the draft.
 
+In the signed monolithic Launcher from `7a54535ecf`, the Ask Alpha
+composer opened inside the actual **Describe a workflow** sheet. **Fill
+What should it do? with Alpha launcher workflow fixture** set the exact
+prompt. **Press Cancel** closed the sheet without adding a workflow
+step. Reopening it showed the original prompt. Mounted Chromium separately
+checked cancellation during generation and discarding a completed suggestion.
+
 With signed Core from `8795b94c9c` and Reminders from `9bda640037`, **Press
 Close list editor** dismissed a New list dialog with a synthetic unsaved
 name and returned to My Lists. Core confirmed the press. The draft name
