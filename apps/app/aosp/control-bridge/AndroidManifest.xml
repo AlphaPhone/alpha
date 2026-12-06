@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND"/>
     <queries>
         <package android:name="ai.alphacompute.alphaphone"/>
+        <package android:name="ai.alphacompute.os.settings"/>
     </queries>
     <application
         android:allowBackup="false"

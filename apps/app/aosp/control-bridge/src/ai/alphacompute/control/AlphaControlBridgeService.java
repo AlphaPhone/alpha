@@ -55,7 +55,7 @@ import java.util.regex.Pattern;
 /**
  * Platform-signed privileged bridge (v2) exposing narrowly scoped display capture,
  * trusted virtual display lifecycle, per-display input injection, and Alpha
- * accessibility toggling solely to the verified preinstalled Alpha system package.
+ * accessibility toggling solely to verified preinstalled Alpha system packages.
  */
 public final class AlphaControlBridgeService extends Service {
     /** Wire protocol version negotiated by AlphaControlBridgeClient. */
@@ -76,8 +76,11 @@ public final class AlphaControlBridgeService extends Service {
     /** Bitmask capability for targeting input injection at a specific owned display. */
     public static final int CAPABILITY_PER_DISPLAY_INPUT = 16;
 
-    /** Sole authorized client package name. */
+    /** Sole authorized client package name for automation, capture, and virtual displays. */
     public static final String ALPHA_PACKAGE = "ai.alphacompute.alphaphone";
+
+    /** Native OS Settings package permitted solely to inspect bridge capabilities and toggle accessibility. */
+    public static final String ALPHA_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
 
     /** Sole accessibility component that this bridge may toggle. */
     public static final String ALPHA_ACCESSIBILITY_COMPONENT =
@@ -216,13 +219,13 @@ public final class AlphaControlBridgeService extends Service {
     private final IAlphaControlBridge.Stub binder = new IAlphaControlBridge.Stub() {
         @Override
         public int getProtocolVersion() {
-            enforceAlphaCaller();
+            enforceSettingsOrAlphaCaller();
             return PROTOCOL_VERSION;
         }
 
         @Override
         public int getCapabilities() {
-            enforceAlphaCaller();
+            enforceSettingsOrAlphaCaller();
             return CAPABILITY_CAPTURE_DISPLAY
                     | CAPABILITY_INJECT_EVENTS
                     | CAPABILITY_TOGGLE_ACCESSIBILITY
@@ -265,7 +268,7 @@ public final class AlphaControlBridgeService extends Service {
 
         @Override
         public boolean setAlphaAccessibilityEnabled(boolean enabled) {
-            enforceAlphaCaller();
+            enforceSettingsOrAlphaCaller();
             final long token = Binder.clearCallingIdentity();
             try {
                 final ContentResolver resolver = getContentResolver();
@@ -548,9 +551,28 @@ public final class AlphaControlBridgeService extends Service {
 
     /**
      * Enforces that the IPC caller is exclusively the preinstalled system copy of
-     * Alpha signed by Alpha's canonical release certificate.
+     * Alpha Core signed by Alpha's canonical certificate.
      */
     private void enforceAlphaCaller() {
+        enforceCaller(false);
+    }
+
+    /**
+     * Enforces that the IPC caller is exclusively preinstalled Alpha Core or native
+     * Alpha OS Settings signed by Alpha's canonical certificate.
+     */
+    private void enforceSettingsOrAlphaCaller() {
+        enforceCaller(true);
+    }
+
+    /** Returns true when {@code packageName} is permitted for the requested bridge surface. */
+    static boolean isAuthorizedCallerPackage(String packageName, boolean allowSettings) {
+        return ALPHA_PACKAGE.equals(packageName)
+                || (allowSettings && ALPHA_SETTINGS_PACKAGE.equals(packageName));
+    }
+
+    /** Verifies single-package UID identity, system-partition residency, and Alpha certificate pinning. */
+    private void enforceCaller(boolean allowSettings) {
         final int callingUid = Binder.getCallingUid();
         if (callingUid <= 0) {
             throw new SecurityException("Invalid calling UID");
@@ -558,13 +580,14 @@ public final class AlphaControlBridgeService extends Service {
         final PackageManager pm = getPackageManager();
         final String[] callerPackages = pm.getPackagesForUid(callingUid);
         if (callerPackages == null || callerPackages.length != 1
-                || !ALPHA_PACKAGE.equals(callerPackages[0])) {
+                || !isAuthorizedCallerPackage(callerPackages[0], allowSettings)) {
             throw new SecurityException("Caller UID does not belong exclusively to Alpha");
         }
+        final String callerPackage = callerPackages[0];
         final PackageInfo pkgInfo;
         try {
             pkgInfo = pm.getPackageInfo(
-                    ALPHA_PACKAGE,
+                    callerPackage,
                     PackageManager.MATCH_SYSTEM_ONLY | PackageManager.GET_SIGNING_CERTIFICATES);
         } catch (PackageManager.NameNotFoundException missing) {
             throw new SecurityException("Preinstalled Alpha package not found", missing);
@@ -583,11 +606,11 @@ public final class AlphaControlBridgeService extends Service {
             throw new SecurityException("Alpha package must be an active system app");
         }
         final boolean matchesReleaseCert = pm.hasSigningCertificate(
-                ALPHA_PACKAGE, ALPHA_SIGNER_SHA256, PackageManager.CERT_INPUT_SHA256);
+                callerPackage, ALPHA_SIGNER_SHA256, PackageManager.CERT_INPUT_SHA256);
         final boolean isDebuggableBuild = isDebuggableBuild();
         final boolean matchesDebugCert = isDebuggableBuild
                 && pm.hasSigningCertificate(
-                        ALPHA_PACKAGE,
+                        callerPackage,
                         decodeHexDigest(ALPHA_DEBUG_SIGNER_HEX),
                         PackageManager.CERT_INPUT_SHA256);
         if (pkgInfo.signingInfo == null
