@@ -252,7 +252,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             />
           </form>
         </FilesCard>
-        <FilesCard screen={privateFile ? "withheld" : undefined} open={detailsOpen} thinReadOnlyLayer={thinDetails} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
+        <FilesCard screen={privateFile ? "withheld" : "reviewed"} open={detailsOpen} thinReadOnlyLayer={thinDetails} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
           <dl aria-label="File details" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
             <dt className="text-muted-foreground">Type</dt><dd className="wrap-anywhere">{kind}</dd>
             {bytes !== undefined && <><dt className="text-muted-foreground">Size</dt><dd className="wrap-anywhere">{bytes >= 1024 ? `${sized(bytes)} (${bytes.toLocaleString()} bytes)` : sized(bytes)}</dd></>}

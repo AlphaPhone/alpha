@@ -795,7 +795,7 @@ function RemindersModals({
         onClose={onCloseDeleteList}
         onDelete={onDeleteList}
       />
-      <ConfirmDialog open={confirmClear} title="Clear completed?" confirmLabel="Clear" destructive onConfirm={onConfirmClear} onCancel={onCancelClear}>
+      <ConfirmDialog screen="asks" open={confirmClear} title="Clear completed?" confirmLabel="Clear" destructive onConfirm={onConfirmClear} onCancel={onCancelClear}>
         {`${completedCount} ${completedCount === 1 ? "item" : "items"}`}
       </ConfirmDialog>
     </>

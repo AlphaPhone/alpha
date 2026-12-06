@@ -33,11 +33,11 @@ function point(at: { readonly lat: number; readonly lng: number }) {
 // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
 type Told = Extract<Screen.Effect, { tag: "TellAgent" }>
 
-/** The place or route the approved read `told` names, as the agent's read names it, with the provider's own credit: none for a place Google served or a route by transit. */
+/** The place or route the approved read `told` names, as the agent's read names it, with the provider's own credit, Google's included: none for a route by transit. */
 function readOf(state: State, operation: ReadSelected, told: Told, atlas: AtlasStore): Read | undefined {
   const spot = atlas.spot(told.place)
   const coverage = coverageOf(state, atlas)
-  if (spot === undefined || spot.google || coverage === undefined || !coverage.available) return undefined
+  if (spot === undefined || coverage === undefined || !coverage.available) return undefined
   if (operation.target.kind === "map-place") {
     const provider = { providerId: spot.providerId === "" ? coverage.providerId : spot.providerId, providerRevision: coverage.revision, attribution: coverage.attribution }
     const label = (state.saved.find((entry) => entry.place === told.place)?.name ?? spot.name).trim().slice(0, 300)

@@ -1,12 +1,13 @@
 import type { ReactNode, Ref } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
+import { type ScreenShown, screenMark } from "../../lib/screen.ts";
 import { Dialog, DialogClose, DialogContent, type DialogContentProps, DialogTitle } from "../Dialog.tsx";
 
 export type FilesCardProps = {
   /** Whether the card is showing; the parent keeps it. */
   open: boolean;
-  /** Withholds the card from screen descriptions, or admits its draft fields while requiring review of its confirm action. */
-  screen?: "withheld" | "draft";
+  /** How the agent's screen description takes the card: `asks` for a question about the owner's files, `withheld` to keep the card and its facts out of it, `draft` to admit draft fields while requiring review of its confirm action, and `reviewed`, the default, for facts and choices described as they draw. */
+  screen?: ScreenShown | "draft";
   /** The standalone draft's scope and the scope that Cancel returns to. */
   thinDraft?: { readonly layer: string; readonly back: string; readonly confirmRef?: Ref<HTMLButtonElement> };
   /** The standalone scope of a card that shows facts. */
@@ -27,6 +28,8 @@ export type FilesCardProps = {
   confirmDisabled?: boolean;
   /** Called by the accent button. */
   onConfirm?: () => void;
+  /** What the accent button does that cannot be taken back, where the card asks before it: `destructive` deletes, `outward` keeps or sends something beyond the card. */
+  consequence?: "outward" | "destructive";
   /** Custom initial focus when the card needs to preserve a text selection. */
   onOpenAutoFocus?: DialogContentProps["onOpenAutoFocus"];
   /** Returns focus to the control that opened a card without its own trigger. */
@@ -43,19 +46,19 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, screen, thinDraft, thinReadOnlyLayer, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen = "reviewed", thinDraft, thinReadOnlyLayer, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, consequence, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
   const draft = screen === "draft";
   const thin = draft ? thinDraft : undefined;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent withAskAlpha={draft} data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer} data-screen-withheld={screen === "withheld" ? "" : undefined} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
+      <DialogContent withAskAlpha={draft} {...screenMark(draft ? "reviewed" : screen)} data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
         <DialogTitle className="mb-1.5 leading-field">{title}</DialogTitle>
         {message ? <p className="mb-3 text-base leading-chat wrap-anywhere text-muted-foreground">{message}</p> : null}
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
-            {cancelLabel ? <DialogClose className={filesCardCancel} data-alpha-thin-control={thin?.back}>{cancelLabel}</DialogClose> : null}
-            {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin ? "" : undefined} data-consequence={draft ? "outward" : undefined} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
+            {cancelLabel ? <DialogClose data-consequence="none" className={filesCardCancel} data-alpha-thin-control={thin?.back}>{cancelLabel}</DialogClose> : null}
+            {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin ? "" : undefined} data-consequence={consequence ?? (draft ? "outward" : undefined)} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}
       </DialogContent>

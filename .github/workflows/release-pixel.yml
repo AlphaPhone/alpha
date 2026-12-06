@@ -124,7 +124,10 @@ jobs:
           fi
           selection=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-pixel-source \
             private-storage-receipt.json "$PIXEL_PURPOSE" "$OS_CI_RUN" "$OS_CI_ATTEMPT")
-          jq -er '.era | select(. == "legacy" or . == "versioned") | "era=" + .' <<< "$selection" >> "$GITHUB_OUTPUT"
+          if [[ "$PIXEL_PURPOSE" == release && $(jq -r .era <<< "$selection") != versioned ]]; then
+            echo "Stable Pixel releases require a launcher from a successful versioned main CI release." >&2
+            exit 1
+          fi
           jq -er '.source | select(test("^[0-9a-f]{40}$")) | "source=" + .' <<< "$selection" >> "$GITHUB_OUTPUT"
       - name: Verify the selected product against the protected controller
         env:
@@ -173,12 +176,13 @@ jobs:
             jq -en --slurpfile approved "$manifest" --slurpfile published "$RUNNER_TEMP/prior-os/alpha-os-update.json" '$approved == $published'
           fi
           timestamp=$(jq -er '.buildTimestamp | select(type == "number" and . > 0)' "$manifest")
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/os-pilot" --jq '.id')
+          asset_tag=$(jq -er '.url | capture("^https://github\\.com/AlphaPhone/alpha/releases/download/(?<tag>os-stable|alpha-v[1-9][0-9]*|alpha-os-alpha\\.[1-9][0-9]*\\.[1-9][0-9]*)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.zip$").tag' "$manifest")
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$asset_tag" --jq '.id')
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" |
             jq -e --slurpfile baseline "$manifest" '
               [ .[][] | select(.state == "uploaded" and .browser_download_url == $baseline[0].url and
                 .digest == ("sha256:" + $baseline[0].sha256) and .size == $baseline[0].sizeBytes) ] | length == 1'
-          pnpm --filter @repo/app -s release os-status --min-timestamp "$timestamp" |
+          pnpm --filter @repo/app -s release os-status --tag os-stable --min-timestamp "$timestamp" |
             jq -e --slurpfile baseline "$manifest" '
               (.buildFingerprint | endswith(":user/release-keys")) and
               (.buildTimestamp > $baseline[0].buildTimestamp or
@@ -192,7 +196,6 @@ jobs:
       - id: attempt
         run: echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
     outputs:
-      era: ${{ steps.source.outputs.era }}
       source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
 
@@ -208,7 +211,6 @@ jobs:
     uses: ./.github/workflows/pixel-compute.yml
     with:
       source: ${{ needs.admit.outputs.source }}
-      era: ${{ needs.admit.outputs.era }}
       attempt: ${{ needs.admit.outputs.attempt }}
       purpose: ${{ inputs.purpose || 'release' }}
       os_ci_run: ${{ inputs.os_ci_run }}

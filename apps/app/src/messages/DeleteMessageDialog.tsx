@@ -14,7 +14,7 @@ const action = "min-h-11 px-3.5 text-base leading-normal hover:bg-accent focus-v
 export function DeleteMessageDialog({ open, container, onCancel, onDelete, onCloseAutoFocus }: DeleteMessageDialogProps) {
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
-      <DialogContent container={container ?? undefined} role="alertdialog" onCloseAutoFocus={onCloseAutoFocus}
+      <DialogContent container={container ?? undefined} role="alertdialog" data-screen-asks="" onCloseAutoFocus={onCloseAutoFocus}
         overlayClassName="absolute z-10 bg-black/[13.333333%] motion-safe:animate-none dark:bg-black/[13.333333%]"
         className="absolute inset-x-0 top-1/2 bottom-auto z-20 w-70 max-w-9/10 -translate-y-1/2 gap-0 rounded-tile bg-background p-5 text-base leading-normal shadow-none motion-safe:animate-none">
         <DialogTitle className="sr-only">Delete message?</DialogTitle>

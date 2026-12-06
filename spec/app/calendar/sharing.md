@@ -168,20 +168,24 @@ pure def lawEndingAsTheRangeStartsIsOutside(begins: int): bool = begins < 5 impl
 
 ## Story: Hear what is on my days, and change the event I pointed at, without a card
 
-> As the owner, I want "what's on my calendar today?" answered from my
-> phone's own calendar at once, and "change the 5pm event to 6pm" to open
+> As the owner, I want "what's on my calendar today?" answered at once
+> from the calendars my phone's Calendar shows, and "change the 5pm event to 6pm" to open
 > that event's form with the change filled in, so that I never approve a
 > read I just asked for, and nothing is saved until I save it.
 
-### The days the owner asked about are read from the phone's own calendar, with titles and times alone
+### The days the owner asked about are read from the calendars Calendar shows, with titles and times alone
 
 The agent's day read (`calendar_read_day`) names a first civil day and one
 to thirty-one days. It runs with no card, as the owner's own message asked,
 and only while Alpha can be seen. The phone reads its own calendar for
-those days and tells the agent the events that fall on them, in time
-order, at most two hundred: each title and its start and end, never
-places, notes or guests, with the phone's zone and whether that is every
-event. Where Android has not let Calendar read the phone's calendar, the
+those days, and the agent's calendar feed too, which holds the connected
+Google calendars Calendar shows beside the phone's, and tells the agent
+the events of both that fall on those days, in time order, at most two
+hundred: each title and its start and end, never places, notes or guests,
+with the phone's zone and whether that is every event. It is every event
+only when the phone's read was whole and the feed either says no account
+is connected or gave the days whole; a feed that could not be read, or
+gave the days only in part, leaves the answer short of every event. Where Android has not let Calendar read the phone's calendar, the
 answer says so, and Ask Alpha tells the owner to give Calendar access;
 nothing asks Android for it. A read the phone could not make tells the
 agent nothing. Ask Alpha shows the agent's answer under the owner's
@@ -201,6 +205,14 @@ pure def lawAnUnseenPhoneSharesNoDay(access: bool, readOk: bool): bool =
 
 pure def lawADayIsSharedOnlyFromAReadThePhoneGave(shown: bool, access: bool, readOk: bool): bool =
   (dayRead(shown, access, readOk) == DayShared) iff (shown and access and readOk)
+
+type FeedDay = NoAccountConnected | FeedWhole | FeedInPart | FeedUnread
+
+pure def dayWhole(phoneWhole: bool, feed: FeedDay): bool =
+  phoneWhole and (feed == NoAccountConnected or feed == FeedWhole)
+
+pure def lawADayIsWholeOnlyWhenBothReadsAre(phoneWhole: bool, feed: FeedDay): bool =
+  dayWhole(phoneWhole, feed) iff (phoneWhole and feed != FeedInPart and feed != FeedUnread)
 ```
 
 ### A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not
@@ -291,6 +303,34 @@ pure def namedChangeAllowed(selected: bool, titleMatches: bool): bool = selected
 
 pure def lawAnotherEventIsNeverChanged(selected: bool, titleMatches: bool): bool =
   not(namedChangeAllowed(selected, false)) and not(namedChangeAllowed(false, titleMatches))
+```
+
+### An event the owner named with nothing open is the one event Calendar shows under that title, opened before it is changed or deleted
+
+"Delete the test event" with no event open in Calendar names it by its
+title alone. Once the owner approves the card, Calendar comes to the front
+and looks among the events it shows, from today on, for those titled
+exactly that name (compared as above) on the first day that has any. The
+one it finds opens, and the change or deletion then goes on as for an
+event the owner opened, through the phone's own review. When none is
+titled that name, the agent is told that no event matched and nothing
+changes; when several are, it is told so and none opens. A deletion the
+agent offered after reading a day the owner pointed at carries that day
+and, unless the event is all day, its start: Calendar then looks only on
+that day, at that start, so an earlier event of the same title is never
+the one deleted, and the card names the day and time. An event already
+open is used as it is, and only when its title is that name and, for such
+a deletion, it is on that day at that start.
+
+```quint
+type NamedTarget = UseTheOpenEvent | OpenTheOneFound | NoneFound | SeveralFound
+
+pure def namedTarget(eventOpen: bool, found: int): NamedTarget =
+  if (eventOpen) UseTheOpenEvent else if (found <= 0) NoneFound else if (found == 1) OpenTheOneFound else SeveralFound
+
+pure def lawOnlyTheOneEventFoundIsOpened(found: int): bool = (namedTarget(false, found) == OpenTheOneFound) iff (found == 1)
+
+pure def lawAnOpenEventIsNeverReplaced(found: int): bool = namedTarget(true, found) == UseTheOpenEvent
 ```
 
 ## Story: Delete only after I said yes

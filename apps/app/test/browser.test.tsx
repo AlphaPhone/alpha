@@ -38,6 +38,7 @@ import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
 afterEach(closeAll);
@@ -939,7 +940,7 @@ describe("The Browser on a phone", () => {
     expect(again.runtime.runSync(Effect.flatMap(Pages, (pages) => pages.history())).map((row) => row.url)).toEqual(kept);
   });
 
-  it(`The agent's page opens only on my Open on the Browser's card, even an address I typed, and a card left from an earlier request never opens (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")`, async () => {
+  it(`The agent's page opens only on my Open on the Browser's card, even an address I typed, and a card left from an earlier request never opens (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")`, async () => {
     const world = { ...scene(), phone: true, image: true };
     const { alpha, ask, runtime } = await askingBeside(world);
     const refused = { action: "BROWSER_OPEN", data: { actionName: "BROWSER_OPEN", code: "DEVICE_BROWSER_NOT_REQUESTED" } };
@@ -955,6 +956,8 @@ describe("The Browser on a phone", () => {
     await drawn(() => vi.waitFor(async () => expect(showing(await alpha.runtime.runPromise(Effect.flatMap(Shell, (sh) => sh.get())), "Browser")).toBe(true)));
     await drawn(() => vi.waitFor(() => expect(button("Open")).toBeDefined()));
     expect(document.body.textContent).toContain("example.com");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the review of the agent's own page is withheld from it.
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
     const typed = await shown();
     await later(alpha, 500);
     expect([(await shown()).open.length, (await shown()).agent, [...world.browser.tabs.values()].some((tab) => tab.history[tab.at] === "https://example.com/")]).toEqual([typed.open.length, 0, false]);
@@ -1073,7 +1076,7 @@ describe("The Browser on a phone", () => {
     return { world, review, alpha, front };
   }
 
-  it(`On an enrolled phone, the agent's page proposal opens in Browser only on Open in Ask Alpha's card, and the reply's other card then says it was withdrawn (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn")`, async () => {
+  it(`On an enrolled phone, the agent's page proposal opens in Browser only on Open in Ask Alpha's card, and the reply's other card then says it was withdrawn (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password"; spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn")`, async () => {
     const url = "https://en.wikipedia.org/wiki/Eiffel_Tower";
     const { world, review, alpha, front } = await askEnrolledProposal({
       proposalId: "page-open",
@@ -1128,7 +1131,7 @@ describe("The Browser on a phone", () => {
     await front(inboxLink);
   });
 
-  it('Opens Browser on request, searches Wikipedia, reads each newly shown page and returns to the Wikipedia tab (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser")', async () => {
+  it(`Opens Browser on request, searches Wikipedia, reads each newly shown page, returns to the Wikipedia tab, goes to Google in it and shows the history and the bookmarks (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/browser/library.md, "The Library shows Bookmarks or History, first Bookmarks, and its segments or an agent's view of one of them pick which"; spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "An open not asked for in a new tab loads in the normal tab the owner is looking at"; spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser")`, async () => {
     const wikipediaSite = "https://wikipedia.com/";
     const wikipedia = "https://en.wikipedia.org/w/index.php?search=felines";
     const google = "https://google.com/";
@@ -1213,9 +1216,34 @@ describe("The Browser on a phone", () => {
     await committed(wikipedia);
     expect(selectedTab(runtime)).toBe(wikipediaTab);
     expect(tabIds()).toEqual([...beforeGoogle, googleTab]);
+
+    await sheet();
+    const inFront = command("google-in-front", { type: "browser_navigate", url: google });
+    offer(inFront);
+    await sendFromComposer(alpha, asking, "Go to google.com");
+    await settled(inFront);
+    await committed(google);
+    expect([selectedTab(runtime), tabIds()]).toEqual([wikipediaTab, [...beforeGoogle, googleTab]]);
+
+    const shownList = () => document.querySelector("[aria-label='Browser library'] [aria-selected='true']")?.textContent;
+    const library = async (text: string, viewId: string, section: "Bookmarks" | "History") => {
+      await sheet();
+      world.ask.nextReplyChunks = ["Here it is."];
+      world.ask.nextActions = (metadata) => (typeof metadata === "object" && metadata !== null && "viewClientId" in metadata && typeof metadata.viewClientId === "string"
+        ? [prepared(metadata.viewClientId, viewId, false)]
+        : []);
+      await sendFromComposer(alpha, asking, text);
+      await until(alpha, runtime, Tabs, (s) => s.layer === "Library");
+      await until(alpha, runtime, Library, (s) => s.section === section && s.read.status === "Loaded");
+      await drawn(() => vi.waitFor(() => expect(shownList()).toBe(section)));
+    };
+    await library("What sites did I visit today?", "browser-history", "History");
+    expect(runtime.runSync(Effect.flatMap(Pages, (pages) => pages.history())).map(({ url }) => url)).toEqual(expect.arrayContaining([wikipedia, google]));
+    await library("Show my bookmarks", "bookmarks", "Bookmarks");
+    expect(tabIds()).toEqual([...beforeGoogle, googleTab]);
   });
 
-  it(`A page my whole message asked for opens at once, with no card, and Ask Alpha lowers to its bar over it; a page I did not ask for whole still waits for my Open (spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time")`, async () => {
+  it(`A page my whole message asked for opens at once, with no card, and Ask Alpha lowers to its bar over it; a page I did not ask for whole still waits for my Open (spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password")`, async () => {
     const world = { ...scene(), phone: true, image: true };
     const { alpha, ask, runtime } = await askingBeside(world);
     await until(alpha, alpha.runtime, Preferences, (s) => s.document.read.status === "Loaded" && !s.askFirst);
@@ -1582,7 +1610,7 @@ describe("The Browser on a phone", () => {
     expect(reloadResult?.body.result).toEqual({ ok: true, data: { dispatched: true, completed: false, requiresReadback: false } });
   });
 
-  it('Executes approved Browser control operations (search, tabs, switcher, find, history, single-tab close) and refuses close-all (spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/address.md, "Story: Find in page")', async () => {
+  it(`Executes approved Browser control operations (search, tabs, switcher, find, history, single-tab close) and refuses close-all (spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would"; spec/app/browser/address.md, "Story: Find in page")`, async () => {
     const world = { ...scene(), phone: true, image: true };
     const review = textReview(world.notes.owner, "browser-search-review", { type: "browser_search", query: "alpha phone" });
     world.telephony.textReview = review;
@@ -1623,8 +1651,8 @@ describe("The Browser on a phone", () => {
     expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_close", target: String(runtime.runSync(Effect.flatMap(Tabs, (m) => m.get())).open.indexOf(privateTab) + 1) }, alwaysCurrent))).toBe(true);
     await until(alpha, runtime, Tabs, (s) => !s.open.includes(privateTab));
 
-    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_switch", target: "the reddit tab" }, alwaysCurrent))).toBe(false);
-    expect(selectedTab(runtime)).toBe(searchTab);
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_switch", target: "the reddit tab" }, alwaysCurrent))).toBe(true);
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher" && s.selected === searchTab);
     expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_new" }, alwaysCurrent))).toBe(true);
     const otherGoogle = await goSecure(alpha, runtime, "https://www.google.com/");
     expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_switch", target: "the google.com tab" }, alwaysCurrent))).toBe(true);

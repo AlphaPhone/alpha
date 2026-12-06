@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.os.agent.AgentChannel;
@@ -25,6 +26,7 @@ import java.io.SequenceInputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -40,12 +42,15 @@ import org.json.JSONException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSettings;
 
 /**
  * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
@@ -470,6 +475,72 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.resolveRecordingId(null, "from-start")
         );
         assertEquals("", AlphaOverlayChatClient.resolveRecordingId(null, null));
+    }
+
+    @Test
+    public void resolveAppLabelMapsStandardHomeLaunchersAndCapitalizesHiddenFallbacks() {
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            assertEquals("Home", client.resolveAppLabel("com.google.android.apps.nexuslauncher"));
+            assertEquals("Home", client.resolveAppLabel("com.android.launcher3"));
+            assertEquals("Home", client.resolveAppLabel("com.android.launcher"));
+            assertEquals("Home", client.resolveAppLabel("  com.sec.android.app.launcher  "));
+            assertEquals("Hiddenapp", client.resolveAppLabel("com.example.hiddenapp"));
+            assertEquals("", client.resolveAppLabel(""));
+            assertEquals("", client.resolveAppLabel(null));
+        }
+    }
+
+    @Test
+    public void headlessOverlayQueuesPendingAssistExpandUntilAttachOrExpiry() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.hasPendingExpand());
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
+            assertFalse("A queued assist expand must expire when the overlay never attaches", controller.hasPendingExpand());
+
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue("Assist expand before window attach should queue pending expand", controller.hasPendingExpand());
+            assertFalse(controller.isSheetExpanded());
+
+            controller.attachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse("Queued assist expand should flush immediately on overlay attach", controller.hasPendingExpand());
+            assertTrue("Overlay sheet should expand after flushing queued assist request", controller.isSheetExpanded());
+        } finally {
+            controller.detachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            ShadowSettings.setCanDrawOverlays(false);
+        }
+    }
+
+    @Test
+    public void floatingOverlayHidesOverNativeAssistantAndPhoneUseHud() {
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSensitiveHidden());
+
+            controller.onForegroundWindowChanged("ai.alphacompute.os.overlay", "AlphaPhoneUseHudActivity", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.isSensitiveHidden());
+
+            controller.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.isSensitiveHidden());
+
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSensitiveHidden());
+        } finally {
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+        }
     }
 
     private static Set<String> pluginMethodNames(Class<?> pluginClass) {

@@ -186,7 +186,6 @@ describe("The app layer (spec/app/shell/index.md, \"Story: Move between Home and
     // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": going Home ends that mark, so Phone opened over Contacts from there slides in as v119's stage did (45f6bed30 prototype/model.js:5759-5785).
     await shell({ type: "openView", view: "Contacts" });
     await trail("Contacts");
-    await shell({ type: "raise", detent: "Sheet" });
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
     await shell({ type: "openCommsView", view: "Phone" });
     await trail("Contacts,Phone");

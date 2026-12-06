@@ -12,7 +12,7 @@ import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { untoldStep } from "./fakes/ask.ts";
-import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { alphaImage, holdHomeRole, scene } from "./fakes/scene.ts";
 import { bindDirect, deviceReceipts } from "./review-support.tsx";
 import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
@@ -714,6 +714,51 @@ describe("Ask Alpha dock", () => {
     await assertDockOnFrame(575);
     await page.viewport(412, 555);
     await assertDockOnFrame(555);
+  });
+
+  // spec/app/phone/comms.md, "Story: Address the person or Alpha from one bar"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Story: Type without losing the composer"
+  it("Phone's call bar opens the chat by a tap or a pull up, which keeps its top on screen while typing", async () => {
+    await page.viewport(390, 844);
+    const { runtime } = await mountDock({ view: "Phone", over: alphaImage() });
+    const phone = () => document.querySelector("section[aria-label='Phone']");
+    const section = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha']");
+    const dock = () => document.querySelector<HTMLElement>("[data-alpha-comms-dock]");
+    await expect.poll(() => phone() !== null && dock() !== null).toBe(true);
+    const flashes: string[] = [];
+    const watcher = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) if (node instanceof Element && (node.matches("section[aria-label='Phone']") || node.querySelector("section[aria-label='Phone']"))) flashes.push("Phone taken away");
+        for (const node of record.addedNodes) if (node instanceof Element && (node.matches("[data-home-tile]") || node.querySelector("[data-home-tile]"))) flashes.push("Home drawn");
+      }
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    await page.getByRole("button", { name: "Open Alpha" }).click();
+    await shellReaches(runtime, (s) => s.assistant === "Sheet");
+    await settled(section() ?? document.body);
+    watcher.disconnect();
+    expect([flashes, phone() !== null]).toEqual([[], true]);
+
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
+    await shellReaches(runtime, (s) => s.assistant === "Bar");
+    await expect.poll(() => dock() !== null).toBe(true);
+    const bar = dock()?.getBoundingClientRect() ?? new DOMRect();
+    const from = Math.round(bar.top + bar.height / 2);
+    const x = Math.round(bar.left + bar.width / 2);
+    const finger = (type: string, clientY: number) => (dock() ?? section())?.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY, pointerId: 21, pointerType: "touch", isPrimary: true, button: 0 }));
+    finger("pointerdown", from);
+    for (const y of [from - 20, 640, 520, 420]) finger("pointermove", y);
+    finger("pointerup", 420);
+    await shellReaches(runtime, (s) => s.assistant === "Sheet" || s.assistant === "Full");
+
+    const field = page.getByRole("textbox", { name: "Ask Alpha" });
+    await field.click();
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.field === "Composer"))));
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => m.send({ type: "resize", width: 390, height: 844, visible: 480 })));
+    await page.viewport(390, 480);
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.covered))));
+    await field.fill("Who called me last?");
+    await settled(section() ?? document.body);
+    expect(Math.round(section()?.getBoundingClientRect().top ?? -1)).toBeGreaterThanOrEqual(0);
   });
 
   it(`Message actions fit a 390-point phone (spec/app/assistant/chats.md, "Story: Reuse words from a message")`, async () => {

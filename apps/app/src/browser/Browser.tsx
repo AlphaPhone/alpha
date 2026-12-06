@@ -542,7 +542,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       </BrowserReview>
       <AgentPageCard runtime={runtime} />
       <BrowserReadingSheet runtime={runtime} />
-      <BrowserReview open={tabs.erasing === "Asked"} title="Clear browsing data?" confirmLabel="Clear data" destructive
+      <BrowserReview open={tabs.erasing === "Asked"} screen="asks" title="Clear browsing data?" confirmLabel="Clear data" destructive
         onConfirm={() => { if (canConfirmErase(tabs)) void browser.send({ type: "confirmErase" }); }}
         onCancel={() => { if (canCancelErase(tabs)) void browser.send({ type: "cancelErase" }); }}>
         {native ? "History, cookies, and tabs" : "History and tabs"}
@@ -557,7 +557,7 @@ function AgentPageCard({ runtime }: Pick<BrowserProps, "runtime">) {
   const page = useSyncExternalStore((listener) => held.subscribe(listener), () => held.get(), () => held.get());
   const address = addressParts(page?.operation.url);
   return (
-    <BrowserReview open={page !== undefined} title="Open this page?" confirmLabel="Open"
+    <BrowserReview open={page !== undefined} screen="withheld" title="Open this page?" confirmLabel="Open"
       onConfirm={() => void runtime.runPromise(approve)}
       onCancel={() => void runtime.runPromise(decline)}>
       {address.host}{address.path}
@@ -623,7 +623,9 @@ function Library({ runtime, onBack, onOpen, onResetData, thinVisit }: Pick<Brows
     if (!sent) yield* cancelHistory();
   });
   return <>
-    <BrowserLibrary bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
+    <BrowserLibrary section={state?.section ?? "Bookmarks"}
+      onSection={(section) => { if (can({ type: "showSection", section })) void send({ type: "showSection", section }); }}
+      bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
       loading={state === undefined || state.read.status === "Loading" || state.read.status === "Idle"}
       failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} thinVisit={thinVisit} onDownloads={() => void runtime.runPromise(openDownloads)}
       onRemoveBookmark={can({ type: "unmark" }) ? (entry) => void runtime.runPromise(setMark(entry, false)) : undefined}
@@ -640,7 +642,7 @@ function Library({ runtime, onBack, onOpen, onResetData, thinVisit }: Pick<Brows
       } : undefined}
       onResetData={onResetData}
       onRetry={can({ type: "askRead" }) ? () => void send({ type: "askRead" }) : undefined} />
-    <BrowserReview open={reviewing} title="Clear history?" confirmLabel="Clear history" destructive
+    <BrowserReview open={reviewing} screen="asks" title="Clear history?" confirmLabel="Clear history" destructive
       onConfirm={() => void runtime.runPromise(clearHistory)}
       onCancel={() => { if (can({ type: "cancelClear" })) void send({ type: "cancelClear" }); }}>
       {clearing.duration === undefined ? "All browsing history" : clearing.label}

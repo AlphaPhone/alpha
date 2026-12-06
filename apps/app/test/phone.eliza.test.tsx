@@ -6,7 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
 import { button, hardware, press, until } from "./alpha.tsx";
-import { askOnPhone, elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
+import { askOnPhone, bareHome, elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
 import { type Exchange, forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
@@ -89,8 +89,7 @@ it('Open Phone, Contacts and the empty dial pad through Ask Alpha (spec/app/assi
       expect(document.querySelector(`section[aria-label="${view}"]`)).not.toBeNull();
     });
     await finishTurn(alpha, runtime, turn);
-    await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
+    await bareHome(alpha);
   }
 
   await raiseConversation(alpha, runtime);

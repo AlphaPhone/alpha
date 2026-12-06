@@ -5,9 +5,6 @@ on:
       source:
         required: true
         type: string
-      era:
-        required: true
-        type: string
       attempt:
         required: true
         type: string
@@ -124,7 +121,7 @@ jobs:
       actions: read
       contents: read
       id-token: write
-    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@30dd4556f094d16fd42622b6dd2d0ad14c58ec36
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@522a4759799f5c37f03672f2cc44cd2d5b843ff4
     with:
       source: ${{ inputs.source }}
       purpose: ${{ inputs.purpose }}
@@ -144,22 +141,11 @@ jobs:
     env:
       RECEIPT_ATTEMPT: ${{ inputs.attempt }}
       SIGN_ATTEMPT: ${{ needs.sign.outputs.attempt }}
-      LAUNCHER_ERA: ${{ inputs.era }}
-      SIGNED_OBJECT: ${{ needs.sign.outputs.ota_object }}
-      GENERATION: ${{ needs.sign.outputs.ota_generation }}
-      SHA256: ${{ needs.sign.outputs.ota_sha256 }}
     steps:
       - name: Queue the verified OS publication and versioned downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          command=(gh workflow run release-os-ota-publish.yml --repo "$GITHUB_REPOSITORY" --ref main)
-          if [[ "$LAUNCHER_ERA" == legacy ]]; then
-            command+=(-f signed_ota_object="$SIGNED_OBJECT" -f signed_ota_generation="$GENERATION"
-              -f signed_ota_sha256="$SHA256" -f asset_name="alpha-os-$GITHUB_RUN_ID-$RECEIPT_ATTEMPT.zip"
-              -f workflow_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)")
-          else
-            command+=(-f pixel_run="$GITHUB_RUN_ID" -f pixel_attempt="$RECEIPT_ATTEMPT" -f sign_attempt="$SIGN_ATTEMPT")
-          fi
-          "${command[@]}"
+          gh workflow run release-os-ota-publish.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f pixel_run="$GITHUB_RUN_ID" -f pixel_attempt="$RECEIPT_ATTEMPT" -f sign_attempt="$SIGN_ATTEMPT"

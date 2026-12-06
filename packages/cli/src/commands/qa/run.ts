@@ -5,7 +5,7 @@ import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { getChangedFiles } from "vibestack/qa";
 import { list, record, text } from "./device-data.ts";
-import { type CaseResult, type Check, type Observed, judged } from "./evaluate.ts";
+import { type CaseResult, type Check, type Observed, judged, unjudged } from "./evaluate.ts";
 import { type QaCase, conversations, loadMatrix, pickCases } from "./matrix.ts";
 import { packedFrom } from "./rebuild.ts";
 import { ensureServices, stateOf } from "./services.ts";
@@ -28,6 +28,8 @@ export interface RunReport {
   readonly problems: readonly string[];
   readonly results: readonly CaseResult[];
   readonly counts: Readonly<Record<CaseResult["status"], number>>;
+  /** How many of the passes left the state the case asks for to a person. */
+  readonly unjudged: number;
   readonly ms: number;
 }
 
@@ -236,15 +238,16 @@ function conversationChainFor(byId: ReadonlyMap<string, QaCase>, qaCase: QaCase)
 
 export function lineOf(result: CaseResult): string {
   const seen = result.observed;
-  const head = `${result.status === "pass" ? "✓" : result.status === "skipped" ? "—" : "✗"} ${result.id}`;
+  const open = unjudged(result.checks).length > 0;
+  const head = `${result.status === "pass" ? (open ? "~" : "✓") : result.status === "skipped" ? "—" : result.status === "needs-setup" ? "?" : "✗"} ${result.id}`;
   if (result.status === "skipped") return `${head}  skipped: ${result.skipped ?? ""}`;
   if (seen === undefined) return `${head}  ${result.checks.map((check) => check.reason).join("; ")}`;
   const facts = `views [${seen.views.slice(0, 4).join(", ")}] · actions [${seen.actions.join(", ")}] · operations [${seen.operations.join(", ")}] · card ${seen.card}`;
   if (result.status === "pass") {
     const left = result.checks.filter((check) => check.verdict === "unchecked").map((check) => check.name);
-    return `${head}  ${seconds(seen.ms)}  ${facts}${left.length === 0 ? "" : `  (unchecked: ${left.join(", ")})`}`;
+    return `${head}  ${seconds(seen.ms)}  ${facts}${left.length === 0 ? "" : `  (unchecked: ${left.join(", ")}${open ? "; the state is a person's to judge" : ""})`}`;
   }
-  const failed = result.checks.filter((check) => check.verdict === "fail").map((check) => `    ${check.name}: ${check.reason}`);
+  const failed = result.checks.filter((check) => check.verdict === "fail" || (result.status === "needs-setup" && check.name === "chain")).map((check) => `    ${check.name}: ${check.reason}`);
   const reply = seen.reply === "" ? "" : `\n    reply: "${seen.reply.length > 300 ? `${seen.reply.slice(0, 300)}…` : seen.reply}"`;
   return `${head}  ${seconds(seen.ms)}  ${facts}\n${failed.join("\n")}${reply}\n    record: ${result.detail ?? ""}`;
 }
@@ -267,7 +270,11 @@ function missedSetup(byId: ReadonlyMap<string, QaCase>, out: string, follows: st
   return missed;
 }
 
-/** The result of `one` from its record in `out`: where a step said again before it did not reach its state, a failure naming that step ahead of `one`'s own checks, so a cascade is never taken for a pass. */
+/**
+ * The result of `one` from its record in `out`: where a step said again before it did not reach its state, a failure naming that step ahead of `one`'s own checks,
+ * so a cascade is never taken for a pass. A case that follows another with no step said again before it and failed is `needs-setup` when the case it follows did not
+ * pass in the run: the state it starts from was never reached, so its failure says nothing of Alpha.
+ */
 export function resultOf(byId: ReadonlyMap<string, QaCase>, one: QaCase, out: string, logTail: () => string): CaseResult {
   const file = path.join(out, `${one.id}.json`);
   const base = { id: one.id, area: one.area, prompt: one.prompt };
@@ -278,8 +285,15 @@ export function resultOf(byId: ReadonlyMap<string, QaCase>, one: QaCase, out: st
   if (typeof read.skipped === "string") return { ...base, status: "skipped", checks: [], skipped: read.skipped };
   if (typeof read.error === "string") return { ...base, status: "error", checks: [{ name: "ran", verdict: "fail", reason: read.error }], detail: file };
   const own = judged(one, read.observed as Observed, file);
-  const missed = missedSetup(byId, out, text(read.follows));
-  if (missed.length === 0) return own;
+  const follows = text(read.follows);
+  const missed = missedSetup(byId, out, follows);
+  if (missed.length === 0) {
+    const followed = one.after === undefined ? undefined : byId.get(one.after);
+    if (own.status !== "fail" || follows !== "" || followed === undefined) return own;
+    const before = resultOf(byId, followed, out, logTail);
+    if (before.status === "pass") return own;
+    return { ...own, status: "needs-setup", checks: [...own.checks, { name: "chain", verdict: "unchecked", reason: `the state it starts from was not reached: ${followed.id}, which it follows, ended ${before.status}` }] };
+  }
   return {
     ...own, status: own.status === "error" ? "error" : "fail",
     checks: [
@@ -302,7 +316,7 @@ function withModelCalls(modelLog: string, results: readonly CaseResult[], exact:
     if (result.detail === undefined || result.observed === undefined) return result;
     const { startedAt, ms, failureKind, reply } = result.observed;
     const during = calls.filter((call) => typeof call.startedAt === "number" && call.startedAt >= startedAt && call.startedAt <= startedAt + ms)
-      .map((call) => ({ ms: call.ms, status: call.status, messages: call.messages, tools: call.tools, called: call.called, args: call.args, said: text(call.said).slice(0, 300), answered: list(call.answered).map((one) => text(one).slice(0, 300)) }));
+      .map((call) => ({ ms: call.ms, status: call.status, complete: call.complete, messages: call.messages, tools: call.tools, called: call.called, args: call.args, said: text(call.said).slice(0, 300), answered: list(call.answered).map((one) => text(one).slice(0, 300)) }));
     const read = record(JSON.parse(fs.readFileSync(result.detail, "utf8")));
     fs.writeFileSync(result.detail, `${JSON.stringify({ ...read, model: { exact, calls: during } }, null, 1)}\n`);
     const limited = during.some((call) => Number(call.status) === 429) && (exact || failureKind === "limit_reached" || reply === "");
@@ -334,9 +348,10 @@ function finishReport(
   results: readonly CaseResult[],
   started: number,
 ): RunReport {
-  const counts = { pass: 0, fail: 0, error: 0, skipped: 0 };
+  const counts = { pass: 0, fail: 0, error: 0, skipped: 0, "needs-setup": 0 };
   for (const result of results) counts[result.status] += 1;
-  const report: RunReport = { model, out, problems, results, counts, ms: Date.now() - started };
+  const open = results.filter((result) => result.status === "pass" && unjudged(result.checks).length > 0).length;
+  const report: RunReport = { model, out, problems, results, counts, unjudged: open, ms: Date.now() - started };
   fs.writeFileSync(path.join(out, "report.json"), `${JSON.stringify(report, null, 1)}\n`);
   return report;
 }

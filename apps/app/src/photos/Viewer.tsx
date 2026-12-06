@@ -279,8 +279,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
     onRecover && { label: "Recover", icon: <Undo2 />, select: onRecover },
     onDelete && { label: "Delete this item forever", icon: <Trash2 />, select: onDelete },
   ].filter((item) => item !== undefined && item !== false);
-  const control = (label: string, event: Event, icon: React.ReactNode) => allows(event) && (
-    <Button variant="ghost" size="icon" aria-label={label} onClick={() => action(event)}>{icon}</Button>
+  const control = (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => allows(event) && (
+    <Button variant="ghost" size="icon" aria-label={label} data-consequence={consequence} onClick={() => action(event)}>{icon}</Button>
   );
   const swatchSource = current.browser?.item.thumbnail || current.swatch;
   const chrome = state.chrome || state.editing || !showing;
@@ -495,7 +495,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       </div>}
       {!state.editing && showing && <div role="toolbar" aria-label="Photo controls" className={cn("pointer-events-auto relative flex shrink-0 justify-around gap-0.5 px-4 pt-2 pb-3 motion-safe:transition-opacity before:pointer-events-none before:absolute before:inset-x-0 before:-top-7 before:bottom-0 before:-z-10 before:bg-linear-to-t before:from-background/80 before:from-70% before:to-transparent", !chrome && hiddenChrome)}>
         {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
-        {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />)}
+        {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />, "none")}
         {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
           data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
           data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original", 0) : undefined}

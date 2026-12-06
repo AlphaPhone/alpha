@@ -741,7 +741,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         canStartRecord={canStartRecord}
         selecting={selecting}
       />
-      <ConfirmDialog open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
+      <ConfirmDialog screen="asks" open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
         destructive confirmLabel="Delete" onCancel={closeSelection} onConfirm={() => void runtime.runPromise(deleteSelection())} />
     </section>
     </Under>

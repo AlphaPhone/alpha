@@ -1740,6 +1740,10 @@ pure def sometimesBackToEventOffered(m: Maps): bool = m.fromEvent > 0 and mode(m
 
 ### The agent's search shows its cards in the conversation and leaves the screen alone
 
+A card that asks for the phone's location reads the agent's own words of
+why: that it needs a precise fix to search near the owner, and that the
+owner can name a place instead when the phone has none.
+
 ```quint
 pure def canAgentSearch(m: Maps, query: str): bool = query != "" and C::working(m.link) and not(C::holding(m.link))
 
@@ -1751,8 +1755,10 @@ pure def agentSearch(m: Maps, query: str): Stepped = { state: m, out: List(FindF
 The shell brings Maps forward first. A place or route card opens its
 place, a directions card prepares a route to its destination, and a search
 card hands Maps its search. The agent asking to show a place opens it the
-same way. If the owner leaves Maps before it handles the card, the card
-does not bring Maps forward again.
+same way, from whichever screen it was asked on: a reply that shows a
+place the phone's Maps did not take during the turn opens Maps on it, as a
+directions handoff does. If the owner leaves Maps before it handles the
+card, the card does not bring Maps forward again.
 
 ```quint
 pure def canOpenFromChat(m: Maps, place: int): bool =
@@ -1886,7 +1892,10 @@ pure def askToRead(m: Maps, revision: int): Maps =
 
 ### Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown
 
-The read names the route as well when one is shown to the agent.
+The read names the route as well when one is shown to the agent. A place
+Google served is read as any other, with Google's credit: the agent's own
+Maps search already holds it, and handing it to the agent is not handing it
+on, which the card's share never does for Google's places.
 
 ```quint
 pure def canApprove(m: Maps): bool =

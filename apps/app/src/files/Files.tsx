@@ -485,7 +485,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           {looked !== "NoFilter" && (
             <div className="flex flex-col gap-2">
               <div className="px-2"><Chip onClear={owner(clearFilter) ? () => { tell(clearFilter); setDraft((was) => ({ ...was, text: "", kind: undefined, from: was.from + 1 })); } : undefined}
-                clearLabel="Clear the filter" clearButtonProps={clearButton} className="h-9 max-w-full gap-1.5 pr-1 pl-3.5 text-sm font-semibold">
+                clearLabel="Clear the filter" clearConsequence="none" clearButtonProps={clearButton} className="h-9 max-w-full gap-1.5 pr-1 pl-3.5 text-sm font-semibold">
                 {[state.search.filter.text === "" ? "" : `“${state.search.filter.text}”`, state.search.filter.anyKind ? "" : kinds.find(([one]) => one === state.search.filter.kind)?.[1] ?? "", dateRange(state.search.filter), looked === "Found" ? `${state.search.hits.length}${state.search.complete ? "" : "+"}` : ""].filter(Boolean).join(" · ") || "Everything"}
               </Chip></div>
               {looked === "Looking" && <div className="px-6 py-2"><Spinner label="Searching" /></div>}
@@ -646,6 +646,8 @@ function FileLayers({ runtime, state, destination, onMoved, picked, naming, setN
     <>
       <FilesCard
         open={state.deleting.showing}
+        screen="asks"
+        consequence="destructive"
         onOpenChange={(open) => { if (!open && owner({ type: "keepFiles" })) tell({ type: "keepFiles" }); }}
         title={`Move ${picked.length === 1 ? `“${picked[0]?.name}”` : `${picked.length} items`} to the Trash?`}
         message={owner({ type: "confirmDelete" }) ? undefined : "What is selected changed"}
@@ -692,10 +694,10 @@ function FileLayers({ runtime, state, destination, onMoved, picked, naming, setN
         </form>
       </FilesCard>
       <Dialog open={change.clash.showing} onOpenChange={(open) => { if (!open && owner({ type: "goBack" })) tell({ type: "goBack" }); }}>
-        <DialogContent data-screen-withheld="">
+        <DialogContent data-screen-asks="">
           <DialogTitle>Name conflict</DialogTitle>
           <div className="flex flex-col gap-2">
-            {owner({ type: "keepBoth" }) && <Button onClick={() => tell({ type: "keepBoth" })}>Keep both</Button>}
+            {owner({ type: "keepBoth" }) && <Button consequence="outward" onClick={() => tell({ type: "keepBoth" })}>Keep both</Button>}
             {owner({ type: "replaceThem" }) && <Button variant="destructive" onClick={() => tell({ type: "replaceThem" })}>Replace</Button>}
             {owner({ type: "goBack" }) && <Button variant="secondary" onClick={() => tell({ type: "goBack" })}>Back</Button>}
           </div>

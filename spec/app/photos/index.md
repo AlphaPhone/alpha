@@ -555,6 +555,15 @@ albums dialog is open, also while Memory covers it, and Memory stays as it
 is. The agent gets nothing of what it lists.
 The phone's shell also refuses the agent while Memory shows, so it never
 narrows a Library the owner cannot see; the model does not check that.
+The agent's narrowing, a filter that names nothing showing everything
+again, and its opening of one item in the viewer run at once, with no card
+to approve in Ask Alpha, once the reply that offered them is complete and
+only while that request is still the one in front; while the owner has Ask
+before Alpha acts on, each waits on its card. Asked for the newest item,
+the newest photo or the newest video, from any screen, the phone brings
+Photos in front on its Library tab and opens the first such item its grid
+lists, newest first, so the agent reads nothing of the library to open it;
+the agent learns only that it opened.
 
 ```quint
 pure def canNarrow(s: Photos, narrowing: Filter, query: str, by: Actor): bool =

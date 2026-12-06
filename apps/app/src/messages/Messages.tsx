@@ -266,8 +266,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       {!smsNeeded(state) && (
         <>
           <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2 empty:hidden" role="group" aria-label="Filter conversations">
-            {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
-            {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
+            {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
+            {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
           </div>
           <div data-alpha-messages-threads className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
             {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
@@ -900,13 +900,13 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
  */
 function NewMessage({ runtime, messages: { state, can, send }, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
   const composer = useComposer(runtime);
-  const [query, setQuery] = useState("");
+  const texts = useTexts(runtime);
+  const [query, setQuery] = useState(() => typedOf(texts.snapshot()));
   const [selected, setSelected] = useState<string>();
   const [saves] = useState(() => externalStore<NewTextSave | undefined>(undefined));
   const textSave = useStore(saves);
   const inputRef = useRef<HTMLInputElement>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
-  const texts = useTexts(runtime);
   const choices = useStore(texts, choicesOf);
   const looked = useStore(texts, typedOf);
   const fresh = state?.pane === "New" ? state.newDraft : undefined;

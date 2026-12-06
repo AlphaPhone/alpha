@@ -63,7 +63,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
   const showingQuestion = tapState !== undefined && tapState.review.showing && tapSnap.currentExcerpt !== undefined;
 
   const questionDialog = showingQuestion && tapSnap.currentExcerpt ? (
-    <ConfirmDialog
+    <ConfirmDialog screen="withheld"
       open
       title="Ask Alpha about this notice"
       confirmLabel="Ask Alpha"

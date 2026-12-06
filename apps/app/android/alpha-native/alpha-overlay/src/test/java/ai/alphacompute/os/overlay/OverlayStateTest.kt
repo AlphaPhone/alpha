@@ -2,6 +2,8 @@ package ai.alphacompute.os.overlay
 
 import android.content.Intent
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
+import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
+import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
@@ -22,6 +24,7 @@ import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -214,26 +217,164 @@ class OverlayStateTest {
             AntiSlopPolicy.stripCannedAckPrefix("On it. One sec \u2014 Brightness set to 22%."),
         )
 
-        // Default Ask Alpha turns & every routed interactive prompt produce zero canned acks
-        var assist = AssistSheetState.defaultState()
-        assist.turns.forEach { turn ->
-            assertFalse("Default turn contained canned ack: ${turn.answer}", AntiSlopPolicy.containsCannedAck(turn.answer))
-            assertTrue(turn.receipts.isNotEmpty())
+        val assist = AssistSheetState.defaultState()
+        assertTrue(assist.turns.isEmpty())
+        assertTrue(assist.contexts.isEmpty())
+        assertNull(assist.activeContext)
+        assertFalse(assist.brokerConnected)
+        assertFalse(assist.isSending)
+    }
+
+    @Test
+    fun assistSheet_executesRealBrokerChatAndSurfacesHonestDisconnectedOrErrorState() = runBlocking {
+        val sentPrompts = mutableListOf<String>()
+        val sentAttachments = mutableListOf<List<String>>()
+        val liveTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
+                sentPrompts += prompt
+                sentAttachments += sharedAttachments
+                return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(
+                    AlphaOverlayBrokerProtocol.BrokerChatReply(
+                        text = "On it. Display brightness is now 22%.",
+                        receipts = listOf(
+                            AssistToolReceipt(
+                                id = "r-$nextSnapId",
+                                tier = ControlLadderTier.DIRECT_OS,
+                                toolLabel = "Direct OS - Display",
+                                detail = "Brightness set to 22%",
+                                readbackSnapId = nextSnapId,
+                                verified = true,
+                            ),
+                        ),
+                    ),
+                )
+            }
         }
 
-        val samplePrompts = listOf(
-            "Toggle Wi-Fi off",
-            "Draft a reply message to Maya",
-            "Show notification summary digest",
-            "Inspect active settings page",
+        val sharedPayload = AlphaOverlayBrokerProtocol.extractSharedPrompt(
+            action = "android.intent.action.SEND_MULTIPLE",
+            mimeType = "image/*",
+            subject = "Receipt photos",
+            text = "Summarize these",
+            streamUris = listOf("content://media/1/photo-a.jpg", "content://media/1/photo-b.jpg"),
         )
-        for (prompt in samplePrompts) {
-            assist = AssistSheetReducer.submitPrompt(assist, prompt)
-            val latest = assist.turns.last()
-            assertFalse("Prompt '$prompt' produced canned ack: ${latest.answer}", AntiSlopPolicy.containsCannedAck(latest.answer))
-            assertTrue(latest.receipts.all { it.verified && it.readbackSnapId > 0 })
-            assertEquals("", assist.composerText)
+        assertNotNull(sharedPayload)
+        assertEquals(2, sharedPayload!!.attachments.size)
+        assertEquals("Shared 2 images", sharedPayload.context.pillLabel)
+
+        val prepared = AssistSheetReducer.applySharedPayload(
+            AssistSheetReducer.setBrokerConnected(AssistSheetState.defaultState(), true),
+            sharedPayload,
+        )
+        assertTrue(prepared.composerText.contains("Summarize these"))
+        assertEquals(2, prepared.sharedAttachments.size)
+
+        val settled = AssistSheetReducer.executeChatTurn(prepared, liveTransport)
+        assertEquals(1, settled.turns.size)
+        val turn = settled.turns.single()
+        assertFalse(turn.isPending)
+        assertFalse(turn.isError)
+        assertEquals("Display brightness is now 22%.", turn.answer)
+        assertFalse(AntiSlopPolicy.containsCannedAck(turn.answer))
+        assertEquals(1, turn.receipts.size)
+        assertEquals(1, sentPrompts.size)
+        assertEquals(listOf("content://media/1/photo-a.jpg", "content://media/1/photo-b.jpg"), sentAttachments.single())
+        assertTrue(settled.sharedAttachments.isEmpty())
+
+        val offlineTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ): AlphaOverlayBrokerProtocol.BrokerChatOutcome =
+                AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
+                    "Alpha Core is not connected. Open Alpha Phone to chat.",
+                )
         }
+        val offlineResult = AssistSheetReducer.executeChatTurn(
+            AssistSheetState.defaultState(),
+            offlineTransport,
+            "Toggle Wi-Fi off",
+        )
+        val offlineTurn = offlineResult.turns.single()
+        assertTrue(offlineTurn.isError)
+        assertFalse(offlineTurn.isPending)
+        assertTrue(offlineTurn.receipts.isEmpty())
+        assertEquals("Alpha Core is not connected. Open Alpha Phone to chat.", offlineTurn.answer)
+        assertFalse(offlineResult.isSending)
+
+        val failingTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ): AlphaOverlayBrokerProtocol.BrokerChatOutcome =
+                AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(503, "Alpha Core returned HTTP 503.")
+        }
+        val failedResult = AssistSheetReducer.executeChatTurn(
+            AssistSheetState.defaultState(),
+            failingTransport,
+            "Check calendar",
+        )
+        val failedTurn = failedResult.turns.single()
+        assertTrue(failedTurn.isError)
+        assertTrue(failedTurn.receipts.isEmpty())
+        assertEquals("Alpha Core returned HTTP 503.", failedTurn.answer)
+    }
+
+    @Test
+    fun binderProtocol_chatFramingAndSharedIntentParsing() {
+        val ctx = ActiveAppContext(
+            appName = "Firefox",
+            packageName = "org.mozilla.firefox",
+            pillLabel = "Reading page - example.com",
+            availableAppFunctions = 0,
+            usesAppFunctions = false,
+        )
+        val chatFrame = AlphaOverlayBrokerProtocol.buildChatRequest(
+            callId = "call-chat-1",
+            prompt = "Summarize this page",
+            activeContext = ctx,
+            sharedAttachments = listOf("content://docs/report.pdf"),
+        )
+        assertEquals("POST", chatFrame.method)
+        assertEquals("/api/chat", chatFrame.path)
+        val body = JSONObject(chatFrame.bodyUtf8)
+        assertEquals("Summarize this page", body.getString("message"))
+        assertEquals("os-overlay", body.getString("source"))
+        assertEquals("org.mozilla.firefox", body.getString("contextPackage"))
+        assertEquals(1, body.getJSONArray("attachments").length())
+
+        val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(
+            """{"reply":"One sec - Ready.","toolTitle":"Direct OS - Audio","toolSummary":"Muted media","executionTier":"Direct OS","readbackSnapId":9}""",
+            nextSnapId = 3,
+        )
+        assertNotNull(parsed)
+        assertEquals("Ready.", parsed!!.text)
+        assertEquals(1, parsed.receipts.size)
+        assertEquals(9, parsed.receipts.single().readbackSnapId)
+        assertNull(AlphaOverlayBrokerProtocol.parseChatResponse("""{"reply":""}"""))
+
+        val singleShare = AlphaOverlayBrokerProtocol.extractSharedPrompt(
+            action = "android.intent.action.SEND",
+            mimeType = "text/plain",
+            subject = "Article",
+            text = "https://example.com/post",
+            streamUris = emptyList(),
+        )
+        assertNotNull(singleShare)
+        assertEquals("Article\nhttps://example.com/post", singleShare!!.draftPrompt)
+        assertEquals("Shared text", singleShare.context.pillLabel)
     }
 
     @Test
@@ -303,6 +444,11 @@ class OverlayStateTest {
         assertEquals("/api/alpha-control/interrupt", interruptFrame.path)
         assertEquals("owner_stop", JSONObject(interruptFrame.bodyUtf8).getString("reason"))
 
+        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1")
+        assertEquals("POST", resumeFrame.method)
+        assertEquals("/api/alpha/control/lease", resumeFrame.path)
+        assertEquals("{\"resumeTakeover\":true}", resumeFrame.bodyUtf8)
+
         val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsStatusRequest("call-notif-1")
         assertEquals("GET", notifFrame.method)
         assertEquals("/api/alpha/notifications/status", notifFrame.path)
@@ -347,6 +493,56 @@ class OverlayStateTest {
         assertEquals(TakeoverTrigger.PAYMENT, updatedHud.takeoverTrigger)
         assertEquals("Firefox", updatedHud.targetAppName)
         assertEquals(3, updatedHud.usedOps)
+
+        val stringTakeoverPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": true,
+              "lease": {
+                "status": "LeaseRevoked",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 2,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "takeover": "TakeoverAuth"
+            }
+        """.trimIndent()
+        val parsedStringTakeover = AlphaOverlayBrokerProtocol.parseControlStateResponse(stringTakeoverPayload)
+        assertNotNull(parsedStringTakeover)
+        assertTrue(parsedStringTakeover!!.takeoverPaused)
+        assertTrue(parsedStringTakeover.needsReconcile)
+        assertEquals(TakeoverTrigger.SIGN_IN, parsedStringTakeover.takeoverTrigger)
+        assertEquals(ExecutionSurface.FOREGROUND, parsedStringTakeover.surface)
+
+        val reconciledPausedPayload = """
+            {
+              "tier": "TierPrivileged",
+              "needsReconcile": false,
+              "lease": {
+                "status": "LeaseActive",
+                "packageName": "org.mozilla.firefox",
+                "usedOps": 2,
+                "maxOps": 6,
+                "mode": "ModeForeground",
+                "displayId": 0
+              },
+              "takeover": "TakeoverAuth"
+            }
+        """.trimIndent()
+        val parsedReconciledPaused = AlphaOverlayBrokerProtocol.parseControlStateResponse(reconciledPausedPayload)
+        assertNotNull(parsedReconciledPaused)
+        assertTrue(parsedReconciledPaused!!.takeoverPaused)
+        assertFalse(parsedReconciledPaused.needsReconcile)
+        val reconciledHud = AlphaOverlayBrokerProtocol.applyControlSnapshot(
+            current = PhoneUseHudState.runningVirtualDisplay(),
+            snapshot = parsedReconciledPaused,
+            resolvedAppLabel = "Firefox",
+        )
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, reconciledHud.lifecycle)
+        assertFalse(reconciledHud.reconciliationRequired)
+        assertEquals(TakeoverTrigger.SIGN_IN, reconciledHud.takeoverTrigger)
 
         // Parse live notification intelligence status
         val notifPayload = """
@@ -500,17 +696,20 @@ class OverlayStateTest {
         assertEquals("AppFunctions · Settings (4)", appContext!!.pillLabel)
         assertTrue(appContext.usesAppFunctions)
 
-        // Self-package is ignored so overlay never claims to read itself
-        assertNull(
-            AlphaOverlayBrokerProtocol.extractAssistContext(
-                webUri = null,
-                packageName = "ai.alphacompute.os.overlay",
-            ),
-        )
+        // Self-package and system/shell launch referrers are ignored so overlay never claims to read them
+        for (ignoredPkg in listOf("ai.alphacompute.os.overlay", "com.android.shell", "com.android.systemui", "android")) {
+            assertNull(
+                "Expected ignored package $ignoredPkg to return null context",
+                AlphaOverlayBrokerProtocol.extractAssistContext(
+                    webUri = null,
+                    packageName = ignoredPkg,
+                ),
+            )
+        }
 
         val base = AssistSheetState.defaultState()
         val withContext = AssistSheetReducer.withForegroundContext(base, webContext)
-        assertEquals(webContext.pillLabel, withContext.activeContext.pillLabel)
+        assertEquals(webContext.pillLabel, withContext.activeContext!!.pillLabel)
         // Re-inserting identical context does not duplicate entries
         val deduplicated = AssistSheetReducer.withForegroundContext(withContext, webContext)
         assertEquals(withContext.contexts.size, deduplicated.contexts.size)

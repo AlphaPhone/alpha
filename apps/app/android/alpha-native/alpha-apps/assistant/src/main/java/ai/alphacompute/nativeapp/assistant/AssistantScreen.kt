@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -106,12 +107,16 @@ fun AssistantScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val activeTurns = uiState.activeThread.turns
+    val activeTurns = uiState.activeThread?.turns.orEmpty()
 
     LaunchedEffect(activeTurns.size, uiState.activeThreadId) {
         if (activeTurns.isNotEmpty()) {
             listState.animateScrollToItem(activeTurns.lastIndex)
         }
+    }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
     }
 
     ModalNavigationDrawer(
@@ -159,30 +164,39 @@ fun AssistantScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
-                uiState.threads.forEach { thread ->
-                    NavigationDrawerItem(
-                        label = {
-                            Column {
-                                Text(
-                                    text = thread.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                Text(
-                                    text = thread.updatedLabel,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        },
-                        selected = thread.id == uiState.activeThreadId,
-                        onClick = {
-                            onSelectThread(thread.id)
-                            scope.launch { drawerState.close() }
-                        },
-                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                if (uiState.threads.isEmpty()) {
+                    Text(
+                        text = "No conversations yet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                     )
+                } else {
+                    uiState.threads.forEach { thread ->
+                        NavigationDrawerItem(
+                            label = {
+                                Column {
+                                    Text(
+                                        text = thread.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    Text(
+                                        text = thread.updatedLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            selected = thread.id == uiState.activeThreadId,
+                            onClick = {
+                                onSelectThread(thread.id)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                        )
+                    }
                 }
             }
         },
@@ -310,8 +324,9 @@ fun AssistantScreen(
             modelLabel = connectionState.modelLabel,
             onTranscriptChange = onVoiceTranscriptChange,
             onSend = { text ->
-                val toSend = text.ifBlank { "Check if I have any conflicts before 5 PM today." }
-                onSubmitVoiceTranscript(toSend)
+                if (text.isNotBlank()) {
+                    onSubmitVoiceTranscript(text)
+                }
             },
             onDismiss = onCloseVoice,
         )
@@ -656,6 +671,7 @@ private fun VoiceCaptureBottomSheet(
 
                 FilledTonalButton(
                     onClick = { onSend(transcript) },
+                    enabled = transcript.isNotBlank(),
                     modifier = Modifier.height(52.dp),
                 ) {
                     Icon(

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.common.ui
 
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -79,7 +80,7 @@ fun ContactMonogramAvatar(
     name: String,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme(),
 ) {
     val initials = computeMonogramInitials(name)
     val tone = StockAvatarTones[abs(name.hashCode()) % StockAvatarTones.size]

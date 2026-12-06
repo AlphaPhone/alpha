@@ -1021,7 +1021,7 @@ function DeleteReview({ runtime }: CalendarProps) {
   const yes = () => { if (held.can(confirm)) void runtime.runPromise(confirmDelete(confirm)).then(() => view.send({ type: "closeEvent" })); };
   const no = () => { if (held.can({ type: "keepEvent" })) void held.send({ type: "keepEvent" }); };
   return (
-    <ConfirmDialog open title={decline ? "Decline invitation?" : "Delete event?"} destructive confirmLabel={brief ? "Yes" : decline ? "Decline" : "Delete"}
+    <ConfirmDialog screen={decline ? "reviewed" : "asks"} open title={decline ? "Decline invitation?" : "Delete event?"} destructive confirmLabel={brief ? "Yes" : decline ? "Decline" : "Delete"}
       cancelLabel={brief ? "No" : "Keep it"} onConfirm={yes} onCancel={no}>
       {(brief ? [row.title || "Untitled event", "Undo available for 10 seconds"] : [
         row.title || "Untitled event",
@@ -1601,7 +1601,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         <>
           <CalendarHeaderAction className="mx-4 my-1 size-11 text-muted-foreground" aria-label="Discard calendar draft"
             onClick={() => void editor.send({ type: "askDiscard" })}><Trash2 aria-hidden /></CalendarHeaderAction>
-          <ConfirmDialog open={e.confirming === "ConfirmDiscard"} title="Discard calendar draft?" confirmLabel="Discard" destructive
+          <ConfirmDialog screen="asks" open={e.confirming === "ConfirmDiscard"} title="Discard calendar draft?" confirmLabel="Discard" destructive
             onConfirm={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
         </>
       ) : null}

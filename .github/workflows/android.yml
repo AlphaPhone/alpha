@@ -130,7 +130,7 @@ jobs:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           ELIZA_DEV_ALLOW_TEST_MOCKS: ""
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
-        run: pnpm --filter @repo/app android build --release
+        run: pnpm --filter @repo/app android build --release --without-telegram
       - name: Save cached native voice libraries and models
         if: >-
           steps.restore-voice.outputs.cache-hit != 'true' &&

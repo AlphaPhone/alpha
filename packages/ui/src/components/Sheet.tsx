@@ -73,7 +73,7 @@ export function SheetContent({ title, description, actions, container, overlayCl
           <DialogPrimitive.Title className={sheetTitle}>{title}</DialogPrimitive.Title>
           {closeLabel ? (
             <DialogPrimitive.Close asChild>
-              <Button variant="ghost" size="icon" aria-label={closeLabel} className="-mt-0.5 -mr-2 rounded-tile [&_svg:not([class*='size-'])]:size-5" {...closeButtonProps}>
+              <Button variant="ghost" size="icon" aria-label={closeLabel} data-consequence="none" className="-mt-0.5 -mr-2 rounded-tile [&_svg:not([class*='size-'])]:size-5" {...closeButtonProps}>
                 <X aria-hidden />
               </Button>
             </DialogPrimitive.Close>

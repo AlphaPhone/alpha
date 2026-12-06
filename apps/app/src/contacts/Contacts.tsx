@@ -183,7 +183,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
             <div className="px-4 pb-2">
-              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={canClear ? () => void send(clearEvent) : undefined} clearLabel={`Clear filter ${query}`}
+              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={canClear ? () => void send(clearEvent) : undefined} clearLabel={`Clear filter ${query}`} clearConsequence="none"
                 clearButtonProps={clearVisit === undefined ? undefined : {
                   ref: clearFilterRef, "data-screen-label": "Clear filter", "data-consequence": "none",
                   "data-alpha-thin-control": "contacts-list", "data-alpha-thin-ready": clearVisit,
@@ -390,7 +390,7 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
       if (Exit.isFailure(outcome)) runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set(before)));
     });
   };
-  const title = state.form === "Adding" ? "New contact" : "Edit contact";
+  const title = state.form === "Changing" ? "Edit contact" : "New contact";
   const newDraft = state.form === "Adding" && !state.brought;
   const existingDraft = state.form === "Changing" && contactVisit !== undefined
     && card?.id === state.contact && editBase === card && problem !== "stale" && problem !== "not-found"

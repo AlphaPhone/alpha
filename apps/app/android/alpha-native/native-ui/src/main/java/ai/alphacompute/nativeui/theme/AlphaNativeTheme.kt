@@ -56,6 +56,8 @@ val LocalAlphaColors = staticCompositionLocalOf {
     )
 }
 
+val LocalAlphaDarkTheme = staticCompositionLocalOf<Boolean?> { null }
+
 /** Convenient accessor for Alpha semantic colors inside [AlphaNativeTheme]. */
 object AlphaTheme {
     val colors: AlphaSemanticColors
@@ -159,6 +161,76 @@ fun hexColor(hex: String): Color = Color(AlphaThemeRegistry.parseHexArgb(hex))
 fun resolveIsDarkTheme(themeMode: AlphaThemeMode, systemDarkTheme: Boolean): Boolean {
     if (themeMode == AlphaThemeMode.MaterialYou) return systemDarkTheme
     return AlphaThemeRegistry.paletteFor(themeMode)?.isDark ?: systemDarkTheme
+}
+
+/** Resolve Alpha semantic colors for [themeMode] and [colorScheme]. */
+fun resolveAlphaSemanticColors(
+    themeMode: AlphaThemeMode,
+    systemDarkTheme: Boolean,
+    colorScheme: ColorScheme,
+): AlphaSemanticColors {
+    val isDark = resolveIsDarkTheme(themeMode, systemDarkTheme)
+    if (themeMode == AlphaThemeMode.MaterialYou) {
+        val screenSurface = if (isDark) {
+            colorScheme.surfaceContainerLowest
+        } else {
+            colorScheme.surfaceContainer
+        }
+        val cardSurface = if (isDark) {
+            colorScheme.surfaceContainer
+        } else {
+            colorScheme.surfaceBright
+        }
+        val elevatedCardSurface = if (isDark) {
+            colorScheme.surfaceContainerHigh
+        } else {
+            colorScheme.surfaceContainerLow
+        }
+        val okColor = if (isDark) Color(0xFF7AD991) else Color(0xFF146C2E)
+        val warnColor = if (isDark) Color(0xFFF6C25B) else Color(0xFF8A5300)
+        return AlphaSemanticColors(
+            isDark = isDark,
+            screenSurface = screenSurface,
+            cardSurface = cardSurface,
+            elevatedCardSurface = elevatedCardSurface,
+            ok = okColor,
+            okContainer = lerp(cardSurface, okColor, if (isDark) 0.22f else 0.14f),
+            warn = warnColor,
+            warnContainer = lerp(cardSurface, warnColor, if (isDark) 0.22f else 0.16f),
+            error = colorScheme.error,
+            errorContainer = colorScheme.errorContainer,
+            info = colorScheme.primary,
+            infoContainer = colorScheme.primaryContainer,
+        )
+    }
+
+    val palette = AlphaThemeRegistry.paletteFor(themeMode) ?: AlphaThemeRegistry.InkDark
+    val cardSurface = hexColor(palette.settingsCardSurfaceHex)
+    val screenSurface = hexColor(palette.settingsCanvasHex)
+    val elevatedCardSurface = if (palette.isDark) {
+        hexColor(palette.accentHex)
+    } else {
+        hexColor(palette.cardHex)
+    }
+    val ok = hexColor(palette.okHex)
+    val warn = hexColor(palette.warnHex)
+    val error = hexColor(palette.destructiveHex)
+    val info = hexColor(palette.infoHex)
+    val containerBlend = if (palette.isDark) 0.20f else 0.14f
+    return AlphaSemanticColors(
+        isDark = palette.isDark,
+        screenSurface = screenSurface,
+        cardSurface = cardSurface,
+        elevatedCardSurface = elevatedCardSurface,
+        ok = ok,
+        okContainer = lerp(cardSurface, ok, containerBlend),
+        warn = warn,
+        warnContainer = lerp(cardSurface, warn, containerBlend),
+        error = error,
+        errorContainer = lerp(cardSurface, error, containerBlend),
+        info = info,
+        infoContainer = lerp(cardSurface, info, containerBlend),
+    )
 }
 
 /** Build a complete Material 3 [ColorScheme] from a curated [AlphaThemePalette]. */
@@ -289,11 +361,8 @@ fun AlphaNativeTheme(
     val context = LocalContext.current
     val isDark = resolveIsDarkTheme(themeMode, systemDarkTheme)
 
-    val colorScheme: ColorScheme
-    val semanticColors: AlphaSemanticColors
-
-    if (themeMode == AlphaThemeMode.MaterialYou) {
-        colorScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val colorScheme: ColorScheme = if (themeMode == AlphaThemeMode.MaterialYou) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         } else {
             if (isDark) {
@@ -302,69 +371,16 @@ fun AlphaNativeTheme(
                 AlphaThemeRegistry.CrispLight.toMaterial3ColorScheme()
             }
         }
-        val screenSurface = if (isDark) {
-            colorScheme.surfaceContainerLowest
-        } else {
-            colorScheme.surfaceContainer
-        }
-        val cardSurface = if (isDark) {
-            colorScheme.surfaceContainer
-        } else {
-            colorScheme.surfaceBright
-        }
-        val elevatedCardSurface = if (isDark) {
-            colorScheme.surfaceContainerHigh
-        } else {
-            colorScheme.surfaceContainerLow
-        }
-        val okColor = if (isDark) Color(0xFF7AD991) else Color(0xFF146C2E)
-        val warnColor = if (isDark) Color(0xFFF6C25B) else Color(0xFF8A5300)
-        semanticColors = AlphaSemanticColors(
-            isDark = isDark,
-            screenSurface = screenSurface,
-            cardSurface = cardSurface,
-            elevatedCardSurface = elevatedCardSurface,
-            ok = okColor,
-            okContainer = lerp(cardSurface, okColor, if (isDark) 0.22f else 0.14f),
-            warn = warnColor,
-            warnContainer = lerp(cardSurface, warnColor, if (isDark) 0.22f else 0.16f),
-            error = colorScheme.error,
-            errorContainer = colorScheme.errorContainer,
-            info = colorScheme.primary,
-            infoContainer = colorScheme.primaryContainer,
-        )
     } else {
         val palette = AlphaThemeRegistry.paletteFor(themeMode) ?: AlphaThemeRegistry.InkDark
-        colorScheme = palette.toMaterial3ColorScheme()
-        val cardSurface = hexColor(palette.settingsCardSurfaceHex)
-        val screenSurface = hexColor(palette.settingsCanvasHex)
-        val elevatedCardSurface = if (palette.isDark) {
-            hexColor(palette.accentHex)
-        } else {
-            hexColor(palette.cardHex)
-        }
-        val ok = hexColor(palette.okHex)
-        val warn = hexColor(palette.warnHex)
-        val error = hexColor(palette.destructiveHex)
-        val info = hexColor(palette.infoHex)
-        val containerBlend = if (palette.isDark) 0.20f else 0.14f
-        semanticColors = AlphaSemanticColors(
-            isDark = palette.isDark,
-            screenSurface = screenSurface,
-            cardSurface = cardSurface,
-            elevatedCardSurface = elevatedCardSurface,
-            ok = ok,
-            okContainer = lerp(cardSurface, ok, containerBlend),
-            warn = warn,
-            warnContainer = lerp(cardSurface, warn, containerBlend),
-            error = error,
-            errorContainer = lerp(cardSurface, error, containerBlend),
-            info = info,
-            infoContainer = lerp(cardSurface, info, containerBlend),
-        )
+        palette.toMaterial3ColorScheme()
     }
+    val semanticColors = resolveAlphaSemanticColors(themeMode, systemDarkTheme, colorScheme)
 
-    CompositionLocalProvider(LocalAlphaColors provides semanticColors) {
+    CompositionLocalProvider(
+        LocalAlphaColors provides semanticColors,
+        LocalAlphaDarkTheme provides isDark,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = AlphaNativeTypography,

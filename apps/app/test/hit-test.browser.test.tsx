@@ -3573,7 +3573,7 @@ describe("Browser hit-test", () => {
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
     await page.viewport(390, 844);
-    const { alpha } = await open(scene(), only("home", "assistant", "notice", "view:Browser", "view:Settings"));
+    const { alpha } = await open(scene(), only("home", "assistant", "notice", "view:Browser", "view:Settings", "settings/account"));
     const notesTile = page.getByRole("button", { name: "Notes" });
     await expect.element(notesTile).toBeVisible();
     await coverLifted(alpha);
@@ -3624,6 +3624,21 @@ describe("Browser hit-test", () => {
     const shrink = page.getByRole("button", { name: "Shrink chat" });
     await expect.element(shrink).toBeVisible();
     expect(hitAtCenter(shrink.element())).toContain(shrink.element());
+
+    // spec/app/notices/toasts.md, "A toast that is not held goes in time"
+    await later(alpha, 2_000);
+    await expect.element(toast).not.toBeInTheDocument();
+    // spec/app/settings/index.md, "Story: Find a setting and come back": Account opens over Settings as a page of its own and leaves Ask Alpha in reach, at rest and raised.
+    await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "openView", view: "Settings" })));
+    const accountRow = page.getByRole("button", { name: /^Account/ });
+    await expect.element(accountRow).toBeVisible();
+    await accountRow.click();
+    await expect.element(page.getByRole("button", { name: "Back to Settings" })).toBeVisible();
+    await expect.element(openConv).toBeVisible();
+    expect(openConv.element().contains(hitAtCenter(openConv.element())[0] ?? null)).toBe(true);
+    await openConv.click();
+    await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.assistant === "Sheet"))));
+    expect(hitAtCenter(composer!)).toContain(composer!);
   });
 
   // spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/notices/toasts.md, "Story: Keep an Undo in reach"; spec/app/shell/keyboard.md, "Ask Alpha's footprint is what it covers now and its bar alone, which is never more; while nothing of Ask Alpha shows, the last footprint stays"

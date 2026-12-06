@@ -160,8 +160,9 @@ then builds, signs and publishes automatically.
    waits for it to admit this APK while the launcher channel still names it. The
    admitted release takes its turn on GCP, signs the Pixel 10a image with that APK inside and then
    queues [the OS publication](.github/workflows/release-os-ota-publish.yml). It
-   publishes the signed OTA to `os-pilot` and finalizes `alpha-v<version>` with
-   the signed APK, fastboot image, AVB public key and `alpha-release-bundle.json`.
+   finalizes `alpha-v<version>` with the signed APK, fastboot image, AVB public
+   key, signed release record, durable whole OTA archive and
+   `alpha-release-bundle.json`, then advances `alpha-os-update.json` on `os-stable`.
 
 No voice qualification, physical drill or approval holds any step back. What
 does hold one back is integrity: exact bytes and digests, Alpha's one signer
@@ -562,7 +563,7 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
 | Successful CI for a canonical `main` push | Opens or resumes the draft for the reserved version. Alpha builds and signs the APK, verifies its public download, then moves the launcher manifest and records the published version. [Releasing](#releasing) |
 | Successful launcher publication or reconciliation on `main` | Queues the GCP Pixel build and signing run with the published APK embedded. |
-| Successful production Pixel signing | Queues OS publication. GitHub serves the signed whole OTA on `os-pilot` and the versioned release lists it alongside the APK, fastboot image, AVB public key and release index. A whole OTA of 2 GiB or more holds publication. [Pixel release handoff](docs/development.md#cut-a-pixel-release-from-github) |
+| Successful production Pixel signing | Queues OS publication. GitHub serves each signed whole OTA on its versioned release alongside the APK, fastboot image, AVB public key, signed release record and release index, while `os-stable` keeps only `alpha-os-update.json`. A whole OTA of 2 GiB or more holds publication. [Pixel release handoff](docs/development.md#cut-a-pixel-release-from-github) |
 
 GitHub may require a maintainer with write access to approve workflow runs
 from a fork before jobs start. The workflow run page shows when approval is

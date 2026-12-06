@@ -1,22 +1,64 @@
 // @vitest-environment happy-dom
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun } from "@elizaos/agent";
-import { BrowserReview, ChoiceSelect, Tabs, TabsContent } from "@repo/ui";
-import { ManagedRuntime } from "effect";
-import { act } from "react";
+import type { ReminderListRecord } from "@repo/launcher-records";
+import { BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { type ReactNode, act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Conversation from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import * as Pages from "../gen/app__settings.effect.vibe";
+import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
+import * as Shell from "../gen/app__shell.effect.vibe";
+import type { Event as ShellEvent } from "../gen/app__shell.ts";
+import type { Mount } from "../src/areas.ts";
+import assistant from "../src/assistant/index.tsx";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
-import { underAct } from "./alpha.tsx";
+import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
+import type { Alpha } from "../src/runtime/area.tsx";
+import { closeAll, drawn, later, open, underAct, until } from "./alpha.tsx";
+import { scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
+import { submitTyped } from "./review-support.tsx";
 
 underAct();
 
-afterEach(() => {
+afterEach(async () => {
+  await closeAll();
   document.body.innerHTML = "";
 });
+
+interface TurnSent {
+  readonly observation?: { readonly view: string; readonly sensitive?: boolean };
+  readonly screen?: { readonly controls: ReadonlyArray<{ readonly label: string; readonly disabled?: true }> };
+}
+
+const askMounts = (view: "Settings" | "Wallet"): Mount[] => [
+  { at: "assistant", load: () => import("../src/assistant/index.tsx") },
+  view === "Settings"
+    ? { at: "view:Settings", load: () => import("../src/settings/index.tsx") }
+    : { at: "view:Wallet", load: () => import("../src/wallet/index.tsx") },
+];
+
+const toShell = (alpha: Alpha, event: ShellEvent) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (shell) => Effect.asVoid(shell.send(event)))));
+
+/** Alpha on an enrolled phone with Ask Alpha ready, `view` in front and Ask Alpha at `detent` over it. */
+async function askOver(world: ReturnType<typeof scene>, view: "Settings" | "Wallet", detent: "Sheet" | "Full") {
+  const { alpha } = await open(world, askMounts(view));
+  const runtime = assistant.runtime(alpha);
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open");
+  await until(alpha, runtime, Conversation.Machine, (s) => s.ready);
+  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
+  if (world.image) await until(alpha, alpha.runtime, Shell.Machine, (s) => s.image);
+  await toShell(alpha, { type: "openView", view });
+  await toShell(alpha, { type: "raise", detent });
+  await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, view) && s.assistant === detent);
+  return { alpha, runtime };
+}
 
 function mountPage(html: string): HTMLDivElement {
   const page = document.createElement("div");
@@ -178,15 +220,59 @@ describe("screen-dom and screen-control security hardening", () => {
     act(() => { root.unmount(); });
   });
 
+  it('describes a question the owner is asked as the layer in front, its going-ahead buttons consequential and its way out not, while an email\'s subject, body and Send and a review of what the agent may read stay withheld (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
+    mountPage("<main><h1>Inbox</h1></main>");
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const nothing = () => undefined;
+    const withheldWords = /Friday tacos|Lena Ruiz|Ana Torres|Rent for March|Bring limes|owner@example\.com|lena@example\.com|Draft subject|itinerary\.pdf/;
+    const seen = (question: ReactNode) => {
+      act(() => { root.render(question); });
+      const screen = seeScreen(document);
+      return { layer: screen?.layer, controls: screen?.controls.map(({ control }) => control), leaks: withheldWords.test(screen?.text ?? "") };
+    };
+    const button = (label: string, consequence?: "outward" | "destructive") => ({ role: "button", label, ...(consequence === undefined ? {} : { consequence }) });
+    const list: ReminderListRecord = { id: "list-pantry", name: "QA Pantry", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: 0, updatedAtMs: 0 };
+    const draft = { from: "owner@example.com", to: [{ address: "lena@example.com", valid: true }], subject: "Draft subject", text: "Bring limes at 7.", attachments: ["itinerary.pdf"], onCancel: nothing, onConfirm: nothing };
+
+    expect(seen(<InboxDiscardDialog open onDiscard={nothing} onKeep={nothing} />)).toEqual({
+      layer: "Discard this draft?", controls: [button("Keep"), button("Discard", "destructive")], leaks: false,
+    });
+    expect(seen(<InboxDiscardDialog open drafts={[{ id: 1, subject: "Rent for March" }]} onDiscard={nothing} onKeep={nothing} />)).toEqual({
+      layer: "Delete 1 local draft?", controls: [button("Cancel"), button("Delete", "destructive")], leaks: false,
+    });
+    expect(seen(<InboxChangeReview open operation="archive" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
+      layer: "Archive 1 email?", controls: [button("No"), button("Yes", "outward")], leaks: false,
+    });
+    expect(seen(<InboxChangeReview open operation="trash" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }, { id: "m2", sender: "Ana Torres", subject: "" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
+      layer: "Move to Trash 2 emails?", controls: [button("No"), button("Yes", "destructive")], leaks: false,
+    });
+    expect(seen(<InboxDraftReview open operation="send" {...draft} />)).toEqual({
+      layer: "Send this email?", controls: [button("Cancel")], leaks: false,
+    });
+    expect(seen(<InboxDraftReview open operation="save" {...draft} />)).toEqual({
+      layer: "Save to Gmail Drafts?", controls: [button("Cancel"), button("Save", "outward")], leaks: false,
+    });
+    expect(seen(<DeleteListDialog list={list} itemCount={2} onClose={nothing} onDelete={nothing} />)).toEqual({
+      layer: "Delete “QA Pantry”?", controls: [button("Move reminders to Reminders", "destructive"), button("Delete list and reminders", "destructive"), button("Cancel"), button("Cancel delete list")], leaks: false,
+    });
+    expect(seen(<ConfirmDialog open title="Open private page?" confirmLabel="Open in browser" onConfirm={nothing} onCancel={nothing} />)).toEqual({
+      layer: "Open private page?", controls: [button("Cancel"), button("Open in browser", "outward")], leaks: false,
+    });
+    expect(seen(<ConfirmDialog open screen="withheld" title="Share this email with Alpha?" confirmLabel="Add to chat" onConfirm={nothing} onCancel={nothing} />)).toEqual({ layer: undefined, controls: [], leaks: false });
+    act(() => { root.unmount(); });
+  });
+
   it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
     let clicks = 0;
     const page = mountPage('<main><button type="button">Next</button></main>');
     page.querySelector("button")?.addEventListener("click", () => { clicks += 1; });
 
-    const runtime = ManagedRuntime.make(Conversation.machine({
+    const runtime = ManagedRuntime.make(Layer.merge(Conversation.machine({
       ...Conversation.initial,
       context: { ...Conversation.initial.context, showing: { tag: "App", view: "Clock" }, revision: 1, sensitive: false },
-    }));
+    }), Shell.machine()));
 
     try {
       const owner = () => Promise.resolve(true);
@@ -255,6 +341,10 @@ describe("screen-dom and screen-control security hardening", () => {
       const whileCovered = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(clicks).toBe(1);
+      page.setAttribute("data-screen-shown", "");
+      const underTalk = await runtime.runPromise(screenAction(press, owner, false, clock));
+      expect([underTalk, clicks]).toEqual([{ kind: "refused", code: NOT_DISPATCHED }, 1]);
+      page.removeAttribute("data-screen-shown");
       page.removeAttribute("inert");
 
       const hiddenBtn = document.createElement("button");
@@ -334,5 +424,43 @@ describe("screen-dom and screen-control security hardening", () => {
     } finally {
       await runtime.dispose();
     }
+  });
+});
+
+describe("what Ask Alpha sees and presses under its own chat", () => {
+  it('Let my agent see the screen in front and work its controls: with Ask Alpha at full height over Settings, the turn describes General as Settings\' own control and "Press General" lowers Ask Alpha to its sheet and opens General (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    const review = textReview(world.notes.owner, "press-general", { type: "screen_press", label: "General" });
+    world.telephony.textReview = review;
+    const { alpha, runtime } = await askOver(world, "Settings", "Full");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening General."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+    };
+    await submitTyped(alpha, runtime, "Press General");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Settings under the full chat is described as it draws, General not disabled.
+    await vi.waitFor(() => expect((world.ask.metadata?.[0] as TurnSent | undefined)?.screen?.controls.find(({ label }) => label === "General")).toMatchObject({ label: "General" }));
+    expect((world.ask.metadata?.[0] as TurnSent).screen?.controls.find(({ label }) => label === "General")?.disabled).toBeUndefined();
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": the chat lowers to its sheet and the press reaches Settings' own General row.
+    await vi.waitFor(async () => {
+      if (review.receipts.length === 0) await later(alpha, 150);
+      expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-general" })]);
+    }, { timeout: 10_000 });
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Settings") && s.assistant === "Sheet");
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
+  });
+
+  it('Wallet is private to the agent: a turn from Wallet states its screen sensitive and carries no description of it (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await askOver(world, "Wallet", "Sheet");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Wallet is private, so I can't see it."];
+    await submitTyped(alpha, runtime, "What do you see on screen?");
+    await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
+    const sent = world.ask.metadata?.[0] as TurnSent;
+    expect(sent.observation).toMatchObject({ view: "wallet", sensitive: true });
+    expect(sent.screen).toBeUndefined();
   });
 });

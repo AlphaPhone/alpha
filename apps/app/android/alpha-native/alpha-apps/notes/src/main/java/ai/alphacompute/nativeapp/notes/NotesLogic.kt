@@ -46,7 +46,7 @@ data class NotesPartitions(
 data class NotesEditor(val noteId: String, val menuOpen: Boolean = false)
 
 data class NotesUiState(
-    val notes: List<NoteEntry> = defaultNotes(),
+    val notes: List<NoteEntry> = emptyList(),
     val searchQuery: String = "",
     val isGridMode: Boolean = true,
     val editor: NotesEditor? = null,
@@ -101,81 +101,10 @@ object NotesOrganizer {
     }
 }
 
-fun defaultNotes(): List<NoteEntry> = listOf(
-    NoteEntry(
-        id = "note-groceries",
-        title = "Weekend Market",
-        body = "",
-        checklist = listOf(
-            ChecklistItem("g1", "Sourdough loaf", checked = false),
-            ChecklistItem("g2", "Honeycrisp apples", checked = false),
-            ChecklistItem("g3", "Oat milk", checked = false),
-            ChecklistItem("g4", "Fresh basil", checked = false),
-            ChecklistItem("g5", "Espresso beans", checked = true),
-            ChecklistItem("g6", "Sparkling water", checked = true),
-        ),
-        isPinned = true,
-        tint = NoteTint.SAGE,
-        updatedEpochSec = 1_764_708_900L,
-        editedLabel = "Edited 2:10 PM",
-    ),
-    NoteEntry(
-        id = "note-design-sync",
-        title = "4:30 Design Sync",
-        body = "Review Material 3 Expressive type scale on 412dp viewport.\n\nConfirm edge-to-edge inset behavior for gesture nav bar and adaptive icon monochrome silhouettes.",
-        isPinned = true,
-        tint = NoteTint.MIST,
-        updatedEpochSec = 1_764_707_400L,
-        editedLabel = "Edited 1:45 PM",
-    ),
-    NoteEntry(
-        id = "note-packing",
-        title = "Tokyo Flight Checklist",
-        body = "",
-        checklist = listOf(
-            ChecklistItem("p1", "Passport & Suica card", checked = true),
-            ChecklistItem("p2", "65W USB-C GaN charger", checked = false),
-            ChecklistItem("p3", "SIM ejector pin", checked = false),
-            ChecklistItem("p4", "Noise-cancelling earbuds", checked = false),
-        ),
-        isPinned = false,
-        tint = NoteTint.SAND,
-        updatedEpochSec = 1_764_700_000L,
-        editedLabel = "Edited 11:40 AM",
-    ),
-    NoteEntry(
-        id = "note-coffee",
-        title = "Pour-over recipe",
-        body = "18g medium-fine grind\n300g water at 93°C\n45g bloom for 40s\nTwo steady pours to 2:45 total drawdown.",
-        isPinned = false,
-        tint = NoteTint.DEFAULT,
-        updatedEpochSec = 1_764_640_000L,
-        editedLabel = "Edited Yesterday",
-    ),
-    NoteEntry(
-        id = "note-books",
-        title = "Reading list",
-        body = "• The Design of Everyday Things\n• Designing Data-Intensive Applications\n• Making Things See",
-        isPinned = false,
-        tint = NoteTint.TERRACOTTA,
-        updatedEpochSec = 1_764_590_000L,
-        editedLabel = "Edited Mon",
-    ),
-    NoteEntry(
-        id = "note-home",
-        title = "Hardware bench",
-        body = "Pixel 10a test unit on bench 4. South lobby unlocked until 6 PM.",
-        isPinned = false,
-        tint = NoteTint.DEFAULT,
-        updatedEpochSec = 1_764_520_000L,
-        editedLabel = "Edited Sun",
-    ),
-)
-
 class NotesStore(
     private val transport: AlphaAgentTransport,
     private val persistence: NotesPersistence = InMemoryNotesPersistence(),
-    initialSeedNotes: List<NoteEntry> = defaultNotes(),
+    initialSeedNotes: List<NoteEntry> = emptyList(),
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
     val uiState: StateFlow<NotesUiState>
@@ -184,12 +113,13 @@ class NotesStore(
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     init {
-        val loaded = if (!persistence.isSeeded()) {
-            persistence.upsertAll(initialSeedNotes)
-            persistence.markSeeded()
-            persistence.loadAll()
-        } else {
-            persistence.loadAll()
+        val loaded = persistence.loadAll().ifEmpty {
+            if (initialSeedNotes.isNotEmpty()) {
+                persistence.upsertAll(initialSeedNotes)
+                persistence.loadAll()
+            } else {
+                emptyList()
+            }
         }
         val maxExistingEpoch = loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L
         if (epochClock <= maxExistingEpoch) {

@@ -22,8 +22,8 @@ export type InboxDiscardDialogProps = {
 export function InboxDiscardDialog({ open, gmailCopy = false, drafts, onDiscard, onKeep }: InboxDiscardDialogProps) {
   const title = drafts === undefined ? "Discard this draft?" : `Delete ${drafts.length} local ${drafts.length === 1 ? "draft" : "drafts"}?`;
   return (
-    <InboxReviewDialog open={open} title={title} noLabel={drafts ? "Cancel" : "Keep"} yesLabel={drafts ? "Delete" : "Discard"} onYes={onDiscard} onNo={onKeep}>
-      {drafts ? <ul className="flex max-h-50 flex-col gap-1 overflow-y-auto text-muted-foreground">{drafts.map(({ id, subject }) => <li key={id} className="truncate">{subject}</li>)}</ul> : null}
+    <InboxReviewDialog open={open} title={title} noLabel={drafts ? "Cancel" : "Keep"} yesLabel={drafts ? "Delete" : "Discard"} destructive onYes={onDiscard} onNo={onKeep}>
+      {drafts ? <ul data-screen-withheld="" className="flex max-h-50 flex-col gap-1 overflow-y-auto text-muted-foreground">{drafts.map(({ id, subject }) => <li key={id} className="truncate">{subject}</li>)}</ul> : null}
       {drafts && !onDiscard ? <p role="status" className="mt-2 text-muted-foreground">These drafts changed. Select them again.</p> : null}
       {gmailCopy ? <p className="text-muted-foreground">{drafts ? "Any copies in Gmail Drafts stay there." : "Its copy in Gmail Drafts stays there."}</p> : null}
     </InboxReviewDialog>

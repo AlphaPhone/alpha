@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeipc
 
+import ai.alphacompute.control.AvfTerminalBridge
 import ai.alphacompute.control.ReversibleProfileController.SettingKey
 import ai.alphacompute.control.ReversibleProfileController.SettingStore
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -207,15 +208,28 @@ class AlphaOsClientEnginesTest {
     @Test
     fun ramGuardrailCalculationAndInstalledAppsPrivacyShieldClassification() {
         assertEquals(3.0, NotificationPolicyEngine.bytesToRamGb(3L * 1024L * 1024L * 1024L), 0.01)
+        assertEquals(7.2, NotificationPolicyEngine.bytesToRamGb(7_682_899_968L), 0.01)
         assertEquals(8.0, NotificationPolicyEngine.bytesToRamGb(8L * 1024L * 1024L * 1024L), 0.01)
         assertEquals(12.0, NotificationPolicyEngine.bytesToRamGb(12L * 1024L * 1024L * 1024L), 0.01)
         assertFalse(NotificationPolicyEngine.meetsLocalModelRamGuardrail(3.0))
+        assertFalse(NotificationPolicyEngine.meetsLocalModelRamGuardrail(6.0))
+        assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(7.0))
+        assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(7.2))
         assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(8.0))
         assertTrue(NotificationPolicyEngine.meetsLocalModelRamGuardrail(12.0))
+
+        val ram6Gb = NotificationPolicyEngine(deviceRamGb = 6.0, prefs = InMemorySettingsPreferenceStore())
+        assertFalse(ram6Gb.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.CLOUD_ONLY, ram6Gb.currentState().mode)
+
+        val ram72Gb = NotificationPolicyEngine(deviceRamGb = 7.2, prefs = InMemorySettingsPreferenceStore())
+        assertTrue(ram72Gb.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.HYBRID, ram72Gb.currentState().mode)
 
         val prefs = InMemorySettingsPreferenceStore()
         val engine = NotificationPolicyEngine(deviceRamGb = 3.0, prefs = prefs)
         assertFalse(engine.currentState().meetsLocalModelRamGuardrail)
+        assertEquals(NotificationSummaryMode.CLOUD_ONLY, engine.currentState().mode)
         assertEquals(3.0, engine.currentState().deviceRamGb, 0.01)
 
         // Discover real installed packages from PackageManager including a banking app and normal apps.
@@ -378,6 +392,109 @@ class AlphaOsClientEnginesTest {
             assertEquals(AlphaPlayBridge.INSTALLER_BINDER_DESCRIPTOR, client2.state.value.sandboxedPlay.installerBinderDescriptor)
         } finally {
             client2.close()
+        }
+    }
+
+    @Test
+    fun alphaOsClientProbesAvfTerminalAndEvictsLocalLlmBeforeLaunchOnEightGb() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val order = mutableListOf<String>()
+        val env = object : AvfTerminalBridge.Environment {
+            override fun sdkInt(): Int = 36
+            override fun hasVirtualizationFeature(): Boolean = true
+            override fun vmCapabilities(): Int =
+                AvfTerminalBridge.CAPABILITY_PROTECTED_VM or AvfTerminalBridge.CAPABILITY_NON_PROTECTED_VM
+            override fun hasKvmDevice(): Boolean = true
+            override fun systemProperty(key: String): String = ""
+            override fun probePackage(packageName: String): AvfTerminalBridge.PackageProbe =
+                AvfTerminalBridge.PackageProbe(true, true, true)
+            override fun memorySnapshot(): AvfTerminalBridge.MemorySnapshot =
+                AvfTerminalBridge.MemorySnapshot(8_192L, 2_414L, false, 512L)
+            override fun startTerminalActivity(): Boolean {
+                order.add("start_terminal")
+                return true
+            }
+            override fun openDeveloperOptions(): Boolean {
+                order.add("open_dev_options")
+                return true
+            }
+        }
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            avfBridge = AvfTerminalBridge(env),
+            onEvictLocalLlm = {
+                order.add("evict_local_llm")
+                true
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            detectedRamGbOverride = 8.0,
+        )
+        try {
+            assertEquals("ready", client.state.value.avfTerminal.availability)
+            assertTrue(client.state.value.avfTerminal.protectedVmSupported)
+            assertTrue(client.state.value.avfTerminal.requiresLocalLlmEviction)
+
+            client.launchLinuxTerminal()
+            advanceUntilIdle()
+            assertEquals(listOf("evict_local_llm", "start_terminal"), order)
+            assertTrue(client.state.value.avfTerminal.lastEvictedBeforeLaunch)
+            assertEquals(
+                "Released local Gemma weights and launched Linux Terminal",
+                client.state.value.avfTerminal.lastLaunchMessage,
+            )
+        } finally {
+            client.close()
+        }
+
+        order.clear()
+        val unboundClient = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            avfBridge = AvfTerminalBridge(env),
+            onEvictLocalLlm = null,
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            detectedRamGbOverride = 8.0,
+        )
+        try {
+            unboundClient.launchLinuxTerminal()
+            advanceUntilIdle()
+            assertEquals(listOf("start_terminal"), order)
+            assertFalse(unboundClient.state.value.avfTerminal.lastEvictedBeforeLaunch)
+            assertEquals(
+                "Launched Linux Terminal (could not confirm local Gemma eviction)",
+                unboundClient.state.value.avfTerminal.lastLaunchMessage,
+            )
+        } finally {
+            unboundClient.close()
+        }
+
+        order.clear()
+        val failedEvictClient = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            avfBridge = AvfTerminalBridge(env),
+            onEvictLocalLlm = {
+                order.add("evict_failed")
+                false
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            detectedRamGbOverride = 8.0,
+        )
+        try {
+            failedEvictClient.launchLinuxTerminal()
+            advanceUntilIdle()
+            assertEquals(listOf("evict_failed", "start_terminal"), order)
+            assertFalse(failedEvictClient.state.value.avfTerminal.lastEvictedBeforeLaunch)
+            assertEquals(
+                "Launched Linux Terminal (could not confirm local Gemma eviction)",
+                failedEvictClient.state.value.avfTerminal.lastLaunchMessage,
+            )
+        } finally {
+            failedEvictClient.close()
         }
     }
 }

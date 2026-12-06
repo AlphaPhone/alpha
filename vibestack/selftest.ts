@@ -2353,6 +2353,37 @@ it.effect("a till", effect () => {
     assert.match(bad.stderr + bad.stdout, /positive finite number/);
   });
 
+  test("guarded transitions pick only guard parameters before checking the guard for heavy non-guard params and still record every nondet pick for replay", async () => {
+    const root = oneRule("g", "Guarded picks", [
+      "type S = { open: bool, pending: int, value: int }",
+      "pure val initial: S = { open: false, pending: 1, value: 0 }",
+      "pure val ticketValues = Set(1, 2, 3)",
+      "pure val payloadValues = Set(10, 20, 30)",
+      "pure val tagsValues = Set(Set(1), Set(2))",
+      "pure def canOpen(s: S): bool = not(s.open)",
+      "pure def open(s: S, seed: int): S = { ...s, open: true, value: seed }",
+      "pure def canCommit(s: S, ticket: int): bool = s.open and ticket == s.pending",
+      "pure def commit(s: S, ticket: int, ok: bool, payload: int, tags: Set[int]): S = if (ok and tags.size() > 0) { ...s, pending: ticket + 1, value: payload } else s",
+      "pure def canBump(s: S, ticket: int): bool = s.open and ticket == s.pending",
+      "pure def bump(s: S, ticket: int, ok: bool): S = if (ok) { ...s, pending: ticket + 1 } else s",
+      "pure def canTouch(s: S, ticket: int): bool = s.open and ticket == s.pending",
+      "pure def touch(s: S, ticket: int): S = { ...s, pending: ticket + 1 }",
+      "pure def sometimesCommitted(s: S): bool = s.pending > 1 and s.value > 0",
+    ].join("\n"));
+    const model = await gen(root, parseSpec(root, "spec/g.md"));
+    assert.match(model.harness, /action open = all \{ M::canOpen\(state\), \{ nondet seed =/);
+    assert.match(model.harness, /action commit = \{ nondet ticket = M::ticketValues\.oneOf\(\) all \{ M::canCommit\(state, ticket\), \{ nondet ok = Set\(true, false\)\.oneOf\(\) nondet payload = M::payloadValues\.oneOf\(\) nondet tags = M::tagsValues\.oneOf\(\) all \{/);
+    assert.match(model.harness, /action eval_commit = \{ nondet ticket = M::ticketValues\.oneOf\(\) all \{ M::canCommit\(state, ticket\), \{ nondet ok = Set\(true, false\)\.oneOf\(\) nondet payload = M::payloadValues\.oneOf\(\) nondet tags = M::tagsValues\.oneOf\(\) all \{/);
+    assert.match(model.harness, /action bump = \{ nondet ticket = M::ticketValues\.oneOf\(\) nondet ok = Set\(true, false\)\.oneOf\(\) all \{ M::canBump\(state, ticket\), state' =/);
+    assert.match(model.harness, /action touch = \{ nondet ticket = M::ticketValues\.oneOf\(\) all \{ M::canTouch\(state, ticket\), state' =/);
+    const cache = path.join(root, ".sim-cache");
+    const results = await withFormalCache(cache, () => precomputeSimulations(root, readSpecs(root), ["g"]));
+    assert.deepEqual(results.filter((row) => !row.ok), [], results.map((row) => `${row.stage}: ${row.summary}\n${row.detail}`).join("\n"));
+    assert.ok(results.some((row) => row.stage === "always" && /no rule broken/.test(row.summary)));
+    assert.ok(results.some((row) => row.stage === "sometimes" && /sometimesCommitted is reachable/.test(row.summary)));
+    assert.ok(results.some((row) => row.stage === "replay" && /generated TypeScript agrees with Quint/.test(row.summary)));
+  });
+
   test("tokenize and test rules inspect .tsx files containing JSX text apostrophes and parentheses", async () => {
     const { tokenize } = await import("./util.ts");
     const { tests } = await import("./testing/check.ts");

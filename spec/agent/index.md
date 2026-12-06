@@ -104,9 +104,18 @@ contents; pressing a control the screen description lists when the owner
 asks to tap, press, open, show, select, switch to or turn it on, a tab
 included, with `PROPOSE_DEVICE_ACTION`'s `screen_press` (on Home, only a
 request to tap, press or click it, open or show there being VIEWS), rather than telling them to tap it, a consequential one reaching
-them as a review card; reading a listed toggle's value, so a toggle listed
+them as a review card; treating a layer in front that asks the owner a
+question before something of theirs is done (“Discard this draft?”) as
+not yet done, never saying it happened until a press of it ran (without
+this, with the question withheld, the model answered “The draft is
+discarded.” when nothing was pressed), proposing the press of its button
+only when the owner's words choose it, and, when their message is about
+that question or the screen (naming one of its buttons or words of its
+title, saying yes, no, ok or cancel, or asking what it wants) and chooses
+no button, telling them what it asks and its choices and waiting, while a
+message about anything else is answered without it; reading a listed toggle's value, so a toggle listed
 off is not on; using the Contacts, Phone and Messages operations whenever
-they are offered, and only when a request needs one that is not offered
+they are offered, a new contact holding only a number included, and only when a request needs one that is not offered
 explaining plainly that it comes with the Alpha phone system image (not the
 installed Alpha app on stock Android); changing the volume, the appearance and
 the text size itself when asked, and explaining plainly that Alpha cannot
@@ -115,7 +124,18 @@ battery saver, or Do Not Disturb) directly, opening the matching Settings
 section instead; and calling `DECIDE_PENDING_REVIEW` with the exact
 `reviewId` from `PENDING_REVIEWS` when the owner confirms, declines, or
 picks an option on a waiting review card rather than re-proposing, while
-keeping Wallet transfers tap-only. The model still decides what a request
+keeping Wallet transfers tap-only. Asked how or where to do something, the
+model gave a generic phone's steps, invented controls (a Camera scan mode, a
+three-dots menu in Notes, a block option in Phone), or did the thing instead
+(switched dark mode, made a wallet, read the day), so the prompt also holds
+a guide to Alpha's apps by their own on-screen labels, from Clock's Add alarm
+to Settings → General → Carrier & SIM setup, and tells the agent that a
+question how or where the owner does something asks for the way and not the
+deed: it is answered from that guide, with no action, view or proposal, even
+where another sentence says to show a view or change a setting when asked;
+it names no control, menu, gesture or other phone's steps the guide, the
+paths above or a screen description do not give, and says plainly that
+Alpha cannot block a number yet, naming no other app or Android setting to block it with. The model still decides what a request
 means; nothing matches the owner's words, and nothing is taken out of a
 reply. The words are in `apps/agent/host/character.json`.
 
@@ -243,8 +263,11 @@ Telegram's module speaks to Telegram as the application the build names:
 the entry gives it `TELEGRAM_API_ID`, and
 `TELEGRAM_API_HASH` as a secret, from the build's environment, as the
 phone's build reads them; a build that has not both, as a pull request's
-has not, gives neither, and the module then offers no sign-in. Neither
-value is ever written in the repository.
+has not, gives neither, and the module then offers no sign-in. A release
+build or agent pack for a phone refuses to build without both, and a release
+APK whose agent does not carry them fails its check before it is installed;
+only a build that says it is made without Telegram, as a pull request's
+does, leaves them out. Neither value is ever written in the repository.
 
 ```quint
 pure val slackRedirectUri: str = "alphaphone://slack/oauth/callback"
@@ -265,8 +288,16 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
-model's to decide. Its list names when each alarm next rings, so a question
-about today's alarms is answered from those times. Turning all alarms off
+model's to decide. Its list names when each alarm next rings, and given a
+day, today, tomorrow or a date in the owner's zone, lists only the alarms
+that ring that day, so a question about one day's alarms names no other. An
+alarm the model names by its label where its id is asked is still found.
+Undoing a delete restores, as they were, the alarms the action's last
+delete or `delete_all` removed, until its next delete or the agent restarts;
+a delete answers that it can be undone so. While an alarm or a timer
+rings, each turn tells the model which, so snoozing, stopping or
+dismissing "it" acts on that one, and snoozing or dismissing an alarm that
+is not ringing is refused in words written for the owner. Turning all alarms off
 is `disable_all`, which keeps them to turn on again, as pausing all timers
 is `CLOCK_TIMER`'s `pause_all`; only a request to delete, remove or clear
 them all is `delete_all`, which deletes every alarm, as `cancel_all`
@@ -301,17 +332,19 @@ Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
 while the owner is signed in to a workspace; a send waits for the owner's
 approval of the exact text before it is posted. Telegram's account module
 registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
-`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE`,
-`TELEGRAM_MESSAGES_TODAY` and `TELEGRAM_READ_DAY`. The last reads bounded
-text excerpts of one saved local day for a scheduled
-communications recap and changes nothing. The owner can ask
+`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE` and `TELEGRAM_READ_DAY`,
+which reads bounded text excerpts of one saved local day for a scheduled
+communications recap, or of today so far for who wrote today, read or
+archived, and changes nothing. The owner can ask
 in a general Ask Alpha conversation or while looking at Telegram. A
 signed-out request says how to sign in when the phone supports sign-in;
 only a signed-in account can read or propose a send for the owner to
 approve on the phone.
-Alpha resolves an exact Telegram username before considering a chat's
-title. With a bare username it can also use a single exact matching chat
-title. An ambiguous or partial match never selects the destination. The quoted text
+Alpha keeps eliza's own Telegram actions as they are: a bare word names
+one of the owner's own chats by its title or username and is never looked
+up as a public username, so a stranger who owns that username is never the
+destination; only an explicit `@username` or phone number reaches past the
+owner's chats, and an ambiguous match never selects one. The quoted text
 of a Telegram send is the message body, and a conversation summary reads
 the messages in both directions from the named chat's recent history.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
@@ -338,14 +371,14 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "INBOX_READ", "INBOX_COMPOSE_EMAIL",
   "WORKFLOW",
   "MAPS_PLACE", "MAPS_WHERE_AM_I", "MAPS_ROUTE", "MAPS_NAVIGATION_START", "MAPS_NAVIGATION_REROUTE", "MAPS_NAVIGATION_STOP",
-  "MAPS_SELECT", "MAPS_SAVE", "MAPS_SHARE", "MAPS_COVERAGE", "MAPS_SAVED",
+  "MAPS_SELECT", "MAPS_SAVE", "MAPS_SHARE", "MAPS_COVERAGE", "MAPS_SAVED", "MAPS_SAVED_REMOVE",
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
   "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
-  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_MESSAGES_TODAY", "TELEGRAM_READ_DAY"
+  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY"
 ))
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =
@@ -353,27 +386,6 @@ pure def sameNames(a: List[str], b: List[str]): bool =
 pure def refusedActions(registered: List[str]): List[str] = registered.select(a => not(allowedActions.includes(a)))
 pure def policyAdmitted(allowed: List[str], refused: List[str], loaded: List[str], product: str, registered: List[str]): bool =
   sameNames(allowed, allowedActions) and sameNames(refused, refusedActions(registered)) and loaded == loadList and product == productPluginName
-```
-
-### Ask Alpha reports Telegram senders from the current local day and says when the read is partial
-
-The owner's signed-in Telegram module answers who messaged them today
-from the phone's local day, including already-read messages and archived
-chats. The read checks up to fifty chats in each list and reads a bounded
-page of history in each of up to twelve chats that need it, and says when
-those bounds or an unavailable page leave some of the day unread. Only
-incoming messages in that day contribute sender names. The agent reads
-the original account and credential revision again before reporting any
-sender. It carries no message text for this question and changes nothing
-in Telegram.
-
-```quint
-pure val telegramTodayChatLimit = 50
-pure val telegramTodayHistoryLimit = 12
-pure def telegramIncomingToday(at: int, start: int, end: int, outgoing: bool): bool =
-  not(outgoing) and start <= at and at < end
-pure def telegramTodaySameAccount(account: int, revision: int, again: int, againRevision: int): bool =
-  account == again and revision == againRevision
 ```
 
 ### Slack questions use the owner's dated message history, and an exact Slack send waits for review
@@ -606,17 +618,31 @@ page with that section of the account showing, so asking for the billing
 settings shows the plan and not the sign-in. Photos' two tabs follow Photos
 as views of their own, by a path inside Photos: Photo library and Photo
 albums, which the phone opens as Photos on that tab, so asking for the albums
-shows the album list and not the tab Photos was last left on. Alpha updates
+shows the album list and not the tab Photos was last left on. Browser is
+plugin-browser's view, but its Library's two lists are Alpha's and follow
+where Browser stands, by a path inside Browser: Browser bookmarks and
+Browsing history, which the phone opens as Browser with its Library on
+that list (`spec/app/browser/library.md`), so asking to see the bookmarks
+or which sites were visited today shows that list and not the page, and
+asking to clear the history shows the History list whose Clear history the
+owner presses. Alpha updates
 follows Settings as a view of its own, by a path inside Settings, which the
 phone opens as Settings on General with a check of Alpha's own update
 channel started, as Check for updates there starts one: asked to check for
 an update, the model answered that the phone's app store handles them,
 where Alpha updates itself from its own channel and a check installs
-nothing. The launch names 40 views, within the 48 eliza's launch allows.
+nothing. Ask Alpha's own conversations follow Settings as a view of their
+own, Ask Alpha chats, by a path inside Settings, which the phone opens as
+Settings on Agent activity with the conversations listed: asked to show
+their previous chats, the model listed the owner's Telegram chats, the only
+chats it could name. The launch names 43 views, within the 48 eliza's launch allows.
 Some of these views carry a few other names too, at most four, as a launch
 allows: Alarms and Timers their singulars, the New Reminder form the
 reminder form and add reminder, the photo library the photo grid and all
-photos, the album list albums, Files' Trash trash, Alpha updates the
+photos, the album list albums, the bookmarks bookmarks and saved pages,
+the browsing history browser history, web history and sites visited,
+Files' Trash trash, Ask Alpha chats previous chats, chat history and past
+chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
 The model chooses which view a request means, by one of
@@ -642,6 +668,8 @@ pure val launchViews: List[LaunchView] = List(
   { id: "stopwatch", label: "Stopwatch", path: "/clock/stopwatch", aliases: List() },
   { id: "reminders", label: "Reminders", path: "/reminders", aliases: List("reminder", "to-do", "todo", "tasks") },
   { id: "new-reminder", label: "New Reminder", path: "/reminders/new", aliases: List("reminder form", "add reminder") },
+  { id: "bookmarks", label: "Browser bookmarks", path: "/browser/bookmarks", aliases: List("bookmarks", "saved pages") },
+  { id: "browser-history", label: "Browsing history", path: "/browser/history", aliases: List("browser history", "web history", "sites visited") },
   { id: "camera", label: "Camera", path: "/camera", aliases: List() },
   { id: "photos", label: "Photos", path: "/photos", aliases: List() },
   { id: "photo-library", label: "Photo library", path: "/photos/library", aliases: List("photo grid", "all photos") },
@@ -668,6 +696,7 @@ pure val launchViews: List[LaunchView] = List(
   { id: "battery", label: "Battery Settings", path: "/settings/battery", aliases: List("battery saver") },
   { id: "privacy", label: "Privacy Settings", path: "/settings/privacy", aliases: List() },
   { id: "permissions", label: "App Permissions", path: "/settings/permissions", aliases: List("access", "permission settings") },
+  { id: "chats", label: "Ask Alpha chats", path: "/settings/chats", aliases: List("previous chats", "chat history", "past chats") },
 )
 pure def viewsAdmitted(views: List[LaunchView]): bool = views == launchViews
 ```

@@ -46,11 +46,82 @@ class MessagesLogicTest {
         }
     }
 
+    private fun fixtureThreads(): List<MessageThread> = listOf(
+        MessageThread(
+            id = "msg-maya",
+            senderName = "Maya Lin",
+            phoneNumber = "(415) 555-0142",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_708_840L,
+            timeLabel = "2:14 PM",
+            unreadCount = 2,
+            isPinned = true,
+            notificationDigestHint = "confirmed 4:30 PM sync",
+            messages = listOf(
+                MessageBubble("m-1", false, "4:30 works for me.", "2:14 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-sam",
+            senderName = "Sam Patel",
+            phoneNumber = "(415) 555-0188",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_707_100L,
+            timeLabel = "1:45 PM",
+            unreadCount = 1,
+            notificationDigestHint = "shared gate access",
+            messages = listOf(
+                MessageBubble("s-1", false, "Lobby door is unlocked until 6.", "1:45 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-elena",
+            senderName = "Elena Rostova",
+            phoneNumber = "(650) 555-0131",
+            transport = MessageTransportKind.RCS,
+            lastUpdatedEpochSec = 1_764_701_200L,
+            timeLabel = "12:06 PM",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("e-1", false, "Battery stayed under 1.2%/hr idle.", "12:06 PM"),
+            ),
+        ),
+        MessageThread(
+            id = "msg-david",
+            senderName = "David Chen",
+            phoneNumber = "(415) 555-0167",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_640_000L,
+            timeLabel = "Yesterday",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("d-1", false, "Are we still doing ramen on Saturday?", "Yesterday"),
+            ),
+        ),
+    )
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() {
-        val provider = FakeSmsSystemProvider(SmsPermissionsSnapshot(sendSms = true))
+        val otpThread = MessageThread(
+            id = "msg-otp",
+            senderName = "Bank Alert",
+            phoneNumber = "88421",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_000L,
+            timeLabel = "2:16 PM",
+            unreadCount = 1,
+            isVerificationOtp = true,
+            messages = listOf(
+                MessageBubble("otp-1", false, "Your verification code is 482910.", "2:16 PM"),
+            ),
+        )
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
+            systemThreads = fixtureThreads() + otpThread,
+        )
         val store = MessagesStore(smsProvider = provider)
+        store.refreshFromSystemTelephony()
         val originalThreads = store.uiState.value.threads
         val assistant = Any()
         val actions = ScreenActions<Any, MessagesUiState>(store::messagesScreenSurface)
@@ -130,8 +201,26 @@ class MessagesLogicTest {
     }
 
     @Test
+    fun startsEmptyWithoutFakeThreadsOnFreshDevice() {
+        val ungranted = MessagesStore()
+        ungranted.refreshFromSystemTelephony()
+        assertTrue(ungranted.uiState.value.threads.isEmpty())
+        assertEquals(MessagesDataSource.PERMISSION_REQUIRED, ungranted.uiState.value.dataSource)
+
+        val grantedEmpty = MessagesStore(
+            smsProvider = FakeSmsSystemProvider(
+                perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+                systemThreads = emptyList(),
+            ),
+        )
+        grantedEmpty.refreshFromSystemTelephony()
+        assertTrue(grantedEmpty.uiState.value.threads.isEmpty())
+        assertEquals(MessagesDataSource.SYSTEM_TELEPHONY, grantedEmpty.uiState.value.dataSource)
+    }
+
+    @Test
     fun sortsPinnedThenNewestTimestampAndComputesTotalUnread() {
-        val threads = defaultMessageThreads().reversed()
+        val threads = fixtureThreads().reversed()
         val sorted = MessagesOrganizer.sortThreads(threads)
 
         assertEquals("msg-maya", sorted.first().id)
@@ -201,7 +290,7 @@ class MessagesLogicTest {
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
         )
-        val store = MessagesStore(smsProvider = provider)
+        val store = MessagesStore(smsProvider = provider, initialThreads = fixtureThreads())
         store.openThread("msg-maya")
 
         // Programmatic non-user-initiated send MUST be blocked and never hit SmsManager
@@ -222,7 +311,7 @@ class MessagesLogicTest {
 
     @Test
     fun openingThreadClearsUnreadAndSendingPromotesThreadToTopOfUnpinned() {
-        val store = MessagesStore()
+        val store = MessagesStore(initialThreads = fixtureThreads())
         store.openThread("msg-elena")
         assertEquals("msg-elena", store.uiState.value.activeThreadId)
 
@@ -261,7 +350,7 @@ class MessagesLogicTest {
             ),
         )
         val summary = MessagesOrganizer.buildGroupedNotificationSummary(
-            defaultMessageThreads() + unreadOtp,
+            fixtureThreads() + unreadOtp,
         )
         assertNotNull(summary)
         assertTrue(summary!!.startsWith("4 unread"))
@@ -271,7 +360,7 @@ class MessagesLogicTest {
 
     @Test
     fun searchFiltersBySenderAndBodyAndDigestDisappearsWhenAllRead() {
-        val store = MessagesStore()
+        val store = MessagesStore(initialThreads = fixtureThreads())
         val ramenMatches = MessagesOrganizer.filterThreads(store.uiState.value.threads, "ramen")
         assertEquals("msg-david", ramenMatches.single().id)
 

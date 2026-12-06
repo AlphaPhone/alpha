@@ -1,5 +1,15 @@
 package ai.alphacompute.nativeapp.common.theme
 
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
+import ai.alphacompute.nativeui.theme.LocalAlphaColors
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import ai.alphacompute.nativeui.theme.resolveAlphaSemanticColors
+import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
+import ai.alphacompute.nativeui.theme.toMaterial3ColorScheme
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -15,6 +25,8 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -205,30 +217,94 @@ fun ComponentActivity.enableAlphaEdgeToEdge() {
     )
 }
 
+data class ResolvedAlphaAppTheme(
+    val isDark: Boolean,
+    val colorScheme: ColorScheme,
+)
+
+fun resolveAlphaAppTheme(
+    themeMode: AlphaThemeMode,
+    systemDarkTheme: Boolean,
+    dynamicColor: Boolean = true,
+    dynamicColorSchemeProvider: (Boolean) -> ColorScheme? = { null },
+): ResolvedAlphaAppTheme {
+    val isDark = resolveIsDarkTheme(themeMode, systemDarkTheme)
+    val colorScheme = if (themeMode == AlphaThemeMode.MaterialYou) {
+        val dynamic = if (dynamicColor) dynamicColorSchemeProvider(isDark) else null
+        dynamic ?: if (isDark) StockDarkColorScheme else StockLightColorScheme
+    } else {
+        val palette = AlphaThemeRegistry.paletteFor(themeMode) ?: AlphaThemeRegistry.InkDark
+        palette.toMaterial3ColorScheme()
+    }
+    return ResolvedAlphaAppTheme(isDark = isDark, colorScheme = colorScheme)
+}
+
+private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext?.findComponentActivity()
+    else -> null
+}
+
 /**
- * Pure Material 3 + Material You Dynamic Color theme shared by all native Alpha flagship apps.
- * Uses Android 12+ wallpaper-derived dynamic color by default, falling back cleanly to stock
- * Pixel-inspired light/dark schemes on older APIs or previews.
+ * Pure Material 3 theme shared by all native Alpha flagship apps.
+ * Synchronizes with the active [AlphaThemeMode] selected in Alpha OS Settings and falls back
+ * cleanly to system dark/light Material You dynamic color (or stock schemes on API 29-30).
  */
 @Composable
 fun AlphaAppTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
+    themeMode: AlphaThemeMode = rememberAlphaThemeMode(),
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val resolved = resolveAlphaAppTheme(
+        themeMode = themeMode,
+        systemDarkTheme = darkTheme,
+        dynamicColor = dynamicColor,
+        dynamicColorSchemeProvider = { dark ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            } else {
+                null
+            }
+        },
+    )
+    val semanticColors = resolveAlphaSemanticColors(themeMode, darkTheme, resolved.colorScheme)
+
+    DisposableEffect(context, themeMode, resolved.isDark) {
+        val activity = context.findComponentActivity()
+        if (activity != null) {
+            val barStyle = when {
+                themeMode == AlphaThemeMode.MaterialYou -> SystemBarStyle.auto(
+                    lightScrim = android.graphics.Color.TRANSPARENT,
+                    darkScrim = android.graphics.Color.TRANSPARENT,
+                )
+                resolved.isDark -> SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                else -> SystemBarStyle.light(
+                    scrim = android.graphics.Color.TRANSPARENT,
+                    darkScrim = android.graphics.Color.TRANSPARENT,
+                )
+            }
+            runCatching {
+                activity.enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+            }
         }
-        darkTheme -> StockDarkColorScheme
-        else -> StockLightColorScheme
+        onDispose {}
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AlphaTypography,
-        shapes = AlphaShapes,
-        content = content,
-    )
+    CompositionLocalProvider(
+        LocalAlphaColors provides semanticColors,
+        LocalAlphaDarkTheme provides resolved.isDark,
+    ) {
+        MaterialTheme(
+            colorScheme = resolved.colorScheme,
+            typography = AlphaTypography,
+            shapes = AlphaShapes,
+            content = content,
+        )
+    }
 }

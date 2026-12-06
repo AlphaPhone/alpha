@@ -5,9 +5,9 @@ run-name: Publish OS update ${{ inputs.asset_name || format('Pixel {0}.{1}', inp
 # soon as a production Pixel signing succeeds; it can also be dispatched with the private GCS
 # coordinates of a signed OS OTA archive. The workflow downloads the signed archive at its exact
 # generation, verifies its SHA-256 and enrolled releasekey signature, generates alpha-os-update.json,
-# uploads the immutable archive to os-pilot, verifies anonymous download within UpdateChannel's
-# 3-redirect limit, advances alpha-os-update.json, checks live channel health, and finalizes the
-# versioned alpha-v<version> downloads.
+# publishes the durable whole OTA archive on its versioned release (or its enrolled pilot channel),
+# verifies anonymous download within UpdateChannel's 3-redirect limit, advances alpha-os-update.json
+# on os-stable, and checks live channel health.
 on:
   workflow_dispatch:
     inputs:
@@ -44,7 +44,7 @@ on:
         required: false
         type: string
       channel_tag:
-        description: OS GitHub release channel tag (defaults to os-pilot; use a dedicated os-* tag such as os-stable for user/release-keys OTAs while os-pilot serves userdebug/test-keys pilot phones)
+        description: Optional legacy pilot channel. Protected Pixel production receipts always use os-stable.
         required: false
         type: string
 
@@ -64,9 +64,7 @@ jobs:
     if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.workflow_commit == github.sha || (inputs.workflow_commit == '' && inputs.pixel_run != ''))
     runs-on: ubuntu-24.04
     environment: release
-    outputs:
-      receipt_attempt: ${{ steps.artifacts.outputs.attempt }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     permissions:
       contents: write
       actions: read
@@ -134,6 +132,8 @@ jobs:
             --argjson desc "$descriptor" --slurpfile s "$receipts/sign-receipt.json" \
             '{ $run,$attempt,$signAttempt,$source,$sdk,$launcher, inventory:$desc.sourceLock.sha256,avb:$desc.avb.publicKeySha256,
             otaObject:$s[0].ota.object,otaGeneration:$s[0].ota.generation }' > "$receipts/pins.json"
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+        if: inputs.pixel_run != ''
       - id: storage_auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
@@ -142,8 +142,8 @@ jobs:
           service_account: alpha-pixel-publish@alpha-aosp-lab-20261024.iam.gserviceaccount.com
           token_format: access_token
           access_token_lifetime: 3600s
-          access_token_scopes: https://www.googleapis.com/auth/devstorage.read_only
-          create_credentials_file: false
+          access_token_scopes: ${{ inputs.pixel_run != '' && 'https://www.googleapis.com/auth/devstorage.read_write' || 'https://www.googleapis.com/auth/devstorage.read_only' }}
+          create_credentials_file: ${{ inputs.pixel_run != '' }}
           export_environment_variables: false
       - name: Fetch the signed OS update from private storage at its exact generation
         env:
@@ -188,21 +188,48 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSET_NAME: ${{ inputs.asset_name }}
           CHANNEL_TAG: ${{ inputs.channel_tag }}
+          PIXEL_RUN: ${{ inputs.pixel_run }}
+          PIXEL_STORAGE_CREDENTIALS: ${{ steps.storage_auth.outputs.credentials_file_path }}
         run: |
           set -euo pipefail
           work="$OS_PUBLISH_WORK"
+          if [[ -n "$PIXEL_RUN" ]]; then
+            [[ -z "$CHANNEL_TAG" || "$CHANNEL_TAG" == os-stable ]]
+            node ../../packages/cli/src/main.ts pixel-bundle --json --receipts "$RUNNER_TEMP/pixel-bundle-receipts" \
+              --manifest "$work/alpha-os-update.json" --stable-ota "$work/ota.zip" --ota-asset "$OS_ASSET_NAME" | tee "$work/versioned-release.json"
+            exit 0
+          fi
           OS_CHANNEL_TAG=${CHANNEL_TAG:-os-pilot}
+          [[ "$OS_CHANNEL_TAG" != os-stable ]]
           [[ "$OS_CHANNEL_TAG" =~ ^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$ ]] || { echo "Invalid channel_tag: $OS_CHANNEL_TAG" >&2; exit 1; }
           pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --tag "$OS_CHANNEL_TAG" --out "$work/alpha-os-update.json"
-          if [[ -f "$RUNNER_TEMP/pixel-bundle-receipts/pins.json" ]]; then
-            node ../../packages/cli/src/main.ts pixel-bundle --check --json --receipts "$RUNNER_TEMP/pixel-bundle-receipts" --manifest "$work/alpha-os-update.json"
-          fi
           live="https://github.com/AlphaPhone/alpha/releases/download/$OS_CHANNEL_TAG/alpha-os-update.json"
           if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" ||
             ! cmp -s "$work/live.json" "$work/alpha-os-update.json"; then
             pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG" --enrollment aosp/pilot-system-update-enrollment.json --execute
           fi
           pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG"
+      - name: Preserve the authenticated inputs for independent download verification
+        if: inputs.pixel_run != ''
+        run: |
+          set -euo pipefail
+          receipts="$RUNNER_TEMP/pixel-bundle-receipts"
+          install -m 600 "$OS_PUBLISH_WORK/alpha-os-update.json" "$receipts/alpha-os-update.json"
+          for name in alpha-os-update.json pins.json private-storage-receipt.json build-receipt.json sign-receipt.json; do
+            test -s "$receipts/$name"
+          done
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: inputs.pixel_run != ''
+        with:
+          name: pixel-publication-inputs-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pixel-bundle-receipts/alpha-os-update.json
+            ${{ runner.temp }}/pixel-bundle-receipts/pins.json
+            ${{ runner.temp }}/pixel-bundle-receipts/private-storage-receipt.json
+            ${{ runner.temp }}/pixel-bundle-receipts/build-receipt.json
+            ${{ runner.temp }}/pixel-bundle-receipts/sign-receipt.json
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -211,76 +238,3 @@ jobs:
             ${{ env.OS_PUBLISH_WORK }}/os-run.json
             ${{ env.OS_PUBLISH_WORK }}/alpha-os-update.json
           retention-days: 90
-
-      - id: artifacts
-        if: inputs.pixel_run != ''
-        run: |
-          cd "$RUNNER_TEMP/pixel-bundle-receipts"
-          cp "$OS_PUBLISH_WORK/alpha-os-update.json" .
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
-        if: inputs.pixel_run != ''
-        with:
-          name: pixel-publication-inputs-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/pixel-bundle-receipts/alpha-os-update.json
-            ${{ runner.temp }}/pixel-bundle-receipts/pins.json
-            ${{ runner.temp }}/pixel-bundle-receipts/build-receipt.json
-            ${{ runner.temp }}/pixel-bundle-receipts/sign-receipt.json
-            ${{ runner.temp }}/pixel-bundle-receipts/private-storage-receipt.json
-          if-no-files-found: error
-          retention-days: 90
-
-  downloads:
-    needs: publish
-    if: inputs.pixel_run != ''
-    runs-on: ubuntu-24.04
-    environment: release
-    timeout-minutes: 180
-    permissions:
-      contents: write
-      actions: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          name: pixel-publication-inputs-${{ needs.publish.outputs.receipt_attempt }}
-          path: ${{ runner.temp }}/pixel-bundle-receipts
-      - name: Free space for the verified fastboot image and launcher
-        run: |
-          set -euo pipefail
-          receipts="$RUNNER_TEMP/pixel-bundle-receipts"
-          needed=$(jq -en --slurpfile s "$receipts/sign-receipt.json" --slurpfile d "$receipts/private-storage-receipt.json" '
-            $s[0].image.bytes + $s[0].avb.bytes + $d[0].bytes + 1073741824')
-          if [[ $(df --output=avail -B1 "$RUNNER_TEMP" | tail -1) -lt "$needed" ]]; then
-            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          fi
-      - name: Obtain the read-only identity for the verified production downloads
-        id: bundle_auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
-        with:
-          project_id: alpha-aosp-lab-20261024
-          workload_identity_provider: projects/484320254111/locations/global/workloadIdentityPools/alpha-pixel-release/providers/github-publish
-          service_account: alpha-pixel-publish@alpha-aosp-lab-20261024.iam.gserviceaccount.com
-          token_format: access_token
-          access_token_lifetime: 3600s
-          access_token_scopes: https://www.googleapis.com/auth/devstorage.read_only
-          create_credentials_file: false
-          export_environment_variables: false
-      - name: Finalize the green GitHub release and verify every public download
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PIXEL_STORAGE_TOKEN: ${{ steps.bundle_auth.outputs.access_token }}
-        run: |
-          set -euo pipefail
-          node packages/cli/src/main.ts pixel-bundle --json --receipts "$RUNNER_TEMP/pixel-bundle-receipts" \
-            --manifest "$RUNNER_TEMP/pixel-bundle-receipts/alpha-os-update.json" | tee "$RUNNER_TEMP/versioned-release.json"
-          jq -r '.data | "Verified GitHub release `" + .tag + "` and " + (.verified|length|tostring) + " anonymously downloaded assets."' \
-            "$RUNNER_TEMP/versioned-release.json" >> "$GITHUB_STEP_SUMMARY"

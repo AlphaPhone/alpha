@@ -131,7 +131,7 @@ export function DeleteListDialog({
   if (list === null) return null;
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Cancel delete list" data-screen-withheld="" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
+      <DialogContent closeLabel="Cancel delete list" data-screen-asks="" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
         <DialogTitle>Delete “{list.name}”?</DialogTitle>
         {itemCount > 0 ? (
           <DialogDescription>
@@ -143,6 +143,7 @@ export function DeleteListDialog({
             <Button
               type="button"
               variant="secondary"
+              consequence="destructive"
               onClick={() => {
                 onDelete(list.id, "ReassignToDefault");
                 onClose();

@@ -23,14 +23,16 @@ public final class AlphaFloatingOverlayService extends Service {
     private static final int NOTIFICATION_ID = 4109;
 
     /** Starts {@link AlphaFloatingOverlayService} in the foreground when running headless {@code core} flavor. */
-    public static void start(Context context) {
-        if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS) return;
+    public static boolean start(Context context) {
+        if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS) return false;
         Context appContext = context.getApplicationContext();
         Intent intent = new Intent(appContext, AlphaFloatingOverlayService.class);
         try {
             appContext.startForegroundService(intent);
+            return true;
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "Could not start floating overlay service: " + unavailable.getMessage());
+            return false;
         }
     }
 

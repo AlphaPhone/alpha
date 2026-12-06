@@ -178,6 +178,7 @@ private fun AlphaSettingsNavApp(
                     visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
                     if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
                 },
+                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
             )
             SideEffect {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)

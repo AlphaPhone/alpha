@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_alpha_adaptive_icon"
@@ -31,7 +35,7 @@
             </intent-filter>
 
             <intent-filter>
-                <action android:name="ai.alphacompute.action.SETTINGS" />
+                <action android:name="ai.alphacompute.os.settings.OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
@@ -54,6 +58,22 @@
                 android:name="com.android.settings.order"
                 android:value="-10" />
         </activity>
+
+        <activity-alias
+            android:name=".AlphaSharedSettingsAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".AlphaSettingsHubActivity">
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <provider
+            android:name=".AlphaThemeProvider"
+            android:authorities="ai.alphacompute.os.settings.theme"
+            android:exported="true" />
 
     </application>
 </manifest>

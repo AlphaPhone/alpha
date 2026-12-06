@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { NOT_DISPATCHED } from "@elizaos/agent";
 import { type Context, Effect, type ManagedRuntime, Option, type Stream } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -270,32 +269,34 @@ describe("Calendar story specifications", () => {
     await until(alpha, runtime, View.Machine, (s) => s.phone.status === "Loaded");
 
     const call = { proposalId: "del-1", operationId: "op-del-1", attemptId: 1 };
-    const noOpenResult = await runtime.runPromise(
-      executeCalendar({ type: "calendar_named", action: "delete", name: "Piano lesson" }, call),
-    );
-    expect(noOpenResult).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-
+    const current = () => Promise.resolve(true);
     const pianoRow = await runtime.runPromise(Shown.use((s) => Effect.sync(() => s.all("Phone").find((r) => r.title === "Piano lesson"))));
     expect(pianoRow).toBeDefined();
-    await runtime.runPromise(View.Machine.use((m) => m.send({ type: "openEvent", id: pianoRow!.id, place: false, video: false, local: true, web: false })));
+    // spec/app/calendar/sharing.md, "An event the owner named with nothing open is the one event Calendar shows under that title, opened before it is changed or deleted": with nothing open, the named event is opened and its deletion still waits for the owner's answer.
+    world.calendar.review = "cancelled";
+    const noOpenResult = await runtime.runPromise(
+      executeCalendar({ type: "calendar_named", action: "delete", name: "Piano lesson" }, call, current),
+    );
+    expect(noOpenResult).toEqual({ kind: "refused", code: "cancelled" });
+    await until(alpha, runtime, View.Machine, (s) => s.open === pianoRow!.id);
+    expect(world.calendar.phoneEvents).toHaveLength(1);
     await until(alpha, runtime, View.Machine, (s) => s.open === pianoRow!.id && s.inspection.status === "Loaded");
 
     const wrongName = await runtime.runPromise(
-      executeCalendar({ type: "calendar_named", action: "delete", name: "Dentist" }, { ...call, operationId: "op-del-2" }),
+      executeCalendar({ type: "calendar_named", action: "delete", name: "Dentist" }, { ...call, operationId: "op-del-2" }, current),
     );
     expect(wrongName).toEqual({ kind: "refused", code: "name_differs" });
     expect(world.calendar.phoneEvents).toHaveLength(1);
 
-    world.calendar.review = "cancelled";
     const ownerSaidNo = await runtime.runPromise(
-      executeCalendar({ type: "calendar_named", action: "delete", name: "Piano lesson" }, { ...call, operationId: "op-del-3" }),
+      executeCalendar({ type: "calendar_named", action: "delete", name: "Piano lesson" }, { ...call, operationId: "op-del-3" }, current),
     );
     expect(ownerSaidNo).toEqual({ kind: "refused", code: "cancelled" });
     expect(world.calendar.phoneEvents).toHaveLength(1);
 
     world.calendar.review = "applied";
     const ownerSaidYes = await runtime.runPromise(
-      executeCalendar({ type: "calendar_named", action: "delete", name: "Piano lesson" }, { ...call, operationId: "op-del-4" }),
+      executeCalendar({ type: "calendar_named", action: "delete", name: "Piano lesson" }, { ...call, operationId: "op-del-4" }, current),
     );
     expect(ownerSaidYes).toBeUndefined();
     expect(world.calendar.reviewed).toContain("calendar_delete op-del-4");

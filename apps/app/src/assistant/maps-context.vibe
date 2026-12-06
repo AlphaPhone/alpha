@@ -50,24 +50,30 @@ export effect function relayingMaps<A, E, R>(conversationId: string, ask: (path:
 
 export type MapsStart = Extract<DeviceNavigationOperation, { readonly kind: "start" }>
 
-const navigationOperation = Schema.decodeUnknownOption(DeviceNavigationOperation)
-const directionsReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ mapsDirections: Schema.Literals(["awaiting-confirmation", "awaiting-location"]) })))
+/** A route or a place a reply left for the phone's Maps to show. */
+export type MapsShown = Extract<DeviceNavigationOperation, { readonly kind: "start" | "select" }>
 
-/** The exact route operation a signed Maps handoff may carry. */
-export function parseMapsDirections(input: unknown): MapsStart | undefined {
+const navigationOperation = Schema.decodeUnknownOption(DeviceNavigationOperation)
+const directionsReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ mapsDirections: Schema.Literals(["awaiting-confirmation", "awaiting-location", "selected"]) })))
+
+/** The exact route or place operation a signed Maps handoff may carry. */
+export function parseMapsDirections(input: unknown): MapsShown | undefined {
   const operation = Option.getOrUndefined(navigationOperation(input))
-  return operation?.kind === "start" ? operation : undefined
+  return operation?.kind === "start" || operation?.kind === "select" ? operation : undefined
 }
 
-/** A directions request the agent resolved during this reply and left for the phone to open. */
-export function mapsDirectionsIn(results: ReadonlyArray<{ readonly action: string; readonly data: unknown }>): MapsStart | undefined {
-  const data = results.findLast((result) => result.action === "MAPS_NAVIGATION_START")?.data
-  if (typeof data !== "object" || data === null || !("state" in data) || data.state !== "handoff" || !("destination" in data) || !("travelMode" in data)) return undefined
+/** A route or a place the agent resolved during this reply without the phone's Maps, left for the phone to open. */
+export function mapsDirectionsIn(results: ReadonlyArray<{ readonly action: string; readonly data: unknown }>): MapsShown | undefined {
+  const last = results.findLast((result) => result.action === "MAPS_NAVIGATION_START" || result.action === "MAPS_SELECT")
+  const data = last?.data
+  if (typeof data !== "object" || data === null || "status" in data) return undefined
+  if (last?.action === "MAPS_SELECT") return "place" in data ? parseMapsDirections({ kind: "select", place: data.place }) : undefined
+  if (!("state" in data) || data.state !== "handoff" || !("destination" in data) || !("travelMode" in data)) return undefined
   return parseMapsDirections({ kind: "start", request: { destination: data.destination, travelMode: data.travelMode } })
 }
 
-/** Send the selected route to standalone Maps and require its explicit receipt. */
-export effect function openMapsDirections(directions: MapsStart, claimId: string): boolean!! {
+/** Send the selected route or place to standalone Maps and require its explicit receipt. */
+export effect function openMapsDirections(directions: MapsShown, claimId: string): boolean!! {
   const receipt = try openAppViaOverlayAndWait("alpha://maps/", claimId, JSON.stringify({ view: "Maps", mapsDirections: directions }), 20_000)
   return receipt.switched && Option.isSome(directionsReceipt(receipt.resultJson))
 }

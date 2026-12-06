@@ -36,7 +36,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
       || /^sms-draft:v2:(?:new|thread:[1-9][0-9]{0,18}|recipients:[0-9a-f]{64})$/.test(key) || /^messaging-sessions:(slack|telegram):v2$/.test(key) || key === "sms-outgoing:v2:device"),
     ElizaCalendar: elizaCalendar(world.calendar),
     ElizaReminders: elizaReminders(world.reminders, () => world.now),
-    ElizaCamera: elizaCamera(world.camera),
+    ElizaCamera: elizaCamera(world.camera, world.photos),
     ElizaFiles: elizaFiles(world.files),
     AlphaPhotos: alphaPhotos(world.photos),
     AlphaPhotoLibrary: alphaPhotoLibrary(world.photos),

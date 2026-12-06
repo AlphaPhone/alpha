@@ -436,6 +436,11 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         )}
         {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) &&
           <Lights video={video} choices={lights} busy={writingLight} bind={thinPhotoFlash ? bindSetting : undefined} />}
+        {lens !== undefined && !lens.flash && !inProgress && (
+          <span data-alpha-camera="no-flash" className="flex h-13 shrink-0 items-center gap-1.5 px-2.5 text-sm font-semibold text-foreground/70">
+            <ZapOff className="size-4.5" aria-hidden />{state.lens === "Front" ? "Front" : "Back"} camera has no flash
+          </span>
+        )}
       </header>
 
       {state.said !== "Quiet" && (

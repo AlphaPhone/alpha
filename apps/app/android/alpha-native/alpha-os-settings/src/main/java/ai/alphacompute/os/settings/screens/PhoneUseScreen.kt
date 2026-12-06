@@ -49,7 +49,7 @@ fun PhoneUseScreen(
     onPreviewProfile: (String) -> Unit,
     onDismissPreview: () -> Unit,
     onApplyProfile: (String) -> Unit,
-    onSimulateManualEdit: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSimulateManualEdit: () -> Unit = {},
     onRestoreProfile: () -> Unit,
 ) {
     val dndLive = ReversibleProfileManager.formatValue(
@@ -241,11 +241,6 @@ fun PhoneUseScreen(
                             ) {
                                 Button(onClick = onRestoreProfile) {
                                     Text("Restore baseline")
-                                }
-                                if (active.manualEditSimulatedKey == null) {
-                                    FilledTonalButton(onClick = onSimulateManualEdit) {
-                                        Text("Edit DND manually")
-                                    }
                                 }
                             }
                         }
