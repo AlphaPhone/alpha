@@ -192,10 +192,18 @@ elected Home. Tapping Clock on its Home grid opened `views.Clock` in a
 separate foreground Android task and showed World Clock. In that task's
 New timer view, Ask Alpha filled **Timer label** with a synthetic label,
 kept **Minutes** at 5 and started no timer. A separate run confirmed
-**Back to timers**, restoring the Timers tab with no timers. Returning Home
-restored the original Launcher task. Android 35 enforces the Launcher’s
-portrait activity declaration, so the quiet side-by-side Home editing
+**Back to timers**, restoring the Timers tab with no timers. When asked
+what controls were visible, Ask Alpha named World, Alarms, Timers,
+Stopwatch and New timer from the foreground Clock view. Returning Home
+restored the original Launcher task. The lab phone honored the Launcher's
+portrait activity declaration. The quiet side-by-side Home editing
 journey is exercised separately in the browser.
+[Android activity orientation](https://developer.android.com/guide/topics/manifest/activity-element#screen)
+
+The portrait Chromium journey opens Add to Home from the edit bar and
+uses the shared Ask Alpha composer inside the sheet. A pending Files
+request from the previous visit expires. A fresh request restores Files
+to Home and confirms the saved order after the sheet closes.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
