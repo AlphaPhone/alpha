@@ -106,7 +106,11 @@ checks the actual context sent for 17 surfaces, including the two public
 Wallet tabs, and the two blocked sign-in surfaces. It uses a scripted
 inference response. The Wallet projection shows the two tab labels and
 their selection. The mounted journey switches tabs and confirms the live
-selection. Opening a transfer sheet withdraws the offer.
+selection. Opening a transfer sheet withdraws the offer. With signed
+Wallet and Core from `f199482033`, Ask Alpha read both tabs and their
+selection on Android 35. In the same conversation, **Press Passes &
+Cards** returned **Done.** Android showed that tab selected and opened
+its pass deck.
 `pnpm cli qa surface` lists which capabilities have journeys and model
 matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
