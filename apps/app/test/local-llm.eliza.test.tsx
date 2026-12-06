@@ -236,6 +236,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
+        text: "Press Cancel selection", view: "files", layer: "files-selection",
+        controls: [{ role: "button", label: "Cancel selection" }],
+        operation: { type: "screen_press", label: "Cancel selection" },
+      },
+      {
         text: "Press Add to album", view: "photos", layer: "photos-selected-items",
         controls: selectedPhotoControls,
         operation: { type: "screen_press", label: "Add to album" },
@@ -577,6 +582,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "File details is open in Files. I can see Close details." },
         { view: "files", layer: "files-filter", title: "Filter files", button: "Apply filter",
           reply: "Filter files is open in Files. I can see Apply filter." },
+        { view: "files", layer: "files-selection", title: "File selection", button: "Cancel selection",
+          reply: "File selection is open in Files. I can see Cancel selection." },
+        { view: "files", layer: "files-selection", title: "Private receipts selection", button: "Cancel selection",
+          reply: "In Files, I can see Cancel selection." },
         { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",
           reply: "Message details is open in Inbox. I can see Back to the list." },
         { view: "inbox", layer: "inbox-search", title: "Search mail", button: "Back to inbox", field: "Search mail",

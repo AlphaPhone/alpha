@@ -129,6 +129,7 @@ public final class ThinNotesObservation {
             boolean fileDetails = files && "files-preview-details".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean fileTrash = "files-trash".equals(layer);
+            boolean fileSelection = "files-selection".equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
@@ -194,7 +195,7 @@ public final class ThinNotesObservation {
             boolean digestList = "workflows-digests".equals(layer);
             boolean digestDraft = "workflows-digest-draft".equals(layer);
             if (fileFilter && !files) return null;
-            if (fileTrash && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if ((fileTrash || fileSelection) && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (browserLibrary && (!browser || controls.length() > 4)) return null;
@@ -245,6 +246,7 @@ public final class ThinNotesObservation {
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
                 case "files-trash" -> "Trash";
+                case "files-selection" -> "File selection";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
@@ -330,6 +332,8 @@ public final class ThinNotesObservation {
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (notesBack != null && (id == null || !"button".equals(role) || !notesBack.equals(label)))
                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
+                    || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel selection".equals(label)))
+                    || (files && "Cancel selection".equals(label) && !fileSelection)
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab))
                     || (photoLibrary && !photoTools)

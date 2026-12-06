@@ -1449,6 +1449,56 @@ describe("Browser hit-test", () => {
     await expect.element(downloadFolder).toBeVisible();
     await downloadFolder.click();
     await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    const selectDownload = browseRows.getByRole("checkbox", { name: `Select ${unindexedName}`, exact: true });
+    const otherRow = browseRows.getByRole("button", { name: "lease.pdf", exact: true });
+    const privateFolder = browseRows.getByRole("button", { name: folderName, exact: true });
+    const selectionTitle = page.getByRole("heading", { name: "2 selected", exact: true });
+    const ownerCancel = page.getByRole("button", { name: "Cancel", exact: true });
+    const listingBeforeSelection = browseRows.element();
+    const rowsBeforeSelection = Array.from(listingBeforeSelection.children);
+    const callsBeforeSelection = library.files.calls.length;
+    const selectTwo = async () => {
+      selectDownload.element().focus();
+      await userEvent.keyboard(" ");
+      await otherRow.click();
+      await expect.element(selectionTitle).toBeVisible();
+      await expect.element(ownerCancel).toBeEnabled();
+    };
+    await selectTwo();
+    const selectedOffer = thinOffer();
+    expect(selectedOffer).toMatchObject({ view: "files", layer: "files-selection", controls: [
+      { role: "button", label: "Cancel selection", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(selectedOffer)).not.toMatch(/lease\.pdf|Unindexed download|Private download folder|Share|Delete|Copy/u);
+    const staleSelection = selectedOffer?.controls[0]?.id ?? "";
+    await otherRow.click();
+    await privateFolder.click();
+    await expect.element(selectionTitle).toBeVisible();
+    expect(thinBridge()?.perform(staleSelection)).toBe("refused");
+    await expect.element(privateFolder).toHaveAttribute("aria-pressed", "true");
+    const reviewedSelection = thinOffer()?.controls[0]?.id ?? "";
+    expect(reviewedSelection).not.toBe("");
+    const selectionBar = page.getByRole("toolbar", { name: "Selection actions", exact: true });
+    await selectionBar.getByRole("button", { name: "Delete", exact: true }).click();
+    const deletion = page.getByRole("dialog", { name: "Move 2 items to the Trash?", exact: true });
+    await expect.element(deletion).toBeVisible();
+    expect(thinBridge()?.perform(reviewedSelection)).toBe("refused");
+    expect(thinOffer()?.layer).not.toBe("files-selection");
+    await deletion.getByRole("button", { name: "Cancel", exact: true }).click();
+    await ownerCancel.click();
+    await selectTwo();
+    const retiredSelection = thinOffer()?.controls[0]?.id ?? "";
+    expect(retiredSelection).not.toBe("");
+    await ownerCancel.click();
+    await selectTwo();
+    expect(thinBridge()?.perform(retiredSelection)).toBe("refused");
+    await actThin("Cancel selection");
+    await expect.element(page.getByRole("heading", { name: "Download", exact: true })).toBeVisible();
+    await expect.element(selectionBar).not.toBeInTheDocument();
+    expect(browseRows.element()).toBe(listingBeforeSelection);
+    expect(listingBeforeSelection.children.length === rowsBeforeSelection.length
+      && Array.from(listingBeforeSelection.children).every((row, index) => row === rowsBeforeSelection[index])).toBe(true);
+    expect([listingBeforeSelection.querySelectorAll("button[aria-pressed]").length, library.files.calls.slice(callsBeforeSelection), paths()]).toEqual([0, [], original]);
     const nested = thinOffer();
     const staleBack = nested?.controls.find(({ label }) => label === "Back")?.id;
     expect(staleBack).toBeDefined();

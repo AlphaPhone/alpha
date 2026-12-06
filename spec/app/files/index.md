@@ -1005,6 +1005,11 @@ Each row also has a keyboard-accessible way to select it. Staging a previewed
 file from an idle, unselected folder may open the Move to sheet for that file
 in the same step.
 
+In a settled standalone Files folder with several items selected, Ask Alpha
+can see File selection and press Cancel selection through the visible Cancel
+button. The receipt waits for the same folder and listing to return with the
+selection cleared. The offer carries neither file names nor selection details.
+
 ```quint
 pure def selected(picked: List[int], s: Files): Files =
   { ...s, picked: picked, change: if (picked != s.picked) C::invalidate(s.change) else s.change,
