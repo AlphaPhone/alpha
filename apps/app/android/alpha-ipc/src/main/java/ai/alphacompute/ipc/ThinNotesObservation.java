@@ -564,7 +564,7 @@ public final class ThinNotesObservation {
                     || ((checklistBack || checklistFormat) && (id == null || disabled || !"destructive".equals(consequence)))
                     || (notesTitle && (id == null || disabled || !"outward".equals(consequence)))
                     || ((notesAdd || (VIEW.equals(profile.app().id()) && "Add item".equals(label)))
-                        && (!notesAdd || id == null || disabled || !"destructive".equals(consequence)))
+                        && (!notesAdd || id != null || disabled || !"outward".equals(consequence)))
                     || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
                         && (!notesDone || id == null || disabled || !"destructive".equals(consequence)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
@@ -719,8 +719,8 @@ public final class ThinNotesObservation {
         if (messageComposer(profile, layer)) {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
-        if (finishesNotesEditor(profile, layer, role, label) || addsNotesChecklistItem(profile, layer, role, label)
-            || leavesNotesChecklist(profile, layer, role, label) || convertsNotesChecklist(profile, layer, role, label)) return "destructive";
+        if (finishesNotesEditor(profile, layer, role, label) || leavesNotesChecklist(profile, layer, role, label)
+            || convertsNotesChecklist(profile, layer, role, label)) return "destructive";
         if (notesChecklistTitle(profile, layer, role, label)) return "outward";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
@@ -881,6 +881,7 @@ public final class ThinNotesObservation {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
             case "workflows" -> APP_ACTION.equals(profile.carrier()) && "workflows-save-review".equals(offer.layer()) ? "Save workflow" : null;
+            case "notes" -> notesChecklistView(profile, offer.layer()) ? "Add item" : null;
             case "reminders" -> {
                 if (!APP_ACTION.equals(profile.carrier()) || !"reminders-list-draft".equals(offer.layer())) yield null;
                 var actions = offer.controls().stream().map(Control::label)
@@ -907,14 +908,17 @@ public final class ThinNotesObservation {
         }
     }
 
-    public static PreparedReview preparedReview(String encoded) {
-        if (encoded == null || encoded.length() > 2_400) return null;
+    public static PreparedReview preparedReview(Profile profile, Offer offer, String encoded) {
+        boolean checklistAdd = offer != null && notesChecklistView(profile, offer.layer()) && offer.controls().stream()
+            .anyMatch(target -> addsNotesChecklistItem(profile, offer.layer(), target.role(), target.label())
+                && target.id() == null && "outward".equals(target.consequence()) && !target.disabled());
+        if (encoded == null || encoded.length() > (checklistAdd ? 8_600 : 2_400)) return null;
         try {
             var payload = new JSONObject(encoded);
             if (payload.length() != 4 || !"prepared".equals(payload.opt(STATUS))
                 || !(payload.opt(REVIEW_NONCE) instanceof String nonce) || !validHandle(nonce)
                 || !(payload.opt(REVIEW_TITLE) instanceof String title) || !plain(title, 80)
-                || !(payload.opt(REVIEW_DETAIL) instanceof String detail) || !plain(detail, 512)) return null;
+                || !(payload.opt(REVIEW_DETAIL) instanceof String detail) || !plain(detail, checklistAdd ? 4_200 : 512)) return null;
             return new PreparedReview(nonce, title, detail);
         } catch (JSONException invalid) {
             return null;

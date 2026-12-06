@@ -562,6 +562,7 @@ can save changes. The approved action uses the editor's own Done button
 and confirms the return to the same Notes list. It does not report the
 outcome of a save.
 Add item on a saved checklist requires approval for the exact pending item.
+The checklist title and pending item appear on the local owner review card.
 The receipt confirms the new row and empty New item field in the same editor.
 The normal Notes writer reports any storage failure separately.
 Back to notes in the saved checklist also requires approval. It keeps the

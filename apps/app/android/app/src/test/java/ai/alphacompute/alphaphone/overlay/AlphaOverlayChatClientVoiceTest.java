@@ -186,15 +186,15 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(turn.consumeActionReview(done));
         var add = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
             .put("role", "button").put("label", "Add item"));
-        String addDetail = add.draftReviewDetail("notes", "notes-checklist-draft");
-        assertEquals("Press “Add item”", add.draftReviewTitle());
-        assertEquals("Notes\n\nThis adds the pending item and can save the checklist automatically.", addDetail);
-        turn.review(add.draftReviewTitle(), addDetail, add, results::add);
-        assertFalse(turn.consumeActionReview(add));
+        var addPreview = new AlphaNativeScreen.ReviewPreview(UUID.randomUUID().toString(), "Add checklist item", "Checklist “Groceries”. Item “Local peaches”.");
+        turn.prepared(addPreview);
+        turn.review(addPreview.title(), addPreview.detail(), null, results::add);
+        assertFalse(turn.consumeReview(addPreview.nonce()));
         choose.get().accept(true);
-        assertFalse(turn.consumeActionReview(done));
-        assertTrue(turn.consumeActionReview(add));
         assertFalse(turn.consumeActionReview(add));
+        assertFalse(turn.consumeReview(UUID.randomUUID().toString()));
+        assertTrue(turn.consumeReview(addPreview.nonce()));
+        assertFalse(turn.consumeReview(addPreview.nonce()));
         var format = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
             .put("role", "button").put("label", "Turn into text"));
         String formatDetail = format.draftReviewDetail("notes", "notes-checklist-draft");

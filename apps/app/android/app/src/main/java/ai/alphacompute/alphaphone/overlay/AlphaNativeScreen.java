@@ -307,9 +307,8 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
-                if ("notes".equals(app) && "notes-checklist-draft".equals(layer)) {
-                    if ("Add item".equals(control.label())) return "Notes\n\nThis adds the pending item and can save the checklist automatically.";
-                    if ("Turn into text".equals(control.label())) return "Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.";
+                if ("notes".equals(app) && "notes-checklist-draft".equals(layer) && "Turn into text".equals(control.label())) {
+                    return "Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.";
                 }
                 return "notes".equals(app) && "Done".equals(control.label())
                     ? "Notes\n\nDone closes the editor and can save the current changes."

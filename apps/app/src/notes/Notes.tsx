@@ -3,6 +3,7 @@ import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Men
 import { Effect } from "effect";
 import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import * as Notes from "../../gen/app__notes.ts";
 import { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import * as Editor from "../../gen/app__notes__editor.ts";
@@ -28,8 +29,8 @@ import { native } from "../platform/index.vibe";
 import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
-import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { bindScreenFill, pressElement } from "../assistant/screen-dom.ts";
+import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import { externalStore, fresh } from "../runtime/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
@@ -221,21 +222,26 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
   const offerAdd = currentEditor !== undefined && text !== "";
   const bindAdd = (button: HTMLButtonElement | null) => {
     if (!button || !currentEditor || !offerAdd) return;
-    return thinScreenDestination(button, () => {
+    return thinScreenReview(button, next, async () => {
       const editor = button.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
       const before = drafts.snapshot().draft;
-      if (!editor || before?.kind !== "Checklist" || pending.snapshot() !== next || !currentEditor()) return undefined;
+      if (!editor || before?.kind !== "Checklist") return undefined;
       const field = pendingItemAt(editor, next);
+      const title = editor.querySelector<HTMLInputElement>('input[aria-label="Title"]');
       const priorRows = Array.from(editor.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]'));
-      if (!field || priorRows.length !== before.items.length) return undefined;
-      return (anchor) => {
+      if (!field || !title || priorRows.length !== before.items.length) return undefined;
+      const ready = () => editor.isConnected && editor.contains(button) && editor.contains(title) && title.value === before.title
+        && drafts.snapshot().draft === before && pending.snapshot() === next && pendingItemAt(editor, next) === field && currentEditor();
+      if (!ready()) return undefined;
+      const appended = (anchor: Element) => {
         const after = drafts.snapshot().draft;
         const cleared = pending.snapshot();
         const rows = editor.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]');
         const row = rows.item(priorRows.length);
         const item = after?.items.at(-1);
         return anchor === editor && editor.contains(button) && after?.kind === "Checklist" && after.owner === before.owner
-          && after.id === before.id && after.creation === before.creation && after.items.length === before.items.length + 1
+          && after.id === before.id && after.creation === before.creation && after.title === before.title
+          && after.items.length === before.items.length + 1
           && before.items.every(({ id, t, done }, index) => {
             const prior = after.items[index];
             return prior?.id === id && prior?.t === t && prior?.done === done;
@@ -244,12 +250,21 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
           && row?.value === text && row.parentElement?.querySelector('[role="checkbox"]')?.getAttribute("aria-checked") === "false"
           && cleared.text === "" && cleared.revision === next.revision + 1 && pendingItemAt(editor, cleared) === field;
       };
-    }, next, "local-draft");
+      return {
+        title: "Add checklist item",
+        detail: `Checklist “${before.title}”. Item “${text}”.`,
+        perform: async (approved) => {
+          if (!await approved() || !ready()) return "refused";
+          flushSync(() => pressElement(button));
+          return appended;
+        },
+      };
+    });
   };
   return <NoteChecklist items={shown} next={next.text} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem} onNext={pending.set}
     nextInputProps={{ ref: currentEditor ? bindNext : undefined, "data-alpha-thin-control": currentEditor ? "" : undefined,
       "data-screen-value-withheld": "", "data-alpha-draft-revision": next.revision,
-    }} onAddItem={onAddItem} addButtonProps={offerAdd ? { ref: bindAdd, "data-alpha-thin-control": checklistDraftLayer } : undefined} />;
+    }} onAddItem={onAddItem} addButtonProps={offerAdd ? { ref: bindAdd, "data-alpha-thin-control": "", "data-consequence": "outward" } : undefined} />;
 });
 
 /**

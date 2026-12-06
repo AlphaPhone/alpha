@@ -839,26 +839,37 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
 
   const add = page.getByRole("button", { name: "Add item", exact: true });
   await expect.element(add).toBeEnabled();
-  const addOffer = () => offered()?.controls.find(({ label }) => label === "Add item");
-  const addHandle = () => addOffer()?.id ?? "";
-  expect(addOffer()).toMatchObject({
-    id: expect.any(String), role: "button", consequence: "destructive",
+  expect(read()?.reviewOffer?.controls.find(({ label }) => label === "Add item")).toMatchObject({
+    id: expect.any(String), label: "Add item",
   });
-  const staleAdd = addHandle();
+  expect(offered()?.controls.find(({ label }) => label === "Add item")).toEqual({ role: "button", label: "Add item", consequence: "outward" });
+  const addHandle = () => read()?.reviewOffer?.controls.find(({ label }) => label === "Add item")?.id ?? "";
+  const prepareAdd = async () => {
+    const candidate = addHandle();
+    expect(candidate).not.toBe("");
+    expect(host.alphaThinScreen?.prepare(candidate)).toBe("pending");
+    await expect.poll(() => host.alphaThinScreen?.reviewStatus(candidate)).toMatchObject({
+      status: "prepared", reviewTitle: "Add checklist item", reviewDetail: `Checklist “Groceries”. Item “${item}”.`,
+    });
+    const packet = host.alphaThinScreen?.reviewStatus(candidate);
+    return typeof packet === "object" ? packet.reviewNonce : "";
+  };
+  const staleAdd = await prepareAdd();
+  expect(staleAdd).not.toBe("");
   await field.fill("Pending item changed while awaiting approval");
   await field.fill(item);
-  expect(host.alphaThinScreen?.perform(staleAdd, undefined, true)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(addHandle())).toBe("refused");
+  expect(host.alphaThinScreen?.commit(staleAdd)).toBe("refused");
+  expect(host.alphaThinScreen?.perform(addHandle(), undefined, true)).toBe("refused");
   expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
   const editor = input.closest("section");
   const renderedItems = () => Array.from(editor?.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]') ?? [], ({ value }) => value);
   const originalRows = renderedItems();
-  const approved = addHandle();
+  const approved = await prepareAdd();
   expect(approved).not.toBe("");
   const release = Promise.withResolvers<void>();
   world.notes.interactGate = release.promise;
   try {
-    const added = host.alphaThinScreen?.perform(approved, undefined, true);
+    const added = host.alphaThinScreen?.commit(approved);
     await expect.poll(() => added === "pending" ? host.alphaThinScreen?.status(approved) : added).toBe("applied");
     expect(field.element()).toBe(input);
     await expect.element(field).toHaveValue("");
@@ -867,7 +878,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     await later(alpha, 1_000);
     await expect.poll(() => editsSent).toBe(1);
     expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
-    expect(host.alphaThinScreen?.perform(approved, undefined, true)).toBe("refused");
+    expect(host.alphaThinScreen?.commit(approved)).toBe("refused");
   } finally {
     delete world.notes.interactGate;
     release.resolve();

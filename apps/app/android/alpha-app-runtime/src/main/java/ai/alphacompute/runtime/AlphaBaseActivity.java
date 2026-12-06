@@ -366,7 +366,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     SCREEN_READBACK_INTERVAL_MS);
                 return;
             }
-            var reviewed = ThinNotesObservation.preparedReview(result);
+            var reviewed = ThinNotesObservation.preparedReview(offered.profile(), offered.offer(), result);
             if (reviewed == null) {
                 complete.accept(screenResult("refused"));
                 return;
