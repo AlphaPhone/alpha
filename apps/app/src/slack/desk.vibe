@@ -596,6 +596,7 @@ const made = effect {
   if (retired === retiredSlackSignIn) (try Vault).remove(retired) catch () => undefined
   effect function acted(event: SlackScreenEvent, stillOpen?: () => boolean): readonly SlackScreenEffect[]!! {
     if (shown.get().trouble !== undefined) try show({ trouble: undefined })
+    if (event.type === "closeThread" && stillOpen?.() === false) return []
     if (event.type === "closeConversation") {
       const before = shown.get().screen
       if (stillOpen?.() === false) return []

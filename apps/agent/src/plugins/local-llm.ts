@@ -703,6 +703,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-activity", "Agent activity"],
     ["settings-app-permissions", "App permissions"],
   ])],
+  ["slack", new Map([["slack-thread", "Thread"]])],
   ["workflows", new Map([
     ["workflows-run-details", "Run details"],
     ["workflows-run-history", "Run history"],

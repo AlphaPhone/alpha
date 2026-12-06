@@ -668,11 +668,20 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   const canSend = desk.can({ type: "send" });
   const sendable = draft.trim() !== "" && (editing !== undefined || canSend);
   const [profile, setProfile] = useState<SlackUserView | undefined>(undefined);
-  const thinDraft = account !== undefined && open !== undefined && !isThread && editing === undefined
+  const ordinaryComposer = account !== undefined && open !== undefined && editing === undefined
     && !infoOpen && !attachOpen && profile === undefined && canSend
     && !shown.drafts.some((draft) => awaitingReview(draft, dismissed));
+  const thinDraft = ordinaryComposer && !isThread;
   const offersBack = thinList !== undefined && thinDraft && draft === "" && canClose && !screen.historyLoading
     && shown.conversations.some(({ id }) => id === open?.id);
+  const offersThreadBack = thinList !== undefined && ordinaryComposer && isThread && draft === "" && canClose
+    && !screen.historyLoading && !screen.repliesLoading && screen.repliesTicket !== 0 && screen.sending === 0;
+  const sameConversation = (current: SlackShown) => slackListVisit(current, desk.accountShown()) === thinList
+    && current.open?.id === open?.id && current.screen.channel === screen.channel
+    && current.screen.historyTicket === screen.historyTicket && !current.screen.historyLoading;
+  const sameThread = (current: SlackShown) => sameConversation(current) && current.screen.thread === screen.thread
+    && current.screen.repliesTicket === screen.repliesTicket && !current.screen.repliesLoading && current.screen.sending === 0
+    && !current.drafts.some((draft) => awaitingReview(draft, dismissed));
   const bindBack = (button: HTMLButtonElement | null) => {
     if (button === null || thinList === undefined) return;
     return thinScreenDestination(button, () => {
@@ -682,8 +691,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
       const view = current.screen;
       const field = draftField.current;
       if (!source || !parent || !field || !source.contains(field) || field.value !== "" || !desk.can(closing)
-        || slackListVisit(current, desk.accountShown()) !== thinList || current.open?.id !== open?.id
-        || view.channel !== screen.channel || view.historyTicket !== screen.historyTicket || view.historyLoading || view.thread !== 0
+        || !sameConversation(current) || view.thread !== 0
         || view.sending !== 0 || current.drafts.some((draft) => awaitingReview(draft, dismissed))) return undefined;
       return (anchor) => {
         const restored = desk.shown.get();
@@ -693,14 +701,31 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
       };
     }, JSON.stringify([thinList, screen.channel, screen.historyTicket]));
   };
+  const bindThreadBack = (button: HTMLButtonElement | null) => {
+    if (button === null || !offersThreadBack) return;
+    return thinScreenDestination(button, () => {
+      const source = button.closest("[data-alpha-slack-conversation]");
+      const parent = source?.closest("[data-alpha-view='Slack']");
+      const field = draftField.current;
+      if (!source || !parent || !field || !source.contains(field) || field.value !== "" || !desk.can(closing)
+        || !sameThread(desk.shown.get())) return undefined;
+      return (anchor) => {
+        const restored = desk.shown.get();
+        return anchor.closest("[data-alpha-view='Slack']") === parent && !source.isConnected
+          && anchor.querySelector("textarea[data-alpha-thin-control]") !== null
+          && restored.screen.thread === 0 && sameConversation(restored);
+      };
+    }, JSON.stringify([thinList, screen.channel, screen.historyTicket, screen.thread, screen.repliesTicket]));
+  };
   const close = () => {
     const field = draftField.current;
     const text = field?.value;
     const stillOpen = () => field === draftField.current && field?.value === text
+      && (!offersThreadBack || sameThread(desk.shown.get()))
       && (!offersBack || (slackListVisit(desk.shown.get(), desk.accountShown()) === thinList
         && field?.closest("[data-alpha-slack-conversation]")?.querySelector("[data-alpha-thin-control='slack-sections']") != null));
     setEditing(undefined);
-    run(runtime, (d) => d.act(closing, isThread ? undefined : stillOpen));
+    run(runtime, (d) => d.act(closing, stillOpen));
   };
   const directory = directoryOf(shown, desk);
   const dmPeer = open !== undefined && "peer" in open && typeof open.peer === "string" ? directoryUserOf(directory, open.peer) : undefined;
@@ -741,14 +766,15 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   return (
     <div
       data-alpha-slack-conversation
-      data-alpha-thin-layer={thinDraft ? "slack-composer" : undefined}
+      data-alpha-thin-layer={thinDraft ? "slack-composer" : offersThreadBack ? "slack-thread" : undefined}
       className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
       <AppHeader
         title={isThread ? `Thread · ${title}` : title}
         detail
         leading={canClose ? backButton(close, isThread ? "Back to channel" : "Back to conversations",
-          offersBack ? { layer: "slack-sections", bind: bindBack } : undefined) : undefined}
+          offersBack ? { layer: "slack-sections", bind: bindBack }
+            : offersThreadBack ? { layer: "slack-composer", bind: bindThreadBack } : undefined) : undefined}
         titleControl={!isThread && open !== undefined ? (
           <button
             type="button"

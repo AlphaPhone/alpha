@@ -117,6 +117,7 @@ public final class ThinNotesObservation {
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
+            boolean slackThread = "slack-thread".equals(layer);
             boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
                 case "telegram-composer" -> "Back to chats";
@@ -150,6 +151,7 @@ public final class ThinNotesObservation {
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
             if (inboxSearch && (!inbox || controls.length() != 2)) return null;
+            if (slackThread && (!"slack".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 3)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
             if ((alarmDraft || savedAlarm) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -190,6 +192,7 @@ public final class ThinNotesObservation {
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
                 case "inbox-search" -> "Search mail";
+                case "slack-thread" -> "Thread";
                 case "workflows-run-history" -> "Run history";
                 case "workflows-run-details" -> "Run details";
                 default -> settingsTitle == null ? mediaInfoTitle : settingsTitle;
@@ -237,6 +240,7 @@ public final class ThinNotesObservation {
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
                         || "field".equals(role) && "Search mail".equals(label))))
+                    || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)

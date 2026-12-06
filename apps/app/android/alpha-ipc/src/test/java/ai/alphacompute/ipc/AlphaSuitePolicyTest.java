@@ -812,6 +812,26 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(contacts, edit, reviewJson.replace("contacts-new", "contacts-edit")));
     }
 
+    @Test public void admitsOnlyBackInASignedSlackThread() {
+        var policy = AlphaSuitePolicy.defaults();
+        var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION);
+        var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
+        String offer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"slack-thread","revision":8,
+             "controls":[{"role":"button","label":"Back to channel","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var parsed = ThinNotesObservation.offer(slack, offer);
+        assertNotNull(parsed);
+        assertEquals("Thread", parsed.publicTitle());
+        assertEquals("Back to channel", parsed.controls().get(0).label());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offer));
+        assertNull(ThinNotesObservation.offer(telegram, offer.replace("\"view\":\"slack\"", "\"view\":\"telegram\"")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("Back to channel", "Send")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("\"controls\":", "\"title\":\"Private channel\",\"controls\":")));
+    }
+
     @Test public void reviewedMessageDraftMatchesOnlyThePublicComposerField() {
         var policy = AlphaSuitePolicy.defaults();
         var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);

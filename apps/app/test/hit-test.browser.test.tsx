@@ -3130,12 +3130,35 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(slackDraft, "An old draft", true)).toBe("refused");
     const beforeThread = thinOffer()?.controls.find(({ label }) => label === "Back to conversations")?.id;
     expect(beforeThread).toBeDefined();
-    await page.getByRole("button", { name: /^1 reply(?: |$)/u }).click();
+    const openThread = page.getByRole("button", { name: /^1 reply(?: |$)/u });
+    await openThread.click();
     const threadBack = page.getByRole("button", { name: "Back to channel", exact: true });
+    const reply = page.getByRole("textbox", { name: "Reply…", exact: true });
     await expect.element(threadBack).toBeEnabled();
     expect(thinBridge()?.perform(beforeThread ?? "")).toBe("refused");
+    await expect.poll(thinOffer).toMatchObject({ view: "slack", layer: "slack-thread", controls: [
+      { role: "button", label: "Back to channel", id: expect.any(String) },
+    ] });
+    const offeredThread = thinOffer();
+    expect(JSON.stringify(offeredThread)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Reply…|Send|T724311|U724392/u);
+    const threadDraftChanged = offeredThread?.controls[0]?.id ?? "";
+    await reply.fill("Keep what the owner typed");
+    expect(thinBridge()?.perform(threadDraftChanged)).toBe("refused");
     expect(thinOffer()).toBeUndefined();
-    await threadBack.click();
+    await expect.element(reply).toHaveValue("Keep what the owner typed");
+    await reply.fill("");
+    const markedBeforeBack = [...slack.slack.marked];
+    let resetFronts = 0;
+    slack.slack.holdFrontReset = async () => { resetFronts += 1; };
+    const previousThread = await actThin("Back to channel");
+    expect([slack.slack.marked, slack.slack.posted, slack.slack.uploadedFiles]).toEqual([markedBeforeBack, [], []]);
+    await expect.element(slackField).toHaveValue("");
+    await expect.element(page.getByText("Slack history stays private", { exact: true })).toBeVisible();
+    await openThread.click();
+    await expect.element(threadBack).toBeEnabled();
+    expect(thinBridge()?.perform(previousThread)).toBe("refused");
+    await actThin("Back to channel");
+    expect(resetFronts).toBe(0);
     const closeStarted = Promise.withResolvers<void>();
     const releaseClose = Promise.withResolvers<void>();
     slack.slack.holdFrontReset = () => { closeStarted.resolve(); return releaseClose.promise; };

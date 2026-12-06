@@ -141,6 +141,13 @@ pure val slackBrowserHelpOpens: str = "alphaphone://slack/open"
 > As the owner, I want a conversation, a list or a draft that changed to
 > show its change while Slack is open, without asking for it.
 
+In standalone Slack, a loaded thread offers Back to channel while its reply
+draft is empty. Ask Alpha uses the same Back control as the owner. Returning
+is confirmed when the conversation in the same workspace and channel is
+drawn again with the history that opened the thread. Typing or reopening a
+thread retires an earlier offer. Its fixed title and Back label are shared,
+while workspace and channel names, the messages and reply draft stay on the phone.
+
 ### While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back
 
 The agent numbers each change it keeps. The phone asks for the changes

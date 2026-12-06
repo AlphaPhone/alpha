@@ -568,6 +568,9 @@ Slack offers Back to conversations for a loaded conversation in the
 current workspace's list with an empty draft. If the owner types while
 Slack is closing, the phone keeps the new draft open. A return settles
 when the same account's list and its original filter are drawn again.
+An ordinary loaded Slack thread with an empty reply draft offers Back to
+channel. The same workspace's conversation confirms the return when it is
+drawn again. A thread visit and its reply draft stay on the phone.
 The account and list identity used to check the return stays in
 memory. The offers use fixed control labels. Account and conversation
 names, message history, typed values, thread and reply composers, edits,
