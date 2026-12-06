@@ -1,4 +1,5 @@
 import { Ban, Lock, Mail, TriangleAlert, WifiOff } from "lucide-react";
+import type { RefCallback } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
 const states = {
@@ -27,6 +28,8 @@ export type InboxListStateProps = {
   kind: InboxListStateKind;
   /** Does what the state asks, such as signing in; its button is shown only with it, and only for a state that asks something. */
   onAction?: () => void;
+  /** Binds Try again when the folder's first page failed. */
+  thinRetry?: RefCallback<HTMLButtonElement> | undefined;
 };
 
 /**
@@ -34,16 +37,18 @@ export type InboxListStateProps = {
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxListState({ kind, onAction }: InboxListStateProps) {
+export function InboxListState({ kind, onAction, thinRetry }: InboxListStateProps) {
   const { icon, title, ...rest } = states[kind] as { icon: React.ReactNode; title: string; body?: string; action?: string };
+  const retry = kind === "failed" ? thinRetry : undefined;
   return (
-    <div data-inbox-empty={kind === "empty" || kind === "emptySent" || kind === "emptyArchive" ? "" : undefined}
+    <div data-inbox-list-error={retry === undefined ? undefined : ""} data-inbox-empty={kind === "empty" || kind === "emptySent" || kind === "emptyArchive" ? "" : undefined}
       role={kind === "loading" || kind === "checking" ? "status" : undefined} className={cn("flex flex-col items-center gap-3 px-6 pt-27.5 text-center text-muted-foreground", (kind === "signedOut" || kind === "searchPrompt") && "mt-2")}>
       <span aria-hidden className="[&_svg]:size-7">{icon}</span>
       <p className="text-base">{title}</p>
       {rest.body ? <p className="max-w-60 text-sm">{rest.body}</p> : null}
       {onAction && rest.action ? (
-        <button type="button" data-focus-key={`inbox-${kind}`} onClick={onAction} className={cn(focusRing, "mt-1 min-h-11 rounded-full bg-secondary px-4 text-sm font-semibold text-secondary-foreground")}>{rest.action}</button>
+        <button type="button" ref={retry} data-alpha-thin-control={retry === undefined ? undefined : "inbox-list"}
+          data-focus-key={`inbox-${kind}`} onClick={onAction} className={cn(focusRing, "mt-1 min-h-11 rounded-full bg-secondary px-4 text-sm font-semibold text-secondary-foreground")}>{rest.action}</button>
       ) : null}
     </div>
   );

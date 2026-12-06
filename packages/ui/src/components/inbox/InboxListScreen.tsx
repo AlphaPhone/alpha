@@ -210,7 +210,7 @@ export function InboxListScreen({
       {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} thinRetry={notice === "unreachable" ? thinRetry : undefined} plain /> : null}
       {chooser ? <div className="pt-2">{chooser}</div>
         : rows.length === 0 && loading ? <InboxListState kind="loading" />
-        : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} />
+        : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} thinRetry={notice === "unreachable" ? undefined : thinRetry} />
         : <InboxList rows={rows} searching={searching} loading={loading} onLoadMore={onLoadMore} thinLoadMore={thinLoadMore} loadingMore={loadingMore} />}
     </Screen>
   );

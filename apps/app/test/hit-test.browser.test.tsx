@@ -1542,7 +1542,7 @@ describe("Browser hit-test", () => {
     let offlineAccounts: Promise<void> | undefined;
     let sentPage: Promise<void> | undefined;
     let refreshedInbox: Promise<void> | undefined;
-    let inboxUnavailable = false;
+    let inboxUnavailable = true;
     const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
       const url = new URL(request.url);
       if (offlineAccounts !== undefined && url.pathname === "/api/v1/eliza/google/accounts") await offlineAccounts;
@@ -1556,12 +1556,49 @@ describe("Browser hit-test", () => {
     } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
     const app = await mount();
     const list = page.getByRole("list", { name: "Email messages" });
+    const inboxReads = () => world.inbox.pageReads.filter(({ query, cursor }) => query === "in:inbox" && cursor === null).length;
     const standup = list.getByRole("button", { name: /Standup notes/ });
     const revised = list.getByRole("button", { name: /Revised term sheet/ });
     const back = page.getByRole("button", { name: "Back to the list", exact: true });
     const standupMessage = page.getByRole("main", { name: "Standup notes", exact: true });
     const revisedMessage = page.getByRole("main", { name: "Revised term sheet", exact: true });
+    const initialFailure = page.getByText("Mail could not be read", { exact: true });
+    const firstTryAgain = page.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(initialFailure).toBeVisible();
+    await expect.element(firstTryAgain).toBeEnabled();
+    await expect.element(list).not.toBeInTheDocument();
+    const failedFirst = thinOffer();
+    expect(failedFirst).toMatchObject({ view: "inbox", layer: "inbox-list-unreachable", controls: expect.arrayContaining([
+      { role: "button", label: "Try again", id: expect.any(String) },
+    ]) });
+    const initialPane = firstTryAgain.element().closest("[data-alpha-subview='inbox-list']");
+    const retryFirst = failedFirst?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const heldFirst = Promise.withResolvers<void>();
+    const failedFirstReads = inboxReads();
+    expect(failedFirstReads).toBeGreaterThanOrEqual(2);
+    inboxUnavailable = false;
+    const firstMessages = world.inbox.mail.splice(0);
+    refreshedInbox = heldFirst.promise;
+    try {
+      expect(thinBridge()?.perform(retryFirst)).toBe("pending");
+      await expect.poll(inboxReads).toBe(failedFirstReads + 1);
+      await expect.element(list).not.toBeInTheDocument();
+      expect(thinBridge()?.status(retryFirst)).toBe("pending");
+      heldFirst.resolve();
+      await expect.poll(() => thinBridge()?.status(retryFirst)).toBe("applied");
+    } finally {
+      refreshedInbox = undefined;
+      heldFirst.resolve();
+      world.inbox.mail.push(...firstMessages);
+    }
+    await expect.element(initialFailure).not.toBeInTheDocument();
+    const emptyInbox = page.getByText("Your Inbox is empty", { exact: true });
+    await expect.element(emptyInbox).toBeVisible();
+    expect(emptyInbox.element().closest("[data-alpha-subview='inbox-list']")).toBe(initialPane);
+    await actThin("Mail options");
+    await actThin("Refresh");
     await expect.element(standup).toBeEnabled();
+    expect(standup.element().closest("[data-alpha-subview='inbox-list']")).toBe(initialPane);
     const folders = page.getByRole("group", { name: "Folder", exact: true });
     const sent = folders.getByRole("button", { name: "Sent", exact: true });
     const inboxFolder = folders.getByRole("button", { name: "Inbox", exact: true });
@@ -1642,7 +1679,6 @@ describe("Browser hit-test", () => {
     const arrived = "Latest Inbox result after refresh";
     world.inbox.mail.unshift(letter(78, arrived, ["INBOX"]));
     const newRow = list.getByRole("button", { name: new RegExp(arrived, "u") });
-    const inboxReads = () => world.inbox.pageReads.filter(({ query, cursor }) => query === "in:inbox" && cursor === null).length;
     const priorReads = inboxReads();
     refreshedInbox = heldRefresh.promise;
     try {

@@ -333,7 +333,7 @@ function freshFolderReady(list: Mailbox): boolean {
 
 function retryableFolder(list: Mailbox): boolean {
   return ordinaryFolderAccess(list) && !searchOpen(list) && list.accounts.status === "Loaded"
-    && list.list.status === "Failed" && list.failure === "Unreachable" && list.pages > 0;
+    && list.list.status === "Failed" && list.failure === "Unreachable";
 }
 
 function listedMessageNodes(list: Element, accepted: ReadonlyArray<Letter>): Element[] | undefined {
@@ -830,7 +830,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       const ticket = readFirstPage(before).state.list.ticket;
       refreshGuard = current;
       return (anchor) => anchor === pane && retainedListRef.current === pane && !pane.inert
-        && !notice.isConnected && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
+        && (!notice.isConnected || !notice.hasAttribute("data-inbox-list-error")) && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
     }, failedListVisit, "read");
   };
   const optionsVisit = folderReadVisit !== undefined && refresh !== undefined ? JSON.stringify([folderReadVisit, state.revision]) : undefined;

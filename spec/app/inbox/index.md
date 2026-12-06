@@ -261,9 +261,10 @@ folder and press its Refresh. The menu closes and the same folder shows the
 newly accepted first page or empty state. Mail selection and account
 changes stay with the owner.
 
-If a transient failure leaves the folder's prior list on screen, Ask Alpha
-can press its Try again. The same folder's newly accepted first page or
-empty state confirms recovery. A failed retry still shows the failure.
+Ask Alpha can press Try again after a transient failure, either before the
+first page appears or while the folder's prior list stays on screen. The
+same folder's newly accepted first page or empty state confirms recovery.
+A failed retry still shows the failure.
 
 ```quint
 pure def canRefresh(s: Mailbox): bool =
