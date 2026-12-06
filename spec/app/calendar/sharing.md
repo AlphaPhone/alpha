@@ -168,10 +168,10 @@ pure def lawEndingAsTheRangeStartsIsOutside(begins: int): bool = begins < 5 impl
 
 ## Story: Hear what is on my days, and change the event I pointed at, without a card
 
-> As the owner, I want "what's on my calendar today?" and "what's next?"
-> answered at once from the calendars my phone's Calendar shows, and "change the 5pm event to 6pm" to open
-> that event's form with the change filled in, so that I never approve a
-> read I just asked for, and nothing is saved until I save it.
+> As the owner, I want "what's on my calendar today?" answered from the calendars
+> my phone shows and "what's next?" answered from my phone's own calendar as
+> soon as I ask. When I say "change the 5pm event to 6pm", I want that event's
+> form to open with the change filled in, so I can review it before saving.
 
 ### The days the owner asked about are read from the calendars Calendar shows, with titles and times alone
 

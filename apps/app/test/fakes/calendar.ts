@@ -94,6 +94,7 @@ export interface CalendarScene {
   phoneEvents: AndroidCalendarEvent[];
   phoneSaves: number;
   granted: boolean;
+  accessGate?: Promise<void>;
   denies: boolean;
   /** The phone's events, by id, that mark their time free or tentative rather than busy. */
   readonly marked: Map<string, "free" | "tentative">;
@@ -483,10 +484,11 @@ export function elizaCalendar(scene: CalendarScene): Faked {
   }
   const calls: Native<PhoneCalendar> = {
     checkPermissions: () => Promise.resolve({ calendar: scene.granted ? "granted" : "prompt" }),
-    requestAccess() {
+    async requestAccess() {
       scene.asked += 1;
+      if (scene.accessGate) await scene.accessGate;
       scene.granted = !scene.denies;
-      return Promise.resolve({ status: scene.granted ? "granted" : "denied" });
+      return { status: scene.granted ? "granted" : "denied" };
     },
     list({ begin, end }): Promise<AndroidCalendarList> {
       scene.eventReads.push("list");
