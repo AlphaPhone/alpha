@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefCallback } from "react";
 import { Bell, CalendarDays, Camera, Folder, Images, SlidersHorizontal } from "lucide-react";
 import { SettingsFactRow } from "./SettingsFactRow.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
@@ -12,6 +12,8 @@ export type SettingsAccessRowProps = {
   grant: AccessWord | Reading;
   /** Opens the settings for this access. */
   onOpen?: () => void;
+  /** Gives the agent the row's fixed name and its mounted destination. */
+  thinOpen?: { readonly layer: string; readonly ref: RefCallback<HTMLButtonElement> };
   disabled?: boolean;
 };
 
@@ -49,10 +51,12 @@ const readings: Record<AccessWord, Reading> = {
  * one, under the access, as a fact.
  * @model spec/app/settings/facts.md
  */
-export function SettingsAccessRow({ access, grant, onOpen, disabled }: SettingsAccessRowProps) {
+export function SettingsAccessRow({ access, grant, onOpen, thinOpen, disabled }: SettingsAccessRowProps) {
   const title = names[access];
   const reading = typeof grant === "string" ? readings[grant] : grant;
   if (!onOpen) return <SettingsFactRow title={title} reading={reading} />;
   const value = reading.word === "unavailable" ? { ...reading, compact: true } : reading;
-  return <SettingsNavRow title={title} icon={icons[access]} value={<SettingsReading reading={value} />} onOpen={onOpen} disabled={disabled} className="[&>span:last-child]:gap-3.5" />;
+  return <SettingsNavRow title={title} icon={icons[access]} value={<SettingsReading reading={value} />} onOpen={onOpen} disabled={disabled}
+    ref={thinOpen?.ref} data-alpha-thin-control={thinOpen?.layer} data-screen-label={thinOpen ? title : undefined}
+    data-screen-value-withheld={thinOpen ? "" : undefined} className="[&>span:last-child]:gap-3.5" />;
 }

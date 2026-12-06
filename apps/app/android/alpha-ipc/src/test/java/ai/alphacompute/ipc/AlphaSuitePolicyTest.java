@@ -110,7 +110,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, filter.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
-    @Test public void describesSettingsAppPermissionsWithOnlyItsBackControl() {
+    @Test public void describesTheSettingsPrivacyNotificationsRoundTripWithOnlyItsNavigation() {
         var policy = AlphaSuitePolicy.defaults();
         var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(settings.app(), ThinNotesObservation.ACTION);
@@ -140,6 +140,22 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, back.replace(",\"id\":\"" + id + "\"", "")));
         assertNull(ThinNotesObservation.offer(settings, back.replace("}]", ",\"disabled\":true}]")));
         assertNull(ThinNotesObservation.offer(settings, back.replace("}]", "},{\"role\":\"button\",\"label\":\"Camera\"}]")));
+        String opener = "{\"role\":\"button\",\"label\":\"Notifications\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}";
+        String pair = back.replace("}]", "}," + opener + "]");
+        var roundTrip = ThinNotesObservation.offer(settings, pair);
+        assertNotNull(roundTrip);
+        assertEquals(List.of("Back to Privacy", "Notifications"), roundTrip.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(settings, pair.replace("\"Notifications\"", "\"Notifications Allowed\"")));
+        String nested = back.replace("settings-app-permissions", "settings-privacy-notifications");
+        var notifications = ThinNotesObservation.offer(settings, nested);
+        assertNotNull(notifications);
+        assertEquals("Notifications", notifications.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to Privacy", null, false)), notifications.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, nested));
+        assertNull(ThinNotesObservation.offer(files, nested.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, nested.replace("Back to Privacy", "Back to General")));
+        assertNull(ThinNotesObservation.offer(settings, nested.replace("Back to Privacy", "Private channel name")));
+        assertNull(ThinNotesObservation.offer(settings, nested.replace("settings-privacy-notifications", "settings-notifications")));
     }
 
     @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {

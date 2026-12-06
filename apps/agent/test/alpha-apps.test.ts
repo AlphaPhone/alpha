@@ -1803,11 +1803,22 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What is on this screen", { ...permissions, reading: { ...permissions.reading, text: "Microphone Allowed" } })).toMatchObject({
           text: "[answer] The current view is Settings.", toolCalls: [], finishReason: "stop",
         });
-        const permissionsBack = { ...permissions, signed: true, displayed: [{ role: "button", label: "Back to Privacy" }] } as const;
-        expect(await ask("What is on this screen", permissionsBack)).toMatchObject({
-          text: "[answer] App permissions is open in Settings. I can see Back to Privacy.", toolCalls: [], finishReason: "stop",
+        const permissionNavigation = { ...permissions, signed: true, displayed: [
+          { role: "button", label: "Back to Privacy" }, { role: "button", label: "Notifications" },
+        ] } as const;
+        expect(await ask("What is on this screen", permissionNavigation)).toMatchObject({
+          text: "[answer] App permissions is open in Settings. I can see Back to Privacy and Notifications.", toolCalls: [], finishReason: "stop",
         });
-        expect(await ask("Press Back to Privacy", permissionsBack)).toMatchObject(proposal({
+        expect(await ask("Press Notifications", permissionNavigation)).toMatchObject(proposal({
+          type: "screen_press", label: "Notifications",
+        }));
+        const nestedNotifications = { view: "settings", displayed: [{ role: "button", label: "Back to Privacy" }], reading: {
+          layer: "settings-privacy-notifications", text: "Notifications",
+        } } as const;
+        expect(await ask("What is on this screen", nestedNotifications)).toMatchObject({
+          text: "[answer] Notifications is open in Settings. I can see Back to Privacy.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Back to Privacy", nestedNotifications)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",
         }));
         expect(inferred).toBe(priorInferences);

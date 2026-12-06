@@ -120,8 +120,9 @@ public final class ThinNotesObservation {
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
-            String settingsTitle = appPermissions ? "App permissions" : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
-            String settingsBack = appPermissions ? "Back to Privacy" : activity ? "Back to About" : "Back to General";
+            boolean privacyNotifications = "settings-privacy-notifications".equals(layer);
+            String settingsTitle = appPermissions ? "App permissions" : privacyNotifications ? "Notifications" : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
+            String settingsBack = appPermissions || privacyNotifications ? "Back to Privacy" : activity ? "Back to About" : "Back to General";
             String contactsTitle = CONTACTS_TITLES.get(layer);
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean runHistory = "workflows-run-history".equals(layer);
@@ -142,7 +143,7 @@ public final class ThinNotesObservation {
             if ((alarmDraft || savedAlarm) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() != 1) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
-                || (appPermissions ? controls.length() > 1 : controls.length() != 1))) return null;
+                || (appPermissions ? controls.length() > 2 : controls.length() != 1))) return null;
             if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
@@ -221,7 +222,8 @@ public final class ThinNotesObservation {
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
-                    || (settingsTitle != null && (id == null || !"button".equals(role) || !settingsBack.equals(label)))
+                    || (settingsTitle != null && (id == null || !"button".equals(role)
+                        || !(settingsBack.equals(label) || (appPermissions && "Notifications".equals(label)))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
                     || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !chatBack)
                     || !mapsControl(profile, layer, role, label)

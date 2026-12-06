@@ -177,10 +177,12 @@ General. Back returns to Privacy at the row the owner left there. A notice
 or Ask Alpha opening Notifications still goes back to General.
 
 While the standalone phone shows App permissions, Ask Alpha can describe
-its fixed title and press the shown Back to Privacy button. Back is reported
-once Privacy is showing at the remembered row. The permission reports and
-Android shortcuts stay in Settings. The title and Back offer end during
-an Android handoff or access review.
+its fixed title and press the shown Notifications or Back to Privacy button.
+Notifications replaces App permissions and offers its fixed title and Back
+to Privacy. Both presses are reported once the destination is showing, with
+Privacy returning to its remembered row. The permission reports, channel
+names and Android shortcuts stay in Settings. The offers end during an
+Android handoff or access review.
 
 ```quint
 pure def canOpenPrivacyNotifications(s: Settings): bool =

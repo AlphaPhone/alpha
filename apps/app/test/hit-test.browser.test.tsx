@@ -2802,7 +2802,10 @@ describe("Browser hit-test", () => {
     const beforePermissions = settings.settings.opened.length;
     await expect.poll(thinOffer).toEqual({
       protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-app-permissions", revision: expect.any(Number),
-      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) }],
+      controls: [
+        { role: "button", label: "Back to Privacy", id: expect.any(String) },
+        { role: "button", label: "Notifications", id: expect.any(String) },
+      ],
     });
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
     const backId = await actThin("Back to Privacy");
@@ -2824,10 +2827,21 @@ describe("Browser hit-test", () => {
       permissionsOpened.resolve();
     }
     await expect.poll(() => thinOffer()?.layer).toBe("settings-app-permissions");
-    await page.getByRole("button", { name: /^Notifications\b/ }).click();
+    await expect.element(page.getByRole("button", { name: /^Notifications\b/ })).toBeEnabled();
+    const notificationsId = await actThin("Notifications");
     await expect.element(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Back to Privacy", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("heading", { name: "App permissions", exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /Fixture private channel/ })).toBeEnabled();
+    await expect.poll(thinOffer).toEqual({
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy-notifications", revision: expect.any(Number),
+      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) }],
+    });
+    expect(thinBridge()?.perform(notificationsId)).toBe("refused");
+    await actThin("Back to Privacy");
+    await expect.element(page.getByRole("heading", { name: "Privacy", exact: true })).toBeVisible();
+    await expect.element(permissionsRow).toHaveFocus();
     expect(thinOffer()).toBeUndefined();
+    expect([settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions]).toEqual([["privacy"], grantsBefore]);
   }, 30_000);
 
   // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

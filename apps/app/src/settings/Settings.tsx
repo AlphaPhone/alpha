@@ -63,7 +63,7 @@ import type { Machine as PrefsMachine } from "../../gen/app__settings__preferenc
 import type * as ResetGen from "../../gen/app__settings__reset.ts";
 import { useMachine as useReset } from "../../gen/app__settings__reset.react.ts";
 import type { Machine as ResetMachine } from "../../gen/app__settings__reset.effect.vibe";
-import { type Neighbour, type Page, type Settings as Pages, enabled as pagesAllow, goBack as backState, parent, passwordPage, row as placeOn } from "../../gen/app__settings.ts";
+import { type Neighbour, type Page, type Settings as Pages, enabled as pagesAllow, goBack as backState, openPrivacyNotifications, parent, passwordPage, row as placeOn } from "../../gen/app__settings.ts";
 import { useMachine as usePages, useMachineSelector as usePagesValue } from "../../gen/app__settings.react.ts";
 import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vibe";
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
@@ -113,7 +113,8 @@ export interface PageProps {
 /** The props every page of Settings shares: the way back, the rows below, Android's pages and where the owner was. */
 export interface Common {
   readonly onBack?: () => void;
-  readonly permissionsBack?: RefCallback<HTMLButtonElement>;
+  readonly privacyBack?: RefCallback<HTMLButtonElement>;
+  readonly privacyNotifications?: RefCallback<HTMLButtonElement>;
   readonly actions?: ReactNode;
   readonly onOpen: (page: SettingsPageName) => void;
   readonly onHandOver: (neighbour: SettingsNeighbour) => void;
@@ -134,6 +135,13 @@ const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name
 const thinSettings: Readonly<Partial<Record<Page, string>>> = {
   Top: "settings-top", General: "settings-general", Display: "settings-display", Sound: "settings-sound",
   Battery: "settings-battery", Notifications: "settings-notifications", About: "settings-about",
+};
+const privacyLayer = "settings-privacy";
+const privacyNotificationsLayer = "settings-privacy-notifications";
+const privacyPanels: Readonly<Partial<Record<Page, { readonly layer: string; readonly title: string }>>> = {
+  Permissions: { layer: "settings-app-permissions", title: "App permissions" },
+  PrivacyNotifications: { layer: privacyNotificationsLayer, title: "Notifications" },
+  Privacy: { layer: privacyLayer, title: "Privacy" },
 };
 
 const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
@@ -450,7 +458,8 @@ function Permissions({ runtime, common }: PageProps) {
     }} onNotifications={onNotifications} />;
   }
   return <SettingsPermissionsPage {...common} grants={grants(facts)} onNotifications={onNotifications}
-    backLayer={common.permissionsBack ? "settings-privacy" : undefined} backRef={common.permissionsBack} />;
+    notificationsControl={common.privacyNotifications ? { layer: privacyNotificationsLayer, ref: common.privacyNotifications } : undefined}
+    backLayer={common.privacyBack ? privacyLayer : undefined} backRef={common.privacyBack} />;
 }
 
 function Phone({ alpha, common }: PageProps) {
@@ -650,7 +659,7 @@ function Notifications({ runtime, alpha, common }: PageProps) {
   };
   return <SettingsNotificationsPage {...common} onPhone={phone} browserAlerts={browserAlerts}
     backLabel={page === "PrivacyNotifications" ? "Back to Privacy" : "Back to General"}
-    backLayer={page === "Notifications" ? "settings-general" : undefined}
+    backLayer={page === "Notifications" ? "settings-general" : common.privacyBack ? privacyLayer : undefined} backRef={common.privacyBack}
     alerts={reading(facts, "Alerts")} doNotDisturb={reading(facts, "Sound")} collectionPolicy={phone ? alpha.slot("settings/notification-collection") : undefined} channels={facts?.alerts ?? []} />;
 }
 
@@ -695,22 +704,30 @@ function pagesTo(page: Page): Page[] {
   return pages;
 }
 
-const settingsVisit = ({ places }: Pages, mount: number) => [mount, ...places].join("/");
+const settingsVisit = ({ page, places }: Pages, mount: number) => [page, mount, ...places].join("/");
 
-function bindPermissionsBack(element: HTMLButtonElement, state: Pages, mount: number) {
+function privacyNavigation(state: Pages, destination: Pages, mount: number): RefCallback<HTMLButtonElement> | undefined {
+  const from = privacyPanels[state.page];
+  const to = privacyPanels[destination.page];
+  if (!from || !to) return undefined;
   const fromVisit = settingsVisit(state, mount);
-  const toVisit = settingsVisit(backState(state), mount + 1);
-  return thinScreenDestination(element, () => {
-    const source = element.closest('[data-settings-page="App permissions"]');
-    const frame = source?.closest<HTMLElement>("[data-settings-visit]");
-    if (!source || !frame || frame.dataset.settingsVisit !== fromVisit) return undefined;
-    const covered = frame.querySelector('[data-settings-page="Privacy"]');
-    return (anchor) => {
-      if (anchor !== frame || frame.dataset.settingsVisit !== toVisit || source.isConnected) return false;
-      const privacy = frame.querySelector('[data-settings-page="Privacy"]');
-      return privacy !== covered && privacy?.closest('[inert],[hidden],[aria-hidden="true"]') === null;
-    };
-  }, fromVisit);
+  const toVisit = settingsVisit(destination, mount + 1);
+  const fromPanel = `[data-settings-page="${from.title}"]`;
+  const toPanel = `[data-settings-page="${to.title}"]`;
+  return (element) => {
+    if (!element) return;
+    return thinScreenDestination(element, () => {
+      const source = element.closest(fromPanel);
+      const frame = source?.closest<HTMLElement>("[data-settings-visit]");
+      if (!source || !frame || frame.dataset.settingsVisit !== fromVisit) return undefined;
+      const previous = frame.querySelector(toPanel);
+      return (anchor) => {
+        if (anchor !== frame || frame.dataset.settingsVisit !== toVisit || source.isConnected) return false;
+        const shown = frame.querySelector(toPanel);
+        return shown !== previous && shown?.closest('[inert],[hidden],[aria-hidden="true"]') === null;
+      };
+    }, fromVisit);
+  };
 }
 
 /**
@@ -760,16 +777,18 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const refresh = { type: "refresh", at: untimed } as const;
   const micMayBeOn = facts.state?.micMayBeOn ?? false;
   const ordinaryStandalone = standalone && state.phone && held === false && account.state === undefined && android.state?.starting === false;
-  const describesPermissions = ordinaryStandalone && page === "Permissions";
-  const showsPrivacy = ordinaryStandalone && page === "Privacy";
+  const privacyPanel = ordinaryStandalone ? privacyPanels[page] : undefined;
+  const describesPermissions = privacyPanel !== undefined && page === "Permissions";
+  const returnsToPrivacy = privacyPanel !== undefined && (page === "Permissions" || page === "PrivacyNotifications") && can(goBack);
   const common: Common = {
     actions: state.development && state.phone && (page === "Top" || page === "General" || passwordPage(page)) && facts.can(refresh)
       ? <Button variant="ghost" size="sm" className="min-h-11" onClick={() => void facts.send(refresh)}>Refresh</Button>
       : undefined,
     onBack: can(goBack) ? () => void send(goBack) : undefined,
-    permissionsBack: describesPermissions && can(goBack) ? (element) => {
-      if (element) return bindPermissionsBack(element, state, currentMount);
-    } : undefined,
+    privacyBack: returnsToPrivacy ? privacyNavigation(state, backState(state), currentMount) : undefined,
+    privacyNotifications: describesPermissions && can(openNotifications)
+      ? privacyNavigation(state, openPrivacyNotifications(state), currentMount)
+      : undefined,
     onOpen: (name) => {
       const target = name === "carrier" && !state.phone ? "CarrierInfoPage" : pagesNamed[name];
       const open = { type: "open", page: target } as const;
@@ -800,8 +819,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
   const leavingForAndroid = start !== undefined && (page === "Sound" || page === "Battery" || page === "Notifications");
-  const visibleSettings = describesPermissions ? "settings-app-permissions"
-    : showsPrivacy ? "settings-privacy" : account.state === true || leavingForAndroid ? undefined : thinSettings[page];
+  const visibleSettings = privacyPanel?.layer ?? (account.state === true || leavingForAndroid ? undefined : thinSettings[page]);
   const watchEscape = (element: HTMLElement | null) => {
     if (!element || !escapeBack) return;
     const handle = (event: KeyboardEvent) => {
@@ -815,7 +833,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   return (
     <section ref={watchEscape} aria-label="Settings" data-alpha-thin-layer={visibleSettings}
-      data-settings-visit={describesPermissions || showsPrivacy ? settingsVisit(state, currentMount) : undefined}
+      data-settings-visit={privacyPanel ? settingsVisit(state, currentMount) : undefined}
       data-alpha-thin-describe={describesPermissions ? "" : undefined} className="relative flex h-full min-h-0 flex-col">
       {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
