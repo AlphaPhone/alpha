@@ -389,9 +389,9 @@ jobs:
         env:
           INCLUDE_VIBESTACK: ${{ needs.changes.outputs.vibestack != 'false' }}
         run: |
-          tasks=(//#no-bun build typecheck //#lint:js //#lint:css //#analyze //#selftest:docs @repo/agent#test @repo/cloud#test @repo/deployment#test @repo/eliza-harness#test @repo/site#test @repo/cli#test @repo/ui#test @repo/ui#test:browser)
+          tasks=(//#no-bun //#test build typecheck //#lint:js //#lint:css //#analyze //#selftest:docs @repo/agent#test @repo/cloud#test @repo/deployment#test @repo/eliza-harness#test @repo/site#test @repo/cli#test @repo/ui#test @repo/ui#test:browser)
           if [[ $INCLUDE_VIBESTACK == true ]]; then
-            tasks+=(//#test vibestack-studio#test vibestack-studio#test:browser)
+            tasks+=(vibestack-studio#test vibestack-studio#test:browser)
           fi
           node vibestack/spec.ts tasks "${tasks[@]}" --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
       - name: Upload unit test receipts and built workspace outputs for check
