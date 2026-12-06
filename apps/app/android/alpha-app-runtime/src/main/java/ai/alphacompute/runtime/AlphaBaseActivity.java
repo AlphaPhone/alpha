@@ -311,6 +311,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.clearsMessagesSearch(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.retriesMessagesThreads(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.loadsMoreInbox(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.readsInboxFolder(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.retriesCalendarDay(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.readsContactsList(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.retriesWorkflowRun(offered.profile(), offered.offer().layer(), target.role(), target.label())

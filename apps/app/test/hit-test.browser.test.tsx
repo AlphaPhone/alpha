@@ -1539,9 +1539,13 @@ describe("Browser hit-test", () => {
     fixture.attachmentData = { ...fixture.attachmentData, "2": attachmentBytes };
     const { cloud } = services(world);
     let offlineAccounts: Promise<void> | undefined;
+    let sentPage: Promise<void> | undefined;
     const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
-      if (offlineAccounts !== undefined && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") await offlineAccounts;
-      return cloud(request);
+      const url = new URL(request.url);
+      if (offlineAccounts !== undefined && url.pathname === "/api/v1/eliza/google/accounts") await offlineAccounts;
+      const answer = await cloud(request);
+      if (sentPage !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:sent") await sentPage;
+      return answer;
     } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
     const app = await mount();
     const list = page.getByRole("list", { name: "Email messages" });
@@ -1551,6 +1555,51 @@ describe("Browser hit-test", () => {
     const standupMessage = page.getByRole("main", { name: "Standup notes", exact: true });
     const revisedMessage = page.getByRole("main", { name: "Revised term sheet", exact: true });
     await expect.element(standup).toBeEnabled();
+    const folders = page.getByRole("group", { name: "Folder", exact: true });
+    const sent = folders.getByRole("button", { name: "Sent", exact: true });
+    const inboxFolder = folders.getByRole("button", { name: "Inbox", exact: true });
+    const archiveFolder = folders.getByRole("button", { name: "Archive", exact: true });
+    const sentNote = list.getByRole("button", { name: /Notes from me/ });
+    await expect.element(sent).toBeEnabled();
+    const primary = thinOffer();
+    expect(primary?.controls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Sent", role: "toggle", id: expect.any(String) }),
+      expect.objectContaining({ label: "Archive", role: "toggle", id: expect.any(String) }),
+    ]));
+    expect(primary?.controls.find(({ label }) => label === "Inbox")).toBeUndefined();
+    expect(JSON.stringify(primary)).not.toMatch(/Revised term sheet|Notes from me|gmail.example/u);
+    const staleSent = primary?.controls.find(({ label }) => label === "Sent")?.id ?? "";
+    const originalPane = folders.element().closest("[data-alpha-subview='inbox-list']");
+    await sent.click();
+    await expect.element(sentNote).toBeVisible();
+    await inboxFolder.click();
+    await expect.element(standup).toBeEnabled();
+    expect(thinBridge()?.perform(staleSent)).toBe("refused");
+
+    const heldSent = Promise.withResolvers<void>();
+    sentPage = heldSent.promise;
+    const sentId = thinOffer()?.controls.find(({ label }) => label === "Sent")?.id ?? "";
+    const beforeSent = world.inbox.pageReads.filter(({ query }) => query === "in:sent").length;
+    try {
+      expect(thinBridge()?.perform(sentId)).toBe("pending");
+      await expect.element(sent).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(() => world.inbox.pageReads.filter(({ query }) => query === "in:sent").length).toBe(beforeSent + 1);
+      expect(thinBridge()?.status(sentId)).toBe("pending");
+      await expect.element(sentNote).not.toBeInTheDocument();
+      heldSent.resolve();
+      await expect.poll(() => thinBridge()?.status(sentId)).toBe("applied");
+    } finally {
+      sentPage = undefined;
+      heldSent.resolve();
+    }
+    await expect.element(sentNote).toBeVisible();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Sent")).toBeUndefined();
+    await actThin("Archive");
+    await expect.element(archiveFolder).toHaveAttribute("aria-pressed", "true");
+    await expect.element(page.getByText("No archived messages", { exact: true })).toBeVisible();
+    await actThin("Inbox");
+    await expect.element(standup).toBeEnabled();
+    expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
     expect(thinOffer()?.controls).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: "Compose", id: expect.any(String) }),
       expect.objectContaining({ label: "More folders", id: expect.any(String) }),

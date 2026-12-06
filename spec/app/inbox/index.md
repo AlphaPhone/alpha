@@ -187,6 +187,11 @@ to ask for, Search and the signed-out list's Sign in open Account above the
 current Inbox visit, where a signed-out owner can sign in. Back closes Account
 and keeps the search field and its text.
 
+In standalone Inbox, Ask Alpha can press the Inbox, Sent and Archive folder
+chips when enabled for a different folder. The action is confirmed when the
+same account's chosen folder shows the messages from that first read or its
+empty state. The folder labels are fixed and the message contents stay private.
+
 ```quint
 pure def canChooseFolder(s: Mailbox, folder: Folder): bool =
   readable(s) and folder != s.selected.folder and searchableIn(folder, s)

@@ -37,7 +37,8 @@ export type InboxListStateProps = {
 export function InboxListState({ kind, onAction }: InboxListStateProps) {
   const { icon, title, ...rest } = states[kind] as { icon: React.ReactNode; title: string; body?: string; action?: string };
   return (
-    <div role={kind === "loading" || kind === "checking" ? "status" : undefined} className={cn("flex flex-col items-center gap-3 px-6 pt-27.5 text-center text-muted-foreground", (kind === "signedOut" || kind === "searchPrompt") && "mt-2")}>
+    <div data-inbox-empty={kind === "empty" || kind === "emptySent" || kind === "emptyArchive" ? "" : undefined}
+      role={kind === "loading" || kind === "checking" ? "status" : undefined} className={cn("flex flex-col items-center gap-3 px-6 pt-27.5 text-center text-muted-foreground", (kind === "signedOut" || kind === "searchPrompt") && "mt-2")}>
       <span aria-hidden className="[&_svg]:size-7">{icon}</span>
       <p className="text-base">{title}</p>
       {rest.body ? <p className="max-w-60 text-sm">{rest.body}</p> : null}

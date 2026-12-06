@@ -7,7 +7,7 @@ import {
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
 import { type ReactNode, type RefCallback, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type Folder, type Mailbox, accessOf, loadMore, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
+import { type Folder, type Mailbox, accessOf, chooseFolder, loadMore, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
@@ -323,8 +323,14 @@ function localSearchReady(list: Mailbox): boolean {
     && !list.saved && list.chosen.length === 0 && readable(list) && searchableIn(folder, list);
 }
 
-function pagedListReady(list: Mailbox): boolean {
+function freshFolderReady(list: Mailbox): boolean {
   return localSearchReady(list) && !searchOpen(list) && list.accounts.status === "Loaded" && list.failure === "Fine" && list.pages > 0 && !list.further;
+}
+
+function listedMessageNodes(list: Element, accepted: ReadonlyArray<Letter>): Element[] | undefined {
+  const rows = Array.from(list.children);
+  return rows.length === accepted.length && rows.every((row, index) => row.getAttribute("data-inbox-row") === String(accepted[index]?.message))
+    ? rows : undefined;
 }
 
 function messageVisitOf({ account, message, body, revision, fromPhone }: MessageView, card: MailCard | undefined): string {
@@ -755,10 +761,14 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       confirmed: () => current() && input.value === value,
     } : undefined);
   };
+  const folderReadVisit = listVisit !== undefined && !canvas.launcher && !readerOpen && !covered && !selecting
+    && changes.state?.review.showing === false && hidden.size === 0 && freshFolderReady(state) ? listVisit : undefined;
+  const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
+  const ownedFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
+    && mail.generation() === owner && mail.generation(account) === generation && mail.grant(account) === grant
+    && current.selected.account === account && current.selected.folder === currentFolder && freshFolderReady(current);
   const nextPage = { type: "loadMore" } as const;
-  const pagingVisit = listVisit !== undefined && !canvas.launcher && !readerOpen && !covered && !selecting
-    && changes.state?.review.showing === false && hidden.size === 0 && pagedListReady(state) && can(nextPage)
-    ? JSON.stringify([listVisit, state.cursor, state.revision]) : undefined;
+  const pagingVisit = folderReadVisit !== undefined && can(nextPage) ? JSON.stringify([folderReadVisit, state.cursor, state.revision]) : undefined;
   let pagingGuard: ((current: Mailbox) => boolean) | undefined;
   const requestNextPage = () => {
     const guard = pagingGuard;
@@ -774,17 +784,9 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       if (!pane?.contains(button) || !viewport || pane.inert || pane.dataset.alphaThinReady !== listVisit) return undefined;
       const machine = runtime.runSync(List);
       const before = runtime.runSync(machine.get());
-      const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
       const sameFolder = (current: Mailbox) => retainedListRef.current === pane && !pane.inert && viewport.isConnected && pane.contains(viewport)
-        && grant !== undefined && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(account) === generation
-        && mail.grant(account) === grant && current.selected.account === account && current.selected.folder === folder && pagedListReady(current);
-      const renderedRows = (current: Mailbox) => {
-        const rows = Array.from(viewport.children);
-        const accepted = mail.shown(current);
-        return rows.length === accepted.length && rows.every((row, index) => row.getAttribute("data-inbox-row") === String(accepted[index]?.message))
-          ? rows : undefined;
-      };
-      const original = renderedRows(before);
+        && ownedFolder(current, folder);
+      const original = listedMessageNodes(viewport, mail.shown(before));
       const current = (now: Mailbox) => sameFolder(now) && pane.contains(button) && !button.disabled
         && listVisitOf(now, owner, generation) === listVisit && now.cursor === state.cursor && now.revision === state.revision;
       if (!original || original.length === 0 || !current(before)) return undefined;
@@ -795,10 +797,47 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         if (anchor !== pane || !sameFolder(after) || after.list.ticket !== ticket || !after.spent.includes(before.cursor)
           || after.pages !== before.pages + 1 || after.revision !== before.revision + 1 || after.total <= before.total
           || pane.dataset.alphaThinReady !== listVisitOf(after, owner, generation)) return false;
-        const rows = renderedRows(after);
+        const rows = listedMessageNodes(viewport, mail.shown(after));
         return rows !== undefined && rows.length > original.length && original.every((row) => rows.includes(row));
       };
     }, pagingVisit, "read");
+  };
+  let folderGuard: { readonly folder: Folder; readonly current: (current: Mailbox) => boolean } | undefined;
+  const selectFolder = (name: InboxFolder) => {
+    const event = { type: "chooseFolder", folder: folderOf[name] } as const;
+    const guard = folderGuard;
+    folderGuard = undefined;
+    if (!can(event)) return;
+    setSelection(undefined);
+    if (guard === undefined) void send(event);
+    else if (guard.folder === event.folder) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(event, guard.current)));
+  };
+  const bindFolder = (name: InboxFolder): RefCallback<HTMLButtonElement> | undefined => {
+    const target = folderOf[name];
+    if (folderReadVisit === undefined || !can({ type: "chooseFolder", folder: target })) return undefined;
+    return (button) => {
+      if (!button) return;
+      return thinScreenDestination(button, () => {
+        const pane = retainedListRef.current;
+        if (!pane?.contains(button) || pane.inert || pane.dataset.alphaThinReady !== folderReadVisit) return undefined;
+        const machine = runtime.runSync(List);
+        const before = runtime.runSync(machine.get());
+        const mounted = () => retainedListRef.current === pane && !pane.inert && pane.contains(button) && !button.disabled;
+        const current = (now: Mailbox) => mounted() && button.getAttribute("aria-pressed") === "false" && ownedFolder(now, folder)
+          && listVisitOf(now, owner, generation) === folderReadVisit && now.revision === state.revision;
+        if (!current(before)) return undefined;
+        const ticket = chooseFolder(before, target).state.list.ticket;
+        folderGuard = { folder: target, current };
+        return (anchor) => {
+          const after = runtime.runSync(machine.get());
+          if (anchor !== pane || !mounted() || button.getAttribute("aria-pressed") !== "true" || !ownedFolder(after, target)
+            || after.list.ticket !== ticket || after.pages !== 1 || pane.dataset.alphaThinReady !== listVisitOf(after, owner, generation)) return false;
+          const list = pane.querySelector("ul[aria-label='Email messages']");
+          return after.total === 0 ? pane.querySelector("[data-inbox-empty]") !== null
+            : list !== null && listedMessageNodes(list, mail.shown(after))?.length === after.total;
+        };
+      }, JSON.stringify([folderReadVisit, state.revision, target]), "read");
+    };
   };
   const clearSelection = () => {
     for (const message of chosenMessages) void send({ type: "unchoose", message });
@@ -854,13 +893,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           account={account === 0 ? undefined : mail.email(account)}
           folder={folderNames[folder]}
           unavailable={!state.searchable}
-          onChooseFolder={readable(state) ? (name) => {
-            const event = { type: "chooseFolder", folder: folderOf[name] } as const;
-            if (can(event)) {
-              setSelection(undefined);
-              void send(event);
-            }
-          } : undefined}
+          onChooseFolder={readable(state) ? selectFolder : undefined}
+          thinChooseFolder={folderReadVisit === undefined ? undefined : bindFolder}
           searching={searching} search={query}
           onOpenSearch={canOpenSearch && can(openSearch) ? () => {
             finishSelection();

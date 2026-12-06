@@ -62,6 +62,7 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
       | { readonly to: "inbox-list"; readonly navigate: RefCallback<HTMLButtonElement>; readonly form: RefCallback<HTMLDivElement> };
     /** Called with the folder chosen; offered only where mail can be read. */
     onChooseFolder?: InboxFolderBarProps["onChoose"];
+    thinChooseFolder?: InboxFolderBarProps["thinChoose"];
     /** What the list is in need of telling: saved, out of date, missing newer mail, or access withdrawn. */
     notice?: InboxNoticeKind;
     /** Does the one thing the notice offers, such as reading the list again. */
@@ -111,7 +112,7 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
  * @model spec/app/inbox/index.md
  */
 export function InboxListScreen({
-  account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch, thinLoadMore,
+  account, onBack, launcher = false, folder, unavailable, onChooseFolder, thinChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch, thinLoadMore,
   notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
   onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
@@ -185,7 +186,7 @@ export function InboxListScreen({
       actions={searching ? undefined : actions}
       className={cn("@container [&_main>div]:gap-0 [&_main>div]:pt-1 in-data-[alpha-wide]:[&>header]:max-w-none", searching ? searchHeader : launcherHeader)}
     >
-      {!searching && hasAccount && !asksSignIn ? <InboxFolderBar folder={folder} unavailable={unavailable} onChoose={onChooseFolder} /> : null}
+      {!searching && hasAccount && !asksSignIn ? <InboxFolderBar folder={folder} unavailable={unavailable} onChoose={onChooseFolder} thinChoose={thinChooseFolder} /> : null}
       {!searching && !chooser && (aside.length > 0 || accounts.length > 1) ? (
         <div role="group" aria-label="Mail actions" className="-mx-4 flex touch-pan-x gap-2 overflow-x-auto px-5 pb-2">
           {aside.map(({ id, onOpen }) => (
