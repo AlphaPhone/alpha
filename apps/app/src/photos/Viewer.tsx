@@ -363,7 +363,7 @@ function buildViewerMenu({ inTrash, state, current, allows, action, useInMessage
   ].filter((item) => item !== undefined && item !== false);
 }
 
-function ViewerCropView({ state, edited, cropReady, cancelCropTarget, onDecode, bindCrop, close, action }: {
+function ViewerCropBody({ state, edited, cropReady, cancelCropTarget, onDecode, bindCrop, close, action }: {
   readonly state: ViewerState;
   readonly edited: EditView | undefined;
   readonly cropReady: string | undefined;
@@ -373,20 +373,30 @@ function ViewerCropView({ state, edited, cropReady, cancelCropTarget, onDecode, 
   readonly close: () => void;
   readonly action: (event: Event) => void;
 }) {
-  return (
-    <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-thin-layer={cropReady ? "photos-crop" : undefined} data-alpha-thin-ready={cropReady}
-      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
-      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
-      {edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
-        onDecode={() => onDecode(edited)} thinReady={cropReady}
-        thinCancel={cancelCropTarget === undefined ? undefined : { ref: (button) => bindCrop(button, cancelCropTarget, true), ready: cancelCropTarget }}
-        onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
-        <CropHeader onCancel={close} />
-        <div className="m-auto flex flex-col items-center gap-3 text-center" role="status">
-          {state.unavailable ? <><p>Preview failed</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : <Spinner label="Preparing photo" />}
-        </div>
-      </>}
+  return edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
+    onDecode={() => onDecode(edited)} thinReady={cropReady}
+    thinCancel={cancelCropTarget === undefined ? undefined : { ref: (button) => bindCrop(button, cancelCropTarget, true), ready: cancelCropTarget }}
+    onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
+    <CropHeader onCancel={close} />
+    <div className="m-auto flex flex-col items-center gap-3 text-center" role="status">
+      {state.unavailable ? <><p>Preview failed</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : <Spinner label="Preparing photo" />}
     </div>
+  </>;
+}
+
+function ViewerStatusBanners({ state, showRefusal, onDismissRefusal }: {
+  readonly state: ViewerState;
+  readonly showRefusal: boolean;
+  readonly onDismissRefusal: () => void;
+}) {
+  return (
+    <>
+      {showRefusal && <div role="status" className="flex shrink-0 items-center justify-center gap-2 bg-background/80 px-4 py-2 text-center text-sm">
+        <span>{messages[state.refusal]}</span>
+        <Button variant="ghost" size="sm" onClick={onDismissRefusal}>Dismiss</Button>
+      </div>}
+      {state.save.outcome === "Unknown" && <p role="status" className="bg-background/80 px-4 py-2 text-center text-sm">{state.lookup.status === "Loaded" ? state.found ? "Saved copy found" : "No saved copy found" : "Save unconfirmed"}</p>}
+    </>
   );
 }
 
@@ -594,8 +604,14 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   };
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
-  if (state.cropping) return <ViewerCropView state={state} edited={edited} cropReady={cropReady} cancelCropTarget={cancelCropTarget}
-    onDecode={setDecodedCrop} bindCrop={bindCrop} close={close} action={action} />;
+  if (state.cropping) return (
+    <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-thin-layer={cropReady ? "photos-crop" : undefined} data-alpha-thin-ready={cropReady}
+      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
+      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
+      <ViewerCropBody state={state} edited={edited} cropReady={cropReady} cancelCropTarget={cancelCropTarget}
+        onDecode={setDecodedCrop} bindCrop={bindCrop} close={close} action={action} />
+    </div>
+  );
   const playOverlay = showing && state.kind === "Clip" && !state.editing
     ? <PlayClipButton state={state} chrome={chrome} replay={replay} allows={allows} toggle={toggle} /> : undefined;
   const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
@@ -637,11 +653,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
         onCrop={canEditClip && allows({ type: "crop" }) ? () => action({ type: "crop" }) : undefined}
         onRetry={allows({ type: "retryPreview" }) ? () => action({ type: "retryPreview" }) : undefined} />}</AtPosition>}
       <div className={state.editing ? "contents" : viewerFoot}>
-      {showRefusal && <div role="status" className="flex shrink-0 items-center justify-center gap-2 bg-background/80 px-4 py-2 text-center text-sm">
-        <span>{messages[state.refusal]}</span>
-        <Button variant="ghost" size="sm" onClick={() => setDismissedRefusal(refusalKey)}>Dismiss</Button>
-      </div>}
-      {state.save.outcome === "Unknown" && <p role="status" className="bg-background/80 px-4 py-2 text-center text-sm">{state.lookup.status === "Loaded" ? state.found ? "Saved copy found" : "No saved copy found" : "Save unconfirmed"}</p>}
+      <ViewerStatusBanners state={state} showRefusal={showRefusal} onDismissRefusal={() => setDismissedRefusal(refusalKey)} />
       {state.editing && state.kind === "Still" && <StillEditTools state={state} allows={allows} rotate={rotate} crop={crop} cropActive={cropActive}
         offersStillRotate={offersStillRotate} stillEditReady={stillEditReady} stillPreview={stillPreview} attachCrop={attachCrop}
         cropTarget={cropTarget} openCrop={openCrop} swatchSource={swatchSource} action={action} />}
