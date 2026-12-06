@@ -268,6 +268,7 @@ export interface Board {
 
 export service Talk {
   readonly board: Board
+  readonly initialDraftOwner: Deferred.Deferred<void>
   readonly attachmentLock: Semaphore.Semaphore
   readonly writer: Semaphore.Semaphore
   /** Seal the previous seat, or open the verified conversation catalogue and say if it was selected before. */
@@ -611,5 +612,5 @@ export const talk = Layer.effect(Talk, effect {
       return true
     } catch () => false
   }
-  return { board, attachmentLock: try Semaphore.make(1), writer: try Semaphore.make(1), seat, markSeat }
+  return { board, initialDraftOwner: try Deferred.make<void>(), attachmentLock: try Semaphore.make(1), writer: try Semaphore.make(1), seat, markSeat }
 })
