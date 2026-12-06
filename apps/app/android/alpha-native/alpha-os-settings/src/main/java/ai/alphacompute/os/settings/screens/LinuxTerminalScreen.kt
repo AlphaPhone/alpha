@@ -43,6 +43,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 
+internal fun resolveAvfStatusBadgeLabel(avfState: AvfTerminalState): String = when (avfState.availability) {
+    "ready" -> "Ready"
+    "needs_enable" -> "Setup needed"
+    "not_installed" -> "Not installed"
+    "unsupported" -> "Unsupported"
+    else -> avfState.statusLabel.trim().ifEmpty { "Unavailable" }
+}
+
 /**
  * Screen 6: Linux Terminal (AVF) & Opt-In Linux CLI Bridge (`alpha` CLI).
  *
@@ -125,20 +133,27 @@ fun LinuxTerminalScreen(
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
                                     text = "Linux Terminal (AVF)",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                Text(
-                                    text = avfState.summaryLine,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                StatusPill(
+                                    label = resolveAvfStatusBadgeLabel(avfState),
+                                    tone = avfTone,
                                 )
                             }
-                            StatusPill(label = avfState.statusLabel, tone = avfTone)
                         }
+
+                        Text(
+                            text = avfState.summaryLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
 
                         if (!avfState.lastLaunchMessage.isNullOrBlank()) {
                             Text(
